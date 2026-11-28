@@ -36,7 +36,7 @@ import (
 )
 
 // Version is stamped at build time via -ldflags.
-var Version = "0.3.0-rc.2-dev"
+var Version = "0.3.0-rc.3-dev"
 
 // App is the control plane.
 type App struct {

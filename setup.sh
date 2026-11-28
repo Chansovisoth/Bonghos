@@ -20,11 +20,11 @@ PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="$PROJECT_ROOT/source"
 OFFICIAL_REPO="https://github.com/Chansovisoth/Bonghos"
 
-BONGHOS_VERSION="0.3.0-rc.2"
+BONGHOS_VERSION="0.3.0-rc.3"
 
 # Some minimal environments (containers, cron) do not export USER.
 USER="${USER:-$(id -un)}"
-MIN_GO_VERSION="1.26.6" # patched toolchain selected by source/go.mod
+MIN_GO_VERSION="1.26.11" # patched toolchain selected by source/go.mod
 MIN_DISK_MB=1024
 
 # ---------------------------------------------------------------------------

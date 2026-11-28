@@ -45,7 +45,7 @@ import (
 //go:embed all:webdist
 var webEmbed embed.FS
 
-var version = "0.3.0-rc.2"
+var version = "0.3.0-rc.3"
 
 func main() {
 	app.Version = version

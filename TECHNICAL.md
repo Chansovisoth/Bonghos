@@ -47,7 +47,7 @@ Killing the tmux session does not stop, restart, or signal Minecraft. Minecraft 
 
 | Layer | Choice |
 |---|---|
-| Backend, CLI, and supervisor | Go 1.26.6 |
+| Backend, CLI, and supervisor | Go 1.26.11 |
 | Database | SQLite with WAL, foreign keys, and versioned migrations |
 | Frontend | Dependency-free HTML, CSS, and JavaScript embedded with Go `embed` |
 | Process management | systemd user services |
@@ -419,7 +419,7 @@ See [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) before contributing.
 
 ## Validation status and limitations
 
-This section describes the v0.3.0-rc.2 prerelease.
+This section describes the v0.3.0-rc.3 prerelease.
 
 ### Automated coverage
 

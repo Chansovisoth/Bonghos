@@ -789,13 +789,13 @@ async function demoApi(path, opts = {}) {
     case `/invitations/${DEMO_INVITE_TOKEN}`: return { role: "admin" };
     case "/bots": return DEMO_BOTS.map((bot) => ({ ...bot }));
     case "/playit": return { ...DEMO_PLAYIT };
-    case "/version": return { version: "0.3.0-rc.2-demo" };
+    case "/version": return { version: "0.3.0-rc.3-demo" };
     case "/servers": return { servers: DEMO_SERVERS, active_id: 1 };
     case "/server/status": return S.status;
     case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
     case "/overview": return {
       state: DEMO_RECENT_SERVERS.some((server) => server.id === demoOverviewServerId) ? "stopped" : "running",
-      version: "0.3.0-rc.2-demo",
+      version: "0.3.0-rc.3-demo",
       instance: [...DEMO_SERVERS, ...DEMO_RECENT_SERVERS].find((server) => server.id === demoOverviewServerId) || DEMO_SERVERS[0],
       motd: "A precise Bonghos local demo",
       playit_address: DEMO_PLAYIT.enabled ? DEMO_PLAYIT.public_address : "",
@@ -815,7 +815,7 @@ async function demoApi(path, opts = {}) {
       mem_total: 32 * 1024 * 1024 * 1024, mem_available: 18 * 1024 * 1024 * 1024,
       disk_total: 512 * 1024 * 1024 * 1024, disk_free: 186 * 1024 * 1024 * 1024,
       load1: 0.82, systemd: true, service_bonghos: "active", service_minecraft: "running",
-      version: "0.3.0-rc.2-demo",
+      version: "0.3.0-rc.3-demo",
       note: "Demo data only. Local listening does not prove public accessibility.",
     };
     case "/events": return { events: [

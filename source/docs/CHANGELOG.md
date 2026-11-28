@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0-rc.2] - 2026-11-29
+## [0.3.0-rc.3] - 2026-11-29
 
 ### Added
 
@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Updated Go, Gorilla WebSocket, and klauspost/compress to patched versions.
 - Managed Playit startup now retries when the official agent is installed
   after Bonghos starts, using the same service reconciliation path as the
   Settings switch instead of requiring an off/on toggle.
@@ -674,8 +675,8 @@ Docker or any container runtime; billing or subscriptions; public registration;
 browser shell access; automatic router, firewall, port-forwarding or tunnel
 configuration; required telemetry.
 
-[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.2...HEAD
-[0.3.0-rc.2]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.1...v0.3.0-rc.2
+[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.3...HEAD
+[0.3.0-rc.3]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.1...v0.3.0-rc.3
 [0.3.0-rc.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.2.0...v0.3.0-rc.1
 [0.2.0]: https://github.com/Chansovisoth/Bonghos/compare/v0.2.0-rc.1...v0.2.0
 [0.2.0-rc.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.1.1...v0.2.0-rc.1

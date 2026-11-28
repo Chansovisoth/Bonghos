@@ -6,7 +6,7 @@
 
 Bonghos lets you import, configure, run, monitor, schedule, back up, restore, and manage Minecraft Java Edition servers from a browser. It runs directly on your Linux machine with no Docker, cloud account, subscription, or required telemetry.
 
-> **Status: v0.3.0-rc.2** — current prerelease. Keep independent backups and test restores before using it with an important world.
+> **Status: v0.3.0-rc.3** — current prerelease. Keep independent backups and test restores before using it with an important world.
 
 For implementation details, security design, data layout, development instructions, and current limitations, see [TECHNICAL.md](TECHNICAL.md).
 
@@ -52,7 +52,7 @@ cd ~/bonghos-source
 ### From an extracted release archive
 
 ```bash
-cd ~/Downloads/Bonghos-0.3.0-rc.2
+cd ~/Downloads/Bonghos-0.3.0-rc.3
 chmod +x setup.sh
 ./setup.sh
 ```

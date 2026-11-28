@@ -3,7 +3,7 @@
 ===============================================================================
 
  Official repository: https://github.com/Chansovisoth/Bonghos
- Bonghos version:     0.3.0-rc.2
+ Bonghos version:     0.3.0-rc.3
  Tutorial format:     1
  Last updated:        2026-08-19
  License:             AGPL-3.0-only
@@ -172,7 +172,7 @@
 
    * Linux, 64-bit (x86_64 or ARM64). Ubuntu 24.04 LTS recommended.
    * A normal user account (not root).
-   * Go 1.26.6 or newer        — patched toolchain selected by go.mod
+   * Go 1.26.11 or newer        — patched toolchain selected by go.mod
    * Git                       — to clone and update
    * Java 17 or 21             — to run Minecraft (depends on the modpack)
    * tmux                      — optional, for the console session
@@ -215,9 +215,9 @@
  If you downloaded a source ZIP or tar archive instead of using Git:
 
      cd ~/Downloads
-     unzip Bonghos-0.3.0-rc.2.zip          # GitHub source ZIP
-     # or: tar -xzf Bonghos-0.3.0-rc.2-source.tar.gz
-     cd Bonghos-0.3.0-rc.2
+     unzip Bonghos-0.3.0-rc.3.zip          # GitHub source ZIP
+     # or: tar -xzf Bonghos-0.3.0-rc.3-source.tar.gz
+     cd Bonghos-0.3.0-rc.3
      chmod +x setup.sh
      ./setup.sh
 
