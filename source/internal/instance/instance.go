@@ -31,6 +31,8 @@ type Instance struct {
 	ModloaderVersion            string `json:"modloader_version"`
 	ServerDirectory             string `json:"server_directory"` // relative unless external
 	ExternalDirectory           bool   `json:"external_directory"`
+	ServerDirectoryID           int64  `json:"server_directory_id,omitempty"`
+	DirectoryMissing            bool   `json:"directory_missing,omitempty"`
 	StartupScript               string `json:"startup_script"`
 	JavaSelection               string `json:"java_selection"`
 	JVMConfigurationSource      string `json:"jvm_configuration_source"`
@@ -118,7 +120,9 @@ const cols = `id, slug, display_name, server_type, source_type, source_url_host,
  startup_script, java_selection, jvm_configuration_source, jvm_xms, jvm_xmx, jvm_extra_args,
  icon_revision, autostart_enabled, boot_delay_seconds, recover_after_unclean_shutdown,
  restart_policy, restart_delay_seconds, created_at, updated_at,
- COALESCE(last_started_at,''), COALESCE(last_stopped_at,'')`
+ COALESCE(last_started_at,''), COALESCE(last_stopped_at,''), COALESCE(server_directory_id,0)`
+
+const attachedProject = `(server_directory_id IS NULL OR server_directory_id IN (SELECT id FROM server_directories WHERE linked=1))`
 
 func scan(row interface{ Scan(...any) error }) (*Instance, error) {
 	var i Instance
@@ -129,7 +133,7 @@ func scan(row interface{ Scan(...any) error }) (*Instance, error) {
 		&i.JVMConfigurationSource, &i.JVMXms, &i.JVMXmx, &i.JVMExtraArgs,
 		&i.IconRevision, &auto, &i.BootDelaySeconds, &recover,
 		&i.RestartPolicy, &i.RestartDelaySeconds, &i.CreatedAt, &i.UpdatedAt,
-		&i.LastStartedAt, &i.LastStoppedAt)
+		&i.LastStartedAt, &i.LastStoppedAt, &i.ServerDirectoryID)
 	if err != nil {
 		return nil, err
 	}
@@ -170,14 +174,14 @@ func (s *Store) Create(i *Instance) error {
 		 modloader, modloader_version, server_directory, external_directory, startup_script,
 		 java_selection, jvm_configuration_source, jvm_xms, jvm_xmx, jvm_extra_args,
 		 autostart_enabled, boot_delay_seconds, recover_after_unclean_shutdown,
-		 restart_policy, restart_delay_seconds, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 restart_policy, restart_delay_seconds, created_at, updated_at, server_directory_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,0))`,
 		i.Slug, i.DisplayName, i.ServerType, i.SourceType, i.SourceURLHost,
 		i.MinecraftVersion, i.Modloader, i.ModloaderVersion, i.ServerDirectory,
 		b2i(i.ExternalDirectory), i.StartupScript, i.JavaSelection,
 		i.JVMConfigurationSource, i.JVMXms, i.JVMXmx, i.JVMExtraArgs,
 		b2i(i.AutostartEnabled), i.BootDelaySeconds, b2i(i.RecoverAfterUncleanShutdown),
-		i.RestartPolicy, i.RestartDelaySeconds, now(), now())
+		i.RestartPolicy, i.RestartDelaySeconds, now(), now(), i.ServerDirectoryID)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return ErrSlugTaken
@@ -189,15 +193,25 @@ func (s *Store) Create(i *Instance) error {
 }
 
 func (s *Store) ByID(id int64) (*Instance, error) {
-	return scan(s.DB.QueryRow(`SELECT `+cols+` FROM instances WHERE id=?`, id))
+	return scan(s.DB.QueryRow(`SELECT `+cols+` FROM instances WHERE id=? AND `+attachedProject, id))
 }
 
 func (s *Store) BySlug(serverType, slug string) (*Instance, error) {
-	return scan(s.DB.QueryRow(`SELECT `+cols+` FROM instances WHERE server_type=? AND slug=?`, serverType, slug))
+	return scan(s.DB.QueryRow(`SELECT `+cols+` FROM instances WHERE server_type=? AND slug=? AND `+attachedProject, serverType, slug))
 }
 
 func (s *Store) List() ([]*Instance, error) {
-	rows, err := s.DB.Query(`SELECT ` + cols + ` FROM instances ORDER BY display_name COLLATE NOCASE`)
+	return s.listProjects(` WHERE ` + attachedProject)
+}
+
+// ListAll includes detached projects so their records can be relinked and
+// their paths and slugs remain reserved.
+func (s *Store) ListAll() ([]*Instance, error) {
+	return s.listProjects("")
+}
+
+func (s *Store) listProjects(where string) ([]*Instance, error) {
+	rows, err := s.DB.Query(`SELECT ` + cols + ` FROM instances` + where + ` ORDER BY display_name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -259,10 +273,16 @@ func (s *Store) SetActive(id int64) error {
 		_, err := s.DB.Exec(`UPDATE active_instance SET instance_id=NULL WHERE id=1`)
 		return err
 	}
-	if _, err := s.ByID(id); err != nil {
+	result, err := s.DB.Exec(`UPDATE active_instance SET instance_id=? WHERE id=1 AND EXISTS (
+		SELECT 1 FROM instances WHERE instances.id=? AND
+		(server_directory_id IS NULL OR server_directory_id IN (SELECT id FROM server_directories WHERE linked=1)))`, id, id)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err == nil && changed == 0 {
 		return fmt.Errorf("instance %d not found", id)
 	}
-	_, err := s.DB.Exec(`UPDATE active_instance SET instance_id=? WHERE id=1`, id)
 	return err
 }
 

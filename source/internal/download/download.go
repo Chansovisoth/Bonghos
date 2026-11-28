@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -39,6 +40,7 @@ type Options struct {
 	IdleTimeout       time.Duration
 	TotalTimeout      time.Duration
 	MaxRedirects      int
+	OnRetry           func() // called before retry backoff
 }
 
 func DefaultOptions() Options {
@@ -156,6 +158,10 @@ func client(o Options) *http.Client {
 			if _, err := ValidateURL(req.URL.String(), o); err != nil {
 				return err
 			}
+			// A range validator is only valid for the resource that issued it.
+			req.Header.Del("Range")
+			req.Header.Del("If-Range")
+			req.Header.Del("Referer")
 			// never forward Authorization to a different host
 			if len(via) > 0 && req.URL.Host != via[0].URL.Host {
 				req.Header.Del("Authorization")
@@ -194,11 +200,33 @@ func RedactURL(raw string) string {
 	return u.String()
 }
 
-// Fetch streams the URL to destDir/download.partial then renames it to
-// download.complete. progress receives (downloaded, total|-1).
+// Fetch streams an archive to a temporary file, retrying transient failures.
+// Only a validated byte range for the same representation is appended.
 func Fetch(ctx context.Context, rawURL, destDir string, o Options,
 	progress func(done, total int64)) (*Result, error) {
 
+	c := client(o)
+	defer c.CloseIdleConnections()
+	return fetch(ctx, rawURL, destDir, o, progress, c, time.Second)
+}
+
+type transfer struct {
+	offset, total int64
+	finalURL      string
+	etag          string
+}
+
+func (t transfer) canResume() bool {
+	return t.offset > 0 && (t.total < 0 || t.offset < t.total) && strongETag(t.etag)
+}
+
+func strongETag(tag string) bool {
+	return len(tag) >= 2 && tag[0] == '"' && tag[len(tag)-1] == '"' &&
+		!strings.Contains(tag[1:len(tag)-1], "\"")
+}
+
+func fetch(ctx context.Context, rawURL, destDir string, o Options, progress func(int64, int64),
+	c *http.Client, retryDelay time.Duration) (*Result, error) {
 	u, err := ValidateURL(rawURL, o)
 	if err != nil {
 		return nil, err
@@ -208,103 +236,213 @@ func Fetch(ctx context.Context, rawURL, destDir string, o Options,
 		ctx, cancel = context.WithTimeout(ctx, o.TotalTimeout)
 		defer cancel()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Bonghos/1.0 (+https://github.com/Chansovisoth/Bonghos)")
-
-	resp, err := client(o).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("remote returned %s", resp.Status)
-	}
-
-	total := resp.ContentLength // may be -1
-	if total > 0 && o.MaxBytes > 0 && total > o.MaxBytes {
-		return nil, ErrTooLarge
-	}
-	if err := checkSpace(destDir, total, o); err != nil {
-		return nil, err
-	}
-
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
+	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return nil, err
 	}
 	partial := filepath.Join(destDir, "download.partial")
-	f, err := os.OpenFile(partial, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(partial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
+	defer os.Remove(partial)
+	defer f.Close()
 
-	var done int64
+	const maxAttempts = 6
+	state := transfer{total: -1}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		retry, err := fetchAttempt(ctx, c, u.String(), f, &state, o, progress)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil {
+			if err := f.Sync(); err != nil {
+				return nil, err
+			}
+			if err := f.Close(); err != nil {
+				return nil, err
+			}
+			final := filepath.Join(destDir, "download.complete")
+			if err := os.Rename(partial, final); err != nil {
+				return nil, err
+			}
+			finalURL, _ := url.Parse(state.finalURL)
+			return &Result{Path: final, Bytes: state.offset, FinalHost: finalURL.Hostname(), ContentLength: state.total}, nil
+		}
+		if !retry {
+			return nil, err
+		}
+		if attempt == maxAttempts-1 {
+			return nil, fmt.Errorf("download did not complete after %d attempts: %w", maxAttempts, err)
+		}
+		if o.OnRetry != nil {
+			o.OnRetry()
+		}
+		timer := time.NewTimer(retryDelay << attempt)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	panic("unreachable")
+}
+
+func fetchAttempt(ctx context.Context, c *http.Client, source string, f *os.File, state *transfer,
+	o Options, progress func(int64, int64)) (retry bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	target := source
+	resuming := state.canResume()
+	if resuming {
+		// Validators belong to the final URL, including its query string.
+		target = state.finalURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return false, errors.New("could not create download request")
+	}
+	req.Header.Set("User-Agent", "Bonghos/1.0 (+https://github.com/Chansovisoth/Bonghos)")
+	req.Header.Set("Accept-Encoding", "identity")
+	if resuming {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", state.offset))
+		req.Header.Set("If-Range", state.etag)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		// http.Client errors include the full URL, which may contain a signature.
+		var wrapped *url.Error
+		if errors.As(err, &wrapped) {
+			err = wrapped.Err
+		}
+		for _, policy := range []error{ErrScheme, ErrCredentials, ErrBlockedAddr, ErrTooManyHops, ErrHostNotAllowed} {
+			if errors.Is(err, policy) {
+				return false, policy
+			}
+		}
+		var network net.Error
+		retry := errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		return retry, errors.New("could not connect to download source")
+	}
+	defer resp.Body.Close()
+
+	finalURL := req.URL.String()
+	if resp.Request != nil {
+		finalURL = resp.Request.URL.String()
+	}
+	encoding := resp.Header.Get("Content-Encoding")
+	identity := encoding == "" || strings.EqualFold(encoding, "identity")
+	switch resp.StatusCode {
+	case http.StatusOK:
+		if !identity || resp.Header.Get("Content-Range") != "" {
+			return false, errors.New("download source returned an unexpected archive representation")
+		}
+		if state.offset != 0 {
+			if err := f.Truncate(0); err != nil {
+				return false, err
+			}
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return false, err
+			}
+		}
+		*state = transfer{total: resp.ContentLength, finalURL: finalURL, etag: resp.Header.Get("ETag")}
+	case http.StatusPartialContent:
+		if !resuming {
+			return false, errors.New("download source sent an unsolicited partial archive")
+		}
+		total, valid := resumeTotal(resp.Header.Get("Content-Range"), resp.ContentLength, *state)
+		if !valid || !identity || finalURL != state.finalURL || resp.Header.Get("ETag") != state.etag {
+			state.etag = "" // The next request restarts from the original URL.
+			return true, errors.New("download source returned an invalid resume response")
+		}
+		state.total = total
+	default:
+		statusErr := fmt.Errorf("remote download returned HTTP %d", resp.StatusCode)
+		switch resp.StatusCode {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError,
+			http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true, statusErr
+		case http.StatusRequestedRangeNotSatisfiable, http.StatusPreconditionFailed, http.StatusForbidden, http.StatusNotFound:
+			if resuming {
+				state.etag = ""
+				return true, statusErr
+			}
+		}
+		return false, statusErr
+	}
+	if o.MaxBytes > 0 && state.total > o.MaxBytes {
+		return false, ErrTooLarge
+	}
+	if err := checkSpace(filepath.Dir(f.Name()), state.total-state.offset, o); err != nil {
+		return false, err
+	}
+	if progress != nil {
+		progress(state.offset, state.total)
+	}
+	return copyResponse(resp.Body, f, state, o, progress, cancel)
+}
+
+// resumeTotal accepts only a range covering the entire requested suffix.
+func resumeTotal(header string, length int64, state transfer) (int64, bool) {
+	rangeSpec, ok := strings.CutPrefix(header, "bytes ")
+	if !ok {
+		return 0, false
+	}
+	span, size, ok := strings.Cut(rangeSpec, "/")
+	start, end, split := strings.Cut(span, "-")
+	nStart, startErr := strconv.ParseInt(start, 10, 64)
+	nEnd, endErr := strconv.ParseInt(end, 10, 64)
+	total, totalErr := strconv.ParseInt(size, 10, 64)
+	valid := ok && split && startErr == nil && endErr == nil && totalErr == nil &&
+		nStart == state.offset && total > nStart && nEnd == total-1 &&
+		(state.total < 0 || state.total == total) && (length < 0 || length == total-nStart)
+	return total, valid
+}
+
+func copyResponse(body io.Reader, f *os.File, state *transfer, o Options, progress func(int64, int64),
+	cancel context.CancelFunc) (retry bool, err error) {
 	buf := make([]byte, 1<<20)
 	lastSpaceCheck := time.Now()
 	for {
-		select {
-		case <-ctx.Done():
-			f.Close()
-			os.Remove(partial)
-			return nil, ctx.Err()
-		default:
+		var idle *time.Timer
+		if o.IdleTimeout > 0 {
+			idle = time.AfterFunc(o.IdleTimeout, cancel)
 		}
-		n, rerr := resp.Body.Read(buf)
+		n, readErr := body.Read(buf)
+		if idle != nil {
+			idle.Stop()
+		}
 		if n > 0 {
-			if o.MaxBytes > 0 && done+int64(n) > o.MaxBytes {
-				f.Close()
-				os.Remove(partial)
-				return nil, ErrTooLarge
+			if o.MaxBytes > 0 && int64(n) > o.MaxBytes-state.offset {
+				return false, ErrTooLarge
 			}
-			if _, werr := f.Write(buf[:n]); werr != nil {
-				f.Close()
-				os.Remove(partial)
-				return nil, werr
+			if state.total >= 0 && int64(n) > state.total-state.offset {
+				return false, errors.New("download exceeded the declared response size")
 			}
-			done += int64(n)
+			if _, err := f.Write(buf[:n]); err != nil {
+				return false, err
+			}
+			state.offset += int64(n)
 			if progress != nil {
-				progress(done, total)
+				progress(state.offset, state.total)
 			}
 			if time.Since(lastSpaceCheck) > 10*time.Second {
 				lastSpaceCheck = time.Now()
-				if err := checkSpace(destDir, 0, o); err != nil {
-					f.Close()
-					os.Remove(partial)
-					return nil, err
+				if err := checkSpace(filepath.Dir(f.Name()), 0, o); err != nil {
+					return false, err
 				}
 			}
 		}
-		if rerr == io.EOF {
-			break
+		if readErr == io.EOF && (state.total < 0 || state.offset == state.total) {
+			return false, nil
 		}
-		if rerr != nil {
-			f.Close()
-			os.Remove(partial)
-			return nil, rerr
+		if readErr != nil {
+			return true, errors.New("download stream ended early")
 		}
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return nil, err
-	}
-	if err := f.Close(); err != nil {
-		return nil, err
-	}
-	if total > 0 && done != total {
-		os.Remove(partial)
-		return nil, fmt.Errorf("incomplete download: got %d of %d bytes", done, total)
-	}
-	final := filepath.Join(destDir, "download.complete")
-	if err := os.Rename(partial, final); err != nil {
-		return nil, err
-	}
-	finalHost := u.Hostname()
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalHost = resp.Request.URL.Hostname()
-	}
-	return &Result{Path: final, Bytes: done, FinalHost: finalHost, ContentLength: total}, nil
 }
 
 func checkSpace(dir string, incoming int64, o Options) error {
@@ -313,11 +451,7 @@ func checkSpace(dir string, incoming int64, o Options) error {
 		return nil // cannot determine; do not block
 	}
 	free := int64(st.Bavail) * st.Bsize
-	need := o.FreeSpaceReserve
-	if incoming > 0 {
-		need += incoming
-	}
-	if free < need {
+	if free < o.FreeSpaceReserve || incoming > free-o.FreeSpaceReserve {
 		return ErrDiskSpace
 	}
 	return nil

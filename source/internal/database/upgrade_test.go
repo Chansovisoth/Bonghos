@@ -52,6 +52,11 @@ func TestPreUpdateCheckpointDoesNotMigrateAndUpgradePreservesData(t *testing.T) 
 	if _, err := db.Exec(`DROP TABLE playit_settings`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`DROP INDEX instances_server_directory_id;
+		ALTER TABLE instances DROP COLUMN server_directory_id;
+		DROP TABLE server_directories;`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`ALTER TABLE notification_bots DROP COLUMN dns_server`); err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +111,8 @@ func TestPreUpdateCheckpointDoesNotMigrateAndUpgradePreservesData(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer upgraded.Close()
-	if version, err := Version(upgraded); err != nil || version != 20 {
-		t.Fatalf("upgraded schema version = %d, %v; want 20", version, err)
+	if version, err := Version(upgraded); err != nil || version != 22 {
+		t.Fatalf("upgraded schema version = %d, %v; want 22", version, err)
 	}
 	if err := upgraded.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='passkeys'`).Scan(&table); err != nil {
 		t.Fatalf("passkeys migration was not applied: %v", err)

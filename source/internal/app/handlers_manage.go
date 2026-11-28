@@ -38,16 +38,24 @@ var previewImageContentTypes = map[string]string{
 // while preserving active-project behavior for existing clients.
 func (a *App) requestInstance(r *http.Request) (*instance.Instance, error) {
 	raw := strings.TrimSpace(r.URL.Query().Get("server_id"))
+	var inst *instance.Instance
+	var err error
 	if raw == "" {
-		return a.activeInstance()
+		inst, err = a.activeInstance()
+	} else {
+		id, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil || id <= 0 {
+			return nil, errors.New("invalid server_id")
+		}
+		inst, err = a.Instances.ByID(id)
 	}
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, errors.New("invalid server_id")
-	}
-	inst, err := a.Instances.ByID(id)
 	if err != nil {
 		return nil, errors.New("server project not found")
+	}
+	if inst.ExternalDirectory {
+		if err := inst.CheckDirectory(a.Home); err != nil {
+			return nil, err
+		}
 	}
 	return inst, nil
 }
@@ -271,6 +279,9 @@ func (a *App) fileBatchDestination(source *instance.Instance, sourceFiles *files
 	if err != nil {
 		return nil, nil, errors.New("destination project not found")
 	}
+	if err := destination.CheckDirectory(a.Home); err != nil {
+		return nil, nil, err
+	}
 	return a.filesForInstance(destination), destination, nil
 }
 
@@ -475,26 +486,34 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := inst.AbsoluteDir(a.Home)
+	view := r.URL.Query().Get("view")
+	if view == "discovery" {
+		scripts, _ := minecraft.DetectStartupScripts(dir, 3)
+		writeJSON(w, 200, map[string]any{"scripts": scripts, "java": minecraft.DiscoverJava()})
+		return
+	}
 	props, _ := minecraft.ReadProperties(dir)
 	var jvm *minecraft.JVMConfig
 	if inst.StartupScript != "" {
 		jvm, _ = minecraft.DetectJVMConfig(dir, inst.StartupScript)
 	}
-	scripts, _ := minecraft.DetectStartupScripts(dir, 3)
 	eula := false
 	if fm := (&files.Manager{Root: dir}); fm != nil {
 		if s, err := fm.ReadText("eula.txt"); err == nil {
 			eula = containsEulaTrue(s)
 		}
 	}
-	writeJSON(w, 200, map[string]any{
+	result := map[string]any{
 		"instance":   inst,
 		"properties": props,
 		"jvm":        jvm,
-		"scripts":    scripts,
-		"java":       minecraft.DiscoverJava(),
 		"eula":       eula,
-	})
+	}
+	if view != "summary" {
+		result["scripts"], _ = minecraft.DetectStartupScripts(dir, 3)
+		result["java"] = minecraft.DiscoverJava()
+	}
+	writeJSON(w, 200, result)
 }
 
 func (a *App) handleConfigJVM(w http.ResponseWriter, r *http.Request) {
@@ -583,6 +602,12 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true, "restart_required": true})
 }
 
+func (a *App) eulaAccepted(inst *instance.Instance) bool {
+	fm := &files.Manager{Root: inst.AbsoluteDir(a.Home), MaxEditBytes: maxTextEditBytes}
+	content, err := fm.ReadText("eula.txt")
+	return err == nil && containsEulaTrue(content)
+}
+
 func (a *App) handleConfigEULA(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	inst, err := a.requestInstance(r)
@@ -604,6 +629,7 @@ func (a *App) handleConfigEULA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(u.ID, u.Username, "eula_accepted", inst.Slug, "", remoteIP(r))
+	a.broadcastStatus()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -653,6 +679,14 @@ func (a *App) runBackup(ctx context.Context, inst *instance.Instance, t backup.T
 // operation lock. Restore uses this for its emergency pre-restore copy, which
 // happens inside the restore lock and must not try to take a second one.
 func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t backup.Type, mode, trigger string, by int64) (*backup.Record, error) {
+	current, err := a.Instances.ByID(inst.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := current.CheckDirectory(a.Home); err != nil {
+		return nil, err
+	}
+	inst = current
 	online := mode == "online" && a.Runner.Online()
 	if online {
 		_ = a.Runner.SendCommand("say Backup starting…")

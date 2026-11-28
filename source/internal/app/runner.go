@@ -141,8 +141,8 @@ func (r *Runner) startLocked(ctx context.Context) error {
 
 func (r *Runner) validateStartable(inst *instance.Instance) error {
 	dir := inst.AbsoluteDir(r.app.Home)
-	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-		return fmt.Errorf("server directory missing: %s", dir)
+	if err := inst.CheckDirectory(r.app.Home); err != nil {
+		return err
 	}
 	if inst.StartupScript == "" {
 		return errors.New("no startup script selected for this project")
@@ -446,6 +446,9 @@ func (e *executor) OperationInProgress() bool {
 
 // handleConsoleLine parses a console line for player events and fans it out.
 func (a *App) handleConsoleLine(line string, live bool) {
+	if d := minecraft.DiagnoseLogLine(line); d != nil {
+		a.noteDiagnostic(line, d)
+	}
 	a.appendConsoleHistory(line)
 	if live {
 		a.Hub.Broadcast("console", "line", map[string]any{

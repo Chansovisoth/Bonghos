@@ -490,6 +490,11 @@ const DEMO_SERVERS = [
   { id: 1, slug: "bio1", display_name: "Bio1 Survival - Long Local Demo Server Name", provider: "curseforge", modloader: "neoforge", modloader_version: "21.1.228", minecraft_version: "1.21.1", source_type: "direct-url", server_directory: "servers/minecraft-java/modded/bio1", external_directory: false, startup_script: "run.sh", restart_policy: "on-failure", autostart_enabled: true, created_at: new Date(Date.now() - 30 * 86400000).toISOString(), updated_at: new Date(Date.now() - 2 * 3600000).toISOString(), demo_icon: "demo-server-bio1.png" },
   { id: 2, slug: "creative-lab", display_name: "Creative Lab", provider: "modrinth", modloader: "fabric", modloader_version: "0.16.10", minecraft_version: "1.21.1", source_type: "archive-upload", server_directory: "servers/minecraft-java/modded/creative-lab", external_directory: false, created_at: new Date(Date.now() - 12 * 86400000).toISOString(), updated_at: new Date(Date.now() - 86400000).toISOString(), demo_icon: "demo-server-creative-lab.png" },
 ];
+let demoOverviewServerId = 1;
+const DEMO_RECENT_SERVERS = [
+  { id: "recent-1", display_name: "Weekend Adventure", demo_icon: "server-placeholder.png", last_online: "2 hours ago" },
+  { id: "recent-2", display_name: "Skyblock World", demo_icon: "demo-server-bio1.png", last_online: "Yesterday" },
+];
 const DEMO_BOTS = [
   { id: 1, name: "Server alerts", provider: "telegram", destination_id: "-1001234567890", destinations: [{ id: "-1001234567890", name: "Server staff", type: "supergroup", photo_url: "/demo-server-bio1.png", forum: true, thread_id: 23, thread_name: "Server alerts" }, { id: "-1009876543210", name: "Players", type: "supergroup", photo_url: "/demo-server-creative-lab.png" }], discovered_destinations: [{ id: "-1001234567890", name: "Server staff", type: "supergroup", photo_url: "/demo-server-bio1.png", discovered_at: new Date(Date.now() - 21 * 86400000).toISOString() }, { id: "-1009876543210", name: "Players", type: "supergroup", photo_url: "/demo-server-creative-lab.png", discovered_at: new Date(Date.now() - 14 * 86400000).toISOString() }, { id: "-1005555555555", name: "Build Team", type: "supergroup", discovered_at: new Date(Date.now() - 2 * 86400000).toISOString() }], enabled: true, notify_server_started: true, notify_server_stopped: true, notify_player_joined: true, notify_player_left: true, token_configured: true },
   { id: 2, name: "Staff channel", provider: "discord", dns_server: "", destination_id: "123456789012345678", destinations: [{ id: "123456789012345678", name: "bot-spam", type: "channel", guild_id: "223456789012345678", guild_name: "Bonghos Community", guild_icon: "demo" }], discovered_destinations: [{ id: "223456789012345678", name: "Bonghos Community", type: "guild", guild_id: "223456789012345678", guild_name: "Bonghos Community", guild_icon: "demo", discovered_at: new Date(Date.now() - 18 * 86400000).toISOString() }, { id: "323456789012345678", name: "Creative Server", type: "guild", guild_id: "323456789012345678", guild_name: "Creative Server", discovered_at: new Date(Date.now() - 5 * 86400000).toISOString() }], enabled: false, notify_server_started: true, notify_server_stopped: true, notify_player_joined: false, notify_player_left: false, token_configured: true },
@@ -581,6 +586,7 @@ async function demoApi(path, opts = {}) {
   const method = opts.method || "GET";
   const clean = path.split("?")[0];
   const query = new URL(path, "http://bonghos.demo").searchParams;
+  if (clean.startsWith("/server-directories")) throw new Error("Directory linking requires a Bonghos host.");
   if (DEMO_DEBUG_BOTS && /^\/bots(?:\/|$)/.test(clean)) {
     return developmentBotApi(clean, opts);
   }
@@ -783,14 +789,14 @@ async function demoApi(path, opts = {}) {
     case `/invitations/${DEMO_INVITE_TOKEN}`: return { role: "admin" };
     case "/bots": return DEMO_BOTS.map((bot) => ({ ...bot }));
     case "/playit": return { ...DEMO_PLAYIT };
-    case "/version": return { version: "0.3.0-rc.1-demo" };
+    case "/version": return { version: "0.3.0-rc.2-demo" };
     case "/servers": return { servers: DEMO_SERVERS, active_id: 1 };
     case "/server/status": return S.status;
     case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
     case "/overview": return {
-      state: S.status.state,
-      version: "0.3.0-rc.1-demo",
-      instance: DEMO_SERVERS[0],
+      state: DEMO_RECENT_SERVERS.some((server) => server.id === demoOverviewServerId) ? "stopped" : "running",
+      version: "0.3.0-rc.2-demo",
+      instance: [...DEMO_SERVERS, ...DEMO_RECENT_SERVERS].find((server) => server.id === demoOverviewServerId) || DEMO_SERVERS[0],
       motd: "A precise Bonghos local demo",
       playit_address: DEMO_PLAYIT.enabled ? DEMO_PLAYIT.public_address : "",
       lan_ip: "192.168.1.42",
@@ -798,7 +804,9 @@ async function demoApi(path, opts = {}) {
       max_players: "20",
       last_backup: { created_at: new Date(Date.now() - 5 * 3600000).toISOString() },
       next_schedule_at: new Date(Date.now() + 3 * 3600000).toISOString(),
-      sample: DEMO_METRICS[DEMO_METRICS.length - 1],
+      sample: DEMO_RECENT_SERVERS.some((server) => server.id === demoOverviewServerId)
+        ? { ...DEMO_METRICS[DEMO_METRICS.length - 1], java_pid: null, uptime_seconds: 0, online_players: 0 }
+        : DEMO_METRICS[DEMO_METRICS.length - 1],
     };
     case "/host": return {
       bind_address: "127.0.0.1", port: 8080, home: "/home/demo/bonghos",
@@ -807,7 +815,7 @@ async function demoApi(path, opts = {}) {
       mem_total: 32 * 1024 * 1024 * 1024, mem_available: 18 * 1024 * 1024 * 1024,
       disk_total: 512 * 1024 * 1024 * 1024, disk_free: 186 * 1024 * 1024 * 1024,
       load1: 0.82, systemd: true, service_bonghos: "active", service_minecraft: "running",
-      version: "0.3.0-rc.1-demo",
+      version: "0.3.0-rc.2-demo",
       note: "Demo data only. Local listening does not prove public accessibility.",
     };
     case "/events": return { events: [
@@ -881,6 +889,7 @@ async function demoApi(path, opts = {}) {
         { name: "run.sh", is_dir: false, size: 124, mod_time: new Date(Date.now() - 11200000).toISOString() },
       ];
     }
+    case "/files/upload": throw new Error("File uploads are unavailable in demo mode.");
     case "/files/content": return { content: "motd=A precise Bonghos local demo\nserver-port=25565\nmax-players=20\n" };
     case "/configuration": return {
       eula: true,
@@ -949,7 +958,10 @@ async function api(path, opts = {}) {
     opts.body = JSON.stringify(opts.json);
   }
   const res = await fetch("/api" + path, { ...opts, headers, credentials: "same-origin" });
-  if (res.status === 401) { showLogin(); throw new Error("Session expired — please sign in again."); }
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    showLogin();
+    throw new Error("Session expired — please sign in again.");
+  }
   let data = null;
   try { data = await res.json(); } catch { /* empty */ }
   if (!res.ok) {
@@ -969,6 +981,7 @@ async function api(path, opts = {}) {
 const S = {
   me: null,
   servers: [],
+  serverType: "minecraft-java-modded",
   activeId: 0,
   status: { state: "stopped" },
   ws: null,
@@ -1209,7 +1222,12 @@ function handleEvent(m) {
     S.status = data || S.status;
     markLifecyclePendingSettled(S.status.state);
     renderStatusPill();
+    refreshEULANotice();
+    if (S.page === "console") refreshDiagnostics();
     if (S.page === "overview" && !S.lifecyclePending) renderPage();
+  } else if (topic === "overview" && type === "event") {
+    if (S.page === "overview") renderPage();
+    if (S.page === "console") refreshDiagnostics();
   } else if (type === "sample" && topic === "overview_performance") {
     updateSidebarLiveStats(data);
     if (S.page !== "overview") return;
@@ -1270,11 +1288,15 @@ function closeMobileSidebar() {
 
 let loginTurnstileToken = "";
 let loginTurnstileWidget = null;
-let loginTurnstileSiteKey = "";
+let loginTurnstileRender = 0;
 let turnstileScriptPromise = null;
 
 function turnstileEnabled() {
   return !DEMO_MODE && !!S.turnstile?.enabled && !!S.turnstile?.site_key;
+}
+
+function turnstileLoginBlocked() {
+  return !DEMO_MODE && (!!S.turnstile?.unavailable || (turnstileEnabled() && !loginTurnstileToken));
 }
 
 function setLoginTurnstileStatus(message, tone = "") {
@@ -1282,12 +1304,12 @@ function setLoginTurnstileStatus(message, tone = "") {
   if (!status) return;
   status.textContent = message;
   status.className = "hint login-turnstile-status" + (tone ? ` is-${tone}` : "");
+  $("#login-turnstile-retry")?.classList.toggle("hidden", tone !== "error");
 }
 
 function syncLoginTurnstileActions() {
-  const waiting = turnstileEnabled() && !loginTurnstileToken;
   const verify = $("#login-btn");
-  if (verify) verify.disabled = waiting;
+  if (verify) verify.disabled = turnstileLoginBlocked();
   updatePasskeyAvailability();
 }
 
@@ -1299,74 +1321,93 @@ function loadTurnstileScript() {
     script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
     script.async = true;
     script.defer = true;
-    script.onload = () => window.turnstile ? resolve(window.turnstile) : reject(new Error("Turnstile did not initialize"));
-    script.onerror = () => reject(new Error("Could not load Turnstile"));
+    const fail = () => {
+      clearTimeout(timeout);
+      script.remove();
+      reject(new Error("Could not load Turnstile"));
+    };
+    const timeout = setTimeout(fail, 12000);
+    script.onload = () => {
+      if (!window.turnstile) return fail();
+      clearTimeout(timeout);
+      resolve(window.turnstile);
+    };
+    script.onerror = fail;
     document.head.append(script);
+  }).catch((err) => {
+    turnstileScriptPromise = null;
+    throw err;
   });
   return turnstileScriptPromise;
 }
 
 function clearLoginTurnstileWidget() {
+  loginTurnstileRender++;
   if (loginTurnstileWidget !== null && window.turnstile) {
     try { window.turnstile.remove(loginTurnstileWidget); } catch {}
   }
   loginTurnstileWidget = null;
-  loginTurnstileSiteKey = "";
   loginTurnstileToken = "";
   const container = $("#login-turnstile-widget");
   if (container) container.innerHTML = "";
 }
 
-async function prepareLoginTurnstile() {
+async function refreshLoginTurnstile() {
   const wrap = $("#login-turnstile");
   if (!wrap) return;
-  const enabled = turnstileEnabled();
-  wrap.classList.toggle("hidden", !enabled);
-  if (!enabled) {
-    clearLoginTurnstileWidget();
-    syncLoginTurnstileActions();
-    return;
-  }
-  loginTurnstileToken = "";
-  setLoginTurnstileStatus("Checking browser…");
+  clearLoginTurnstileWidget();
+  if (DEMO_MODE) return;
+  const request = loginTurnstileRender;
+  S.turnstile = { unavailable: true };
+  wrap.classList.remove("hidden");
+  setLoginTurnstileStatus("Loading login protection…");
   syncLoginTurnstileActions();
   try {
-    const turnstile = await loadTurnstileScript();
-    const siteKey = S.turnstile.site_key;
-    if (loginTurnstileWidget !== null && loginTurnstileSiteKey !== siteKey) clearLoginTurnstileWidget();
-    if (loginTurnstileWidget === null) {
-      loginTurnstileSiteKey = siteKey;
-      loginTurnstileWidget = turnstile.render("#login-turnstile-widget", {
-        sitekey: siteKey,
-        action: "login",
-        theme: "auto",
-        appearance: "interaction-only",
-        callback: (token) => {
-          loginTurnstileToken = token;
-          setLoginTurnstileStatus("Browser verified", "ready");
-          syncLoginTurnstileActions();
-        },
-        "expired-callback": () => {
-          loginTurnstileToken = "";
-          setLoginTurnstileStatus("Checking browser…");
-          syncLoginTurnstileActions();
-        },
-        "error-callback": () => {
-          loginTurnstileToken = "";
-          setLoginTurnstileStatus("Security check could not load. Refresh and try again.", "error");
-          syncLoginTurnstileActions();
-        },
-      });
-    } else {
-      turnstile.reset(loginTurnstileWidget);
+    const config = await api("/auth/turnstile", { cache: "no-store" });
+    if (request !== loginTurnstileRender) return;
+    if (typeof config?.enabled !== "boolean" || (config.enabled && !config.site_key)) {
+      throw new Error("Invalid login protection configuration");
     }
+    S.turnstile = config;
+    wrap.classList.toggle("hidden", !config.enabled);
+    syncLoginTurnstileActions();
+    if (!config.enabled) return;
+    setLoginTurnstileStatus("Checking browser…");
+    const turnstile = await loadTurnstileScript();
+    if (request !== loginTurnstileRender) return;
+    loginTurnstileWidget = turnstile.render("#login-turnstile-widget", {
+      sitekey: config.site_key,
+      action: "login",
+      theme: "auto",
+      appearance: "interaction-only",
+      callback: (token) => {
+        if (request !== loginTurnstileRender) return;
+        loginTurnstileToken = token;
+        setLoginTurnstileStatus("Browser verified", "ready");
+        syncLoginTurnstileActions();
+      },
+      "expired-callback": () => {
+        if (request !== loginTurnstileRender) return;
+        loginTurnstileToken = "";
+        setLoginTurnstileStatus("Checking browser…");
+        syncLoginTurnstileActions();
+      },
+      "error-callback": () => {
+        if (request !== loginTurnstileRender) return;
+        loginTurnstileToken = "";
+        setLoginTurnstileStatus("Security check unavailable. Retry, or use the panel’s configured hostname.", "error");
+        syncLoginTurnstileActions();
+      },
+    });
   } catch {
-    setLoginTurnstileStatus("Security check could not load. Refresh and try again.", "error");
+    if (request !== loginTurnstileRender) return;
+    setLoginTurnstileStatus("Login protection could not load. Retry the security check.", "error");
     syncLoginTurnstileActions();
   }
 }
 
 function consumeLoginTurnstileToken() {
+  if (S.turnstile?.unavailable) throw new Error("Login protection could not load. Retry the security check.");
   if (!turnstileEnabled()) return "";
   if (!loginTurnstileToken) throw new Error("Complete the security check.");
   const token = loginTurnstileToken;
@@ -1376,12 +1417,11 @@ function consumeLoginTurnstileToken() {
 }
 
 function resetLoginTurnstile() {
-  if (!turnstileEnabled()) return;
+  if (S.me || !turnstileEnabled() || loginTurnstileWidget === null) return;
   loginTurnstileToken = "";
   setLoginTurnstileStatus("Checking browser…");
-  if (loginTurnstileWidget !== null && window.turnstile) {
-    try { window.turnstile.reset(loginTurnstileWidget); } catch {}
-  }
+  try { window.turnstile.reset(loginTurnstileWidget); }
+  catch { setLoginTurnstileStatus("Security check unavailable. Retry the security check.", "error"); }
   syncLoginTurnstileActions();
 }
 
@@ -1400,14 +1440,14 @@ function showLogin() {
   $("#login-view").classList.remove("hidden");
   loginStep(1);
   updatePasskeyAvailability();
-  prepareLoginTurnstile();
+  refreshLoginTurnstile();
 }
 
 function updatePasskeyAvailability() {
   const button = $("#login-passkey");
   if (!button) return;
   const available = DEMO_MODE || passkeysSupported();
-  button.disabled = !available || (turnstileEnabled() && !loginTurnstileToken);
+  button.disabled = !available || turnstileLoginBlocked();
   button.title = available ? "Use a passkey, another device, or a security key" : "Passkeys require a supported browser over HTTPS or localhost";
 }
 
@@ -1497,12 +1537,8 @@ async function boot() {
     setTimeout(() => toast("Demo mode uses local mock data. No server changes are made.", "ok"), 200);
     return;
   }
-  const [c, turnstile] = await Promise.all([
-    api("/auth/csrf"),
-    api("/auth/turnstile").catch(() => ({ enabled: false })),
-  ]);
+  const c = await api("/auth/csrf");
   csrfToken = c.csrf;
-  S.turnstile = turnstile || { enabled: false };
   try {
     S.me = await api("/auth/me");
     enterApp();
@@ -1510,6 +1546,7 @@ async function boot() {
 }
 
 $("#login-back").addEventListener("click", () => loginStep(1));
+$("#login-turnstile-retry").addEventListener("click", refreshLoginTurnstile);
 
 $("#login-code-mode").addEventListener("click", () => {
   setLoginCodeMode(loginCodeMode === "totp" ? "recovery" : "totp");
@@ -1612,6 +1649,7 @@ $("#logout-btn").addEventListener("click", async () => {
 });
 
 function enterApp() {
+  clearLoginTurnstileWidget();
   $("#login-view").classList.add("hidden");
   $("#app-view").classList.remove("hidden");
   syncCurrentUserUI();
@@ -1751,6 +1789,12 @@ function navigate(page, opts = {}) {
   syncPageSubscription(next);
   document.querySelectorAll(".nav-item").forEach((n) =>
     n.classList.toggle("active", n.dataset.page === next));
+  const previous = $("#main");
+  const main = previous.cloneNode(false);
+  const title = PAGES.find((entry) => entry.id === next)?.label || "Bonghos";
+  main.append(pageHeader(title), el("p", { class: "muted", role: "status" }, "Loading…"));
+  // Async renderers on the previous page can no longer replace this view.
+  previous.replaceWith(main);
   renderPage();
 }
 
@@ -1784,6 +1828,8 @@ async function refreshServers() {
   try {
     const d = await api("/servers");
     S.servers = d.servers || [];
+    S.serverDirectories = d.directories || [];
+    S.builtinServerDirectory = d.builtin_directory || "";
     S.activeId = d.active_id || 0;
     const st = await api("/server/status").catch(() => null);
     if (st) S.status = st;
@@ -1828,11 +1874,17 @@ function markLifecyclePendingSettled(state = S.status.state) {
   return true;
 }
 
+function serverNameTrack(name) {
+  return el("div", { class: "server-name-track" },
+    el("span", { class: "server-name-text" }, name),
+    el("span", { class: "server-name-text server-name-clone", "aria-hidden": "true" }, name));
+}
+
 function updateServerNameTicker(ticker) {
   if (!ticker?.isConnected) return;
   const text = ticker.querySelector(".server-name-text:not(.server-name-clone)");
   if (!text) return;
-  const link = ticker.querySelector(".server-name-link");
+  const link = ticker.closest("a") || ticker.querySelector(".server-name-link");
   const textWidth = Math.max(text.scrollWidth, text.getBoundingClientRect().width);
   const overflowing = ticker.clientWidth > 0 && textWidth > ticker.clientWidth + 1;
   ticker.classList.toggle("is-overflowing", overflowing);
@@ -1847,14 +1899,25 @@ function updateServerNameTicker(ticker) {
 }
 
 let serverNameTickerResizeFrame = 0;
-let serverNameTickerObserver = null;
-function scheduleServerNameTickerUpdate(ticker = $(".server-name")) {
+const serverNameTickerObserver = typeof ResizeObserver === "function"
+  ? new ResizeObserver((entries, observer) => {
+    for (const { target } of entries) {
+      if (!target.isConnected) observer.unobserve(target);
+    }
+    scheduleServerNameTickerUpdate();
+  })
+  : null;
+function scheduleServerNameTickerUpdate() {
   cancelAnimationFrame(serverNameTickerResizeFrame);
-  serverNameTickerResizeFrame = requestAnimationFrame(() => updateServerNameTicker(ticker));
+  serverNameTickerResizeFrame = requestAnimationFrame(() =>
+    document.querySelectorAll(".server-name").forEach(updateServerNameTicker));
 }
-window.addEventListener("resize", () => {
+function observeServerNameTicker(ticker) {
+  serverNameTickerObserver?.observe(ticker);
   scheduleServerNameTickerUpdate();
-});
+  document.fonts?.ready.then(scheduleServerNameTickerUpdate);
+}
+window.addEventListener("resize", scheduleServerNameTickerUpdate);
 
 function renderServerPicker() {
   const host = $("#server-picker"); host.innerHTML = "";
@@ -1865,9 +1928,7 @@ function renderServerPicker() {
   const icon = active
     ? el("span", { class: "server-status-icon server-picker-icon", "aria-hidden": "true" }, serverCardIcon(active))
     : null;
-  const track = el("div", { class: "server-name-track" },
-    el("span", { class: "server-name-text" }, name),
-    el("span", { class: "server-name-text server-name-clone", "aria-hidden": "true" }, name));
+  const track = serverNameTrack(name);
   const ticker = el("div", { class: "server-name", title: name, "aria-label": name },
     active ? el("a", {
       class: "server-name-link",
@@ -1884,13 +1945,7 @@ function renderServerPicker() {
       el("span", { class: "server-kicker" }, "Active project"),
       renderStatusPillNode({ id: "status-pill" })),
     ticker);
-  serverNameTickerObserver?.disconnect();
-  serverNameTickerObserver = typeof ResizeObserver === "function"
-    ? new ResizeObserver(() => scheduleServerNameTickerUpdate(ticker))
-    : null;
-  serverNameTickerObserver?.observe(ticker);
-  scheduleServerNameTickerUpdate(ticker);
-  document.fonts?.ready.then(() => scheduleServerNameTickerUpdate(ticker));
+  observeServerNameTicker(ticker);
 }
 
 function renderStatusPillNode(opts = {}) {
@@ -1934,6 +1989,7 @@ async function renderPage() {
       case "settings": return await pageSettings(main);
     }
   } catch (err) {
+    if (!main.isConnected) return;
     main.innerHTML = "";
     main.append(el("h1", {}, "Something went wrong"), el("p", { class: "muted" }, err.message));
   }
@@ -1997,56 +2053,81 @@ function projectContextSubtitle(prefix, project, isActive, includeArticle = true
 }
 
 // ----- overview -------------------------------------------------------------
+function demoServerSections(refresh) {
+  if (!DEMO_MODE) return null;
+  const running = DEMO_SERVERS.filter((server) => server.id === 1 || server.id === 2);
+  const row = (server, detail, selectable) => el(selectable ? "button" : "div", {
+    class: "demo-overview-server",
+    ...(selectable ? { type: "button", onclick: () => {
+      demoOverviewServerId = server.id;
+      refresh();
+    }, "aria-current": server.id === demoOverviewServerId ? "true" : null } : {}),
+  }, el("img", { src: server.demo_icon, alt: "", width: "40", height: "40" }),
+  el("span", { class: "demo-overview-server-copy" }, el("strong", {}, server.display_name),
+    el("span", { class: "muted" }, detail)));
+  return el("section", { class: "demo-overview-servers flow-section" },
+    el("h2", {}, "Currently running"),
+    el("div", { class: "demo-overview-server-list" }, ...running.map((server) => row(server, "Running", true))),
+    el("h2", {}, "Recently online"),
+    el("div", { class: "demo-overview-server-list" }, ...DEMO_RECENT_SERVERS.map((server) => row(server, server.last_online, true))));
+}
+
 async function pageOverview(main) {
-  const d = await api("/overview");
-  S.status = { state: d.state, detail: d.supervisor };
-  renderStatusPill();
+  const request = {};
+  main.overviewRequest = request;
+  const isCurrent = () => main.isConnected && main.overviewRequest === request;
+  const overviewRequest = api("/overview");
   const showPerformance = can("server.performance.view");
   const showPlayers = can("server.players.view");
   const showBackups = can("server.backups.view");
   const showSchedules = can("server.schedules.manage");
+  const hostRequest = showPerformance && can("host.view") ? api("/host").catch(() => null) : null;
+  const eventsRequest = api("/events?limit=25").catch(() => null);
+  const historyRequest = showPerformance ? api("/metrics?hours=1").catch(() => null) : null;
+  const playersRequest = showPlayers ? api("/players").catch(() => null) : null;
+  let d;
+  try { d = await overviewRequest; }
+  catch (err) { if (isCurrent()) throw err; return; }
+  if (!isCurrent()) return;
+  S.status = { state: d.state, detail: d.supervisor, eula: d.eula };
+  renderStatusPill();
   const s = d.sample || {};
   if (showPerformance) setUptimeBaseline(s);
   else S.uptimeBase = null;
   const inst = d.instance;
 
-  // Health, host and trends live here together. Knowing whether the server is
-  // healthy should not require visiting three tabs.
-  let host = null, events = [], history = [], players = null;
-  if (showPerformance && can("host.view")) try { host = await api("/host"); } catch {}
-  try { events = (await api("/events?limit=25")).events || []; } catch {}
-  if (showPerformance) try { history = await api("/metrics?hours=1") || []; } catch {}
-  if (showPlayers) try { players = (await api("/players")).players || []; } catch {}
-  if (players) setOnlinePlayerCount(players);
   S.perf = [];
-  if (showPerformance) {
-    history.forEach(appendPerformanceSample);
-    appendPerformanceSample(s);
-  }
+  if (showPerformance) appendPerformanceSample(s);
 
-  const hostMemTotal = Number(s.host_mem_total || host?.mem_total) || 0;
-  const hostMemAvailable = Number(s.host_mem_avail || host?.mem_available) || 0;
-  const memUsed = hostMemTotal > 0 ? hostMemTotal - hostMemAvailable : 0;
-  const diskTotal = Number(host?.disk_total || s.disk_total) || 0;
-  const diskFree = Number(host?.disk_free || s.disk_free) || 0;
+  const diskCard = (sample, host) => {
+    const total = Number(sample.disk_total || host?.disk_total) || 0;
+    const free = Number(sample.disk_free ?? host?.disk_free) || 0;
+    return statCard("Disk free", total > 0 ? fmtBytes(free) : "—",
+      total > 0 ? "of " + fmtBytes(total) : "Visit Performance to measure",
+      "overview-live-disk-free", "performance-machine-storage-card");
+  };
+  const hostMemoryCard = (sample, host) => {
+    const total = Number(sample.host_mem_total || host?.mem_total) || 0;
+    const available = Number(sample.host_mem_avail ?? host?.mem_available) || 0;
+    return statCard("Host memory", total > 0 ? fmtBytes(total - available) : "—",
+      total > 0 ? "of " + fmtBytes(total) : "", "overview-live-host-memory", "host-memory-card");
+  };
   const hostCPU = Number(s.host_cpu_percent);
-  const loadAverage = Number(s.load1 ?? host?.load1);
-  const onlinePlayers = (players || []).filter((player) => player.online);
-  const onlineCount = players ? onlinePlayers.length : Number(s.online_players || 0);
+  const loadAverage = Number(s.load1);
   const maxPlayers = Number(d.max_players || s.max_players || 20);
+  const playersCard = showPlayers ? playerSummaryCard([], Number(s.online_players || 0), maxPlayers) : null;
+  const initialDisk = showPerformance ? diskCard(s) : null;
+  const initialMemory = showPerformance ? hostMemoryCard(s) : null;
   S.overviewMaxPlayers = maxPlayers;
-  const summaryCards = [serverStatusCard(d.state, inst)];
+  const statusCard = serverStatusCard(d.state, inst);
+  const summaryCards = [statusCard];
   if (showPerformance) {
     summaryCards.push(
       statCard("Uptime", currentUptimeSeconds() === null ? "—" : fmtDur(currentUptimeSeconds()), s.java_pid ? "Java PID " + s.java_pid : "not running", "uptime-value"),
     );
   }
-  if (showPlayers) summaryCards.push(playerSummaryCard(onlinePlayers, onlineCount, maxPlayers));
-  if (showPerformance) {
-    summaryCards.push(statCard("Disk free", diskTotal > 0 ? fmtBytes(diskFree) : "—",
-      diskTotal > 0 ? "of " + fmtBytes(diskTotal) : "Visit Performance to measure",
-      "overview-live-disk-free", "performance-machine-storage-card"));
-  }
+  if (playersCard) summaryCards.push(playersCard);
+  if (initialDisk) summaryCards.push(initialDisk);
   const projectDetails = [
     el("dt", {}, "MOTD"), el("dd", {}, d.motd || "—"),
     ...(d.playit_address ? [
@@ -2074,7 +2155,7 @@ async function pageOverview(main) {
     el("dt", {}, "Next schedule"), el("dd", {}, d.next_schedule_at ? fmtTime(d.next_schedule_at) : "none"));
 
   const overviewSections = [
-    pageHeader(inst ? inst.display_name : "Overview", "Server state, resource pressure, backups, and recent events for the active project.", [
+    pageHeader("Overview", "Server state, resource pressure, backups, and recent events for the active project.", [
       lifecycleButtons(true),
     ]),
 
@@ -2090,28 +2171,83 @@ async function pageOverview(main) {
         "overview-live-load", "performance-load-card"),
       statCard("Process memory", fmtBytes(s.rss_bytes), "resident set (not Java heap)",
         "overview-live-rss", "allocated-memory-card"),
-      statCard("Host memory", hostMemTotal > 0 ? fmtBytes(memUsed) : "—",
-        hostMemTotal > 0 ? "of " + fmtBytes(hostMemTotal) : "",
-        "overview-live-host-memory", "host-memory-card")),
+      initialMemory),
 
     // Trends, previously the Performance tab.
     el("div", { class: "grid cols-2 flow-section" },
       overviewCPUTrendCard(),
       overviewMemoryTrendCard()));
+  const activityContent = el("p", { class: "muted", role: "status" }, "Loading recent activity…");
   overviewSections.push(
     el("div", { class: "grid cols-2 flow-section" },
       // The timeline: what the server did, in its own words.
       el("div", { class: "card" },
         el("h3", {}, "Recent activity"),
-        events.length
-          ? el("ul", { class: "timeline" }, ...events.map(eventRow))
-          : el("p", { class: "muted" }, "Nothing recorded yet.")),
+        activityContent),
 
       el("div", { class: "card" },
         el("h3", {}, "Project"),
         inst ? el("dl", { class: "kv" }, ...projectDetails)
             : el("p", { class: "muted" }, "No active project selected."))));
+  if (DEMO_MODE) {
+    const running = DEMO_SERVERS.filter((server) => server.id === 1 || server.id === 2);
+    const selectOverviewServer = (id) => {
+      demoOverviewServerId = id;
+      pageOverview(main);
+    };
+    const arrow = (direction, icon, offset) => el("button", {
+      type: "button", class: `btn demo-overview-arrow ${direction}`,
+      "aria-label": offset < 0 ? "Previous running server" : "Next running server",
+      title: offset < 0 ? "Previous running server" : "Next running server",
+      onclick: () => {
+        const index = running.findIndex((server) => server.id === demoOverviewServerId);
+        selectOverviewServer(running[(index + offset + running.length) % running.length].id);
+      },
+    }, solarIcon(icon));
+    overviewSections.push(
+      arrow("previous", "alt-arrow-left-linear", -1),
+      arrow("next", "alt-arrow-right-linear", 1),
+      demoServerSections(() => pageOverview(main)));
+  }
+  overviewSections.splice(1, 0, el("div", { id: "eula-region" }, eulaNotice(d.eula)), el("div", { id: "diagnostics-region" }));
   main.replaceChildren(...overviewSections);
+  observeServerNameTicker(statusCard.querySelector(".server-name"));
+  refreshDiagnostics();
+  eventsRequest.then((data) => {
+    if (!isCurrent()) return;
+    const events = data?.events || [];
+    if (events.length) activityContent.replaceWith(el("ul", { class: "timeline" }, ...events.map(eventRow)));
+    else activityContent.textContent = data ? "Nothing recorded yet." : "Recent activity unavailable.";
+  });
+  playersRequest?.then((data) => {
+    if (!isCurrent() || !data) return;
+    const players = data.players || [];
+    setOnlinePlayerCount(players);
+    const online = players.filter((player) => player.online);
+    playersCard.replaceWith(playerSummaryCard(online, online.length, maxPlayers));
+  });
+  hostRequest?.then((host) => {
+    if (!isCurrent() || !host) return;
+    const sample = { ...s, ...latestPerformanceSample() };
+    initialDisk.replaceWith(diskCard(sample, host));
+    initialMemory.replaceWith(hostMemoryCard(sample, host));
+    if (sample.load1 == null && Number.isFinite(Number(host.load1))) {
+      setNodeText("overview-live-load", Number(host.load1).toFixed(2));
+    }
+  });
+  historyRequest?.then((history) => {
+    if (!isCurrent() || !Array.isArray(history)) return;
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    const byTimestamp = new Map();
+    for (const sample of history.concat(S.perf)) {
+      const timestamp = sampleTimestamp(sample);
+      if (!timestamp || timestamp < cutoff) continue;
+      byTimestamp.set(timestamp, { ...byTimestamp.get(timestamp), ...sample });
+    }
+    S.perf = [...byTimestamp.keys()].sort((a, b) => a - b).slice(-5000)
+      .map((timestamp) => byTimestamp.get(timestamp));
+    updateOverviewTrendCharts();
+  });
 }
 
 async function copyText(value, successMessage) {
@@ -2130,9 +2266,61 @@ async function copyText(value, successMessage) {
 
 // eventRow renders one timeline entry, coloured by severity.
 function eventRow(e) {
+  const message = e.detail && e.detail.diagnostic
+    ? el("details", { class: "timeline-msg" }, el("summary", {}, e.message), diagnosticDetails(e))
+    : el("span", { class: "timeline-msg" }, e.message || e.event);
   return el("li", { class: "timeline-item sev-" + (e.severity || "info") },
     el("span", { class: "timeline-time mono" }, fmtTime(e.occurred_at)),
-    el("span", { class: "timeline-msg" }, e.message || e.event));
+    message);
+}
+
+function diagnosticDetails(e) {
+  const detail = e.detail || {}, d = detail.diagnostic || {};
+  return el("div", { class: "diagnostic-detail" },
+    el("p", {}, d.explanation || ""),
+    el("strong", {}, "Suggested steps"),
+    el("ol", {}, ...(d.suggestions || []).map((s) => el("li", {}, s))),
+    detail.jvm_source ? el("p", {}, "Detected JVM configuration: ", el("code", {}, detail.jvm_source)) : null,
+    detail.evidence ? el("details", {}, el("summary", {}, "Matching log line"), el("pre", {}, detail.evidence)) : null);
+}
+
+async function refreshDiagnostics() {
+  const region = $("#diagnostics-region");
+  if (!region) return;
+  // Ignore responses for a page or request that has since been replaced.
+  const request = {};
+  region.diagnosticRequest = request;
+  try {
+    const data = await api("/server/diagnostics");
+    if (!region.isConnected || region.diagnosticRequest !== request) return;
+    const findings = data.findings || [];
+    if (!findings.length) { region.replaceChildren(); return; }
+    const copyReport = async () => {
+      const report = findings.map((e) => {
+        const detail = e.detail || {}, d = detail.diagnostic || {};
+        return [fmtTime(e.occurred_at) + " — " + e.message, d.explanation,
+          ...(d.suggestions || []).map((s, i) => (i + 1) + ". " + s),
+          detail.jvm_source ? "JVM configuration: " + detail.jvm_source : "",
+          detail.evidence ? "Log: " + detail.evidence : ""].filter(Boolean).join("\n");
+      }).join("\n\n");
+      try { await navigator.clipboard.writeText(report); toast("Diagnostic report copied", "ok"); }
+      catch { toast("Copy failed in this browser", "err"); }
+    };
+    region.replaceChildren(el("section", { class: "card diagnostics", "aria-label": "Server log diagnostics" },
+      el("div", { class: "diagnostics-heading" },
+        el("h3", {}, "Problems detected in this run"),
+        el("div", { class: "row-actions" },
+          el("button", { class: "btn ghost small", onclick: copyReport }, "Copy report"),
+          can("server.configuration.manage") ? el("button", { class: "btn ghost small", onclick: () => navigate("configuration") }, "Configuration") : null)),
+      el("p", { class: "muted" }, "Based on recorded log messages. These may explain a failure; fixes are suggestions and have not been applied."),
+      ...findings.map((e) => el("article", { class: "diagnostic-finding" },
+        el("h4", {}, e.message),
+        el("p", { class: "muted mono" }, fmtTime(e.occurred_at)),
+        diagnosticDetails(e)))));
+  } catch {
+    if (region.isConnected && region.diagnosticRequest === request)
+      region.replaceChildren(el("p", { class: "notice" }, "Log diagnostics are unavailable. Check the console and server logs for errors."));
+  }
 }
 
 // trendCard draws a compact interactive sparkline plus the latest value.
@@ -2295,7 +2483,8 @@ function playerSummaryCard(players, onlineCount, maxPlayers) {
 
 function serverStatusCard(state, server) {
   const normalized = String(state || "stopped").toLowerCase();
-  const label = normalized.charAt(0).toUpperCase() + normalized.slice(1);
+  const label = capitalizeFirst(normalized);
+  const name = server?.display_name || "No active project";
   const icons = server ? [
     el("span", { class: "server-status-icon server-status-icon-ambient", "aria-hidden": "true" }, serverCardIcon(server)),
     el("span", { class: "server-status-icon server-status-icon-main", "aria-hidden": "true" }, serverCardIcon(server)),
@@ -2304,19 +2493,18 @@ function serverStatusCard(state, server) {
   return el("a", {
     class: "card metric server-status-card " + normalized,
     href: "#servers",
-    "aria-label": `Server status: ${label}. Open ${server?.display_name || "the active server"} in Servers.`,
+    "aria-label": `${name}, ${label}. Open Servers.`,
     onclick: (event) => {
       event.preventDefault();
       navigate("servers", { fromOverview: true, serverTargetId: targetId });
     },
   },
     ...icons,
-    el("div", { class: "metric-label server-status-label-row" },
-      "Server status", solarIcon("alt-arrow-right-linear", "player-summary-arrow")),
-    el("div", { class: "metric-value server-status-value" },
-      el("span", { class: "server-status-state" },
-        el("span", { class: "status-square", "aria-hidden": "true" }), label)),
-    el("div", { class: "metric-note" }, ""));
+    el("div", { class: "server-status-name-row" },
+      el("div", { class: "server-name", title: name }, serverNameTrack(name)),
+      solarIcon("alt-arrow-right-linear", "player-summary-arrow")),
+    el("div", { class: "metric-note server-status-state" },
+      el("span", { class: "status-square", "aria-hidden": "true" }), label));
 }
 
 function lifecycleButtons(includeServers = false, managementSource = "overview") {
@@ -2371,6 +2559,15 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
   );
   const appendOverviewManagementActions = () => {
     if (!includeServers) return;
+    if (managementSource === "overview" && can("server.console.view")) {
+      wrap.append(el("button", {
+        class: "btn ghost mobile-icon-only overview-console-button",
+        type: "button",
+        title: "Console",
+        "aria-label": "Console",
+        onclick: () => navigate("console"),
+      }, solarIcon("command-linear")));
+    }
     if (can("server.configuration.manage")) {
       wrap.append(el("button", {
         class: "btn ghost mobile-icon-only overview-configuration-button",
@@ -2419,7 +2616,21 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
 async function pageConsole(main) {
   main.innerHTML = "";
   const stopped = (S.status.state || "stopped") === "stopped";
-  const box = el("div", { class: "console" + (S.consolePaused ? " paused" : "") + (S.consoleWrap ? " is-wrapped" : ""), id: "console-box", role: "log", "aria-live": S.consolePaused ? "off" : "polite" });
+  const box = el("div", { class: "console" + (S.consolePaused ? " paused" : "") + (S.consoleWrap ? " is-wrapped" : ""), id: "console-box", role: "log", tabindex: "0", "aria-label": "Console output", "aria-live": S.consolePaused ? "off" : "polite" });
+  const jumpToLatest = el("button", {
+    class: "btn console-jump-latest",
+    type: "button",
+    hidden: true,
+    "aria-label": "Jump to latest console output",
+    title: "Jump to latest",
+    "aria-controls": "console-box",
+    onclick: () => {
+      box.scrollTop = box.scrollHeight;
+      updateConsoleJump(box);
+    },
+  }, solarIcon("alt-arrow-down-linear"));
+  const viewport = el("div", { class: "console-viewport" }, box, jumpToLatest);
+  box.addEventListener("scroll", () => updateConsoleJump(box), { passive: true });
   const search = el("input", { class: "page-search", type: "search", value: S.consoleSearch, placeholder: "Search buffer", "aria-label": "Search console buffer" });
   const input = el("input", { placeholder: can("server.console.use") ? (stopped ? "Start the server to send commands" : "Command, for example: say hello") : "Read-only console", spellcheck: "false", autocomplete: "off" });
   if (!can("server.console.use") || stopped) input.disabled = true;
@@ -2465,6 +2676,7 @@ async function pageConsole(main) {
     S.consoleWrap = !S.consoleWrap;
     const actionLabel = S.consoleWrap ? "Disable text wrapping" : "Wrap text";
     box.classList.toggle("is-wrapped", S.consoleWrap);
+    updateConsoleJump(box);
     mobileWrapButton.classList.toggle("is-active", S.consoleWrap);
     desktopWrapButton.classList.toggle("is-on", S.consoleWrap);
     [mobileWrapButton, desktopWrapButton].forEach((button) => {
@@ -2493,6 +2705,8 @@ async function pageConsole(main) {
   el("span", { class: "bot-power-label" }, S.consoleWrap ? "On" : "Off"));
   main.append(
     pageHeader("Console", "Live Minecraft output and command entry for the active server.", [renderStatusPillNode(), lifecycleButtons(true, "console")]),
+    el("div", { id: "eula-region" }, eulaNotice(S.status.eula)),
+    el("div", { id: "diagnostics-region" }),
     el("div", { class: "console-shell" },
       el("div", { class: "console-toolbar" },
         el("div", { class: "page-search-filter-controls console-search-controls" }, search, filter),
@@ -2507,19 +2721,33 @@ async function pageConsole(main) {
           try { await navigator.clipboard.writeText(S.consoleLines.join("\n")); toast("Console buffer copied", "ok", "copy-linear"); }
           catch { toast("Copy failed in this browser", "err", "copy-linear"); }
         } }, "Copy"),
-        el("button", { class: "btn ghost console-clear-control", onclick: () => { S.consoleHistoryRequest++; box.innerHTML = ""; S.consoleLines = []; } }, "Clear"),
+        el("button", { class: "btn ghost console-clear-control", onclick: () => { S.consoleHistoryRequest++; box.innerHTML = ""; S.consoleLines = []; updateConsoleJump(box); } }, "Clear"),
         el("span", { class: "console-wrap-desktop-group" },
           el("span", { class: "console-wrap-desktop-label" }, "Wrap text"),
           desktopWrapButton)),
-      box,
+      viewport,
       el("div", { class: "console-input" },
         input,
         can("server.console.use") && !stopped ? [
           el("button", { class: "btn ghost", onclick: () => sendQuick("list") }, "list"),
           el("button", { class: "btn ghost", onclick: () => sendQuick("save-all") }, "save-all"),
-        ] : null)));
+        ] : null)),
+    ...(DEMO_MODE ? [demoServerSections(() => pageConsole(main))] : []));
   box.scrollTop = box.scrollHeight;
+  updateConsoleJump(box);
   loadConsoleHistory(box);
+}
+
+function consoleAtBottom(box) {
+  return box.scrollHeight - box.scrollTop - box.clientHeight <= 1;
+}
+
+function updateConsoleJump(box) {
+  const button = box.nextElementSibling;
+  if (!button) return;
+  const atBottom = consoleAtBottom(box);
+  if (atBottom && document.activeElement === button) box.focus({ preventScroll: true });
+  button.hidden = atBottom;
 }
 
 async function loadConsoleHistory(box) {
@@ -2536,11 +2764,13 @@ async function loadConsoleHistory(box) {
     renderConsoleLines(target);
     if (!S.consoleLines.length) renderConsolePlaceholder(target, "No console history yet.");
     if (!S.consolePaused) target.scrollTop = target.scrollHeight;
+    updateConsoleJump(target);
   } catch (err) {
     console.warn("Console history unavailable:", err);
     const target = box && box.isConnected ? box : $("#console-box");
     if (target && !S.consoleLines.length) renderConsolePlaceholder(target, "Console history unavailable.");
   }
+  refreshDiagnostics();
 }
 
 function consoleLineNode(line) {
@@ -2558,6 +2788,7 @@ function renderConsoleLines(box) {
     box.append(consoleLineNode(line));
   }
   if ((q || S.consoleFilterMode !== "all") && !box.childNodes.length) renderConsolePlaceholder(box, "No matching console lines.");
+  updateConsoleJump(box);
 }
 
 function consoleLineMatchesFilter(line, query = (S.consoleSearch || "").toLowerCase()) {
@@ -2581,15 +2812,17 @@ function appendConsoleLine(line) {
   if (!box) return;
   if (!consoleLineMatchesFilter(line)) return;
   if (box.querySelector(".console-placeholder")) box.innerHTML = "";
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const atBottom = consoleAtBottom(box);
   box.append(consoleLineNode(line));
   while (box.childNodes.length > CONSOLE_LINE_LIMIT) box.firstChild.remove();
   if (!S.consolePaused && atBottom) box.scrollTop = box.scrollHeight;
+  updateConsoleJump(box);
 }
 
 // ----- players --------------------------------------------------------------
 async function pagePlayers(main) {
   const d = await api("/players");
+  if (!main.isConnected) return;
   const players = d.players || [];
   setOnlinePlayerCount(players);
   const search = el("input", { class: "page-search", type: "search", placeholder: "Search players", "aria-label": "Search players" });
@@ -2650,7 +2883,8 @@ async function pagePlayers(main) {
         el("thead", {}, el("tr", {},
           el("th", {}, "Player"), el("th", {}, "Status"), el("th", { class: "mobile-hide" }, "Last seen"),
           el("th", { class: "mobile-hide player-observed-playtime" }, "Playtime"), el("th", {}, ""))),
-        tbody)));
+        tbody)),
+    ...(DEMO_MODE ? [demoServerSections(() => pagePlayers(main))] : []));
   draw();
 }
 
@@ -2993,6 +3227,44 @@ function fileIdentity(entry, modified = "") {
       modified ? el("small", { class: "file-modified-mobile mobile-only" }, modified) : null));
 }
 
+function bindFileDirectoryDrop(surface, hint, canUpload, queueFiles) {
+  let dragDepth = 0;
+  const isFileDrag = (event) => event.dataTransfer?.types.includes("Files");
+  const showDropTarget = (visible) => {
+    surface.classList.toggle("is-file-drop-target", visible);
+    hint.hidden = !visible;
+  };
+  surface.addEventListener("dragenter", (event) => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    showDropTarget(canUpload());
+  });
+  surface.addEventListener("dragover", (event) => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    const allowed = canUpload();
+    event.dataTransfer.dropEffect = allowed ? "copy" : "none";
+    showDropTarget(allowed);
+  });
+  surface.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) showDropTarget(false);
+  });
+  surface.addEventListener("drop", (event) => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    showDropTarget(false);
+    if (!canUpload()) return;
+    if (Array.from(event.dataTransfer.items).some((item) => item.webkitGetAsEntry?.()?.isDirectory)) {
+      toast("Drop individual files, or zip the folder first.", "err");
+      return;
+    }
+    queueFiles(Array.from(event.dataTransfer.files));
+  });
+}
+
 async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
   // A deep link from elsewhere (for example the Configuration page naming the
   // file that owns the JVM settings) opens that file straight away.
@@ -3016,7 +3288,17 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     ? () => pageFiles(main, parentLocation.path, parentLocation.root)
     : null;
   const directoryRequest = filePathEndpoint("/files", path);
-  const entries = await api(directoryRequest.url);
+  main.fileOpenRequest = null;
+  const previousDirectoryRequest = main.fileDirectoryRequest;
+  main.fileDirectoryRequest = directoryRequest;
+  let entries;
+  try { entries = await api(directoryRequest.url); }
+  catch (err) {
+    if (main.fileDirectoryRequest !== directoryRequest) return;
+    main.fileDirectoryRequest = previousDirectoryRequest;
+    throw err;
+  }
+  if (!main.isConnected || main.fileDirectoryRequest !== directoryRequest) return;
   main.innerHTML = "";
   let selectionMode = false;
   const selectedPaths = new Map();
@@ -3042,18 +3324,75 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
   const locationBar = el("div", { class: "file-location-bar" },
     crumbs,
     activeProjectFilesButton(main, directoryRequest.scope));
+  const surface = el("div", { class: "file-directory" });
+  const dropHint = el("div", { class: "file-drop-hint", hidden: "", "aria-hidden": "true" },
+    el("span", {}, solarIcon("upload-linear"), "Drop files to upload here"));
+  const uploadStatus = el("p", { class: "file-upload-status muted", role: "status" });
   const upInput = el("input", { type: "file", multiple: true, style: "display:none" });
-  upInput.addEventListener("change", async () => {
+  const uploadScope = directoryRequest.scope;
+  const writable = uploadScope.writable && !!uploadScope.project?.id;
+  const uploadURL = appendFileQuery(fileScopeEndpoint("/files/upload", uploadScope), "path", uploadScope.path);
+  const uploadButton = el("button", {
+    class: "btn",
+    type: "button",
+    title: writable ? "Upload" : "Upload is available inside a project",
+    disabled: writable ? null : "",
+    onclick: () => upInput.click(),
+  }, solarIcon("upload-linear"), "Upload");
+  let uploading = false;
+  const isCurrentDirectory = () => surface.isConnected && !main.fileOpenRequest && main.fileDirectoryRequest === directoryRequest;
+  const canUpload = () => writable && !uploading && isCurrentDirectory();
+  const uploadFiles = async (files) => {
+    if (!canUpload()) return;
+    uploading = true;
+    uploadButton.disabled = true;
+    const countLabel = files.length === 1 ? "1 file" : `${files.length} files`;
+    uploadStatus.textContent = `Uploading ${countLabel}…`;
     const fd = new FormData();
-    for (const f of upInput.files) fd.append("file", f);
+    for (const file of files) fd.append("file", file);
     try {
-      const uploadScope = fileRequestScope(path);
-      const uploadURL = appendFileQuery(fileScopeEndpoint("/files/upload", uploadScope), "path", uploadScope.path);
-      await fetch("/api" + uploadURL,
-        { method: "POST", body: fd, headers: { "X-Bonghos-CSRF": csrfToken }, credentials: "same-origin" });
-      toast("Uploaded", "ok"); pageFiles(main, path, fileBrowseRoot);
+      const result = await api(uploadURL, { method: "POST", body: fd });
+      const saved = result?.saved?.length || 0;
+      if (saved !== files.length) throw new Error(`Uploaded ${saved} of ${countLabel}. Check the directory before retrying.`);
+      toast(`Uploaded ${countLabel}`, "ok");
     } catch (e) { toast(e.message, "err"); }
+    finally {
+      uploading = false;
+      uploadButton.disabled = false;
+      uploadStatus.textContent = "";
+    }
+    if (isCurrentDirectory()) {
+      try { await pageFiles(main, path, root); }
+      catch (e) { toast(`Could not refresh the directory: ${e.message}`, "err"); }
+    }
+  };
+  const queueFiles = (files) => {
+    if (!files.length || !canUpload()) return;
+    const names = new Set(files.map((file) => file.name));
+    if (names.size !== files.length) {
+      toast("Choose files with unique names.", "err");
+      return;
+    }
+    const conflicts = (entries || []).filter((entry) => names.has(entry.name));
+    if (conflicts.some((entry) => entry.is_dir)) {
+      toast("A folder already uses one of these file names.", "err");
+      return;
+    }
+    if (conflicts.length) {
+      const message = conflicts.length === 1
+        ? `Replace “${conflicts[0].name}” in this directory?`
+        : `Replace ${conflicts.length} existing files in this directory?`;
+      confirmModal("Replace existing files?", message, "Replace and upload", () => uploadFiles(files));
+      return;
+    }
+    uploadFiles(files);
+  };
+  upInput.addEventListener("change", () => {
+    const files = Array.from(upInput.files);
+    upInput.value = "";
+    queueFiles(files);
   });
+  bindFileDirectoryDrop(surface, dropHint, canUpload, queueFiles);
   const entryPath = (entry) => (path ? path + "/" : "") + entry.name;
   const syncRenderedSelection = (rel) => {
     const row = renderedFileRows.get(rel);
@@ -3350,12 +3689,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
   const subtitle = fileContextSubtitle(directoryRequest.scope);
   const headerActions = [
     el("div", { class: "page-search-filter-controls" }, search, filter),
-    el("button", {
-      class: "btn",
-      title: directoryRequest.scope.writable ? "Upload" : "Upload is available inside a project",
-      disabled: directoryRequest.scope.writable ? null : "disabled",
-      onclick: () => upInput.click(),
-    }, solarIcon("upload-linear"), "Upload"),
+    uploadButton,
     el("div", { class: "file-select-create-group" }, selectButton, createMenu),
     upInput,
   ];
@@ -3363,11 +3697,14 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     el("table", {},
       el("thead", {}, el("tr", {}, nameHeader, el("th", { class: "file-size-column" }, "Size"), el("th", { class: "mobile-hide" }, "Modified"), el("th", {}, ""))),
       tbody));
-  main.append(
+  surface.append(
+    dropHint,
     pageHeader("Files", subtitle, headerActions, managedPageBackButton()),
     locationBar,
+    uploadStatus,
     selectionBar,
     fileList);
+  main.append(surface, ...(DEMO_MODE ? [demoServerSections(() => pageFiles(main, path, root))] : []));
   draw();
 }
 
@@ -3395,7 +3732,11 @@ function fileActions(main, path, entry, writable = true) {
 }
 
 function openFile(main, rel, returnTo = null) {
-  if (isPreviewableImage(rel)) return openFileImagePreview(main, rel, returnTo);
+  if (isPreviewableImage(rel)) {
+    main.fileOpenRequest = null;
+    main.fileDirectoryRequest = null;
+    return openFileImagePreview(main, rel, returnTo);
+  }
   return openFileEditor(main, rel, returnTo);
 }
 
@@ -3434,20 +3775,36 @@ function openFileImagePreview(main, rel, returnTo = null) {
 }
 
 async function openFileEditor(main, rel, returnTo = null) {
+  const request = {};
+  main.fileOpenRequest = request;
+  const isCurrent = () => main.isConnected && main.fileOpenRequest === request;
   const fileRequest = filePathEndpoint("/files/content", rel);
   let data;
   try { data = await api(fileRequest.url); }
-  catch (e) { toast(e.message, "err"); return; }
+  catch (e) {
+    if (isCurrent()) {
+      main.fileOpenRequest = null;
+      toast(e.message, "err");
+    }
+    return;
+  }
+  if (!isCurrent()) return;
+  main.fileOpenRequest = null;
+  main.fileDirectoryRequest = null;
   main.innerHTML = "";
-  const ta = el("textarea", {
-    class: "editor" + (S.fileEditorWrap ? " is-wrapped" : ""),
-    spellcheck: "false", wrap: S.fileEditorWrap ? "soft" : "off",
-    readonly: fileRequest.scope.writable ? null : "readonly",
-  });
-  ta.value = data.content;
+  const editor = window.BonghosEditor.create(rel, data.content);
+  const ta = editor.textarea;
+  ta.readOnly = !fileRequest.scope.writable;
+  const syncEditorWrap = () => {
+    editor.element.querySelector('.editor-surface').classList.toggle('is-wrapped', S.fileEditorWrap);
+    ta.classList.toggle('is-wrapped', S.fileEditorWrap);
+    ta.setAttribute('wrap', S.fileEditorWrap ? 'soft' : 'off');
+  };
+  syncEditorWrap();
   let baseline = data.content;
   const toggleEditorWrap = () => {
     S.fileEditorWrap = !S.fileEditorWrap;
+    syncEditorWrap();
     const actionLabel = S.fileEditorWrap ? "Disable text wrapping" : "Wrap text";
     ta.classList.toggle("is-wrapped", S.fileEditorWrap);
     ta.setAttribute("wrap", S.fileEditorWrap ? "soft" : "off");
@@ -3511,7 +3868,7 @@ async function openFileEditor(main, rel, returnTo = null) {
           toast("Saved (a .bonghos-backup copy of important files is kept)", "ok");
         } catch (e) { toast(e.message, "err"); }
       } }, solarIcon("diskette-linear"), "Save") : null),
-    ta);
+    editor.element);
 }
 
 function fileCreateMenu(main, path, writable) {
@@ -3921,8 +4278,10 @@ function serverIconConfigurationCard(server, onChange) {
 }
 
 async function pageConfiguration(main) {
-  const d = await api(serverScopedPath("/configuration"));
+  const d = await api(serverScopedPath("/configuration?view=summary"));
+  if (!main.isConnected) return;
   const inst = d.instance;
+  const configPath = (suffix = "") => `/configuration${suffix}?server_id=${encodeURIComponent(inst.id)}`;
   main.innerHTML = "";
 
   const jvmEditable = !!(d.jvm && d.jvm.editable);
@@ -3932,13 +4291,14 @@ async function pageConfiguration(main) {
   };
   const xms = el("input", { ...memoryInputAttrs, value: (d.jvm && d.jvm.xms) || inst.jvm_xms || "", placeholder: "e.g. 2G" });
   const xmx = el("input", { ...memoryInputAttrs, value: (d.jvm && d.jvm.xmx) || inst.jvm_xmx || "", placeholder: "e.g. 6G" });
-  const scriptSel = el("select", {},
-    ...(d.scripts || []).map((s) => el("option", { value: s.path, selected: s.path === inst.startup_script ? "" : null },
-      `${s.path} (${s.modloader || "unknown"}, score ${s.score})`)));
-  const javaSel = el("select", {},
-    el("option", { value: "auto", selected: inst.java_selection === "auto" || !inst.java_selection ? "" : null }, "Automatic"),
-    ...(d.java || []).map((j) => el("option", { value: j.path, selected: inst.java_selection === j.path ? "" : null },
-      `${j.version} — ${j.path}`)));
+  const startupScript = inst.startup_script || "";
+  const javaSelection = inst.java_selection || "auto";
+  const scriptSel = el("select", { disabled: "" },
+    el("option", { value: startupScript, disabled: startupScript ? null : "" }, startupScript || "No script selected"));
+  const javaSel = el("select", { disabled: "" },
+    el("option", { value: javaSelection }, javaSelection === "auto" ? "Automatic" : javaSelection));
+  const discoveryStatus = el("p", { class: "hint", role: "status" }, "Finding startup scripts and Java installations…");
+  scriptSel.value = startupScript;
 
   const props = d.properties || {};
   const commonProps = ["motd", "server-port", "max-players", "difficulty", "gamemode", "white-list", "pvp", "view-distance", "simulation-distance", "online-mode"];
@@ -4078,11 +4438,11 @@ async function pageConfiguration(main) {
     try {
       let restartRequired = false;
       if (next.xms !== baseline.xms || next.xmx !== baseline.xmx) {
-        await api(serverScopedPath("/configuration/jvm"), { method: "POST", json: { xms: next.xms, xmx: next.xmx } });
+        await api(configPath("/jvm"), { method: "POST", json: { xms: next.xms, xmx: next.xmx } });
         restartRequired = true;
       }
       if (next.startupScript !== baseline.startupScript) {
-        await api(serverScopedPath("/configuration/startup-script"), { method: "POST", json: { script: next.startupScript } });
+        await api(configPath("/startup-script"), { method: "POST", json: { script: next.startupScript } });
       }
 
       const instanceChanges = {};
@@ -4097,7 +4457,7 @@ async function pageConfiguration(main) {
 
       for (const [key, value] of Object.entries(next.properties)) {
         if (value === baseline.properties[key]) continue;
-        await api(serverScopedPath("/configuration/property"), { method: "POST", json: { key, value } });
+        await api(configPath("/property"), { method: "POST", json: { key, value } });
         restartRequired = true;
       }
 
@@ -4171,17 +4531,10 @@ async function pageConfiguration(main) {
       ? el("div", { class: "server-properties-fields" }, ...propRows)
       : el("p", { class: "muted" }, "No server.properties found yet (it is created on first start)."));
 
+  const notice = eulaNotice(d.eula, inst.id);
   main.append(
     pageHeader("Configuration", projectContextSubtitle("Editing", inst, inst.id === S.activeId, false), [headerDiscard, headerSave], managedPageBackButton()),
-    d.eula ? document.createDocumentFragment() : el("div", { class: "notice" },
-      "The Minecraft EULA has not been accepted for this project. The server will not start until it is. ",
-      el("button", { class: "btn inline-offset", onclick: () =>
-        confirmModal("Accept Minecraft EULA",
-          "By accepting you agree to the Minecraft End User License Agreement (https://aka.ms/MinecraftEULA). Bonghos never accepts it silently on your behalf.",
-          "I accept the EULA", async () => {
-            try { await api(serverScopedPath("/configuration/eula"), { method: "POST", json: { accept: true } }); toast("EULA accepted", "ok"); renderPage(); }
-            catch (e) { toast(e.message, "err"); }
-          }, false) }, "Review & accept")),
+    ...(notice ? [notice] : []),
     el("div", { class: "grid cols-2" },
       el("div", { class: "card" },
         el("h3", {}, "JVM memory"),
@@ -4192,16 +4545,36 @@ async function pageConfiguration(main) {
       el("div", { class: "card" },
         el("h3", {}, "Startup"),
         el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
-        el("div", { class: "field-row flow-section" }, el("label", {}, "Java installation", javaSel)))),
+        el("div", { class: "field-row flow-section" }, el("label", {}, "Java installation", javaSel)),
+        discoveryStatus)),
     el("h2", {}, "Server icon"),
     iconCard,
     el("h2", {}, "server.properties"),
     serverPropertiesCard,
     el("h2", {}, "Automation"),
     automationCard,
-    bottomActions);
+    bottomActions,
+    ...(DEMO_MODE ? [demoServerSections(() => pageConfiguration(main))] : []));
 
   updateActions();
+  api(configPath() + "&view=discovery").then(({ scripts, java }) => {
+    if (!scriptSel.isConnected) return;
+    const scriptOptions = (scripts || []).map((script) => el("option", { value: script.path },
+      `${script.path} (${script.modloader || "unknown"}, score ${script.score})`));
+    if (!scriptOptions.some((option) => option.value === startupScript)) scriptOptions.unshift(scriptSel.options[0]);
+    const javaOptions = [el("option", { value: "auto" }, "Automatic"),
+      ...(java || []).map((install) => el("option", { value: install.path }, `${install.version} — ${install.path}`))];
+    if (!javaOptions.some((option) => option.value === javaSelection)) javaOptions.push(javaSel.options[0]);
+    scriptSel.replaceChildren(...scriptOptions);
+    javaSel.replaceChildren(...javaOptions);
+    scriptSel.value = startupScript;
+    javaSel.value = javaSelection;
+    scriptSel.disabled = !(scripts || []).length;
+    javaSel.disabled = false;
+    discoveryStatus.remove();
+  }).catch(() => {
+    if (discoveryStatus.isConnected) discoveryStatus.textContent = "Startup scripts and Java installations could not be loaded.";
+  });
 }
 
 // ----- backups --------------------------------------------------------------
@@ -4469,7 +4842,8 @@ async function pageSchedules(main) {
     el("div", { class: "table-wrap schedules-table" },
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Action"), el("th", {}, "When"), el("th", {}, "Next run"), el("th", { class: "schedule-last-result" }, "Last result"), el("th", {}, ""))),
-        tbody)));
+        tbody)),
+    ...(DEMO_MODE ? [demoServerSections(() => pageSchedules(main))] : []));
   draw();
 }
 
@@ -4693,6 +5067,7 @@ async function pagePerformance(main) {
     api("/metrics?hours=1"),
     api("/overview").catch(() => null),
   ]);
+  if (!main.isConnected) return;
   S.perf = [];
   S.perfStorage = null;
   S.perfInternet = null;
@@ -6038,14 +6413,17 @@ function overflowActionsMenu(label, items, className = "", triggerChildren = nul
 
 function serverActionsMenu(server) {
   const items = [];
+  if (server.directory_missing && can("server.import.manage")) items.push(
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => chooseRelinkDirectory(server) },
+      solarIcon("folder-open-linear"), "Relink folder"));
   if (can("server.configuration.manage")) items.push(
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => renameProject(server) },
       solarIcon("pen-new-square-linear"), "Rename"));
-  if (can("server.files.manage")) items.push(worldDownloadMenuItem(server));
-  if (can("server.import.manage")) items.push(
+  if (!server.directory_missing && can("server.files.manage")) items.push(worldDownloadMenuItem(server));
+  if (!server.directory_missing && can("server.import.manage")) items.push(
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => duplicateProject(server) },
       solarIcon("copy-linear"), "Duplicate"));
-  if (can("server.configuration.manage")) items.push(
+  if (!server.directory_missing && can("server.configuration.manage")) items.push(
     el("button", { class: "action-menu-item danger", type: "button", role: "menuitem", onclick: () => resetWorld(server) },
       solarIcon("refresh-linear"), "Reset world"));
   if (can("server.import.manage")) items.push(
@@ -6073,6 +6451,177 @@ function serverManagementButton(server, page, label, icon) {
 }
 
 document.addEventListener("click", () => closeActionMenus());
+
+function serverDirectoryMenu(dir) {
+  const options = dir.linked ? [
+    ["Find server folders", "folder-open-linear", () => browseDirectoryProjects(dir)],
+    ["Unlink directory", "close-linear", () => unlinkServerDirectory(dir)],
+  ] : [["Relink directory", "folder-open-linear", () => linkServerDirectory(dir)]];
+  return overflowActionsMenu(`Actions for ${dir.path}`, options.map(([label, icon, click]) =>
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: click },
+      solarIcon(icon), label)));
+}
+
+function rerenderServerDirectories() {
+  if (S.page === "servers") renderPage();
+  else refreshServers();
+}
+
+function linkServerDirectory(existing = null, preferredProject = null) {
+  const path = el("input", { value: existing?.path || "", placeholder: "/mnt/hdd/minecraft", autocomplete: "off", readonly: existing ? "" : null });
+  let saving = false;
+  modal(existing ? "Relink directory" : "Link directory", [
+    el("p", { class: "muted" }, existing
+      ? "Make this directory’s projects available again."
+      : "Enter a folder on the Bonghos host that contains your server folders. Bonghos will use the files where they are."),
+    el("div", { class: "field-row" }, el("label", {}, "Directory path", path)),
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    [existing ? "Relink directory" : "Link directory", "primary", async (close) => {
+      if (saving) return;
+      const value = path.value.trim();
+      if (!value) return toast("Enter a directory path.", "err");
+      saving = true;
+      try {
+        const dir = await api("/server-directories", { method: "POST", json: { path: value } });
+        if (!path.isConnected) { rerenderServerDirectories(); return; }
+        close();
+        rerenderServerDirectories();
+        toast(existing ? "Directory relinked" : "Directory linked", "ok");
+        if (!existing) browseDirectoryProjects(dir, preferredProject);
+      } catch (error) { toast(error.message, "err"); }
+      finally { saving = false; }
+    }],
+  ]);
+}
+
+function unlinkServerDirectory(dir) {
+  confirmModal("Unlink directory?",
+    `Bonghos will detach the projects in ${dir.path}. Their files, settings, and backup history are kept. Relink the directory to use those projects again.`,
+    "Unlink directory", async () => {
+      try {
+        await api(`/server-directories/${dir.id}`, { method: "DELETE" });
+        toast("Directory unlinked", "ok");
+        rerenderServerDirectories();
+      } catch (error) { toast(error.message, "err"); }
+    });
+}
+
+function chooseRelinkDirectory(project) {
+  const dirs = (S.serverDirectories || []).filter((dir) => dir.linked);
+  if (!dirs.length) return linkServerDirectory(null, project);
+  const picker = el("select", {},
+    ...dirs.map((dir) => el("option", { value: dir.id }, dir.path)),
+    el("option", { value: "new" }, "Link another directory…"));
+  modal(`Relink ${project.display_name}`, [
+    el("p", { class: "muted" }, "Choose the parent directory where you moved this server."),
+    el("div", { class: "field-row" }, el("label", {}, "Directory", picker)),
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Continue", "primary", (close) => {
+      const selected = dirs.find((dir) => String(dir.id) === picker.value);
+      close();
+      if (selected) browseDirectoryProjects(selected, project);
+      else linkServerDirectory(null, project);
+    }],
+  ]);
+}
+
+function browseDirectoryProjects(dir, preferredProject = null) {
+  const route = `/server-directories/${dir.id}/projects`;
+  const status = el("p", { class: "hint", role: "status" }, "Finding server folders…");
+  const folder = el("select", { disabled: "" });
+  const project = el("select", { disabled: "" });
+  const fields = el("div", { class: "hidden" },
+    el("div", { class: "field-row" }, el("label", {}, "Server folder", folder)),
+    el("div", { class: "field-row" }, el("label", {}, "Link as", project)));
+  const oldPath = el("p", { class: "hint mono server-directory-path" });
+  const content = el("div", {},
+    el("p", { class: "mono server-directory-path" }, dir.path), status, fields, oldPath);
+  let candidates = [], missing = [];
+  let busy = true;
+  let linkButton;
+  function updateLinkButton() {
+    if (linkButton) linkButton.disabled = busy || !folder.value || !project.value;
+  }
+  function updateProjectOptions() {
+    oldPath.textContent = "";
+    const candidate = candidates.find((entry) => entry.folder === folder.value);
+    if (!candidate) {
+      project.replaceChildren();
+      project.disabled = true;
+      updateLinkButton();
+      return;
+    }
+    const suggested = candidate.suggested_project_ids || [];
+    const options = [el("option", { value: "", disabled: "" }, "Choose how to link this folder"),
+      el("option", { value: "new" }, "Link as a new server"),
+      ...missing.map((item) => el("option", { value: item.id },
+        `Relink ${item.display_name}${suggested.includes(item.id) ? " (matching name)" : ""}`))];
+    project.replaceChildren(...options);
+    project.disabled = false;
+    const preferred = preferredProject && missing.find((item) => item.id === preferredProject.id);
+    if (preferred) project.value = String(preferred.id);
+    else if (suggested.length === 1) project.value = String(suggested[0]);
+    else project.value = suggested.length ? "" : "new";
+    updateOldPath();
+    updateLinkButton();
+  }
+  function updateOldPath() {
+    const original = missing.find((item) => String(item.id) === project.value);
+    oldPath.textContent = original ? `Previous folder: ${original.path}` : "";
+  }
+  async function load() {
+    busy = true;
+    updateLinkButton();
+    fields.classList.add("hidden");
+    folder.disabled = true;
+    project.disabled = true;
+    status.textContent = "Finding server folders…";
+    try {
+      const data = await api(route);
+      if (!content.isConnected) return;
+      candidates = (data.candidates || []).sort((a, b) => a.folder.localeCompare(b.folder));
+      missing = data.missing_projects || [];
+      if (!candidates.length) {
+        status.textContent = "No unregistered Minecraft server folders found here.";
+        return;
+      }
+      folder.replaceChildren(el("option", { value: "", disabled: "" }, "Choose a folder"),
+        ...candidates.map((item) => el("option", { value: item.folder }, item.folder)));
+      folder.value = "";
+      folder.disabled = false;
+      updateProjectOptions();
+      status.textContent = "If you moved an existing project, choose Relink to keep its settings and history.";
+      fields.classList.remove("hidden");
+    } catch (error) { if (content.isConnected) status.textContent = error.message; }
+    finally { busy = false; updateLinkButton(); }
+  }
+  folder.addEventListener("change", updateProjectOptions);
+  project.addEventListener("change", () => { updateOldPath(); updateLinkButton(); });
+  modal("Find server folders", [content], [
+    ["Done", "ghost", (close) => close()],
+    ["Link server", "primary", async () => {
+      if (busy || !candidates.length) return;
+      if (!folder.value || !project.value) return toast("Choose a folder and how to link it.", "err");
+      busy = true;
+      updateLinkButton();
+      const asNew = project.value === "new";
+      try {
+        const server = await api(route, { method: "POST", json: {
+          folder: folder.value, project_id: asNew ? 0 : Number(project.value), confirm_new: asNew,
+        } });
+        toast(asNew ? `Linked ${server.display_name}` : `Relinked ${server.display_name}`, "ok");
+        rerenderServerDirectories();
+        if (content.isConnected) await load();
+      } catch (error) { toast(error.message, "err"); }
+      finally { busy = false; updateLinkButton(); }
+    }],
+  ]);
+  linkButton = content.closest(".modal").querySelector(".actions .btn.primary");
+  updateLinkButton();
+  load();
+}
 
 function renameProject(server) {
   const name = el("input", { value: server.display_name, maxlength: "120", autocomplete: "off" });
@@ -6127,9 +6676,40 @@ function resetWorld(server) {
     });
 }
 
+const SERVER_TYPES = [
+  { id: "minecraft-java-modded", name: "Minecraft Java Modded", logo: "/minecraft-java-edition-logo.png", theme: "modded", badge: "Modded" },
+  { id: "minecraft-java-vanilla", name: "Minecraft Java Vanilla", logo: "/minecraft-java-edition-logo.png", theme: "vanilla" },
+  { id: "minecraft-bedrock-vanilla", name: "Minecraft Bedrock", logo: "/minecraft-bedrock-edition-logo.png", theme: "bedrock" },
+  { id: "hytale", name: "Hytale", logo: "/hytale-logo.png", theme: "hytale" },
+  { id: "terraria", name: "Terraria", logo: "/terraria-logo.png", theme: "terraria" },
+];
+
+function serverGameType(server) {
+  if (server.server_type === "minecraft-bedrock") return "minecraft-bedrock-vanilla";
+  return server.server_type || "minecraft-java-modded";
+}
+
 async function pageServers(main) {
-  await refreshServers();
-  const ops = await api("/operations?active=true").catch(() => []);
+  const [, ops] = await Promise.all([
+    refreshServers(),
+    api("/operations?active=true").catch(() => []),
+  ]);
+  if (!main.isConnected) return;
+  const target = S.servers.find((server) => server.id === S.serverTargetId);
+  if (target) S.serverType = serverGameType(target);
+  const counts = new Map();
+  for (const server of S.servers) {
+    const type = serverGameType(server);
+    counts.set(type, (counts.get(type) || 0) + 1);
+  }
+  const types = [...SERVER_TYPES];
+  if (DEMO_MODE) types.push({ id: "demo-placeholder", name: "Example game", mark: "E", theme: "other" });
+  for (const id of counts.keys()) {
+    if (!types.some((type) => type.id === id)) {
+      types.push({ id, name: id.replaceAll("-", " "), mark: id[0].toUpperCase(), theme: "other" });
+    }
+  }
+  if (!types.some((type) => type.id === S.serverType)) S.serverType = types[0].id;
   main.innerHTML = "";
   const serverCard = (s2) => el("div", { class: "card server-card", id: `server-card-${s2.id}` },
     serverCardIcon(s2),
@@ -6139,26 +6719,29 @@ async function pageServers(main) {
         el("strong", {}, s2.display_name),
         s2.id === S.activeId ? el("span", { class: "tag server-card-active-desktop" }, "Active") : "",
         s2.external_directory ? el("span", { class: "tag" }, "external link") : "",
+        s2.directory_missing ? el("span", { class: "tag warn" }, "Folder unavailable") : "",
         el("div", { class: "spacer" })),
       el("div", { class: "muted mono" }, s2.slug),
       serverVersionSummary(s2),
       el("div", { class: "row-actions action-row-spaced server-card-actions" },
         el("div", { class: "spacer" }),
-        s2.id !== S.activeId && can("server.configuration.manage")
+        !s2.directory_missing && s2.id !== S.activeId && can("server.configuration.manage")
           ? el("button", { class: "btn small", onclick: async () => {
               try { await api(`/servers/${s2.id}/select`, { method: "POST", json: {} }); toast("Active project changed", "ok"); refreshServers().then(renderPage); }
               catch (e) { toast(e.message, "err"); }
             } }, "Make active") : "",
-        can("server.files.manage")
+        !s2.directory_missing && can("server.files.manage")
           ? serverManagementButton(s2, "files", "Files", "folder-with-files-linear") : "",
-        can("server.configuration.manage")
+        !s2.directory_missing && can("server.configuration.manage")
           ? serverManagementButton(s2, "configuration", "Configuration", "tuning-2-linear") : "",
         serverActionsMenu(s2))));
-  const cardsHost = el("div", { class: "grid cols-2" });
+  const cardsHost = el("div", { class: "server-directory-groups", id: "server-directory-groups" });
+  const directories = S.serverDirectories || [];
   let filterMode = "name-asc";
   const byName = (a, b) => String(a.display_name || "").localeCompare(String(b.display_name || ""), undefined, { sensitivity: "base", numeric: true });
   const draw = (query = "") => {
-    let visible = S.servers.filter((server) => recordMatchesSearch(server, query));
+    const selected = types.find((type) => type.id === S.serverType) || types[0];
+    let visible = S.servers.filter((server) => serverGameType(server) === selected.id && recordMatchesSearch(server, query));
     if (filterMode === "active-only") visible = visible.filter((server) => server.id === S.activeId);
     if (filterMode === "non-active-only") visible = visible.filter((server) => server.id !== S.activeId);
     if (filterMode === "external-only") visible = visible.filter((server) => server.external_directory);
@@ -6174,9 +6757,27 @@ async function pageServers(main) {
       if (filterMode === "modloader-desc") return String(b.modloader || "").localeCompare(String(a.modloader || ""), undefined, { sensitivity: "base" }) || String(b.modloader_version || "").localeCompare(String(a.modloader_version || ""), undefined, { numeric: true }) || byName(a, b);
       return byName(a, b);
     });
-    cardsHost.replaceChildren(...(visible.length
-      ? visible.map(serverCard)
-      : [el("p", { class: "muted" }, S.servers.length ? "No matching servers." : "No servers imported yet — use “Import server”.")]));
+    const groups = [];
+    const builtIn = visible.filter((server) => !server.external_directory);
+    const standalone = visible.filter((server) => server.external_directory && !server.server_directory_id);
+    const section = (title, subtitle, servers, empty, actions = null) => el("section", { class: "server-directory-group" },
+      el("div", { class: "server-directory-heading" },
+        el("div", {}, el("h2", {}, title), subtitle ? el("span", { class: "muted mono" }, subtitle) : null),
+        actions),
+      servers.length ? el("div", { class: "grid cols-2" }, ...servers.map(serverCard)) : el("p", { class: "muted" }, empty));
+    const filtered = !!query || filterMode.endsWith("-only");
+    const showStorage = selected.id === "minecraft-java-modded";
+    if (builtIn.length || (showStorage && !filtered)) groups.push(section("Bonghos storage", S.builtinServerDirectory, builtIn, "No servers in this directory."));
+    for (const dir of directories) {
+      const servers = visible.filter((server) => server.server_directory_id === dir.id);
+      if (!servers.length && (!showStorage || (filtered && !(query && dir.path.toLowerCase().includes(query))))) continue;
+      groups.push(section(dir.linked ? "Linked" : "Unlinked", dir.path, servers,
+        dir.linked ? (filtered ? "No matching servers." : "No servers linked here yet.") : "Relink this directory to restore its projects. This notice remains visible for 24 hours after unlinking.",
+        can("server.import.manage") ? serverDirectoryMenu(dir) : null));
+    }
+    if (standalone.length) groups.push(section("Individually linked servers", "", standalone, ""));
+    const empty = counts.get(selected.id) ? "No matching servers." : `No ${selected.name} servers yet.`;
+    cardsHost.replaceChildren(...(groups.length ? groups : [el("p", { class: "muted" }, empty)]));
   };
   const search = pageSearchInput("servers", draw);
   const filter = pageFilterMenu("Filter servers", [
@@ -6194,13 +6795,59 @@ async function pageServers(main) {
     ["external-only", "External links only"],
     ["managed-only", "Bonghos storage only"],
   ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
+  const actions = can("server.import.manage") ? [
+    el("button", { class: "btn ghost", onclick: () => linkServerDirectory() }, solarIcon("folder-open-linear"), "Link directory"),
+    el("button", { class: "btn primary", onclick: importWizard }, "Import server"),
+  ] : [];
+  const typeStrip = el("div", { class: "server-type-strip", role: "group", "aria-label": "Server types" },
+    ...types.map((type) => {
+      const count = counts.get(type.id) || 0;
+      const label = `${type.name}, ${count} ${count === 1 ? "server" : "servers"}`;
+      return el("button", {
+        type: "button", class: `server-type-card${type.logo ? " has-art" : ""}`, "data-server-type": type.id,
+        "aria-label": label, title: type.name,
+        "aria-controls": "server-directory-groups", "aria-pressed": "false",
+        onclick: () => {
+          if (S.serverType === type.id) return;
+          S.serverType = type.id;
+          syncServerTypes();
+          draw(search.value.trim().toLowerCase());
+        },
+      },
+      el("span", { class: `server-type-art ${type.theme}`, "aria-hidden": "true" }, type.mark),
+      el("span", { class: "server-type-badges", "aria-hidden": "true" },
+        type.badge ? el("span", { class: "server-type-badge" }, type.badge) : null,
+        el("span", { class: "server-type-badge server-type-count" }, count)),
+      type.logo ? el("img", { class: "server-type-logo", src: type.logo, alt: "", draggable: "false" })
+        : el("strong", { class: "server-type-name" }, type.name));
+    }));
+  function syncServerTypes() {
+    for (const card of typeStrip.children) {
+      card.setAttribute("aria-pressed", String(card.dataset.serverType === S.serverType));
+    }
+    for (const action of actions) action.classList.toggle("hidden", S.serverType !== "minecraft-java-modded");
+  }
   main.append(
     pageHeader("Servers", "Project inventory, active-project selection, and persistent import progress.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
-      can("server.import.manage") ? el("button", { class: "btn primary", onclick: importWizard }, "Import server") : null,
+      ...actions,
     ], overviewBackButton()),
     el("div", { id: "ops-host" }, ...(ops || []).map(opCard)),
+    typeStrip,
     cardsHost);
+  const nextExpiry = directories.filter((dir) => !dir.linked && dir.unlinked_at)
+    .map((dir) => Date.parse(dir.unlinked_at) + 24 * 60 * 60 * 1000)
+    .filter((expiry) => Number.isFinite(expiry))
+    .sort((a, b) => a - b)[0];
+  if (nextExpiry !== undefined) {
+    setTimeout(() => {
+      if (main.isConnected && S.page === "servers") renderPage();
+    }, Math.min(Math.max(60000, nextExpiry - Date.now() + 100), 2147483647));
+  }
+  syncServerTypes();
+  const selectedCard = typeStrip.querySelector('[aria-pressed="true"]');
+  const overhang = selectedCard.getBoundingClientRect().right - typeStrip.getBoundingClientRect().right;
+  if (overhang > 0) typeStrip.scrollLeft += overhang + 4;
   draw();
   activatePendingServerTarget();
 }
@@ -6227,11 +6874,16 @@ function opCard(op) {
     el("div", { class: "progress" + (pct === null ? " indeterminate" : "") },
       el("div", { style: `width:${pct === null ? 35 : pct}%` })),
     el("div", { class: "muted detail-note" },
-      op.message || "", pct !== null ? ` ${fmtBytes(op.bytes_processed)} / ${fmtBytes(op.total_bytes)}` : ` ${fmtBytes(op.bytes_processed || 0)}`),
+      op.status_message || op.message || "", pct !== null ? ` ${fmtBytes(op.bytes_processed)} / ${fmtBytes(op.total_bytes)}` : ` ${fmtBytes(op.bytes_processed || 0)}`),
     op.error ? el("div", { class: "error" }, op.error) : "");
 }
 
 function updateOperation(op, type) {
+  if (type === "directory_changed") {
+    if (S.page === "servers") renderPage();
+    else refreshServers();
+    return;
+  }
   if (type === "installed") { toast("Server installed: " + (op.display_name || op.slug), "ok"); refreshServers().then(() => { if (S.page === "servers") renderPage(); }); return; }
   const host = $("#ops-host");
   if (!host) return;
@@ -7286,8 +7938,8 @@ async function pageSecurity(main) {
   const securityActivity = (activity || []).filter(isSecurityActivity).slice(0, 8);
   const secureConnection = location.protocol === "https:";
   const bindAddress = String(host?.bind_address || "").trim();
-  const localListener = /^(localhost|127(?:\.|$)|::1$)/i.test(bindAddress);
-  const listenerAddress = host ? `${bindAddress || "0.0.0.0"}:${host.port}` : "";
+  const localListener = !host?.lan_bind_address && /^(localhost|127(?:\.|$)|::1$)/i.test(bindAddress);
+  const listenerAddress = host ? panelListenAddresses(host) : "";
   const sessionHours = Number(host?.session_hours);
   const postureItem = (icon, title, status, note, warning = false) => el("div", { class: "security-posture-item" },
     el("span", { class: "security-posture-icon", "aria-hidden": "true" }, solarIcon(icon)),
@@ -8408,10 +9060,6 @@ function turnstileSettingsSection(config) {
       secretKey.value = "";
       secretKey.placeholder = saved.secret_configured ? "Configured — leave blank to keep" : "Turnstile secret key";
       status.textContent = saved.secret_configured ? "Secret key configured" : "Secret key not configured";
-      S.turnstile = saved.enabled && saved.secret_configured
-        ? { enabled: true, site_key: saved.site_key }
-        : { enabled: false };
-      clearLoginTurnstileWidget();
       const message = saved.enabled !== previousEnabled
         ? `Login protection ${saved.enabled ? "enabled" : "disabled"}`
         : "Turnstile settings saved";
@@ -8455,6 +9103,13 @@ function turnstileSettingsSection(config) {
             el("button", { class: "btn", type: "button", onclick: openEditor }, "Edit"), enabled)))));
 }
 
+function panelListenAddresses(host) {
+  const addresses = [host.bind_address || "0.0.0.0", host.lan_bind_address].filter(Boolean);
+  return [...new Set(addresses)]
+    .map((address) => `${address.includes(":") ? `[${address}]` : address}:${host.port}`)
+    .join(", ");
+}
+
 async function pageSettings(main) {
   const [version, rawPlayit, rawBots, host] = await Promise.all([
     api("/version").catch(() => ({ version: "unknown" })),
@@ -8492,7 +9147,7 @@ async function pageSettings(main) {
         el("dl", { class: "kv" },
           el("dt", {}, "Version"), el("dd", { class: "mono" }, version.version),
           host ? el("dt", {}, "Listen address") : null,
-          host ? el("dd", { class: "mono" }, `${host.bind_address}:${host.port}`) : null,
+          host ? el("dd", { class: "mono" }, panelListenAddresses(host)) : null,
           host ? el("dt", {}, "Data directory") : null,
           host ? el("dd", { class: "mono" }, host.home) : null)),
       host ? el("div", { class: "settings-row" },
@@ -8836,3 +9491,36 @@ else {
   boot();
 }
 startConnectivityMonitor();
+
+// All operating pages share the same explicit EULA agreement flow.
+function eulaNotice(accepted, projectId = S.activeId) {
+  if (accepted !== false) return null;
+  return el("div", { class: "notice" },
+    "The Minecraft EULA has not been accepted for this project. The server will not start until it is. ",
+    can("server.configuration.manage")
+      ? el("button", { class: "btn", style: "margin-left:8px", onclick: () => showEULADialog(projectId) }, "Review & accept")
+      : "Ask an owner or administrator to review and accept it.");
+}
+
+function refreshEULANotice() {
+  const region = $("#eula-region");
+  if (region) {
+    const notice = eulaNotice(S.status.eula);
+    region.replaceChildren(...(notice ? [notice] : []));
+  }
+}
+
+function showEULADialog(projectId = S.activeId) {
+  confirmModal("Accept Minecraft EULA",
+    "By accepting you agree to the Minecraft End User License Agreement (https://aka.ms/MinecraftEULA). Bonghos never accepts it silently on your behalf.",
+    "I accept the EULA", async () => {
+
+      try {
+        await api("/configuration/eula?server_id=" + encodeURIComponent(projectId), { method: "POST", json: { accept: true } });
+        if (projectId === S.activeId) S.status.eula = true;
+        toast("EULA accepted", "ok");
+        refreshEULANotice();
+        if (S.page === "configuration") renderPage();
+      } catch (e) { toast(e.message, "err"); }
+    }, false);
+}

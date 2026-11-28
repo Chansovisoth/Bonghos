@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -99,6 +100,10 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/servers/{id}/icon", a.requirePerm(authorization.PermIconManage, a.handleIconDelete))
 	mux.HandleFunc("GET /api/servers/{id}/detect", a.requirePerm(authorization.PermConfigManage, a.handleServerDetect))
 	mux.HandleFunc("POST /api/servers/slug-preview", a.requireAuth(a.handleSlugPreview))
+	mux.HandleFunc("POST /api/server-directories", a.requirePerm(authorization.PermImportManage, a.handleDirectoryLink))
+	mux.HandleFunc("DELETE /api/server-directories/{id}", a.requirePerm(authorization.PermImportManage, a.handleDirectoryUnlink))
+	mux.HandleFunc("GET /api/server-directories/{id}/projects", a.requirePerm(authorization.PermImportManage, a.handleDirectoryCandidates))
+	mux.HandleFunc("POST /api/server-directories/{id}/projects", a.requirePerm(authorization.PermImportManage, a.handleDirectoryAddProject))
 
 	// --- imports ------------------------------------------------------------
 	mux.HandleFunc("POST /api/imports/upload", a.requirePerm(authorization.PermImportManage, a.handleImportUpload))
@@ -116,6 +121,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/server/stop", a.requirePerm(authorization.PermServerStop, a.handleStop))
 	mux.HandleFunc("POST /api/server/restart", a.requirePerm(authorization.PermServerRestart, a.handleRestart))
 	mux.HandleFunc("POST /api/server/force-stop", a.requirePerm(authorization.PermServerForceStop, a.handleForceStop))
+	mux.HandleFunc("GET /api/server/diagnostics", a.requirePerm(authorization.PermServerView, a.handleDiagnostics))
 	mux.HandleFunc("GET /api/server/status", a.requirePerm(authorization.PermServerView, a.handleStatus))
 	mux.HandleFunc("GET /api/server/console/history", a.requirePerm(authorization.PermConsoleView, a.handleConsoleHistory))
 	mux.HandleFunc("POST /api/server/command", a.requirePerm(authorization.PermConsoleUse, a.handleCommand))
@@ -190,7 +196,7 @@ func (a *App) routes() http.Handler {
 	// --- frontend -----------------------------------------------------------
 	mux.Handle("/", a.spaHandler())
 
-	return a.secureHeaders(a.csrfProtect(mux))
+	return a.secureHeaders(a.restrictTrustedLAN(a.csrfProtect(mux)))
 }
 
 // ---------------------------------------------------------------------------
@@ -480,10 +486,29 @@ func (a *App) handleServerList(w http.ResponseWriter, r *http.Request) {
 	// can be confirmed from the pack and persist changes so known loaders do
 	// not need to be rescanned on later requests.
 	for _, inst := range list {
-		a.refreshServerMetadata(inst)
+		inst.DirectoryMissing = inst.CheckDirectory(a.Home) != nil
+		if !inst.DirectoryMissing {
+			a.refreshServerMetadata(inst)
+		}
 	}
+	dirs, err := a.Instances.Directories()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	if !a.hasPermission(currentUser(r).Role, authorization.PermImportManage) {
+		dirs = slices.DeleteFunc(dirs, func(dir instance.ServerDirectory) bool { return !dir.Linked })
+	}
+	dirs = slices.DeleteFunc(dirs, func(dir instance.ServerDirectory) bool {
+		if dir.Linked {
+			return false
+		}
+		unlinked, err := time.Parse(time.RFC3339Nano, dir.UnlinkedAt)
+		return err != nil || !time.Now().Before(unlinked.Add(24*time.Hour))
+	})
 	activeID, _ := a.Instances.ActiveID()
-	writeJSON(w, 200, map[string]any{"servers": list, "active_id": activeID})
+	writeJSON(w, 200, map[string]any{"servers": list, "active_id": activeID, "directories": dirs,
+		"builtin_directory": filepath.Join(a.Home, config.DirServers)})
 }
 
 func (a *App) refreshServerMetadata(inst *instance.Instance) {
@@ -708,6 +733,10 @@ func (a *App) handleServerSelect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errors.New("stop the running server before switching the active project"))
 		return
 	}
+	if err := inst.CheckDirectory(a.Home); err != nil {
+		writeErr(w, 409, err)
+		return
+	}
 	if err := a.Instances.SetActive(inst.ID); err != nil {
 		writeErr(w, 500, err)
 		return
@@ -807,6 +836,9 @@ func (a *App) handleForceStop(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 	st, ps := a.Runner.State()
 	out := map[string]any{"state": st}
+	if inst, err := a.activeInstance(); err == nil {
+		out["eula"] = a.eulaAccepted(inst)
+	}
 	if ps != nil {
 		out["detail"] = ps
 	}
@@ -854,6 +886,7 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	if inst, err := a.activeInstance(); err == nil {
 		out["instance"] = inst
+		out["eula"] = a.eulaAccepted(inst)
 		dir := inst.AbsoluteDir(a.Home)
 		if props, err := minecraft.ReadProperties(dir); err == nil {
 			out["motd"] = props["motd"]
@@ -975,6 +1008,7 @@ func (a *App) handleHost(w http.ResponseWriter, r *http.Request) {
 	storage := a.cachedStorageSnapshot()
 	out := map[string]any{
 		"bind_address":      a.Cfg.BindAddress,
+		"lan_bind_address":  a.Cfg.LANBindAddress,
 		"port":              a.Cfg.Port,
 		"session_hours":     a.Cfg.SessionHours,
 		"home":              a.Home,
@@ -1019,6 +1053,7 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
+	redactDiagnosticEvidence(events, authorization.Has(currentUser(r).Role, authorization.PermConsoleView))
 	writeJSON(w, 200, map[string]any{"events": events})
 }
 

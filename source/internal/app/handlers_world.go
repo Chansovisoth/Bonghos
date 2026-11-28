@@ -26,6 +26,9 @@ func (a *App) instanceIsActive(id int64) bool {
 }
 
 func worldPath(inst *instance.Instance, home string) (string, string, error) {
+	if err := inst.CheckDirectory(home); err != nil {
+		return "", "", err
+	}
 	serverDir := inst.AbsoluteDir(home)
 	worldName := filepath.Clean(minecraft.WorldDir(serverDir))
 	if worldName == "." || worldName == ".." || filepath.IsAbs(worldName) {
@@ -152,6 +155,14 @@ func (a *App) duplicateServer(opID string, source, clone *instance.Instance) {
 		return
 	}
 	defer releaseLifecycle()
+	source, err = a.Instances.ByID(source.ID)
+	if err == nil {
+		err = source.CheckDirectory(a.Home)
+	}
+	if err != nil {
+		fail(err)
+		return
+	}
 	if a.instanceIsActive(source.ID) && a.Runner.Online() {
 		fail(errors.New("server started before duplication began; stop it and try again"))
 		return
@@ -182,11 +193,6 @@ func (a *App) handleWorldReset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errors.New("stop this server before resetting its world"))
 		return
 	}
-	world, _, err := worldPath(inst, a.Home)
-	if err != nil {
-		writeErr(w, 404, err)
-		return
-	}
 	release, err := a.OpLock.Acquire("world-reset")
 	if err != nil {
 		writeErr(w, 409, err)
@@ -199,6 +205,16 @@ func (a *App) handleWorldReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseLifecycle()
+	inst, err = a.pathInstance(r)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	world, _, err := worldPath(inst, a.Home)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
 	if a.instanceIsActive(inst.ID) && a.Runner.Online() {
 		writeErr(w, 409, errors.New("server started before the reset began; stop it and try again"))
 		return
@@ -223,11 +239,6 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	world, worldName, err := worldPath(inst, a.Home)
-	if err != nil {
-		writeErr(w, 404, err)
-		return
-	}
 	release, err := a.OpLock.Acquire("world-download")
 	if err != nil {
 		writeErr(w, 409, err)
@@ -240,6 +251,16 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseLifecycle()
+	inst, err = a.pathInstance(r)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	world, worldName, err := worldPath(inst, a.Home)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
 
 	online := a.instanceIsActive(inst.ID) && a.Runner.Online()
 	if online {

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/database"
+	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/playit"
@@ -43,7 +45,7 @@ import (
 //go:embed all:webdist
 var webEmbed embed.FS
 
-var version = "0.3.0-rc.1"
+var version = "0.3.0-rc.2"
 
 func main() {
 	app.Version = version
@@ -138,6 +140,7 @@ Web panel:
   web stop                  Stop the background Web panel
   web restart               Restart the background Web panel
   web status                Show the background Web panel status
+  web port [PORT]           Show or set the Web panel port
   web logs [--follow]       Show or follow Web panel logs
   web enable                Start now and automatically after reboot
   web disable               Disable automatic startup
@@ -238,7 +241,10 @@ func cmdServe(home string) error {
 // remains available for debugging.
 func cmdWeb(home string, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: bonghos web <start|stop|restart|status|logs|enable|disable>")
+		return errors.New("usage: bonghos web <start|stop|restart|status|port|logs|enable|disable>")
+	}
+	if args[0] == "port" {
+		return cmdWebPort(home, args[1:])
 	}
 	if !systemd.Available() {
 		return errors.New("background Web panel management requires a systemd user session; use 'bonghos serve' in the foreground")
@@ -343,6 +349,41 @@ func cmdWeb(home string, args []string) error {
 	return nil
 }
 
+func cmdWebPort(home string, args []string) error {
+	if len(args) > 1 {
+		return errors.New("usage: bonghos web port [PORT]")
+	}
+	port := 0
+	if len(args) == 1 {
+		var err error
+		port, err = strconv.Atoi(args[0])
+		if err != nil || port < 1 || port > 65535 {
+			return errors.New("port must be an integer from 1 to 65535")
+		}
+	}
+	home, err := config.ResolveHome(home)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(home)
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		fmt.Println(cfg.Port)
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(home, config.DirConfig), 0o700); err != nil {
+		return err
+	}
+	cfg.Port = port
+	if err := config.Save(home, cfg); err != nil {
+		return err
+	}
+	fmt.Printf("Web panel port saved: %d. Apply it with 'bonghos web restart' or restart the foreground 'bonghos serve' process.\n", port)
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // supervisor (invoked by systemd; runs one Minecraft server)
 // ---------------------------------------------------------------------------
@@ -368,20 +409,14 @@ func cmdSupervisor(home string) error {
 	if err := db.QueryRow(`SELECT instance_id FROM active_instance WHERE id=1`).Scan(&instID); err != nil || instID == 0 {
 		return fmt.Errorf("no active server project selected")
 	}
-	var slug, relDir, script, javaSel, restartPolicy string
-	var external, restartDelay int
-	err = db.QueryRow(`SELECT slug, server_directory, external_directory, startup_script,
-		java_selection, restart_policy, restart_delay_seconds
-		FROM instances WHERE id=?`, instID).
-		Scan(&slug, &relDir, &external, &script, &javaSel, &restartPolicy, &restartDelay)
+	inst, err := (&instance.Store{DB: db}).ByID(instID)
 	if err != nil {
 		return fmt.Errorf("loading active project: %w", err)
 	}
-	dir := relDir
-	if external == 0 {
-		dir = filepath.Join(home, relDir)
+	if err := inst.CheckDirectory(home); err != nil {
+		return err
 	}
-	javaPath, err := minecraft.ResolveJava(javaSel)
+	javaPath, err := minecraft.ResolveJava(inst.JavaSelection)
 	if err != nil {
 		return fmt.Errorf("java selection: %w", err)
 	}
@@ -389,11 +424,11 @@ func cmdSupervisor(home string) error {
 	sup := supervisor.New(supervisor.Config{
 		Home:                home,
 		InstanceID:          instID,
-		ServerDir:           dir,
-		StartupScript:       script,
+		ServerDir:           inst.AbsoluteDir(home),
+		StartupScript:       inst.StartupScript,
 		JavaPath:            javaPath,
-		RestartPolicy:       restartPolicy,
-		RestartDelaySeconds: restartDelay,
+		RestartPolicy:       inst.RestartPolicy,
+		RestartDelaySeconds: inst.RestartDelaySeconds,
 		GracefulStopSeconds: cfg.GracefulStopSeconds,
 	})
 	srv := &console.Server{Home: home, Sup: sup}
@@ -402,7 +437,6 @@ func cmdSupervisor(home string) error {
 	}
 	defer srv.Close()
 
-	_ = slug // tmux console attaches on demand via `bonghos console`
 	_ = tmux.Installed
 
 	ctx, cancel := context.WithCancel(context.Background())

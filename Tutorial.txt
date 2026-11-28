@@ -3,7 +3,7 @@
 ===============================================================================
 
  Official repository: https://github.com/Chansovisoth/Bonghos
- Bonghos version:     0.3.0-rc.1
+ Bonghos version:     0.3.0-rc.2
  Tutorial format:     1
  Last updated:        2026-08-19
  License:             AGPL-3.0-only
@@ -215,9 +215,9 @@
  If you downloaded a source ZIP or tar archive instead of using Git:
 
      cd ~/Downloads
-     unzip Bonghos-0.3.0-rc.1.zip          # GitHub source ZIP
-     # or: tar -xzf Bonghos-0.3.0-rc.1-source.tar.gz
-     cd Bonghos-0.3.0-rc.1
+     unzip Bonghos-0.3.0-rc.2.zip          # GitHub source ZIP
+     # or: tar -xzf Bonghos-0.3.0-rc.2-source.tar.gz
+     cd Bonghos-0.3.0-rc.2
      chmod +x setup.sh
      ./setup.sh
 

@@ -419,7 +419,7 @@ See [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) before contributing.
 
 ## Validation status and limitations
 
-This section describes the v0.3.0-rc.1 prerelease.
+This section describes the v0.3.0-rc.2 prerelease.
 
 ### Automated coverage
 
@@ -435,7 +435,9 @@ This section describes the v0.3.0-rc.1 prerelease.
 - Supervisor crash/restart/backoff behavior, boot autostart with live systemd user managers, unclean-shutdown recovery, tmux lifecycle, archive import, scheduled execution, and retention pruning need more real-system integration coverage.
 - A complete modded server has not yet been validated across long-running real hardware scenarios.
 - The ARM64 build has not yet been tested on physical ARM hardware.
-- Interrupted URL downloads restart from zero; HTTP range resume is not implemented.
+- URL imports retry transient failures while the operation is running. The downloader resumes
+  with HTTP ranges when the source provides a strong ETag and returns a matching range.
+  Other sources restart from zero. Retries are bounded and do not survive a panel restart.
 
 Treat a new deployment as unproven for irreplaceable worlds until you have independent backups and have tested a restore yourself.
 
@@ -448,7 +450,6 @@ Deferred features that the data model is intended to accommodate include:
 - Vanilla Java and Bedrock server types
 - Multiple simultaneously running servers and multiple physical nodes
 - In-game TPS, MSPT, JVM heap, chunk, and entity metrics through an optional mod
-- HTTP range-based download resumption
 
 The source-type and server-type models are already generalized for `curseforge`, `modrinth`, `manual-upload`, `direct-url`, and `existing-directory` sources, and for modded Java, vanilla Java, and vanilla Bedrock servers. Supporting those deferred types should not require replacing the core schema.
 

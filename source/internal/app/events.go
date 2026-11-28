@@ -75,7 +75,7 @@ func (a *App) recordEvent(instanceID int64, category, event, severity, message s
 
 	a.Hub.Broadcast("overview", "event", map[string]any{
 		"id": id, "occurred_at": now, "category": category, "event": event,
-		"severity": severity, "message": message, "detail": detail,
+		"severity": severity, "message": message, "detail": withoutDiagnosticEvidence(detail),
 	})
 }
 
@@ -134,13 +134,7 @@ func (a *App) notePhase(event, message string) {
 	a.seenPhases[event] = true
 	a.phaseMu.Unlock()
 
-	severity := SevInfo
-	category := CatProgress
-	switch event {
-	case "eula_required", "port_in_use", "wrong_java", "insufficient_memory":
-		severity, category = SevError, CatError
-	}
-	a.recordEvent(a.activeInstanceIDQuiet(), category, event, severity, message, nil)
+	a.recordEvent(a.activeInstanceIDQuiet(), CatProgress, event, SevInfo, message, nil)
 }
 
 // resetPhases clears the once-per-start phase memory. Called when a server
@@ -171,14 +165,6 @@ func startupPhase(line string) (event, message string, ok bool) {
 		return "preparing_world", "Preparing the world", true
 	case strings.Contains(l, "starting minecraft server"):
 		return "java_started", "Minecraft server process started", true
-	case strings.Contains(l, "agree to the eula"):
-		return "eula_required", "The server stopped: the Minecraft EULA has not been accepted", true
-	case strings.Contains(l, "failed to bind to port") || strings.Contains(l, "address already in use"):
-		return "port_in_use", "The server port is already in use", true
-	case strings.Contains(l, "unsupportedclassversionerror"):
-		return "wrong_java", "The selected Java version is not compatible with this pack", true
-	case strings.Contains(l, "could not reserve enough space"):
-		return "insufficient_memory", "Java could not reserve the configured heap; lower Xmx", true
 	}
 	return "", "", false
 }

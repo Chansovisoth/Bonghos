@@ -48,3 +48,5 @@ bonghos.toml
 *.db
 *.db-wal
 *.db-shm
+
+/source/cmd/bonghos/webdist/highlight.LICENSE.txt

@@ -6,7 +6,7 @@
 
 Bonghos lets you import, configure, run, monitor, schedule, back up, restore, and manage Minecraft Java Edition servers from a browser. It runs directly on your Linux machine with no Docker, cloud account, subscription, or required telemetry.
 
-> **Status: v0.3.0-rc.1** — current prerelease. Keep independent backups and test restores before using it with an important world.
+> **Status: v0.3.0-rc.2** — current prerelease. Keep independent backups and test restores before using it with an important world.
 
 For implementation details, security design, data layout, development instructions, and current limitations, see [TECHNICAL.md](TECHNICAL.md).
 
@@ -52,7 +52,7 @@ cd ~/bonghos-source
 ### From an extracted release archive
 
 ```bash
-cd ~/Downloads/Bonghos-0.3.0-rc.1
+cd ~/Downloads/Bonghos-0.3.0-rc.2
 chmod +x setup.sh
 ./setup.sh
 ```
@@ -124,6 +124,17 @@ Open <http://127.0.0.1:8080>, sign in, then:
 3. Set its memory limits and accept the Minecraft EULA.
 4. Start the server.
 
+To use an HDD or another mount, open **Servers → Link directory** and enter
+the path to the folder that contains your server folders. Bonghos lists direct
+subfolders with recognizable Minecraft files. Link each as a new project, or
+choose **Relink** for a moved project whose original folder is missing.
+
+Stop a server before moving its files. Relinking keeps its project ID,
+settings, schedules, and backup history. A directory's menu lets you scan for
+more folders or unlink the group. Unlinking keeps the files and project
+records, and linking the same directory again restores the group. Keep the
+drive mounted at the same path while its servers are in use.
+
 If Playit was selected during setup, open **Settings > Playit.gg**. Install the
 official Linux agent from <https://packages.playit.gg/>, link it using the
 browser approval flow, and Bonghos creates the tunnel automatically. Bonghos
@@ -136,7 +147,20 @@ also shown on Overview. Existing installations
 upgraded from a version without Playit remain on direct/manual networking until
 an Owner enables the integration.
 
-Bonghos listens on `127.0.0.1` by default. To reach it securely from another computer, create an SSH tunnel from that computer:
+Bonghos listens on `127.0.0.1` by default. To add direct access on a trusted
+LAN, set `lan_bind_address` under `[web]` in `system/config/bonghos.toml` to the
+host's private IPv4 address and restart the panel. The primary listener stays
+available. Direct access uses HTTP.
+
+If Cloudflare Turnstile is enabled, direct IP access can use password and
+authenticator-code sign-in by opting in with `lan_trusted_subnet`, for
+example `"192.168.100.0/24"`. The panel restricts that listener to the
+specified subnet and numeric LAN address. Keep public proxies and tunnels
+pointed at the primary listener. Do not forward the trusted LAN listener
+through another host on the LAN. Use HTTPS or an SSH tunnel on networks where
+you do not trust other devices.
+
+To reach it securely from another computer, create an SSH tunnel from that computer:
 
 ```bash
 ssh -L 8080:127.0.0.1:8080 user@your-server
@@ -150,8 +174,8 @@ For a panel intentionally published through Cloudflare Tunnel, an Owner can
 enable Cloudflare Turnstile under **Security > Login protection**. Create a
 Managed Turnstile widget for the panel hostname, then enter its public site key
 and private secret key. Member accounts do not need email addresses. Bonghos
-encrypts the secret in its database and validates every password and passkey
-sign-in with Cloudflare. Keep the current Owner session open while testing a
+encrypts the secret in its database and validates password and passkey
+sign-ins with Cloudflare outside the optional trusted LAN. Keep the current Owner session open while testing a
 private window. If a bad configuration blocks login, run:
 
 ```bash
@@ -219,6 +243,7 @@ Run `bonghos help` or `./setup.sh --help` on the server for the current built-in
 | `bonghos web stop` | Stop the background Web panel |
 | `bonghos web restart` | Restart the background Web panel |
 | `bonghos web status` | Show Web panel service status |
+| `bonghos web port [PORT]` | Show or set the Web panel port for the next start. Use `bonghos web restart` to apply it to a running panel. |
 | `bonghos web logs [--follow]` | Show or follow Web panel logs |
 | `bonghos web enable` | Start now and automatically after reboot |
 | `bonghos web disable` | Disable automatic startup without stopping the panel |

@@ -493,6 +493,10 @@ func (sc *Scheduler) recordRun(s *Schedule, planned time.Time, status, detail st
 // but leaving next_run_at untouched.
 func (sc *Scheduler) RunNow(ctx context.Context, s *Schedule) {
 	now := time.Now()
+	if !sc.projectAvailable(s) {
+		sc.recordRun(s, now, "skipped", "server directory is unlinked")
+		return
+	}
 	if err := sc.runAction(ctx, s, now); err != nil {
 		sc.recordRun(s, now, "failed", err.Error())
 		return
@@ -501,6 +505,10 @@ func (sc *Scheduler) RunNow(ctx context.Context, s *Schedule) {
 }
 
 func (sc *Scheduler) execute(ctx context.Context, s *Schedule, planned time.Time) {
+	if !sc.projectAvailable(s) {
+		sc.recordRun(s, planned, "skipped", "server directory is unlinked")
+		return
+	}
 	logf := sc.Log
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -550,6 +558,17 @@ func (sc *Scheduler) execute(ctx context.Context, s *Schedule, planned time.Time
 		return
 	}
 	sc.recordRun(s, planned, "succeeded", "")
+}
+
+func (sc *Scheduler) projectAvailable(s *Schedule) bool {
+	if s.InstanceID == 0 {
+		return true
+	}
+	var available bool
+	err := sc.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM instances WHERE id=? AND
+		(server_directory_id IS NULL OR server_directory_id IN (SELECT id FROM server_directories WHERE linked=1)))`,
+		s.InstanceID).Scan(&available)
+	return err == nil && available
 }
 
 func (sc *Scheduler) runAction(ctx context.Context, s *Schedule, planned time.Time) error {

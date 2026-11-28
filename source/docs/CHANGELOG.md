@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0-rc.2] - 2026-11-29
+
 ### Added
+
+- Common startup failures, including port conflicts, show actionable diagnostics.
+  Overview and Console can open the Minecraft EULA prompt.
+- The Files editor highlights common Minecraft configuration and script formats,
+  shows line numbers, and supports uploads by dropping files into a directory.
+- The web panel supports LAN access and a configurable port. An optional trusted
+  LAN subnet can use password and authenticator-code sign-in when Turnstile is
+  enabled for the public hostname.
+- Overview includes a Console shortcut. The demo includes reusable running and
+  recently online server lists across server management pages.
+- The Servers page groups projects by storage location and adds game-type
+  filters and artwork.
+
+- Servers can group projects by linked directories on other drives. Relinking a
+  moved server preserves its project ID and history. Unlinking a directory keeps
+  its projects and files for later reattachment.
+
+- URL imports retry transient failures and resume interrupted downloads when the
+  source provides a verifiable HTTP byte range.
 
 - Schedules can be duplicated into a prefilled new-schedule form without
   changing the original schedule.
@@ -653,7 +674,8 @@ Docker or any container runtime; billing or subscriptions; public registration;
 browser shell access; automatic router, firewall, port-forwarding or tunnel
 configuration; required telemetry.
 
-[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.1...HEAD
+[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.2...HEAD
+[0.3.0-rc.2]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.1...v0.3.0-rc.2
 [0.3.0-rc.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.2.0...v0.3.0-rc.1
 [0.2.0]: https://github.com/Chansovisoth/Bonghos/compare/v0.2.0-rc.1...v0.2.0
 [0.2.0-rc.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.1.1...v0.2.0-rc.1

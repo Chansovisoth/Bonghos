@@ -412,10 +412,11 @@ func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(u.ID, u.Username, "url_download_started", inst.Slug, download.RedactURL(req.URL), remoteIP(r))
 
+	// Register before returning so the operation can be cancelled immediately.
+	ctx, cancel := context.WithCancel(context.Background())
+	unregister := a.Operations.RegisterCancel(op.ID, cancel)
 	// Background: continues after browser disconnect.
 	go func() {
-		ctx, cancel := context.WithCancel(context.Background())
-		unregister := a.Operations.RegisterCancel(op.ID, cancel)
 		defer unregister()
 		defer cancel()
 
@@ -425,20 +426,36 @@ func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.Operations.SetStage(op.ID, "connecting", "Connecting to "+host)
-		lastProg := time.Now()
+		var lastProg time.Time
+		var lastDone int64
+		retrying := false
+		opts.OnRetry = func() {
+			a.Operations.SetStage(op.ID, "retrying_download", "Connection interrupted. Retrying automatically.")
+			retrying = true
+		}
 		res, err := download.Fetch(ctx, req.URL, uploadDir, opts, func(done, tot int64) {
-			if time.Since(lastProg) > 500*time.Millisecond {
-				a.Operations.SetStage(op.ID, "downloading", "")
+			if lastProg.IsZero() || retrying || done < lastDone || time.Since(lastProg) > 500*time.Millisecond {
+				if lastProg.IsZero() || retrying {
+					a.Operations.SetStage(op.ID, operations.StageDownloading, "")
+					retrying = false
+				}
 				a.Operations.Progress(op.ID, done, tot)
-				lastProg = time.Now()
+				lastProg, lastDone = time.Now(), done
 			}
 		})
+		if ctx.Err() != nil {
+			_ = os.RemoveAll(uploadDir)
+			a.Operations.Finish(op.ID, operations.StageCancelled, "")
+			return
+		}
 		if err != nil {
 			a.Operations.Finish(op.ID, "failed", err.Error())
 			_ = os.RemoveAll(uploadDir)
 			return
 		}
-		a.Operations.SetStage(op.ID, "verifying_download", "Verifying archive")
+		unregister()
+		a.Operations.Progress(op.ID, res.Bytes, res.Bytes)
+		a.Operations.SetStage(op.ID, operations.StageVerifyingDownload, "Verifying archive")
 		a.installArchive(op.ID, inst, res.Path, uploadDir)
 	}()
 	writeJSON(w, 200, map[string]any{"operation_id": op.ID, "server": inst})
@@ -535,6 +552,10 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "copy"
 	}
+	if mode != "copy" && mode != "move" && mode != "link" {
+		writeErr(w, 400, errors.New("mode must be copy, move or link"))
+		return
+	}
 	if mode == "link" && !req.ConfirmLink {
 		writeErr(w, 400, errors.New("linking an external directory requires explicit confirmation"))
 		return
@@ -543,6 +564,21 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	if security.WithinRoot(filepath.Join(a.Home, "system"), resolved) {
 		writeErr(w, 400, errors.New("cannot import from inside the Bonghos system directory"))
 		return
+	}
+	if mode == "link" {
+		a.linkExistingProject(w, r, resolved, strings.TrimSpace(req.DisplayName), req.Slug)
+		return
+	}
+	if mode == "move" {
+		locations, err := a.projectLocations()
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		if duplicate := conflictingProject(locations, resolved, st); duplicate != nil {
+			writeErr(w, 409, fmt.Errorf("this folder is already registered to %q", duplicate.DisplayName))
+			return
+		}
 	}
 
 	// A live server writing into this directory while it is copied, moved or
@@ -559,11 +595,7 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sourceType := "existing-directory"
-	if mode == "link" {
-		sourceType = "external-directory-link"
-	}
-	inst, err := a.createProjectForImport(req.DisplayName, req.Slug, sourceType, "")
+	inst, err := a.createProjectForImport(req.DisplayName, req.Slug, "existing-directory", "")
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -588,13 +620,6 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 
 		dest := inst.AbsoluteDir(a.Home)
 		switch mode {
-		case "link":
-			inst.ServerDirectory = resolved
-			inst.ExternalDirectory = true
-			if err := a.Instances.Update(inst); err != nil {
-				a.Operations.Finish(op.ID, "failed", err.Error())
-				return
-			}
 		case "move":
 			a.Operations.SetStage(op.ID, "moving_to_destination", "Moving directory")
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -856,16 +881,16 @@ func (a *App) handleIconGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	p := filepath.Join(inst.AbsoluteDir(a.Home), "server-icon.png")
-	if !security.WithinRoot(inst.AbsoluteDir(a.Home), p) {
-		writeErr(w, 400, errors.New("invalid icon path"))
+	if err := inst.CheckDirectory(a.Home); err != nil {
+		http.Error(w, "no icon", 404)
 		return
 	}
-	st, err := os.Stat(p)
+	f, st, err := a.filesForInstance(inst).Open("server-icon.png")
 	if err != nil {
 		http.Error(w, "no icon", 404)
 		return
 	}
+	defer f.Close()
 	etag := fmt.Sprintf(`"%d-%d-%d"`, st.Size(), st.ModTime().Unix(), inst.IconRevision)
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)
@@ -874,7 +899,7 @@ func (a *App) handleIconGet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, max-age=60")
-	http.ServeFile(w, r, p)
+	http.ServeContent(w, r, "server-icon.png", st.ModTime(), f)
 }
 
 func (a *App) handleIconUpload(w http.ResponseWriter, r *http.Request) {
@@ -909,6 +934,15 @@ func (a *App) handleIconUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	inst, err = a.pathInstance(r)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	if err := inst.CheckDirectory(a.Home); err != nil {
+		writeErr(w, 409, err)
+		return
+	}
 	if err := image.InstallIcon(inst.AbsoluteDir(a.Home), png); err != nil {
 		writeErr(w, 500, err)
 		return
@@ -924,6 +958,10 @@ func (a *App) handleIconDelete(w http.ResponseWriter, r *http.Request) {
 	inst, err := a.pathInstance(r)
 	if err != nil {
 		writeErr(w, 404, err)
+		return
+	}
+	if err := inst.CheckDirectory(a.Home); err != nil {
+		writeErr(w, 409, err)
 		return
 	}
 	p := filepath.Join(inst.AbsoluteDir(a.Home), "server-icon.png")

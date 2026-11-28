@@ -95,8 +95,11 @@ func (s *Store) PublicConfig() (PublicConfig, error) {
 	if err != nil {
 		return PublicConfig{}, err
 	}
-	if !stored.Enabled || strings.TrimSpace(stored.SiteKey) == "" || len(stored.secret) == 0 {
+	if !stored.Enabled {
 		return PublicConfig{}, nil
+	}
+	if stored.SiteKey == "" || len(stored.secret) == 0 {
+		return PublicConfig{}, ErrUnavailable
 	}
 	return PublicConfig{Enabled: true, SiteKey: stored.SiteKey}, nil
 }
@@ -174,8 +177,15 @@ func (s *Service) VerifyLogin(ctx context.Context, token, requestHost string) er
 	if !stored.Enabled {
 		return nil
 	}
-	if strings.TrimSpace(token) == "" {
+	if stored.SiteKey == "" || len(stored.secret) == 0 {
+		return ErrUnavailable
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
 		return ErrRequired
+	}
+	if len(token) > 2048 {
+		return ErrRejected
 	}
 	form := url.Values{"secret": {string(stored.secret)}, "response": {token}}
 	verifyURL := s.VerifyURL
@@ -191,7 +201,10 @@ func (s *Service) VerifyLogin(ctx context.Context, token, requestHost string) er
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	client := s.Client
 	if client == nil {
-		client = &http.Client{Timeout: 6 * time.Second}
+		client = &http.Client{
+			Timeout:       6 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
