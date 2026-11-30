@@ -24,7 +24,7 @@ BONGHOS_VERSION="0.1.1"
 
 # Some minimal environments (containers, cron) do not export USER.
 USER="${USER:-$(id -un)}"
-MIN_GO_MINOR=22          # require go1.22+
+MIN_GO_MINOR=22          # bootstrap Go with automatic toolchain selection
 MIN_DISK_MB=1024
 
 # ---------------------------------------------------------------------------
@@ -250,7 +250,10 @@ check_go() {
   if [ -z "$minor" ] || [ "$minor" -lt "$MIN_GO_MINOR" ]; then
     die "Go 1.$MIN_GO_MINOR or newer is required (found ${v:-unknown}). Install a newer Go and try again."
   fi
-  ok "Go $v"
+  if ! v="$(cd "$SOURCE_DIR" && go version)"; then
+    die "could not select the patched Go toolchain specified by source/go.mod"
+  fi
+  ok "$v"
 }
 
 check_java() {
@@ -556,6 +559,21 @@ mode_build() {
   ok "Executable ready at $SOURCE_DIR/bin/bonghos (nothing was installed)"
 }
 
+unit_belongs_to_home() {
+  local workdir
+  workdir="$(systemctl --user show --property=WorkingDirectory --value "$1" 2>/dev/null)" || return 1
+  [ -n "$workdir" ] && [ "$(realpath -m -- "$workdir")" = "$(realpath -m -- "$BONGHOS_HOME")" ]
+}
+
+upgradable_game_units() {
+  local unit
+  while read -r unit _; do
+    if [[ "$unit" =~ ^bonghos-server@[0-9]+\.service$ ]] && unit_belongs_to_home "$unit"; then
+      printf '%s\n' "$unit"
+    fi
+  done < <(systemctl --user list-units --type=service --state=active,activating,reloading --plain --no-legend 'bonghos-server@*.service')
+}
+
 mode_update() {
   head1 "Bonghos update"
   refuse_root
@@ -586,13 +604,20 @@ mode_update() {
   build_binary "$TMP_ROOT/bonghos"
 
   # Record running state so it can be restored.
-  local cp_was_active=0 mc_was_active=0
+  local cp_was_active=0 mc_was_active=0 unit sid legacy_id=""
+  local -a running_units=() pending_units=()
   if [ "${SYSTEMD_OK:-0}" = "1" ]; then
-    systemctl --user is-active --quiet bonghos.service           && cp_was_active=1
-    systemctl --user is-active --quiet bonghos-minecraft.service && mc_was_active=1
+    if unit_belongs_to_home bonghos.service && systemctl --user is-active --quiet bonghos.service; then
+      cp_was_active=1
+    fi
+    if unit_belongs_to_home bonghos-minecraft.service && systemctl --user is-active --quiet bonghos-minecraft.service; then
+      mc_was_active=1
+      legacy_id="$(sed -nE 's/^[[:space:]]*"instance_id":[[:space:]]*([0-9]+),?$/\1/p' "$BONGHOS_HOME/system/runtime/supervisor-state.json" 2>/dev/null || true)"
+    fi
+    mapfile -t running_units < <(upgradable_game_units)
   fi
-  if [ "$mc_was_active" = "1" ]; then
-    warn "A Minecraft server is currently running."
+  if [ "$mc_was_active" = "1" ] || [ "${#running_units[@]}" -gt 0 ]; then
+    warn "One or more game servers are currently running."
     warn "Updating replaces the supervisor executable, which requires stopping it."
     warn "Connected players will be disconnected. The server will be restarted afterwards."
     confirm "Continue with the update?" N || { info "Update cancelled; nothing was changed."; exit 0; }
@@ -603,13 +628,10 @@ mode_update() {
   local stamp safety
   stamp="$(date +%Y-%m-%d_%H-%M-%S)"
   safety="$BONGHOS_HOME/system/temp/update-$stamp"
-  mkdir -p "$safety"
+  (umask 077; mkdir "$safety") || die "could not create the safety copy directory"
   if [ -f "$BONGHOS_HOME/system/data/bonghos.db" ]; then
-    # Checkpoint WAL through the running binary where possible, then copy.
-    "$BIN_PATH" --home "$BONGHOS_HOME" doctor >/dev/null 2>&1 || true
-    cp -p "$BONGHOS_HOME/system/data/bonghos.db" "$safety/bonghos.db"
-    [ -f "$BONGHOS_HOME/system/data/bonghos.db-wal" ] && cp -p "$BONGHOS_HOME/system/data/bonghos.db-wal" "$safety/" || true
-    ok "Database copied to $safety"
+    "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" database-snapshot "$safety/bonghos.db" || die "could not take a consistent database snapshot"
+    ok "Database snapshot saved to $safety"
   fi
   [ -f "$BONGHOS_HOME/system/config/bonghos.toml" ] && cp -p "$BONGHOS_HOME/system/config/bonghos.toml" "$safety/" || true
   cp -p "$BIN_PATH" "$safety/bonghos.previous" || true
@@ -621,14 +643,31 @@ mode_update() {
     warn "secret.key is missing; encrypted data (TOTP secrets) cannot be read without it."
   fi
 
-  # Stop only what must be replaced.
-  if [ "$mc_was_active" = "1" ]; then
-    info "Stopping Minecraft gracefully ..."
-    systemctl --user stop bonghos-minecraft.service || warn "stop returned an error"
-  fi
+  # Stop scheduling before taking down the running game services.
   if [ "$cp_was_active" = "1" ]; then
     info "Stopping the control plane ..."
-    systemctl --user stop bonghos.service || warn "stop returned an error"
+    systemctl --user stop bonghos.service || die "could not stop the control plane"
+  fi
+  if [ "${SYSTEMD_OK:-0}" = "1" ]; then
+    mapfile -t pending_units < <(upgradable_game_units)
+    if [ "${#pending_units[@]}" -gt 0 ]; then
+      mapfile -t running_units < <(printf '%s\n' "${running_units[@]}" "${pending_units[@]}" | sort -u)
+    fi
+  fi
+  if [ "$mc_was_active" = "1" ]; then
+    info "Stopping the legacy Minecraft supervisor ..."
+    systemctl --user stop bonghos-minecraft.service || die "could not stop the legacy supervisor"
+  fi
+  if [ "${#running_units[@]}" -gt 0 ]; then
+    info "Stopping installed game supervisors ..."
+    systemctl --user stop "${running_units[@]}" || die "could not stop all game supervisors"
+  fi
+
+  if [ "${SYSTEMD_OK:-0}" = "1" ] && systemctl --user is-active --quiet bonghos-playit.service; then
+    if [ "$(systemctl --user show --property=WorkingDirectory --value bonghos-playit.service)" = "$BONGHOS_HOME" ]; then
+      info "Stopping the Bonghos-managed Playit agent ..."
+      systemctl --user stop bonghos-playit.service || die "could not stop the Playit agent"
+    fi
   fi
 
   head1 "Installing the new version"
@@ -643,7 +682,7 @@ mode_update() {
       err "Previous executable restored."
     fi
     err "Safety copies kept at: $safety"
-    err "Database and configuration were NOT modified by the rollback."
+    err "The executable rollback leaves the current database in place."
     exit 1
   fi
 
@@ -657,9 +696,20 @@ mode_update() {
     systemctl --user start bonghos.service || warn "could not start bonghos.service"
   fi
   if [ "$mc_was_active" = "1" ]; then
-    info "Restarting Minecraft ..."
-    systemctl --user start bonghos-minecraft.service || warn "could not start bonghos-minecraft.service"
+    info "Restarting the legacy server through the new supervisor ..."
+    if [[ "$legacy_id" =~ ^[1-9][0-9]*$ ]]; then
+      "$BIN_PATH" --home "$BONGHOS_HOME" server start --server "$legacy_id" || warn "could not restart server $legacy_id"
+    else
+      warn "The legacy supervisor had no recorded server ID."
+    fi
   fi
+
+  for unit in "${running_units[@]}"; do
+    sid="${unit#bonghos-server@}"
+    sid="${sid%.service}"
+    "$BIN_PATH" --home "$BONGHOS_HOME" server start --server "$sid" || \
+      systemctl --user is-active --quiet "$unit" || warn "could not restart server $sid"
+  done
 
   ok "Updated to $("$BIN_PATH" version | awk '{print $2}')"
   say ""
@@ -701,14 +751,19 @@ mode_uninstall() {
   confirm "Continue with uninstall?" N || { info "Cancelled."; exit 0; }
 
   if have systemctl && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user stop bonghos.service 2>/dev/null || true
+    systemctl --user stop 'bonghos-server@*.service' 2>/dev/null || true
     systemctl --user stop bonghos-minecraft.service 2>/dev/null || true
+    systemctl --user stop bonghos-playit.service 2>/dev/null || true
     systemctl --user stop bonghos.service 2>/dev/null || true
     systemctl --user disable bonghos.service 2>/dev/null || true
     if [ -x "$BIN_PATH" ]; then
       "$BIN_PATH" --home "$BONGHOS_HOME" service uninstall 2>/dev/null || true
     fi
     rm -f "$HOME/.config/systemd/user/bonghos.service" \
-          "$HOME/.config/systemd/user/bonghos-minecraft.service"
+          "$HOME/.config/systemd/user/bonghos-minecraft.service" \
+          "$HOME/.config/systemd/user/bonghos-server@.service" \
+          "$HOME/.config/systemd/user/bonghos-playit.service"
     systemctl --user daemon-reload 2>/dev/null || true
     ok "systemd user services removed"
   fi

@@ -73,9 +73,9 @@ func (a *App) recordEvent(instanceID int64, category, event, severity, message s
 			SELECT MAX(id) - ? FROM server_events)`, maxStoredEvents)
 	}
 
-	a.Hub.Broadcast("overview", "event", map[string]any{
+	a.broadcastServer(instanceID, "overview", "event", map[string]any{
 		"id": id, "occurred_at": now, "category": category, "event": event,
-		"severity": severity, "message": message, "detail": detail,
+		"severity": severity, "message": message, "detail": withoutDiagnosticEvidence(detail),
 	})
 }
 
@@ -123,32 +123,35 @@ func (a *App) listEvents(instanceID int64, limit int) ([]ServerEvent, error) {
 // these lines many times, and a timeline that says "Loading mods" four hundred
 // times is no more useful than the raw log.
 func (a *App) notePhase(event, message string) {
-	a.phaseMu.Lock()
-	if a.seenPhases == nil {
-		a.seenPhases = map[string]bool{}
-	}
-	if a.seenPhases[event] {
-		a.phaseMu.Unlock()
-		return
-	}
-	a.seenPhases[event] = true
-	a.phaseMu.Unlock()
-
-	severity := SevInfo
-	category := CatProgress
-	switch event {
-	case "eula_required", "port_in_use", "wrong_java", "insufficient_memory":
-		severity, category = SevError, CatError
-	}
-	a.recordEvent(a.activeInstanceIDQuiet(), category, event, severity, message, nil)
+	a.RunnerFor(a.activeInstanceIDQuiet()).notePhase(event, message)
 }
 
-// resetPhases clears the once-per-start phase memory. Called when a server
-// starts so the next boot reports its progress again.
-func (a *App) resetPhases() {
-	a.phaseMu.Lock()
-	a.seenPhases = map[string]bool{}
-	a.phaseMu.Unlock()
+func (r *Runner) notePhase(event, message string) {
+	_, state := r.State()
+	run := ""
+	if state != nil {
+		run = state.StartedAt
+	}
+	r.mu.Lock()
+	if r.phases == nil || r.phaseRun != run {
+		r.phases = map[string]bool{}
+		r.phaseRun = run
+	}
+	if r.phases[event] {
+		r.mu.Unlock()
+		return
+	}
+	r.phases[event] = true
+	r.mu.Unlock()
+	r.app.recordEvent(r.id, CatProgress, event, SevInfo, message, nil)
+}
+
+func (a *App) resetPhases() { a.RunnerFor(a.activeInstanceIDQuiet()).resetPhases() }
+
+func (r *Runner) resetPhases() {
+	r.mu.Lock()
+	r.phases = nil
+	r.mu.Unlock()
 }
 
 // startupPhase classifies a console line into a coarse startup phase, so the
@@ -171,14 +174,6 @@ func startupPhase(line string) (event, message string, ok bool) {
 		return "preparing_world", "Preparing the world", true
 	case strings.Contains(l, "starting minecraft server"):
 		return "java_started", "Minecraft server process started", true
-	case strings.Contains(l, "agree to the eula"):
-		return "eula_required", "The server stopped: the Minecraft EULA has not been accepted", true
-	case strings.Contains(l, "failed to bind to port") || strings.Contains(l, "address already in use"):
-		return "port_in_use", "The server port is already in use", true
-	case strings.Contains(l, "unsupportedclassversionerror"):
-		return "wrong_java", "The selected Java version is not compatible with this pack", true
-	case strings.Contains(l, "could not reserve enough space"):
-		return "insufficient_memory", "Java could not reserve the configured heap; lower Xmx", true
 	}
 	return "", "", false
 }

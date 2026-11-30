@@ -129,12 +129,12 @@ func TestInternalCommandRepliesAreSuppressed(t *testing.T) {
 	}
 	// Suppression is armed even though the send itself could not reach a
 	// process in this test.
-	if !s.suppressed("There are 0 of a max of 10 players online") {
+	if !s.suppressed("[12:00:01] [Server thread/INFO]: There are 0 of a max of 10 players online") {
 		t.Error("the list reply was not suppressed")
 	}
 	// Once the reply is seen, suppression stops, so an operator typing the
 	// same command sees their own output.
-	if s.suppressed("There are 3 of a max of 10 players online: a, b, c") {
+	if s.suppressed("[12:00:01] [Server thread/INFO]: There are 3 of a max of 10 players online: a, b, c") {
 		t.Error("suppression persisted past the reply it was armed for")
 	}
 }

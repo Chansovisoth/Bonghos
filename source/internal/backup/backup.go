@@ -5,6 +5,7 @@ package backup
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -21,6 +22,8 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/files"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/security"
@@ -59,21 +62,22 @@ type Record struct {
 
 // Manager coordinates backup operations for a Bonghos home.
 type Manager struct {
-	Home string
-	DB   *sql.DB
+	Home           string
+	DB             *sql.DB
+	RestoreReserve int64
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // selectPaths chooses paths to include for the backup type. Include/exclude
 // patterns extend the defaults; nothing assumes an identical modpack layout.
-func selectPaths(serverDir string, t Type, includes, excludes []string) ([]string, error) {
+func selectPaths(serverDir string, t Type, includes, excludes []string, profile game.Profile) ([]string, error) {
 	entries, err := os.ReadDir(serverDir)
 	if err != nil {
 		return nil, err
 	}
 	excluded := func(name string) bool {
-		defaults := []string{"logs", "crash-reports", ".bonghos-tmp", "cache", "libraries/.cache"}
+		defaults := []string{".bonghos-restore", ".bonghos-restore-*", "logs", "crash-reports", ".bonghos-tmp", "cache", "libraries/.cache"}
 		for _, e := range append(defaults, excludes...) {
 			if matched, _ := filepath.Match(e, name); matched || e == name {
 				return true
@@ -82,6 +86,33 @@ func selectPaths(serverDir string, t Type, includes, excludes []string) ([]strin
 		return false
 	}
 	var out []string
+	if !profile.MinecraftJava && t != TypeFull {
+		scope := ScopeConfig
+		if t == TypeWorld {
+			scope = ScopeWorld
+		}
+		if t != TypeWorld && t != TypeConfig {
+			return nil, fmt.Errorf("unknown backup type %q", t)
+		}
+		names, err := gameScopePaths(serverDir, profile, scope)
+		if err != nil {
+			return nil, err
+		}
+		runtimePrefix, _ := filepath.Rel(serverDir, profile.RuntimeDirectory(serverDir))
+		for _, name := range names {
+			if profile.ID == game.Hytale && hytaleStateEntry(scope, filepath.Base(name)) &&
+				filepath.Dir(name) != runtimePrefix {
+				continue
+			}
+			if !excluded(name) {
+				out = append(out, name)
+			}
+		}
+		if len(out) == 0 {
+			return nil, errors.New("nothing to back up for this type")
+		}
+		return out, nil
+	}
 	switch t {
 	case TypeFull:
 		for _, e := range entries {
@@ -129,12 +160,22 @@ func selectPaths(serverDir string, t Type, includes, excludes []string) ([]strin
 func (m *Manager) Create(inst *instance.Instance, t Type, mode, trigger string,
 	triggeredBy int64, includes, excludes []string,
 	progress func(stage string, done, total int64)) (*Record, error) {
+	return m.CreateChecked(context.Background(), inst, t, mode, trigger, triggeredBy, includes, excludes, progress, nil)
+}
+
+// CreateChecked checks the game snapshot's ownership before making the archive visible.
+func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t Type, mode, trigger string,
+	triggeredBy int64, includes, excludes []string, progress func(stage string, done, total int64), check func() error) (_ *Record, resultErr error) {
 
 	serverDir := inst.AbsoluteDir(m.Home)
 	if _, err := os.Stat(serverDir); err != nil {
 		return nil, fmt.Errorf("server directory missing: %w", err)
 	}
-	paths, err := selectPaths(serverDir, t, includes, excludes)
+	p, err := game.Lookup(inst.ServerType)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := selectPaths(serverDir, t, includes, excludes, p)
 	if err != nil {
 		return nil, err
 	}
@@ -144,23 +185,13 @@ func (m *Manager) Create(inst *instance.Instance, t Type, mode, trigger string,
 	}
 	stamp := time.Now().UTC().Format("2006-01-02_15-04-05")
 	shortType := map[Type]string{TypeFull: "full", TypeWorld: "world", TypeConfig: "config"}[t]
-	relDir := instance.BackupDirFor(inst.Slug)
+	relDir := inst.BackupDirectory()
 
-	// The timestamp only has one-second resolution, so two backups of the same
-	// type started in the same second would collide. That is not hypothetical:
-	// a restore takes an emergency safety copy immediately before restoring,
-	// and an overwritten archive silently invalidates the earlier backup's
-	// checksum. Append the backup ID whenever the name is already taken.
-	archiveName := fmt.Sprintf("%s_%s.tar.zst", stamp, shortType)
+	archiveName := fmt.Sprintf("%s_%s_%s.tar.zst", stamp, shortType, backupID)
 	relPath := filepath.Join(relDir, archiveName)
 	finalPath := filepath.Join(m.Home, relPath)
-	if _, err := os.Lstat(finalPath); err == nil {
-		archiveName = fmt.Sprintf("%s_%s_%s.tar.zst", stamp, shortType, backupID)
-		relPath = filepath.Join(relDir, archiveName)
-		finalPath = filepath.Join(m.Home, relPath)
-	}
 	stagingDir := filepath.Join(m.Home, config.DirStaging, "backup-"+backupID)
-	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(stagingDir)
@@ -189,9 +220,14 @@ func (m *Manager) Create(inst *instance.Instance, t Type, mode, trigger string,
 		jsonList(paths), rec.CreatedAt); err != nil {
 		return nil, err
 	}
+	defer func() {
+		if resultErr != nil {
+			_, _ = m.DB.Exec(`UPDATE backups SET verification_status='failed' WHERE backup_id=?`, backupID)
+		}
+	}()
 
 	// create the archive in staging
-	uncompressed, count, err := writeTarZst(stagingArchive, serverDir, paths, progress)
+	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, progress)
 	if err != nil {
 		m.DB.Exec(`UPDATE backups SET verification_status='failed' WHERE backup_id=?`, backupID)
 		return nil, err
@@ -212,16 +248,36 @@ func (m *Manager) Create(inst *instance.Instance, t Type, mode, trigger string,
 		}
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
+	}
 	// move atomically into final storage
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return nil, err
 	}
 	if err := os.Rename(stagingArchive, finalPath); err != nil {
 		// cross-device fallback
-		if cerr := copyFile(stagingArchive, finalPath); cerr != nil {
+		tempPath := finalPath + ".partial"
+		defer os.Remove(tempPath)
+		file, err := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if err := file.Close(); err != nil {
+			return nil, err
+		}
+		if cerr := copyFile(stagingArchive, tempPath); cerr != nil {
 			return nil, cerr
 		}
-		os.Remove(stagingArchive)
+		if err := os.Rename(tempPath, finalPath); err != nil {
+			return nil, err
+		}
+		_ = os.Remove(stagingArchive)
 	}
 	rec.CompressedSize = csize
 	rec.UncompressedSize = uncompressed
@@ -229,21 +285,37 @@ func (m *Manager) Create(inst *instance.Instance, t Type, mode, trigger string,
 	rec.Checksum = sum
 	rec.VerificationStatus = "verified"
 	rec.CompletedAt = now()
-	m.DB.Exec(`UPDATE backups SET compressed_size=?, uncompressed_size=?, file_count=?,
+	if _, err := m.DB.Exec(`UPDATE backups SET compressed_size=?, uncompressed_size=?, file_count=?,
 		checksum=?, verification_status='verified', completed_at=? WHERE backup_id=?`,
-		csize, uncompressed, count, sum, rec.CompletedAt, backupID)
+		csize, uncompressed, count, sum, rec.CompletedAt, backupID); err != nil {
+		_ = os.Remove(finalPath)
+		return nil, err
+	}
 
 	// sidecar metadata JSON beside the archive
 	meta, _ := json.MarshalIndent(rec, "", "  ")
 	metaDir := filepath.Join(m.Home, relDir, "metadata")
-	os.MkdirAll(metaDir, 0o755)
-	os.WriteFile(filepath.Join(metaDir, archiveName+".json"), meta, 0o644)
+	if os.MkdirAll(metaDir, 0o700) == nil {
+		_ = config.AtomicWrite(filepath.Join(metaDir, archiveName+".json"), meta, 0o600)
+	}
 	return rec, nil
 }
 
-func writeTarZst(dest, baseDir string, paths []string,
+type cancelReader struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (r cancelReader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.source.Read(b)
+}
+
+func writeTarZst(ctx context.Context, dest, baseDir string, paths []string,
 	progress func(string, int64, int64)) (uncompressed int64, count int64, err error) {
-	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -259,9 +331,15 @@ func writeTarZst(dest, baseDir string, paths []string,
 			if werr != nil {
 				return werr
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			rel, err := filepath.Rel(baseDir, fp)
 			if err != nil {
 				return err
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+				return nil
 			}
 			var link string
 			if info.Mode()&os.ModeSymlink != 0 {
@@ -269,14 +347,8 @@ func writeTarZst(dest, baseDir string, paths []string,
 				if err != nil {
 					return err
 				}
-				// reject symlinks escaping the server directory
-				resolved := link
-				if !filepath.IsAbs(resolved) {
-					resolved = filepath.Join(filepath.Dir(fp), link)
-				}
-				if !strings.HasPrefix(filepath.Clean(resolved)+string(filepath.Separator),
-					filepath.Clean(baseDir)+string(filepath.Separator)) {
-					return nil // skip unsafe links rather than embedding them
+				if err := files.ValidateLink(baseDir, rel); err != nil {
+					return nil
 				}
 			}
 			hdr, err := tar.FileInfoHeader(info, link)
@@ -291,11 +363,11 @@ func writeTarZst(dest, baseDir string, paths []string,
 				return err
 			}
 			if info.Mode().IsRegular() {
-				in, err := os.Open(fp)
+				in, err := security.OpenRegular(baseDir, rel)
 				if err != nil {
 					return err
 				}
-				n, err := io.Copy(tw, in)
+				n, err := io.Copy(tw, cancelReader{ctx: ctx, source: in})
 				in.Close()
 				uncompressed += n
 				count++
@@ -375,8 +447,14 @@ func (m *Manager) Verify(backupID string) error {
 	if err != nil {
 		return err
 	}
-	full := filepath.Join(m.Home, rec.ArchivePath)
-	sum, size, err := fileChecksum(full)
+	if rec.CompletedAt == "" || rec.ChecksumAlgorithm != "sha256" || len(rec.Checksum) != sha256.Size*2 {
+		return errors.New("backup has no completed SHA-256 checksum")
+	}
+	full, err := m.archivePath(rec)
+	if err != nil {
+		return err
+	}
+	sum, _, err := fileChecksum(full)
 	if err == nil && sum != rec.Checksum {
 		err = fmt.Errorf("checksum mismatch: stored %s, computed %s", rec.Checksum[:12], sum[:12])
 	}
@@ -386,7 +464,6 @@ func (m *Manager) Verify(backupID string) error {
 		if err == nil && count != rec.FileCount {
 			err = fmt.Errorf("file count mismatch: stored %d, found %d", rec.FileCount, count)
 		}
-		_ = size
 	}
 	status := "verified"
 	if err != nil {
@@ -493,147 +570,258 @@ type RestoreResult struct {
 // Restore extracts a verified backup into staging, validates paths, then
 // replaces the target. The caller guarantees the server is stopped and has
 // created an emergency pre-restore backup unless explicitly disabled.
-func (m *Manager) Restore(rec *Record, destServerDir string, scope string) (*RestoreResult, error) {
+func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Instance, scope string) (_ *RestoreResult, resultErr error) {
 	scope, err := NormalizeScope(scope)
 	if err != nil {
 		return nil, err
 	}
-	full := filepath.Join(m.Home, rec.ArchivePath)
+	profile, err := game.Lookup(target.ServerType)
+	if err != nil {
+		return nil, err
+	}
 	if err := m.Verify(rec.BackupID); err != nil {
 		return nil, fmt.Errorf("backup failed verification, refusing restore: %w", err)
 	}
-	stagingDir := filepath.Join(m.Home, config.DirStaging, "restore-"+rec.BackupID+"-"+fmt.Sprint(time.Now().Unix()))
-	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(stagingDir)
-	if err := extractTarZstSafe(full, stagingDir); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(destServerDir, 0o755); err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(stagingDir)
+	archive, err := m.archivePath(rec)
 	if err != nil {
 		return nil, err
 	}
-	worlds := worldNames(stagingDir, destServerDir)
-	restored := 0
-	for _, e := range entries {
-		if !scopeWants(scope, e.Name(), worlds) {
-			continue
+	if err := m.RecoverRestore(target); err != nil {
+		return nil, err
+	}
+	root, err := filepath.EvalSymlinks(target.AbsoluteDir(m.Home))
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	work, err := os.MkdirTemp(root, restoreWorkDir+"-")
+	if err != nil {
+		return nil, err
+	}
+	journalPath := config.ServerRuntimePath(m.Home, target.ID, ".restore.json")
+	journal := restoreJournal{Root: root, Work: filepath.Base(work), Inode: inode(info)}
+	armed := false
+	defer func() {
+		var err error
+		if armed {
+			err = m.RecoverRestore(target)
+		} else {
+			err = os.RemoveAll(work)
 		}
-		restored++
-		src := filepath.Join(stagingDir, e.Name())
-		dst := filepath.Join(destServerDir, e.Name())
-		// replace atomically where possible: move old aside, then rename in
-		old := dst + ".bonghos-pre-restore"
-		os.RemoveAll(old)
-		if _, err := os.Lstat(dst); err == nil {
-			if err := os.Rename(dst, old); err != nil {
+		if err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("restore recovery: %w", err))
+		}
+	}()
+	stagingDir := filepath.Join(work, "incoming")
+	if err := os.Mkdir(stagingDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(filepath.Join(work, "original"), 0o700); err != nil {
+		return nil, err
+	}
+	if err := files.ExtractContext(ctx, archive, stagingDir, files.Limits{FreeSpaceReserve: m.RestoreReserve}, nil); err != nil {
+		return nil, err
+	}
+	var names []string
+	if profile.MinecraftJava {
+		entries, err := os.ReadDir(stagingDir)
+		if err != nil {
+			return nil, err
+		}
+		worlds := worldNames(stagingDir, root)
+		for _, entry := range entries {
+			if !restoreReserved(entry.Name()) && scopeWants(scope, entry.Name(), worlds) {
+				names = append(names, entry.Name())
+			}
+		}
+	} else {
+		names, err = gameScopePaths(stagingDir, profile, scope)
+		if err != nil {
+			return nil, err
+		}
+		if profile.ID == game.Hytale && scope != ScopeFull {
+			names, err = stageHytaleRestore(stagingDir, root, profile, scope, names)
+			if err != nil {
 				return nil, err
 			}
 		}
-		if err := os.Rename(src, dst); err != nil {
-			os.Rename(old, dst) // roll back this entry
-			return nil, err
-		}
-		// The replacement succeeded, so the displaced copy is no longer needed.
-		// The durable safety net is the emergency pre-restore backup, not this
-		// sidecar directory.
-		os.RemoveAll(old)
 	}
-	// A scoped restore that matched nothing has quietly done nothing at all,
-	// which looks identical to success from the outside. Say so instead.
-	if restored == 0 {
+	if len(names) == 0 {
 		return nil, fmt.Errorf("nothing in this backup matched the %s scope; no files were changed", scope)
 	}
-
-	res := &RestoreResult{Scope: scope, EntriesTaken: restored}
-
-	// Restoring a world under its archived name is only half the job: the
-	// server boots whatever level-name says. If the live value names a
-	// different world, the restored one would sit on disk unused and the
-	// operator would see an untouched world after a "successful" restore.
-	// A full restore already replaces server.properties from the archive, so
-	// this only applies to a world-only restore.
-	if scope == ScopeWorld {
-		archiveWorld := minecraft.WorldDir(stagingDir)
-		current := minecraft.WorldDir(destServerDir)
-		res.WorldName = archiveWorld
+	result := &RestoreResult{Scope: scope, EntriesTaken: len(names)}
+	if scope == ScopeWorld && profile.MinecraftJava {
+		archiveWorld, current := minecraft.WorldDir(stagingDir), minecraft.WorldDir(root)
+		result.WorldName = archiveWorld
 		if archiveWorld != current {
-			if err := minecraft.WriteProperty(destServerDir, "level-name", archiveWorld); err != nil {
-				return res, fmt.Errorf("restored world %q but could not point level-name at it (still %q): %w",
-					archiveWorld, current, err)
+			data, err := security.ReadRegular(root, "server.properties", 2<<20)
+			if err != nil {
+				return nil, err
 			}
-			res.LevelNameUpdated = true
-			res.PreviousLevel = current
+			if err := config.AtomicWrite(filepath.Join(stagingDir, "server.properties"), data, 0o644); err != nil {
+				return nil, err
+			}
+			if err := minecraft.WriteProperty(stagingDir, "level-name", archiveWorld); err != nil {
+				return nil, err
+			}
+			names = append(names, "server.properties")
+			result.LevelNameUpdated = true
+			result.PreviousLevel = current
 		}
 	}
-	return res, nil
+	for _, name := range names {
+		if err := checkRestoreParent(root, name); err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(filepath.Join(work, "original", filepath.Dir(name)), 0o700); err != nil {
+			return nil, err
+		}
+		_, err := os.Lstat(filepath.Join(root, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		journal.Entries = append(journal.Entries, restoreEntry{Name: name, HadOriginal: err == nil})
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(root); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(work); err != nil {
+		return nil, err
+	}
+	if err := saveRestoreJournal(journalPath, journal); err != nil {
+		return nil, err
+	}
+	armed = true
+	if err := syncDirectory(filepath.Dir(journalPath)); err != nil {
+		return nil, err
+	}
+	for _, entry := range journal.Entries {
+		dest := filepath.Join(root, entry.Name)
+		if entry.HadOriginal {
+			if err := os.Rename(dest, filepath.Join(work, "original", entry.Name)); err != nil {
+				return nil, err
+			}
+		}
+		if err := os.Rename(filepath.Join(stagingDir, entry.Name), dest); err != nil {
+			return nil, err
+		}
+	}
+	for _, dir := range []string{root, filepath.Join(work, "original"), stagingDir} {
+		if err := syncRestoreDirectories(dir, journal.Entries); err != nil {
+			return nil, err
+		}
+	}
+	journal.Committed = true
+	if err := saveRestoreJournal(journalPath, journal); err != nil {
+		return nil, err
+	}
+	return result, syncDirectory(filepath.Dir(journalPath))
 }
 
-// extractTarZstSafe unpacks with the same traversal protections as imports.
-func extractTarZstSafe(src, dest string) error {
-	f, err := os.Open(src)
+func gameScopePaths(root string, profile game.Profile, scope string) ([]string, error) {
+	entries, err := os.ReadDir(root)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer f.Close()
-	zr, err := zstd.NewReader(f)
-	if err != nil {
-		return err
-	}
-	defer zr.Close()
-	tr := tar.NewReader(zr)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !restoreReserved(name) && gameScope(profile, scope, name) {
+			names = append(names, name)
 		}
+		if profile.ID != game.Hytale || scope == ScopeFull || name != "Server" || !entry.IsDir() {
+			continue
+		}
+		nested, err := os.ReadDir(filepath.Join(root, name))
 		if err != nil {
-			return err
+			return nil, err
 		}
-		name := filepath.Clean(strings.ReplaceAll(hdr.Name, "\\", "/"))
-		if filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") {
-			return fmt.Errorf("unsafe path in backup archive: %s", hdr.Name)
-		}
-		out := filepath.Join(dest, name)
-		rel, err := filepath.Rel(dest, out)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			return fmt.Errorf("unsafe path in backup archive: %s", hdr.Name)
-		}
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(out, 0o755); err != nil {
-				return err
+		for _, child := range nested {
+			if hytaleStateEntry(scope, child.Name()) {
+				names = append(names, filepath.Join(name, child.Name()))
 			}
-		case tar.TypeSymlink:
-			if filepath.IsAbs(hdr.Linkname) {
-				continue
-			}
-			resolved := filepath.Join(filepath.Dir(out), hdr.Linkname)
-			if r, err := filepath.Rel(dest, filepath.Clean(resolved)); err != nil || strings.HasPrefix(r, "..") {
-				continue
-			}
-			os.MkdirAll(filepath.Dir(out), 0o755)
-			os.Remove(out)
-			os.Symlink(hdr.Linkname, out)
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-				return err
-			}
-			w, err := os.OpenFile(out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, os.FileMode(hdr.Mode).Perm()|0o200)
-			if err != nil {
-				return err
-			}
-			if _, err := io.Copy(w, tr); err != nil {
-				w.Close()
-				return err
-			}
-			w.Close()
 		}
 	}
+	return names, nil
+}
+
+// stageHytaleRestore places scoped game data in the target's active layout.
+// Archives made before nested layouts were supported can still restore into
+// a nested installation, and exact-layout entries take precedence.
+func stageHytaleRestore(staging, root string, profile game.Profile, scope string, names []string) ([]string, error) {
+	prefix, err := filepath.Rel(root, profile.RuntimeDirectory(root))
+	if err != nil {
+		return nil, err
+	}
+	present := make(map[string]bool, len(names))
+	for _, name := range names {
+		present[name] = true
+	}
+	var selected []string
+	relocated := false
+	for _, name := range names {
+		base := filepath.Base(name)
+		if !hytaleStateEntry(scope, base) {
+			selected = append(selected, name)
+			continue
+		}
+		target := filepath.Join(prefix, base)
+		if name != target {
+			if present[target] {
+				continue
+			}
+			if err := createStagedRestoreParent(staging, target); err != nil {
+				return nil, err
+			}
+			if err := os.Rename(filepath.Join(staging, name), filepath.Join(staging, target)); err != nil {
+				return nil, err
+			}
+			relocated = true
+		}
+		selected = append(selected, target)
+	}
+	if relocated {
+		if err := files.ValidateTree(staging); err != nil {
+			return nil, err
+		}
+	}
+	return selected, nil
+}
+
+func hytaleStateEntry(scope, name string) bool {
+	if scope == ScopeWorld {
+		return name == "universe"
+	}
+	return name == "config.json" || name == "permissions.json" || name == "whitelist.json" || name == "bans.json" || name == "mods"
+}
+
+func gameScope(p game.Profile, scope, name string) bool {
+	if scope == ScopeFull {
+		return true
+	}
+	switch p.ID {
+	case game.Bedrock:
+		if scope == ScopeWorld {
+			return name == "worlds"
+		}
+		return name == "server.properties" || name == "permissions.json" || name == "allowlist.json" ||
+			name == "behavior_packs" || name == "resource_packs"
+	case game.Terraria:
+		if scope == ScopeWorld {
+			return name == "Worlds" || name == "worlds" || strings.HasSuffix(name, ".wld") || strings.HasSuffix(name, ".wld.bak")
+		}
+		return name == "serverconfig.txt" || name == "banlist.txt"
+	case game.Hytale:
+		return hytaleStateEntry(scope, name) ||
+			(scope == ScopeConfig && (name == "hytale-network.properties" || name == "jvm.options"))
+	}
+	return false
 }
 
 // ----- retention -------------------------------------------------------------
@@ -706,17 +894,25 @@ func (m *Manager) Delete(backupID string) error {
 	if rec.Protected {
 		return errors.New("backup is protected")
 	}
-	full, err := security.SafeJoin(m.Home, rec.ArchivePath)
+	full, err := m.archivePath(rec)
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(rec.ArchivePath, "backups/") {
-		return errors.New("archive path outside backup storage")
+	if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	os.Remove(full)
 	os.Remove(filepath.Join(filepath.Dir(full), "metadata", filepath.Base(full)+".json"))
 	_, err = m.DB.Exec(`DELETE FROM backups WHERE backup_id=?`, backupID)
 	return err
+}
+
+func (m *Manager) archivePath(rec *Record) (string, error) {
+	root := filepath.Join(m.Home, config.DirBackups)
+	full, err := security.SafeJoin(m.Home, rec.ArchivePath)
+	if err != nil || !security.WithinRoot(root, full) || full == root {
+		return "", errors.New("invalid backup archive path")
+	}
+	return security.EvalWithinRoot(root, full)
 }
 
 func (m *Manager) Get(backupID string) (*Record, error) {

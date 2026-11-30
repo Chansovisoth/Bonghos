@@ -7,9 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,8 +65,9 @@ func (a *App) secureHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		h.Set("Content-Security-Policy",
-			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "+
-				"script-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'")
+			"default-src 'self'; img-src 'self' data: https://cdn.discordapp.com; style-src 'self' 'unsafe-inline'; "+
+				"script-src 'self' https://challenges.cloudflare.com; connect-src 'self' ws: wss: https://challenges.cloudflare.com; "+
+				"frame-src https://challenges.cloudflare.com; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -126,7 +130,7 @@ func (a *App) sessionUser(r *http.Request) (*auth.User, error) {
 func (a *App) requirePerm(p authorization.Permission, next http.HandlerFunc) http.HandlerFunc {
 	return a.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		u := currentUser(r)
-		if u == nil || !authorization.Has(u.Role, p) {
+		if u == nil || !a.hasPermission(u.Role, p) {
 			writeErr(w, http.StatusForbidden, errors.New("permission denied"))
 			return
 		}
@@ -182,4 +186,58 @@ func remoteIP(r *http.Request) string {
 		host = host[:i]
 	}
 	return host
+}
+
+type serverTargetKey struct{}
+
+func (a *App) serverRoute(mux *http.ServeMux, method, legacy, endpoint string,
+	permission authorization.Permission, handler http.HandlerFunc) {
+	target := a.requirePerm(permission, func(w http.ResponseWriter, r *http.Request) {
+		inst, err := a.requestInstance(r)
+		if err != nil && r.PathValue("serverID") != "" {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		if inst != nil && method != http.MethodGet &&
+			(strings.HasPrefix(endpoint, "files/") || strings.HasPrefix(endpoint, "configuration/")) {
+			release, err := operations.ServerLock(a.Home, inst.ID)
+			if err != nil {
+				writeErr(w, 409, err)
+				return
+			}
+			defer release()
+			if err := a.checkStorage(inst); err != nil {
+				writeErr(w, 409, err)
+				return
+			}
+		}
+		handler(w, r.WithContext(context.WithValue(r.Context(), serverTargetKey{}, inst)))
+	})
+	mux.HandleFunc(method+" "+legacy, target)
+	mux.HandleFunc(method+" /api/servers/{serverID}/"+endpoint, target)
+}
+
+func (a *App) requestServerID(r *http.Request) int64 {
+	inst, _ := a.requestInstance(r)
+	if inst == nil {
+		return 0
+	}
+	return inst.ID
+}
+
+func (a *App) requestInstance(r *http.Request) (*instance.Instance, error) {
+	if inst, ok := r.Context().Value(serverTargetKey{}).(*instance.Instance); ok {
+		if inst == nil {
+			return nil, errors.New("no active server project selected")
+		}
+		return inst, nil
+	}
+	if raw := r.PathValue("serverID"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, errors.New("invalid server ID")
+		}
+		return a.Instances.ByID(id)
+	}
+	return a.activeInstance()
 }

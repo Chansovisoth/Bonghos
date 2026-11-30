@@ -18,7 +18,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: source/go.mod
           cache-dependency-path: source/go.sum
 
       - name: gofmt
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: source/go.mod
           cache-dependency-path: source/go.sum
 
       # The SQLite driver is a cgo package: CGO_ENABLED=0 builds link fine but

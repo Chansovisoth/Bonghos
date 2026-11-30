@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -17,6 +18,7 @@ import (
 type Sample struct {
 	CollectedAt    string  `json:"collected_at"`
 	CPUPercent     float64 `json:"cpu_percent"`
+	HostCPUPercent float64 `json:"host_cpu_percent"`
 	RSSBytes       int64   `json:"rss_bytes"` // resident memory (NOT Java heap)
 	HostMemTotal   int64   `json:"host_mem_total"`
 	HostMemAvail   int64   `json:"host_mem_avail"`
@@ -28,18 +30,27 @@ type Sample struct {
 	OnlinePlayers  int     `json:"online_players"`
 	UptimeSeconds  int64   `json:"uptime_seconds"`
 	JavaPID        int     `json:"java_pid"`
+	ProcessPID     int     `json:"process_pid,omitempty"`
 }
 
 // Collector tracks CPU tick deltas per PID between samples.
 type Collector struct {
-	lastProc map[int]uint64
-	lastTot  uint64
-	clockTck float64
-	nCPU     float64
+	mu           sync.Mutex
+	hostSampleAt time.Time
+	hostIdle     uint64
+	hostTotal    uint64
+	hostCPU      float64
+	lastProc     map[int]processTicks
+	nCPU         float64
 }
 
 func NewCollector() *Collector {
-	return &Collector{lastProc: map[int]uint64{}, clockTck: 100, nCPU: float64(numCPU())}
+	return &Collector{lastProc: make(map[int]processTicks), nCPU: float64(numCPU())}
+}
+
+type processTicks struct {
+	process uint64
+	total   uint64
 }
 
 func numCPU() int {
@@ -65,33 +76,25 @@ func (c *Collector) ProcessCPU(pid int) float64 {
 	if pid <= 0 {
 		return 0
 	}
-	procTicks := readProcTicks(pid)
-	totTicks := readTotalTicks()
-	defer func() {
-		c.lastProc[pid] = procTicks
-		c.lastTot = totTicks
-	}()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sampleProcessCPU(pid, readProcTicks(pid), readTotalTicks())
+}
 
-	// A zero reading means /proc was unreadable or the process has gone. Do
-	// not treat it as "used no CPU"; it is an absence of data.
-	if procTicks == 0 || totTicks == 0 {
-		return 0
-	}
-	prevP, okP := c.lastProc[pid], c.lastProc[pid] > 0
-	if !okP || c.lastTot == 0 {
-		return 0 // first sample for this PID: nothing to compare against
-	}
-	// Counters going backwards means the PID was reused or the host counter
-	// reset. Re-baseline silently rather than reporting nonsense.
-	if procTicks < prevP || totTicks <= c.lastTot {
+func (c *Collector) sampleProcessCPU(pid int, procTicks, totTicks uint64) float64 {
+	prev := c.lastProc[pid]
+	c.lastProc[pid] = processTicks{process: procTicks, total: totTicks}
+	if procTicks == 0 || totTicks == 0 || prev.process == 0 || prev.total == 0 {
 		return 0
 	}
 
-	dp := float64(procTicks - prevP)
-	dt := float64(totTicks - c.lastTot)
-	if dt <= 0 {
+	// Reset the baseline if a process or host counter goes backwards.
+	if procTicks < prev.process || totTicks <= prev.total {
 		return 0
 	}
+
+	dp := float64(procTicks - prev.process)
+	dt := float64(totTicks - prev.total)
 	pct := dp / dt * 100 * c.nCPU
 
 	// A process cannot use more than every core. Small overshoots happen from
@@ -113,6 +116,8 @@ func (c *Collector) ProcessCPU(pid int) float64 {
 // this when a server stops so the next start is measured from its own zero
 // rather than against a dead process's counters.
 func (c *Collector) ForgetProcess(pid int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if pid > 0 {
 		delete(c.lastProc, pid)
 	}
@@ -139,21 +144,55 @@ func readProcTicks(pid int) uint64 {
 }
 
 func readTotalTicks() uint64 {
+	total, _ := readHostTicks()
+	return total
+}
+
+func readHostTicks() (total, idle uint64) {
 	data, err := os.ReadFile("/proc/stat")
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "cpu ") {
-			var tot uint64
-			for _, f := range strings.Fields(line)[1:] {
-				v, _ := strconv.ParseUint(f, 10, 64)
-				tot += v
-			}
-			return tot
+	line, _, _ := strings.Cut(string(data), "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 9 || fields[0] != "cpu" {
+		return 0, 0
+	}
+	// Guest times are already counted in user and nice.
+	for i, field := range fields[1:9] {
+		ticks, err := strconv.ParseUint(field, 10, 64)
+		if err != nil {
+			return 0, 0
+		}
+		total += ticks
+		if i == 3 || i == 4 {
+			idle += ticks
 		}
 	}
-	return 0
+	return total, idle
+}
+
+// HostCPU reports utilization across all cores. Reuse recent measurements so
+// sampling several servers at once does not reset the host baseline each time.
+func (c *Collector) HostCPU() float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if now.Sub(c.hostSampleAt) < time.Second {
+		return c.hostCPU
+	}
+	total, idle := readHostTicks()
+	if total == 0 {
+		return c.hostCPU
+	}
+	if c.hostTotal > 0 && total > c.hostTotal && idle >= c.hostIdle {
+		delta, idleDelta := total-c.hostTotal, idle-c.hostIdle
+		if idleDelta <= delta {
+			c.hostCPU = 100 * float64(delta-idleDelta) / float64(delta)
+		}
+	}
+	c.hostTotal, c.hostIdle, c.hostSampleAt = total, idle, now
+	return c.hostCPU
 }
 
 // ProcessRSS returns the resident set size of pid in bytes.
@@ -227,11 +266,11 @@ func DiskUsage(path string) (int64, int64) {
 func StoreSample(db *sql.DB, instanceID int64, s *Sample) {
 	db.Exec(`INSERT INTO metrics (collected_at, instance_id, cpu_percent, rss_bytes,
 		host_mem_total, host_mem_avail, load1, disk_total, disk_free,
-		server_dir_bytes, backup_dir_bytes, online_players)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		server_dir_bytes, backup_dir_bytes, online_players, host_cpu_percent)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.CollectedAt, instanceID, s.CPUPercent, s.RSSBytes,
 		s.HostMemTotal, s.HostMemAvail, s.Load1, s.DiskTotal, s.DiskFree,
-		s.ServerDirBytes, s.BackupDirBytes, s.OnlinePlayers)
+		s.ServerDirBytes, s.BackupDirBytes, s.OnlinePlayers, s.HostCPUPercent)
 }
 
 // Prune removes samples older than retention.
@@ -241,12 +280,12 @@ func Prune(db *sql.DB, retention time.Duration) {
 }
 
 // History returns recent samples (ascending time), capped.
-func History(db *sql.DB, since time.Time, limit int) ([]Sample, error) {
+func History(db *sql.DB, instanceID int64, since time.Time, limit int) ([]Sample, error) {
 	rows, err := db.Query(`SELECT collected_at, cpu_percent, rss_bytes, host_mem_total,
 		host_mem_avail, load1, disk_total, disk_free, server_dir_bytes,
-		backup_dir_bytes, online_players
-		FROM metrics WHERE collected_at >= ? ORDER BY collected_at ASC LIMIT ?`,
-		since.UTC().Format(time.RFC3339), limit)
+		backup_dir_bytes, online_players, host_cpu_percent
+		FROM metrics WHERE instance_id=? AND collected_at >= ? ORDER BY collected_at ASC LIMIT ?`,
+		instanceID, since.UTC().Format(time.RFC3339), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +295,7 @@ func History(db *sql.DB, since time.Time, limit int) ([]Sample, error) {
 		var s Sample
 		if err := rows.Scan(&s.CollectedAt, &s.CPUPercent, &s.RSSBytes, &s.HostMemTotal,
 			&s.HostMemAvail, &s.Load1, &s.DiskTotal, &s.DiskFree,
-			&s.ServerDirBytes, &s.BackupDirBytes, &s.OnlinePlayers); err != nil {
+			&s.ServerDirBytes, &s.BackupDirBytes, &s.OnlinePlayers, &s.HostCPUPercent); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

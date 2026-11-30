@@ -1,0 +1,252 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/Chansovisoth/Bonghos/internal/authorization"
+	"github.com/Chansovisoth/Bonghos/internal/backup"
+	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/scheduler"
+)
+
+func createScopedFixture(t *testing.T, a *App, slug string) *instance.Instance {
+	t.Helper()
+	inst := &instance.Instance{Slug: slug, DisplayName: slug, SourceType: "existing-directory"}
+	if err := a.Instances.Create(inst); err != nil {
+		t.Fatal(err)
+	}
+	dir := inst.AbsoluteDir(a.Home)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "same.txt"), []byte(slug), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return inst
+}
+
+func TestScopedRoutesAndStreamsKeepServerIdentity(t *testing.T) {
+	env := newTestEnv(t)
+	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	c := env.newClient()
+	c.mustLogin("owner", "correct horse battery", secret)
+	a := createScopedFixture(t, env.app, "moon")
+	b := createScopedFixture(t, env.app, "lake")
+	if err := env.app.Instances.SetActive(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	prefix := func(s *instance.Instance) string { return fmt.Sprintf("/api/servers/%d", s.ID) }
+	for _, test := range []struct{ url, want string }{
+		{"/api/files/content?path=same.txt", "moon"},
+		{prefix(b) + "/files/content?path=same.txt", "lake"},
+	} {
+		status, body := c.do(http.MethodGet, test.url, nil, nil)
+		if status != 200 || !strings.Contains(string(body), test.want) {
+			t.Fatalf("%s: %d %s", test.url, status, body)
+		}
+	}
+	s := &scheduler.Schedule{InstanceID: b.ID, Name: "Lake schedule", Enabled: true, Timezone: "UTC",
+		ScheduleType: "daily", ScheduleExpression: "23:59", Action: "start_server"}
+	if err := env.app.Sched.Create(s); err != nil {
+		t.Fatal(err)
+	}
+	wrong := fmt.Sprintf("%s/schedules/%d/history", prefix(a), s.ID)
+	if code, body := c.do(http.MethodGet, wrong, nil, nil); code != 404 {
+		t.Fatalf("wrong server schedule: %d %s", code, body)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	open := func(inst *instance.Instance) *websocket.Conn {
+		t.Helper()
+		req, _ := http.NewRequest("GET", env.server.URL, nil)
+		headers := http.Header{}
+		for _, cookie := range c.http.Jar.Cookies(req.URL) {
+			headers.Add("Cookie", cookie.String())
+		}
+		conn, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(env.server.URL, "http")+prefix(inst)+"/ws", headers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.WriteJSON(map[string]string{"action": "subscribe", "topic": "console"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(4 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	ac, bc := open(a), open(b)
+	for env.app.Hub.ServerSubscriberCount(a.ID, "console") != 1 || env.app.Hub.ServerSubscriberCount(b.ID, "console") != 1 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("subscription was not registered")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	env.app.broadcastServer(a.ID, "console", "line", "moon output")
+	env.app.broadcastServer(b.ID, "console", "line", "lake output")
+	for _, it := range []struct {
+		conn *websocket.Conn
+		inst *instance.Instance
+	}{{ac, a}, {bc, b}} {
+		var event struct {
+			ID   int64  `json:"server_id"`
+			Data string `json:"data"`
+		}
+		if err := it.conn.ReadJSON(&event); err != nil || event.ID != it.inst.ID || event.Data != it.inst.Slug+" output" {
+			t.Fatalf("%s stream: %#v (%v)", it.inst.Slug, event, err)
+		}
+	}
+	if code, body := c.do(http.MethodPost, prefix(b)+"/select", json.RawMessage("{}"), nil); code != 200 {
+		t.Fatalf("select: %d %s", code, body)
+	}
+	code, body := c.do(http.MethodGet, "/api/files/content?path=same.txt", nil, nil)
+	if code != 200 || !strings.Contains(string(body), "lake") {
+		t.Fatalf("legacy default: %d %s", code, body)
+	}
+}
+
+func TestServerIdentityIsNeverReused(t *testing.T) {
+	a, err := New(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	before := createScopedFixture(t, a, "first")
+	if err := a.Instances.Delete(before.ID); err != nil {
+		t.Fatal(err)
+	}
+	after := createScopedFixture(t, a, "second")
+	if before.ID >= after.ID {
+		t.Fatalf("server IDs reused: %d, %d", before.ID, after.ID)
+	}
+}
+
+func TestLinkedStorageWaitsForExpectedMount(t *testing.T) {
+	a, err := New(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	inst := createScopedFixture(t, a, "linked")
+	inst.ExternalDirectory = true
+	inst.ServerDirectory = t.TempDir()
+	if err := a.Instances.SetDirectory(inst); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(a.Home, "system", "runtime", fmt.Sprintf("%d.mount", inst.ID))
+	if err := os.WriteFile(marker, []byte("missing mount"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a.status(inst.ID)["state"] != "waiting for storage" {
+		t.Fatalf("storage state: %#v", a.status(inst.ID))
+	}
+	if err := a.recordMount(inst); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.checkStorage(inst); err != nil {
+		t.Fatal(err)
+	}
+	if a.status(inst.ID)["state"] != "stopped" {
+		t.Fatalf("storage returned but state is %#v", a.status(inst.ID))
+	}
+}
+
+func TestBackupRetentionAndRestoreAsNewStayScoped(t *testing.T) {
+	env := newTestEnv(t)
+	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	c := env.newClient()
+	c.mustLogin("owner", "correct horse battery", secret)
+	source := createScopedFixture(t, env.app, "original")
+	sibling := createScopedFixture(t, env.app, "other")
+	ctx := context.Background()
+	old, err := env.app.RunBackup(ctx, source, backup.TypeFull, "offline", "manual", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Backups.SetProtected(old.BackupID, true); err != nil {
+		t.Fatal(err)
+	}
+	prefix := fmt.Sprintf("/api/servers/%d/backups", source.ID)
+	if code, body := c.do(http.MethodPatch, prefix+"/retention", map[string]int{"max_count": 1}, nil); code != 200 {
+		t.Fatalf("set retention: %d %s", code, body)
+	}
+	other, err := env.app.RunBackup(ctx, sibling, backup.TypeFull, "offline", "manual", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.RunBackup(ctx, source, backup.TypeFull, "offline", "manual", 0); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := env.app.Backups.List(source.ID)
+	if err != nil || len(remaining) != 1 || remaining[0].BackupID != old.BackupID {
+		t.Fatalf("retention: %+v %v", remaining, err)
+	}
+	if _, err := env.app.Backups.Get(other.BackupID); err != nil {
+		t.Fatalf("sibling backup lost: %v", err)
+	}
+	status, body := c.do(http.MethodPost, prefix+"/"+old.BackupID+"/restore-as-new", map[string]string{"display_name": "Cloned world"}, nil)
+	if status != 201 {
+		t.Fatalf("restore as new: %d %s", status, body)
+	}
+	var clone instance.Instance
+	if err := json.Unmarshal([]byte(body), &clone); err != nil {
+		t.Fatal(err)
+	}
+	if clone.ID == source.ID || clone.AutostartEnabled || clone.ServerDirectory == source.ServerDirectory {
+		t.Fatalf("invalid cloned server: %+v", clone)
+	}
+	data, err := os.ReadFile(filepath.Join(clone.AbsoluteDir(env.app.Home), "same.txt"))
+	if err != nil || string(data) != "original" {
+		t.Fatalf("clone content: %q %v", data, err)
+	}
+}
+
+func TestHytaleConfigurationUsesServerScopedActiveLayout(t *testing.T) {
+	env := newTestEnv(t)
+	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	client := env.newClient()
+	client.mustLogin("owner", "correct horse battery", secret)
+	inst := &instance.Instance{
+		Slug: "nested-hytale", DisplayName: "Hytale", ServerType: game.Hytale, SourceType: "existing-directory",
+	}
+	if err := env.app.Instances.Create(inst); err != nil {
+		t.Fatal(err)
+	}
+	root := inst.AbsoluteDir(env.home)
+	if err := os.MkdirAll(filepath.Join(root, "Server"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, value := range map[string]string{"Server/HytaleServer.jar": "fixture", "Server/config.json": "nested hytale config", "Assets.zip": "fixture"} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := createScopedFixture(t, env.app, "other")
+	addr := fmt.Sprintf("/api/servers/%d", inst.ID)
+	configPath := struct {
+		Path string `json:"configuration_path"`
+	}{}
+	if code, body := client.do(http.MethodGet, addr+"/configuration", nil, &configPath); code != 200 || configPath.Path != "Server/config.json" {
+		t.Fatalf("configuration route: %d %s", code, body)
+	}
+	if code, body := client.do(http.MethodGet, addr+"/files/content?path="+configPath.Path, nil, nil); code != 200 || !strings.Contains(body, "nested hytale config") {
+		t.Fatalf("config editor read: %d %s", code, body)
+	}
+	wrong := fmt.Sprintf("/api/servers/%d/files/content?path=%s", other.ID, configPath.Path)
+	if code, _ := client.do(http.MethodGet, wrong, nil, nil); code == 200 {
+		t.Fatal("another server returned the Hytale configuration")
+	}
+}

@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -13,19 +14,23 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/auth"
 	"github.com/Chansovisoth/Bonghos/internal/backup"
+	"github.com/Chansovisoth/Bonghos/internal/bot"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/database"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
+	"github.com/Chansovisoth/Bonghos/internal/playit"
 	"github.com/Chansovisoth/Bonghos/internal/scheduler"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
+	"github.com/Chansovisoth/Bonghos/internal/turnstile"
 	"github.com/Chansovisoth/Bonghos/internal/websocket"
 )
 
@@ -46,12 +51,31 @@ type App struct {
 	Backups    *backup.Manager
 	Sched      *scheduler.Scheduler
 	Hub        *websocket.Hub
-	Runner     *Runner
-
-	// Startup phases already reported for the current server run.
-	phaseMu    sync.Mutex
-	seenPhases map[string]bool
+	runnersMu  sync.Mutex
+	runners    map[int64]*Runner
 	Collector  *monitoring.Collector
+
+	Turnstile               *turnstile.Service
+	Bots                    *bot.Store
+	BotNotify               *bot.Dispatcher
+	Playit                  *playit.Store
+	PlayitAPI               *playit.Client
+	PlayitStatus            func(context.Context) playit.AgentStatus
+	PlayitDaemonAvailable   func() bool
+	PlayitServiceReconcile  func(playit.Config) string
+	PlayitBootRetryInterval time.Duration
+
+	botLifecycleMu    sync.Mutex
+	botLifecycle      map[int64]botServerLifecycle
+	playitMu          sync.Mutex
+	playitSyncMu      sync.Mutex
+	playitSyncRunning bool
+	playitSyncPending map[int64]bool
+	playitRuntimeMu   sync.Mutex
+	playitParent      context.Context
+	playitCancel      context.CancelFunc
+	playitDone        chan struct{}
+	playitRunID       uint64
 
 	WebFS fs.FS // embedded frontend (dist), may be nil in dev
 
@@ -102,16 +126,25 @@ func New(home string, webFS fs.FS) (*App, error) {
 	}
 	a.Auth = &auth.Store{DB: db, SecretKey: key, Sessions: time.Duration(cfg.SessionHours) * time.Hour}
 	a.Instances = &instance.Store{DB: db}
+	a.Turnstile = &turnstile.Service{Store: &turnstile.Store{DB: db, SecretKey: key}}
+	a.Bots = &bot.Store{DB: db, SecretKey: key}
+	a.BotNotify = &bot.Dispatcher{Store: a.Bots, Sender: bot.NewSender(), Logf: a.Logf}
+	a.Playit = &playit.Store{DB: db, SecretKey: key}
+	a.PlayitAPI = &playit.Client{Version: Version}
+	a.PlayitStatus = func(ctx context.Context) playit.AgentStatus { return playit.ManagedAgentStatus(ctx, home) }
+	a.PlayitDaemonAvailable = func() bool { return playit.DaemonAvailable(home) }
 	a.Operations = operations.NewStore(db)
 	a.OpLock = operations.NewLock(home)
-	a.Backups = &backup.Manager{Home: home, DB: db}
+	a.Backups = &backup.Manager{Home: home, DB: db, RestoreReserve: cfg.FreeSpaceReserveMB << 20}
 	a.Hub = websocket.NewHub()
-	a.Runner = newRunner(a)
+	a.runners = make(map[int64]*Runner)
 	a.Collector = monitoring.NewCollector()
+	a.Collector.HostCPU()
 	a.Sched = &scheduler.Scheduler{DB: db, Exec: &executor{app: a}, Log: a.Logf}
 
 	a.Operations.OnUpdate(func(op *operations.Operation) {
-		a.Hub.Broadcast("servers", "operation", op)
+		a.Hub.Broadcast("servers", "operation", op.ForViewer(false))
+		a.Hub.Broadcast("operations", "operation", op.ForViewer(true))
 	})
 	return a, nil
 }
@@ -132,22 +165,41 @@ func (a *App) activeInstance() (*instance.Instance, error) {
 
 // Serve runs the HTTP server and background loops until ctx is cancelled.
 func (a *App) Serve(ctx context.Context) error {
+	release, err := operations.RuntimeLock(a.Home, 0, ".panel.lock")
+	if err != nil {
+		return fmt.Errorf("control plane lease: %w", err)
+	}
+	defer release()
+	addr := net.JoinHostPort(a.Cfg.BindAddress, fmt.Sprintf("%d", a.Cfg.Port))
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	a.Operations.CleanStale()
+	a.playitRuntimeMu.Lock()
+	a.playitParent = ctx
+	a.playitRuntimeMu.Unlock()
+	defer a.stopForegroundPlayit()
 
+	go a.BotNotify.RunTelegramCommands(ctx)
+	go a.BotNotify.RunDiscordCommands(ctx)
+	go a.bootPlayit(ctx)
 	go a.Sched.Run(ctx)
 	go a.metricsLoop(ctx)
 	go a.playerPollLoop(ctx)
 	go a.bootAutostart(ctx)
-	go a.Runner.attachConsole()
+	go a.watchRuntimes(ctx)
 
-	addr := net.JoinHostPort(a.Cfg.BindAddress, fmt.Sprintf("%d", a.Cfg.Port))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           a.routes(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
+	go func() { errCh <- srv.Serve(listener) }()
 	a.Logf("bonghos %s serving on http://%s", Version, addr)
 	fmt.Printf("Bonghos %s — Web UI: http://%s\n", Version, addr)
 
@@ -162,16 +214,28 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 }
 
-// bootAutostart starts the active project once after control-plane startup
+// bootAutostart starts opted-in servers after control-plane startup
 // when autostart is enabled, honoring boot delay, conflicts and recovery.
 func (a *App) bootAutostart(ctx context.Context) {
-	inst, err := a.activeInstance()
-	if err != nil || !inst.AutostartEnabled {
+	all, err := a.Instances.List()
+	if err != nil {
+		a.Logf("load autostart servers: %v", err)
+		return
+	}
+	for _, inst := range all {
+		if inst.AutostartEnabled {
+			go a.bootServer(ctx, inst)
+		}
+	}
+}
+
+func (a *App) bootServer(ctx context.Context, inst *instance.Instance) {
+	if ctx.Err() != nil {
 		return
 	}
 	// Unclean shutdown classification.
 	unclean := false
-	if ps, _ := supervisor.LoadPersisted(a.Home); ps != nil {
+	if ps, _ := supervisor.LoadServerState(a.Home, inst.ID); ps != nil {
 		stale, wasUnclean := supervisor.StaleCheck(ps)
 		if !stale {
 			return // already running
@@ -193,13 +257,29 @@ func (a *App) bootAutostart(ctx context.Context) {
 		return
 	case <-time.After(delay):
 	}
-	if a.Runner.Online() {
+	runner := a.RunnerFor(inst.ID)
+	if runner.Online() {
 		return // duplicate-start prevention
 	}
-	if err := a.Runner.Start(ctx); err != nil {
-		a.Logf("autostart failed: %v", err)
-		a.audit(0, "system", "autostart_failed", inst.Slug, err.Error(), "")
-		return
+	for {
+		err := runner.Start(ctx)
+		if err == nil {
+			break
+		}
+		if runner.Online() {
+			return
+		}
+		if !errors.Is(err, errStorageUnavailable) && !errors.Is(err, operations.ErrLockBusy) && !errors.Is(err, ErrBusy) {
+			a.Logf("autostart failed: %v", err)
+			a.audit(0, "system", "autostart_failed", inst.Slug, err.Error(), "")
+			return
+		}
+		a.broadcastStatus(inst.ID)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
 	}
 	kind := "autostart"
 	if unclean {
@@ -224,66 +304,124 @@ func (a *App) metricsLoop(ctx context.Context) {
 		case <-pruneT.C:
 			monitoring.Prune(a.DB, time.Duration(a.Cfg.MetricsRetentionDays)*24*time.Hour)
 		case <-slow.C:
-			// Sample at a lower rate when nobody is watching.
-			watching := a.Hub.SubscriberCount("performance") > 0 || a.Hub.SubscriberCount("overview") > 0
-			s := a.collectSample()
-			instID := a.activeInstanceIDQuiet()
-			monitoring.StoreSample(a.DB, instID, s)
-			if watching {
-				a.Hub.Broadcast("performance", "sample", s)
-				a.Hub.Broadcast("overview", "sample", s)
+			instances, err := a.Instances.List()
+			if err != nil {
+				continue
+			}
+			for _, inst := range instances {
+				if !a.RunnerFor(inst.ID).Online() {
+					continue
+				}
+				s := a.collectSample(inst.ID)
+				monitoring.StoreSample(a.DB, inst.ID, s)
+				a.broadcastServer(inst.ID, "performance", "sample", s)
+				a.broadcastServer(inst.ID, "overview", "sample", s)
 			}
 		}
 	}
 }
 
-func (a *App) collectSample() *monitoring.Sample {
+func (a *App) collectSample(id int64) *monitoring.Sample {
 	s := &monitoring.Sample{CollectedAt: time.Now().UTC().Format(time.RFC3339)}
-	_, ps := a.Runner.State()
-	if ps != nil && ps.JavaPID > 0 {
+	state, ps := a.RunnerFor(id).State()
+	if ps != nil && (state == "running" || state == "starting" || state == "stopping") {
+		pid := ps.JavaPID
+		if pid == 0 {
+			pid = ps.ScriptPID
+		}
 		s.JavaPID = ps.JavaPID
-		s.CPUPercent = a.Collector.ProcessCPU(ps.JavaPID)
-		s.RSSBytes = monitoring.ProcessRSS(ps.JavaPID)
+		s.ProcessPID = pid
+		s.CPUPercent = a.Collector.ProcessCPU(pid)
+		s.RSSBytes = monitoring.ProcessRSS(pid)
 		if t, err := time.Parse(time.RFC3339, ps.StartedAt); err == nil {
 			s.UptimeSeconds = int64(time.Since(t).Seconds())
 		}
 	}
+	s.HostCPUPercent = a.Collector.HostCPU()
 	s.HostMemTotal, s.HostMemAvail = monitoring.HostMemory()
 	s.Load1 = monitoring.LoadAvg()
 	s.DiskTotal, s.DiskFree = monitoring.DiskUsage(a.Home)
 	var online int
-	if id := a.activeInstanceIDQuiet(); id != 0 {
+	if id != 0 {
 		_ = a.DB.QueryRow(`SELECT COUNT(*) FROM players WHERE instance_id=? AND is_online=1`, id).Scan(&online)
 	}
 	s.OnlinePlayers = online
 	return s
 }
 
-// playerPollLoop issues `list` periodically while relevant pages are open.
-func (a *App) playerPollLoop(ctx context.Context) {
-	t := time.NewTicker(12 * time.Second)
-	defer t.Stop()
+// watchRuntimes reconnects surviving supervisors and publishes inventory state.
+func (a *App) watchRuntimes(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	seen := map[int64]string{}
 	for {
+		instances, _ := a.Instances.List()
+		for _, inst := range instances {
+			r := a.RunnerFor(inst.ID)
+			state, ps := r.State()
+			key := state
+			if ps != nil {
+				key += ps.StartedAt
+			}
+			if r.Online() {
+				go r.attachConsole()
+				if state == "running" {
+					go r.resumeSaving()
+				}
+			}
+			if seen[inst.ID] != key {
+				a.observeBotLifecycle(inst.ID, state)
+				if state == "running" {
+					a.schedulePlayitServerSync(inst.ID, false)
+				}
+				if state == "stopped" || state == "crashed" {
+					a.reconcileOnline(inst.ID, nil)
+				}
+				seen[inst.ID] = key
+				a.broadcastStatus(inst.ID)
+			}
+		}
 		select {
 		case <-ctx.Done():
+			a.runnersMu.Lock()
+			for _, r := range a.runners {
+				r.mu.Lock()
+				if r.console != nil {
+					r.console.Close()
+				}
+				r.mu.Unlock()
+			}
+			a.runnersMu.Unlock()
 			return
-		case <-t.C:
-			if a.Hub.SubscriberCount("players") == 0 && a.Hub.SubscriberCount("overview") == 0 {
-				continue
-			}
-			if st, _ := a.Runner.State(); st != "running" {
-				continue
-			}
-			// Internal bookkeeping: the reply is parsed for the player list
-			// but kept out of the operator's console.
-			_ = a.Runner.SendInternalCommand("list")
+		case <-tick.C:
 		}
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Player tracking helpers
-// ---------------------------------------------------------------------------
+func (a *App) playerPollLoop(ctx context.Context) {
+	tick := time.NewTicker(12 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			instances, _ := a.Instances.List()
+			for _, inst := range instances {
+				if a.Hub.ServerSubscriberCount(inst.ID, "players") == 0 &&
+					a.Hub.ServerSubscriberCount(inst.ID, "overview") == 0 {
+					continue
+				}
+				r := a.RunnerFor(inst.ID)
+				if st, _ := r.State(); st == "running" {
+					if p, err := r.profile(); err == nil && p.MinecraftJava {
+						go r.pollPlayers()
+					}
+				}
+			}
+		}
+	}
+}
 
 func (a *App) recordPlayerJoin(instID int64, name string) {
 	if instID == 0 || name == "" {
@@ -366,14 +504,33 @@ func (a *App) audit(userID int64, username, action, target, detail, remote strin
 	})
 }
 
-func (a *App) broadcastStatus() {
-	st, ps := a.Runner.State()
-	payload := map[string]any{"state": st}
+func (a *App) broadcastServer(id int64, topic, event string, payload any) {
+	if id > 0 {
+		a.Hub.BroadcastServer(id, topic, event, payload)
+	}
+}
+
+func (a *App) status(id int64) map[string]any {
+	st, ps := a.RunnerFor(id).State()
+	payload := map[string]any{"state": st, "server_id": id}
 	if ps != nil {
 		payload["detail"] = ps
 	}
-	a.Hub.Broadcast("overview", "status", payload)
-	a.Hub.Broadcast("console", "status", payload)
+	if inst, err := a.Instances.ByID(id); err == nil {
+		payload["eula"] = a.eulaAccepted(inst)
+		if stateErr := a.checkStorage(inst); errors.Is(stateErr, errStorageUnavailable) && !a.RunnerFor(id).Online() && inst.ExternalDirectory {
+			payload["state"] = "waiting for storage"
+			payload["reason"] = stateErr.Error()
+		}
+	}
+	return payload
+}
+
+func (a *App) broadcastStatus(id int64) {
+	payload := a.status(id)
+	a.broadcastServer(id, "overview", "status", payload)
+	a.broadcastServer(id, "console", "status", payload)
+	a.Hub.Broadcast("servers", "server_status", payload)
 }
 
 // ActiveInstance is the exported accessor used by the CLI.
@@ -388,3 +545,30 @@ func (a *App) RunBackup(ctx context.Context, inst *instance.Instance, t backup.T
 // Handler exposes the fully wired HTTP handler (middleware, routes, SPA) so
 // tests can drive the real API through httptest without opening a socket.
 func (a *App) Handler() http.Handler { return a.routes() }
+
+func (a *App) auditServer(id, userID int64, username, action, target, detail, remote string) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = a.DB.Exec(`INSERT INTO audit_log (occurred_at,user_id,username,action,target,detail,remote_addr,instance_id)
+		VALUES (?,?,?,?,?,?,?,?)`, now, userID, username, action, target, detail, remote, id)
+	a.broadcastServer(id, "activity", "event", map[string]any{"username": username, "action": action, "target": target, "at": now})
+}
+
+func consoleAuditDetail(command string) string {
+	verb, _, _ := strings.Cut(strings.ToLower(strings.TrimLeft(command, "/ ")), " ")
+	switch verb {
+	case "auth", "login", "password", "token":
+		return "[redacted]"
+	}
+	return command
+}
+
+func (a *App) runningServerCount() int {
+	all, _ := a.Instances.List()
+	running := 0
+	for _, inst := range all {
+		if a.RunnerFor(inst.ID).Online() {
+			running++
+		}
+	}
+	return running
+}

@@ -1,6 +1,6 @@
 # Bonghos
 
-**A free-forever, open-source, self-hosted web control panel for modded Minecraft servers on Linux.**
+**A free, open-source web control panel for self-hosted game servers on Linux.**
 
 *Bonghos* (បង្ហោះ) is the Khmer word for **hosting**.
 
@@ -9,8 +9,8 @@
 - Status: v0.1.1 — early, actively developed. See [Known limitations](#known-limitations).
 
 Bonghos imports, configures, runs, monitors, schedules, backs up, restores and manages
-Minecraft Java Edition modded servers directly on Linux — no Docker, no cloud account,
-no subscription, no telemetry.
+game servers directly on Linux. The panel runs natively with no Docker, cloud account,
+subscription, or telemetry.
 
 ---
 
@@ -49,7 +49,7 @@ Any future telemetry would be disabled by default and strictly opt-in.
 ## Features
 
 **Server projects**
-- Multiple stored projects; one runs at a time (v1)
+- Concurrent game servers on one Linux host, each with its own runtime and management pages
 - Add packs by drag-and-drop upload, file picker, direct server-side URL download,
   local archive, or importing an existing directory
 - Streaming uploads with progress, speed, ETA and cancellation
@@ -64,6 +64,8 @@ Any future telemetry would be disabled by default and strictly opt-in.
 - Java selection and safe RAM/JVM argument editing
 - Restart policies with backoff and crash-loop protection
 - Autostart after reboot with unclean-shutdown recovery
+- Log diagnostics in Overview and Console, with explanations, suggested fixes,
+  matching evidence, and a copyable report retained in the activity timeline
 
 **Operations**
 - Process and host monitoring with historical charts
@@ -73,6 +75,9 @@ Any future telemetry would be disabled by default and strictly opt-in.
 - Full, world-only and configuration-only backups, online or offline
 - Backup verification, retention policies and restore (including restore-as-new)
 - Constrained file manager scoped to the server directory
+- File syntax highlighting for 43 languages, including JSON, Python, Java,
+  JavaScript, shell/Batch/PowerShell scripts, YAML, TOML and server settings,
+  with an optional language override
 
 **Accounts and security**
 - Multiple accounts with **mandatory** TOTP two-factor authentication, enrolled
@@ -88,7 +93,84 @@ Any future telemetry would be disabled by default and strictly opt-in.
 - `doctor --repair` re-resolves everything after a move
 - Portable export/import archives
 
+### Server log diagnostics
+
+Overview and Console show recognized problems for the current or last server
+run, with suggested steps and a **Copy report** action. Expand a matching entry
+in **Recent activity** to review previous findings. Matching log evidence is
+visible only to roles with console access.
+
+The built-in rules cover unsupported network address families (IPv4/IPv6),
+occupied ports, unavailable bind addresses, generic bind failures, unaccepted
+EULAs, incompatible Java versions, heap allocation failures, heap exhaustion,
+other JVM memory failures, full storage, world locks, and missing or incompatible
+mod dependencies. A generic bind warning never establishes a port conflict;
+the specific exception takes precedence when recognized. Repeated matches are
+recorded once per issue per run, including console replay after reconnecting.
+
+These are log-based suggestions, not a complete health check. Unknown errors
+remain available in the console and server logs. Bonghos does not apply fixes
+automatically. For packs that regenerate `user_jvm_args.txt`, change JVM options
+in the source configuration, such as `JAVA_ARGS` in `variables.txt`.
+
+References for maintaining the rules:
+[Java networking properties](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/net/doc-files/net-properties.html),
+[Java memory troubleshooting](https://docs.oracle.com/en/java/javase/21/troubleshoot/troubleshooting-memory-leaks.html),
+[Linux bind errors](https://man7.org/linux/man-pages/man2/bind.2.html), and
+[NeoForge user guide](https://docs.neoforged.net/user/docs/).
+
 ---
+
+## Running multiple servers
+
+Open **Servers** to create, import, or manage a server. The server picker
+changes the server for that browser tab. Select **Set CLI default** to change the
+saved target used by unqualified CLI commands and legacy API routes.
+
+```bash
+bonghos server list
+bonghos server start --server 2
+bonghos console --server 2 --direct
+bonghos backup create world --server 2
+```
+
+Scoped API routes start with `/api/servers/{id}`. The same prefix has a `/ws`
+endpoint for live updates. Each server needs distinct local endpoints. For Bedrock NetherNet, give each instance its own `server-port` and
+`server-udp-ports`. For older RakNet servers, configure distinct IPv4 and IPv6
+ports and disable LAN discovery when the default ports would overlap. You can record a public address on each server’s Overview page.
+
+Open **Servers → Create Server** to install Vanilla Java or Bedrock directly from Minecraft.
+Choose a version, configure the world and listener ports, and review the license. Once the download
+and setup finish, open the server and press **Start** to generate the world. Vanilla Java uses the
+Java major version declared in its Minecraft metadata. Bedrock offers the published Linux release
+and preview. You can also enter an exact stable Bedrock version if Minecraft still hosts its archive.
+Choose **Use a Bedrock ZIP on the host** to use the same setup with a package you already have.
+The dialog also supports importing existing servers.
+
+Under **Settings → Playit.gg**, link the official Playit agent once and give each Minecraft Java server
+its own tunnel. Bonghos reserves the tunnel’s local TCP port for that server.
+Games with externally managed tunnels can display their public address from the same settings page.
+
+Under **Settings → Bots**, assign each Telegram or Discord bot to one server. Installations can connect
+up to six bots per provider, with up to three destinations per bot. Server start and stop notifications
+are available across game types. Player join and leave notifications use Minecraft Java logs.
+
+| Game | Installation |
+| --- | --- |
+| Modded Minecraft Java | Import a server pack or directory and choose its startup script. |
+| Vanilla Minecraft Java | Select **Download from Minecraft** and choose a version. |
+| Minecraft Bedrock | Select **Download from Minecraft** or **Use a Bedrock ZIP on the host**. The official Linux package requires x86-64. |
+| Terraria | Import the Linux x86-64 dedicated server. Set `world` and `port` in `serverconfig.txt`. |
+| Hytale | Import the official `Server/` directory with `Assets.zip` beside it. Flat installations also work. Install Java 25, set the local endpoint in `hytale-network.properties`, and authenticate through the game console. |
+
+Bonghos opens Hytale’s active `config.json` from Configuration. Scoped Hytale
+backups include the active layout’s world or settings and restore them into
+the target’s active layout.
+
+Bedrock, Terraria, and Hytale use their game consoles for player management.
+Bedrock, Terraria, and Hytale backups require a stopped server. Bonghos applies resource
+limits to its own concurrent disk-heavy jobs. Game processes run under the
+Bonghos Linux account, so install game files and mods from sources you trust.
 
 ## Architecture: no Docker, no containers
 
@@ -105,13 +187,12 @@ systemd user manager
     │           ├── Authentication and authorization
     │           └── Scheduler, imports, backups, monitoring
     │
-    └── bonghos-minecraft.service
+    └── bonghos-server@<id>.service  (one per server)
             └── Bonghos supervisor
-                └── Selected modpack startup script
-                    └── Java / Minecraft
+                └── Game process or modpack startup script
 ```
 
-**systemd and the supervisor own Minecraft's lifecycle — not tmux.**
+**systemd and the supervisor own the game process lifecycle.**
 
 tmux is an *optional console client*, created lazily only when you run
 `bonghos console`. Killing the tmux session, or the whole tmux server, does not stop,
@@ -120,7 +201,7 @@ restart or signal Minecraft. Minecraft runs fine with tmux not installed at all.
 Optional console access:
 
 ```
-bonghos console  →  tmux session `bonghos`  →  console client
+bonghos console --server ID  →  per-server tmux session  →  console client
                                                     ↓
                                         supervisor Unix socket
                                                     ↓
@@ -135,7 +216,7 @@ Bonghos and Minecraft run as a **normal Linux user**. Root is never required.
 
 | Layer | Choice |
 |---|---|
-| Backend, CLI, supervisor | Go 1.22+ |
+| Backend, CLI, supervisor | Go 1.27.4+ |
 | Database | SQLite (WAL, foreign keys, versioned migrations) |
 | Frontend | Dependency-free HTML/CSS/JavaScript, embedded via Go `embed` |
 | Process management | systemd **user** services |
@@ -221,12 +302,12 @@ chmod +x setup.sh
 ### Runtime dependencies
 
 Required: a 64-bit Linux system, Java 17 or 21 (for Minecraft), `tar`, `gzip`.
-Optional: `tmux` (console), `unzip`, `xz-utils`, `zstd`, `p7zip-full`, `unrar`.
+Optional: `tmux` (console), `xz-utils` for .tar.xz and `libarchive-tools` for .7z and .rar.
 
-Build-time only: Go 1.22+, Git, and a C compiler (`gcc`, usually already
-present). The SQLite driver is a cgo package, so `CGO_ENABLED=0` builds link
-successfully but fail at the first database access — keep cgo enabled. Building
-for ARM64 from an x86 machine additionally needs `gcc-aarch64-linux-gnu`.
+Build-time only: Git, a C compiler (`gcc`) and Go. Go 1.22 or newer can
+automatically download the patched toolchain specified by `source/go.mod`.
+The SQLite driver requires `CGO_ENABLED=1`. Building for ARM64 from an x86
+machine also requires `gcc-aarch64-linux-gnu`.
 
 ---
 
@@ -278,7 +359,8 @@ Paths are stored relative to the runtime root, so the whole directory is portabl
 **To another directory:**
 
 ```bash
-systemctl --user stop bonghos-minecraft.service bonghos.service
+systemctl --user stop bonghos.service
+systemctl --user stop 'bonghos-server@*.service'
 mv ~/bonghos /mnt/storage/bonghos
 /mnt/storage/bonghos/system/bin/bonghos --home /mnt/storage/bonghos doctor --repair
 /mnt/storage/bonghos/system/bin/bonghos --home /mnt/storage/bonghos service repair
@@ -440,18 +522,18 @@ This is v0.1.1. Being honest about what is and is not proven:
   through `httptest` — login, resistance to account enumeration, CSRF rejection,
   session revocation, disabled accounts, the exact Member and Viewer restrictions,
   Owner protections, and restore safety and scope handling.
-- **Exercised manually, not yet under automated integration tests:** the supervisor's
-  crash/restart/backoff behaviour against real Minecraft, boot autostart and
-  unclean-shutdown recovery, tmux console lifecycle, archive import end to end,
-  scheduled execution, and retention pruning.
-- **No browser-level tests.** There is no Playwright or equivalent suite, so the Web UI
-  is verified by hand. A subscription-key mismatch that silently disabled every live
-  update survived release precisely because nothing tested the browser side; treat UI
-  behaviour as the least-proven part of the project.
-- **Not yet verified against a real modded server on real hardware.** The test fixtures
-  are synthetic.
-- systemd integration is implemented but was validated in an environment without a live
-  user manager.
+- Scoped HTTP and WebSocket isolation, upgrade metadata, schedule dispatch,
+  interrupted restore recovery, and linked storage checks have automated coverage.
+- Isolated live checks exercised concurrent Vanilla and Fabric Java servers,
+  Java and Terraria on the same host, two Bedrock instances using NetherNet,
+  real systemd user-service recovery, and
+  the server picker and console in Chromium at desktop and phone widths.
+- Startup recovery passed across a Linux guest reboot. The managed server
+  recovered first, and the linked server waited for a separate ext4 disk to
+  mount. Physical hardware and public tunnel providers remain unverified.
+- Hytale launch, configuration, and scoped backup and restore have fixture
+  coverage. Live verification requires official server assets, Java 25, and a
+  Hytale account.
 - ARM64 builds are supported by the toolchain but have not been run on ARM hardware.
 - URL downloads restart from zero if interrupted (range-resume is designed for, not
   implemented).
@@ -467,8 +549,8 @@ your own backups and tested a restore.
 
 - CurseForge browsing, search, API keys and project-link resolution
 - Modrinth browsing
-- Vanilla Java and Bedrock server types
-- Multiple simultaneously running servers, multiple physical nodes
+- Multiple physical nodes
+- Game-specific update and moderation integrations
 - In-game metrics (TPS, MSPT, JVM heap, chunk and entity counts) via an optional mod
 - HTTP range-based download resumption
 

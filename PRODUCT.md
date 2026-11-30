@@ -2,9 +2,9 @@
 
 ## Product
 
-Bonghos is a native-Linux, self-hosted Minecraft Java Edition server control panel for modded server owners and administrators.
+Bonghos is a native Linux control panel for self-hosted game servers. Operators can manage several servers on one host, with a separate console, runtime state, files, schedules, and backups for each server.
 
-It imports, configures, runs, monitors, schedules, backs up, restores, and manages Minecraft servers directly on a Linux host. It is local-first, free, open source, and does not require a cloud account, subscription, telemetry service, external database, Docker, or a separate frontend runtime.
+It imports, configures, runs, monitors, schedules, backs up, restores, and manages game servers directly on a Linux host. It is local-first, free, open source, and does not require a cloud account, subscription, telemetry service, external database, Docker, or a separate frontend runtime.
 
 ## Users
 
@@ -22,7 +22,7 @@ Bonghos users are server owners and administrators who may operate the panel dur
 
 ## Platform Constraints
 
-The frontend is dependency-free vanilla HTML, CSS, and JavaScript under `source/web/src/`. The production binary embeds copied frontend files from `source/cmd/bonghos/webdist` via Go `embed`.
+The frontend uses vanilla HTML, CSS, and JavaScript under `source/web/src/`, with a locally vendored syntax highlighter for file editing. The production binary embeds copied frontend files from `source/cmd/bonghos/webdist` via Go `embed`.
 
 No JavaScript package manager, bundler, framework, remote font service, or runtime third-party asset dependency should be added unless the production embedding path remains intact and the operational value clearly justifies the supply-chain cost.
 

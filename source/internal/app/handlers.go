@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,10 +15,13 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/auth"
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/qrcode"
+	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
 )
 
@@ -26,6 +30,9 @@ func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 
 	// --- session / auth -----------------------------------------------------
+	mux.HandleFunc("GET /api/auth/turnstile", a.handleTurnstilePublic)
+	mux.HandleFunc("GET /api/security/turnstile", a.requirePerm(authorization.PermSecurityManage, a.handleTurnstileSettings))
+	mux.HandleFunc("PUT /api/security/turnstile", a.requirePerm(authorization.PermSecurityManage, a.handleTurnstileSettingsUpdate))
 	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
 	mux.HandleFunc("POST /api/auth/logout", a.requireAuth(a.handleLogout))
 	mux.HandleFunc("GET /api/auth/me", a.requireAuth(a.handleMe))
@@ -43,9 +50,42 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/users/{id}", a.requirePerm(authorization.PermUsersManage, a.handleUserDelete))
 
 	// --- servers ------------------------------------------------------------
+	mux.HandleFunc("GET /api/roles/permissions", a.requirePerm(authorization.PermRolesManage, a.handleRolePermissions))
+	mux.HandleFunc("PUT /api/roles/{role}/permissions", a.requirePerm(authorization.PermRolesManage, a.handleRolePermissionsUpdate))
+
+	// --- Playit.gg ----------------------------------------------------------
+	mux.HandleFunc("GET /api/playit", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitGet)))
+	mux.HandleFunc("PUT /api/playit", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitUpdate)))
+	mux.HandleFunc("POST /api/playit/claim", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitClaimStart)))
+	mux.HandleFunc("POST /api/playit/claim/poll", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitClaimPoll)))
+	mux.HandleFunc("POST /api/playit/tunnel", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitTunnel)))
+	mux.HandleFunc("DELETE /api/playit/tunnel", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitTunnelDelete)))
+	mux.HandleFunc("POST /api/playit/guest-login", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitGuestLogin)))
+	mux.HandleFunc("POST /api/playit/refresh", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitRefresh)))
+	mux.HandleFunc("PUT /api/playit/agent", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitAgentRename)))
+
+	// --- notification bots -------------------------------------------------
+	mux.HandleFunc("GET /api/bots", a.requirePerm(authorization.PermBotsManage, a.handleBotList))
+	mux.HandleFunc("GET /api/bots/options", a.requirePerm(authorization.PermBotsManage, a.handleBotOptions))
+	mux.HandleFunc("POST /api/bots", a.requirePerm(authorization.PermBotsManage, a.handleBotCreate))
+	mux.HandleFunc("POST /api/bots/telegram/discover", a.requirePerm(authorization.PermBotsManage, a.handleBotTelegramDiscover))
+	mux.HandleFunc("PATCH /api/bots/{id}", a.requirePerm(authorization.PermBotsManage, a.handleBotUpdate))
+	mux.HandleFunc("DELETE /api/bots/{id}", a.requirePerm(authorization.PermBotsManage, a.handleBotDelete))
+	mux.HandleFunc("POST /api/bots/{id}/test", a.requirePerm(authorization.PermBotsManage, a.handleBotTest))
+	mux.HandleFunc("GET /api/bots/{id}/invite", a.requirePerm(authorization.PermBotsManage, a.handleBotInvite))
+	mux.HandleFunc("POST /api/bots/{id}/telegram/discover", a.requirePerm(authorization.PermBotsManage, a.handleBotTelegramDiscoverExisting))
+	mux.HandleFunc("GET /api/bots/{id}/telegram/destinations/{destination}/photo", a.requirePerm(authorization.PermBotsManage, a.handleBotTelegramGroupPhoto))
+
 	mux.HandleFunc("GET /api/servers", a.requirePerm(authorization.PermServerView, a.handleServerList))
+	mux.HandleFunc("POST /api/server-directories", a.requirePerm(authorization.PermImportManage, a.handleLinkDirectory))
+	mux.HandleFunc("DELETE /api/server-directories/{id}", a.requirePerm(authorization.PermImportManage, a.handleUnlinkDirectory))
+	mux.HandleFunc("GET /api/server-directories/{id}/projects", a.requirePerm(authorization.PermImportManage, a.handleDiscoverDirectory))
+	mux.HandleFunc("POST /api/server-directories/{id}/discover", a.requirePerm(authorization.PermImportManage, a.handleDiscoverDirectory))
+	mux.HandleFunc("POST /api/server-directories/{id}/projects", a.requirePerm(authorization.PermImportManage, a.handleLinkDirectoryProject))
+	mux.HandleFunc("PATCH /api/servers/{id}/game", a.requirePerm(authorization.PermImportManage, a.handleChangeLinkedGame))
 	mux.HandleFunc("POST /api/servers", a.requirePerm(authorization.PermImportManage, a.handleServerCreate))
 	mux.HandleFunc("GET /api/servers/{id}", a.requirePerm(authorization.PermServerView, a.handleServerGet))
+	mux.HandleFunc("GET /api/servers/{id}/download", a.requirePerm(authorization.PermFilesManage, a.handleServerDownload))
 	mux.HandleFunc("PATCH /api/servers/{id}", a.requirePerm(authorization.PermConfigManage, a.handleServerUpdate))
 	mux.HandleFunc("DELETE /api/servers/{id}", a.requirePerm(authorization.PermImportManage, a.handleServerDelete))
 	mux.HandleFunc("POST /api/servers/{id}/select", a.requirePerm(authorization.PermConfigManage, a.handleServerSelect))
@@ -60,70 +100,83 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/imports/url", a.requirePerm(authorization.PermImportManage, a.handleImportURL))
 	mux.HandleFunc("POST /api/imports/local-archive", a.requirePerm(authorization.PermImportManage, a.handleImportLocal))
 	mux.HandleFunc("POST /api/imports/existing-directory", a.requirePerm(authorization.PermImportManage, a.handleImportExisting))
-	mux.HandleFunc("GET /api/operations", a.requirePerm(authorization.PermServerView, a.handleOperationList))
-	mux.HandleFunc("POST /api/operations/{id}/cancel", a.requirePerm(authorization.PermImportManage, a.handleOperationCancel))
+	a.serverRoute(mux, "GET", "/api/operations", "operations", authorization.PermServerView, a.handleOperationList)
+	a.serverRoute(mux, "POST", "/api/operations/{id}/cancel", "operations/{id}/cancel", authorization.PermImportManage, a.handleOperationCancel)
 
 	// --- lifecycle ----------------------------------------------------------
-	mux.HandleFunc("POST /api/server/start", a.requirePerm(authorization.PermServerStart, a.handleStart))
-	mux.HandleFunc("POST /api/server/stop", a.requirePerm(authorization.PermServerStop, a.handleStop))
-	mux.HandleFunc("POST /api/server/restart", a.requirePerm(authorization.PermServerRestart, a.handleRestart))
-	mux.HandleFunc("POST /api/server/force-stop", a.requirePerm(authorization.PermServerForceStop, a.handleForceStop))
-	mux.HandleFunc("GET /api/server/status", a.requirePerm(authorization.PermServerView, a.handleStatus))
-	mux.HandleFunc("POST /api/server/command", a.requirePerm(authorization.PermConsoleUse, a.handleCommand))
+	a.serverRoute(mux, "POST", "/api/server/start", "start", authorization.PermServerStart, a.handleStart)
+	a.serverRoute(mux, "POST", "/api/server/stop", "stop", authorization.PermServerStop, a.handleStop)
+	a.serverRoute(mux, "POST", "/api/server/restart", "restart", authorization.PermServerRestart, a.handleRestart)
+	a.serverRoute(mux, "POST", "/api/server/force-stop", "force-stop", authorization.PermServerForceStop, a.handleForceStop)
+	a.serverRoute(mux, "GET", "/api/server/status", "status", authorization.PermServerView, a.handleStatus)
+	a.serverRoute(mux, "GET", "/api/server/diagnostics", "diagnostics", authorization.PermServerView, a.handleDiagnostics)
+	a.serverRoute(mux, "POST", "/api/server/command", "command", authorization.PermConsoleUse, a.handleCommand)
 
 	// --- players ------------------------------------------------------------
-	mux.HandleFunc("GET /api/players", a.requirePerm(authorization.PermPlayersView, a.handlePlayerList))
-	mux.HandleFunc("POST /api/players/action", a.requirePerm(authorization.PermPlayersManage, a.handlePlayerAction))
+	mux.HandleFunc("GET /api/players/avatar", a.requirePerm(authorization.PermPlayersView, a.handlePlayerAvatar))
+	a.serverRoute(mux, "GET", "/api/players", "players", authorization.PermPlayersView, a.handlePlayerList)
+	a.serverRoute(mux, "POST", "/api/players/action", "players/action", authorization.PermPlayersManage, a.handlePlayerAction)
 
 	// --- monitoring ---------------------------------------------------------
-	mux.HandleFunc("GET /api/metrics", a.requirePerm(authorization.PermServerView, a.handleMetrics))
-	mux.HandleFunc("GET /api/overview", a.requirePerm(authorization.PermServerView, a.handleOverview))
+	a.serverRoute(mux, "GET", "/api/metrics", "metrics", authorization.PermPerformanceView, a.handleMetrics)
+	a.serverRoute(mux, "GET", "/api/overview", "overview", authorization.PermServerView, a.handleOverview)
+	mux.HandleFunc("GET /api/servers/{serverID}/console/history", a.requirePerm(authorization.PermConsoleView, a.handleConsoleHistory))
+	mux.HandleFunc("GET /api/game-types", a.requirePerm(authorization.PermServerView, a.handleGameTypes))
+	mux.HandleFunc("GET /api/official-versions", a.requirePerm(authorization.PermImportManage, a.handleOfficialVersions))
+	mux.HandleFunc("POST /api/servers/official", a.requirePerm(authorization.PermImportManage, a.handleCreateOfficial))
+	mux.HandleFunc("POST /api/imports/vanilla-java", a.requirePerm(authorization.PermImportManage, a.handleInstallVanilla))
 
 	// --- files --------------------------------------------------------------
-	mux.HandleFunc("GET /api/files", a.requirePerm(authorization.PermFilesManage, a.handleFileList))
-	mux.HandleFunc("GET /api/files/content", a.requirePerm(authorization.PermFilesManage, a.handleFileRead))
-	mux.HandleFunc("POST /api/files/content", a.requirePerm(authorization.PermFilesManage, a.handleFileWrite))
-	mux.HandleFunc("POST /api/files/mkdir", a.requirePerm(authorization.PermFilesManage, a.handleFileMkdir))
-	mux.HandleFunc("POST /api/files/rename", a.requirePerm(authorization.PermFilesManage, a.handleFileRename))
-	mux.HandleFunc("POST /api/files/delete", a.requirePerm(authorization.PermFilesManage, a.handleFileDelete))
-	mux.HandleFunc("POST /api/files/upload", a.requirePerm(authorization.PermFilesManage, a.handleFileUpload))
-	mux.HandleFunc("GET /api/files/download", a.requirePerm(authorization.PermFilesManage, a.handleFileDownload))
+	a.serverRoute(mux, "GET", "/api/files", "files", authorization.PermFilesManage, a.handleFileList)
+	a.serverRoute(mux, "GET", "/api/files/content", "files/content", authorization.PermFilesManage, a.handleFileRead)
+	a.serverRoute(mux, "POST", "/api/files/content", "files/content", authorization.PermFilesManage, a.handleFileWrite)
+	a.serverRoute(mux, "POST", "/api/files/mkdir", "files/mkdir", authorization.PermFilesManage, a.handleFileMkdir)
+	a.serverRoute(mux, "POST", "/api/files/rename", "files/rename", authorization.PermFilesManage, a.handleFileRename)
+	a.serverRoute(mux, "POST", "/api/files/delete", "files/delete", authorization.PermFilesManage, a.handleFileDelete)
+	a.serverRoute(mux, "POST", "/api/files/upload", "files/upload", authorization.PermFilesManage, a.handleFileUpload)
+	a.serverRoute(mux, "GET", "/api/files/download", "files/download", authorization.PermFilesManage, a.handleFileDownload)
 
 	// --- configuration ------------------------------------------------------
-	mux.HandleFunc("GET /api/configuration", a.requirePerm(authorization.PermConfigManage, a.handleConfigGet))
-	mux.HandleFunc("POST /api/configuration/jvm", a.requirePerm(authorization.PermConfigManage, a.handleConfigJVM))
-	mux.HandleFunc("POST /api/configuration/startup-script", a.requirePerm(authorization.PermConfigManage, a.handleConfigStartup))
-	mux.HandleFunc("POST /api/configuration/property", a.requirePerm(authorization.PermConfigManage, a.handleConfigProperty))
-	mux.HandleFunc("POST /api/configuration/eula", a.requirePerm(authorization.PermConfigManage, a.handleConfigEULA))
+	a.serverRoute(mux, "GET", "/api/configuration", "configuration", authorization.PermConfigManage, a.handleConfigGet)
+	a.serverRoute(mux, "POST", "/api/configuration/jvm", "configuration/jvm", authorization.PermConfigManage, a.handleConfigJVM)
+	a.serverRoute(mux, "POST", "/api/configuration/startup-script", "configuration/startup-script", authorization.PermConfigManage, a.handleConfigStartup)
+	a.serverRoute(mux, "POST", "/api/configuration/property", "configuration/property", authorization.PermConfigManage, a.handleConfigProperty)
+	a.serverRoute(mux, "POST", "/api/configuration/eula", "configuration/eula", authorization.PermConfigManage, a.handleConfigEULA)
 	mux.HandleFunc("GET /api/java", a.requirePerm(authorization.PermConfigManage, a.handleJavaList))
 
 	// --- backups ------------------------------------------------------------
-	mux.HandleFunc("GET /api/backups", a.requirePerm(authorization.PermBackupsView, a.handleBackupList))
-	mux.HandleFunc("POST /api/backups", a.requirePerm(authorization.PermBackupsCreate, a.handleBackupCreate))
-	mux.HandleFunc("POST /api/backups/{id}/verify", a.requirePerm(authorization.PermBackupsCreate, a.handleBackupVerify))
-	mux.HandleFunc("POST /api/backups/{id}/restore", a.requirePerm(authorization.PermBackupsRestore, a.handleBackupRestore))
-	mux.HandleFunc("POST /api/backups/{id}/protect", a.requirePerm(authorization.PermBackupsCreate, a.handleBackupProtect))
-	mux.HandleFunc("DELETE /api/backups/{id}", a.requirePerm(authorization.PermBackupsCreate, a.handleBackupDelete))
+	a.serverRoute(mux, "GET", "/api/backups", "backups", authorization.PermBackupsView, a.handleBackupList)
+	a.serverRoute(mux, "POST", "/api/backups", "backups", authorization.PermBackupsCreate, a.handleBackupCreate)
+	a.serverRoute(mux, "POST", "/api/backups/{id}/verify", "backups/{id}/verify", authorization.PermBackupsCreate, a.handleBackupVerify)
+	a.serverRoute(mux, "POST", "/api/backups/{id}/restore", "backups/{id}/restore", authorization.PermBackupsRestore, a.handleBackupRestore)
+	a.serverRoute(mux, "POST", "/api/backups/{id}/protect", "backups/{id}/protect", authorization.PermBackupsCreate, a.handleBackupProtect)
+	a.serverRoute(mux, "DELETE", "/api/backups/{id}", "backups/{id}", authorization.PermBackupsCreate, a.handleBackupDelete)
+
+	mux.HandleFunc("GET /api/servers/{serverID}/backups/retention", a.requirePerm(authorization.PermBackupsView, a.handleRetention))
+	mux.HandleFunc("PATCH /api/servers/{serverID}/backups/retention", a.requirePerm(authorization.PermBackupsCreate, a.handleRetention))
+	mux.HandleFunc("POST /api/servers/{serverID}/backups/{id}/restore-as-new", a.requirePerm(authorization.PermBackupsRestore, a.handleRestoreAsNew))
+	mux.HandleFunc("PATCH /api/servers/{serverID}/connection", a.requirePerm(authorization.PermConfigManage, a.handleConnection))
 
 	// --- schedules ----------------------------------------------------------
-	mux.HandleFunc("GET /api/schedules", a.requirePerm(authorization.PermSchedulesManage, a.handleScheduleList))
-	mux.HandleFunc("POST /api/schedules", a.requirePerm(authorization.PermSchedulesManage, a.handleScheduleCreate))
-	mux.HandleFunc("PATCH /api/schedules/{id}", a.requirePerm(authorization.PermSchedulesManage, a.handleScheduleUpdate))
-	mux.HandleFunc("DELETE /api/schedules/{id}", a.requirePerm(authorization.PermSchedulesManage, a.handleScheduleDelete))
-	mux.HandleFunc("POST /api/schedules/{id}/run", a.requirePerm(authorization.PermSchedulesManage, a.handleScheduleRunNow))
-	mux.HandleFunc("GET /api/schedules/{id}/history", a.requirePerm(authorization.PermSchedulesManage, a.handleScheduleHistory))
+	a.serverRoute(mux, "GET", "/api/schedules", "schedules", authorization.PermSchedulesManage, a.handleScheduleList)
+	a.serverRoute(mux, "POST", "/api/schedules", "schedules", authorization.PermSchedulesManage, a.handleScheduleCreate)
+	a.serverRoute(mux, "PATCH", "/api/schedules/{id}", "schedules/{id}", authorization.PermSchedulesManage, a.handleScheduleUpdate)
+	a.serverRoute(mux, "DELETE", "/api/schedules/{id}", "schedules/{id}", authorization.PermSchedulesManage, a.handleScheduleDelete)
+	a.serverRoute(mux, "POST", "/api/schedules/{id}/run", "schedules/{id}/run", authorization.PermSchedulesManage, a.handleScheduleRunNow)
+	a.serverRoute(mux, "GET", "/api/schedules/{id}/history", "schedules/{id}/history", authorization.PermSchedulesManage, a.handleScheduleHistory)
 
 	// --- activity / host ----------------------------------------------------
-	mux.HandleFunc("GET /api/activity", a.requirePerm(authorization.PermConfigManage, a.handleActivity))
+	a.serverRoute(mux, "GET", "/api/activity", "activity", authorization.PermConfigManage, a.handleActivity)
 	// The server's own timeline. Unlike the audit trail this is what the
 	// server did rather than what a person did, so anyone who can see the
 	// dashboard can see it.
-	mux.HandleFunc("GET /api/events", a.requirePerm(authorization.PermServerView, a.handleEvents))
+	a.serverRoute(mux, "GET", "/api/events", "events", authorization.PermServerView, a.handleEvents)
 	mux.HandleFunc("GET /api/host", a.requirePerm(authorization.PermConfigManage, a.handleHost))
 	mux.HandleFunc("GET /api/version", a.handleVersion)
 
 	// --- websocket ----------------------------------------------------------
 	mux.HandleFunc("GET /api/ws", a.handleWS)
+	mux.HandleFunc("GET /api/servers/{serverID}/ws", a.handleWS)
 
 	// --- frontend -----------------------------------------------------------
 	mux.Handle("/", a.spaHandler())
@@ -142,12 +195,16 @@ func (a *App) handleCSRF(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Code     string `json:"code"`
+		Username       string `json:"username"`
+		Password       string `json:"password"`
+		Code           string `json:"code"`
+		TurnstileToken string `json:"turnstile_token"`
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
+		return
+	}
+	if !a.verifyTurnstileLogin(w, r, req.TurnstileToken) {
 		return
 	}
 	u, err := a.Auth.Login(req.Username, req.Password, req.Code, remoteIP(r))
@@ -169,13 +226,17 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	a.audit(u.ID, u.Username, "login_success", "", "", remoteIP(r))
 	writeJSON(w, 200, map[string]any{
 		"id": u.ID, "username": u.Username, "role": u.Role,
-		"permissions": authorization.Permissions(u.Role),
+		"permissions": a.permissions(u.Role),
 	})
 }
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
-		_ = a.Auth.RevokeSession(c.Value)
+		if err := a.Auth.RevokeSession(c.Value); err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		a.Hub.DisconnectSession(auth.HashToken(c.Value))
 	}
 	a.clearSessionCookie(w)
 	writeJSON(w, 200, map[string]bool{"ok": true})
@@ -185,7 +246,7 @@ func (a *App) handleMe(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	writeJSON(w, 200, map[string]any{
 		"id": u.ID, "username": u.Username, "role": u.Role,
-		"permissions": authorization.Permissions(u.Role),
+		"permissions": a.permissions(u.Role),
 	})
 }
 
@@ -275,7 +336,7 @@ func (a *App) handleUserInvite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("role must be Admin, Member or Viewer"))
 		return
 	}
-	if role == authorization.RoleAdmin && u.Role != authorization.RoleOwner {
+	if !authorization.CanInviteRole(u.Role, role) {
 		writeErr(w, 403, errors.New("only an Owner can invite an Admin"))
 		return
 	}
@@ -324,6 +385,7 @@ func (a *App) handleUserRole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	a.Hub.DisconnectUser(target.ID)
 	a.audit(actor.ID, actor.Username, "role_changed", target.Username, string(newRole), remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -350,6 +412,7 @@ func (a *App) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	a.Hub.DisconnectUser(target.ID)
 	a.audit(actor.ID, actor.Username, "account_disabled", target.Username, fmt.Sprint(req.Disabled), remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -369,6 +432,7 @@ func (a *App) handleUserRevoke(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
+	a.Hub.DisconnectUser(target.ID)
 	a.audit(actor.ID, actor.Username, "sessions_revoked", target.Username, "", remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -388,6 +452,7 @@ func (a *App) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	a.Hub.DisconnectUser(target.ID)
 	a.audit(actor.ID, actor.Username, "user_deleted", target.Username, "", remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -402,8 +467,21 @@ func (a *App) handleServerList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
+	directories, err := a.linkedDirectories()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
 	activeID, _ := a.Instances.ActiveID()
-	writeJSON(w, 200, map[string]any{"servers": list, "active_id": activeID})
+	states := make(map[int64]map[string]any, len(list))
+	for _, inst := range list {
+		states[inst.ID] = a.status(inst.ID)
+		inst.DirectoryMissing = inst.ExternalDirectory && errors.Is(a.checkStorage(inst), errStorageUnavailable)
+		if inst.ServerType == game.ModdedJava && (inst.MinecraftVersion == "" || inst.ModloaderVersion == "") && a.checkStorage(inst) == nil {
+			a.fillModpackVersions(inst)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"servers": list, "active_id": activeID, "states": states, "directories": directories})
 }
 
 func (a *App) handleSlugPreview(w http.ResponseWriter, r *http.Request) {
@@ -423,6 +501,7 @@ func (a *App) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DisplayName string `json:"display_name"`
 		Slug        string `json:"slug"`
+		ServerType  string `json:"server_type"`
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
@@ -440,9 +519,14 @@ func (a *App) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	p, err := game.Lookup(req.ServerType)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
 	inst := &instance.Instance{
 		Slug: slug, DisplayName: strings.TrimSpace(req.DisplayName),
-		ServerType: "minecraft-java-modded", SourceType: "archive-upload",
+		ServerType: p.ID, SourceType: "archive-upload",
 	}
 	if err := a.Instances.Create(inst); err != nil {
 		writeErr(w, 409, err)
@@ -537,7 +621,7 @@ func (a *App) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "project_updated", inst.Slug, "", remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "project_updated", inst.Slug, "", remoteIP(r))
 	writeJSON(w, 200, inst)
 }
 
@@ -548,19 +632,28 @@ func (a *App) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	activeID, _ := a.Instances.ActiveID()
-	if activeID == inst.ID && a.Runner.Online() {
-		writeErr(w, 409, errors.New("cannot delete the running project; stop the server first"))
-		return
-	}
-	deleteFiles := r.URL.Query().Get("delete_files") == "true"
-
-	release, err := a.OpLock.Acquire("project-delete")
+	release, err := operations.ServerLock(a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	defer release()
+	if a.RunnerFor(inst.ID).Online() {
+		writeErr(w, 409, errors.New("cannot delete the running project; stop the server first"))
+		return
+	}
+	a.playitMu.Lock()
+	defer a.playitMu.Unlock()
+	managed, err := a.Playit.HasManagedTunnel(inst.ID)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	if managed {
+		writeErr(w, 409, errors.New("remove this server's managed Playit tunnel before deleting the project"))
+		return
+	}
+	deleteFiles := r.URL.Query().Get("delete_files") == "true"
 
 	if deleteFiles && !inst.ExternalDirectory {
 		dir := inst.AbsoluteDir(a.Home)
@@ -573,7 +666,7 @@ func (a *App) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "project_deleted", inst.Slug, fmt.Sprintf("files_deleted=%v", deleteFiles), remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "project_deleted", inst.Slug, fmt.Sprintf("files_deleted=%v", deleteFiles), remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -584,16 +677,12 @@ func (a *App) handleServerSelect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	if a.Runner.Online() {
-		writeErr(w, 409, errors.New("stop the running server before switching the active project"))
-		return
-	}
 	if err := a.Instances.SetActive(inst.ID); err != nil {
 		writeErr(w, 500, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "project_selected", inst.Slug, "", remoteIP(r))
-	a.broadcastStatus()
+	a.auditServer(inst.ID, u.ID, u.Username, "project_selected", inst.Slug, "", remoteIP(r))
+	a.broadcastStatus(inst.ID)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -628,42 +717,66 @@ func (a *App) handleServerDetect(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleStart(w http.ResponseWriter, r *http.Request) {
-	u := currentUser(r)
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	if err := a.Runner.Start(ctx); err != nil {
+	inst, err := a.requestInstance(r)
+	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "server_start", "", "", remoteIP(r))
+	runner := a.RunnerFor(inst.ID)
+	u := currentUser(r)
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	if err := runner.Start(ctx); err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	a.auditServer(inst.ID, u.ID, u.Username, "server_start", inst.Slug, "", remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleStop(w http.ResponseWriter, r *http.Request) {
-	u := currentUser(r)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(a.Cfg.GracefulStopSeconds+60)*time.Second)
-	defer cancel()
-	if err := a.Runner.Stop(ctx); err != nil {
+	inst, err := a.requestInstance(r)
+	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "server_stop", "", "", remoteIP(r))
+	runner := a.RunnerFor(inst.ID)
+	u := currentUser(r)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(a.Cfg.GracefulStopSeconds+60)*time.Second)
+	defer cancel()
+	if err := runner.Stop(ctx); err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	a.auditServer(inst.ID, u.ID, u.Username, "server_stop", inst.Slug, "", remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleRestart(w http.ResponseWriter, r *http.Request) {
-	u := currentUser(r)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(a.Cfg.GracefulStopSeconds+120)*time.Second)
-	defer cancel()
-	if err := a.Runner.Restart(ctx); err != nil {
+	inst, err := a.requestInstance(r)
+	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "server_restart", "", "", remoteIP(r))
+	runner := a.RunnerFor(inst.ID)
+	u := currentUser(r)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(a.Cfg.GracefulStopSeconds+120)*time.Second)
+	defer cancel()
+	if err := runner.Restart(ctx); err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	a.auditServer(inst.ID, u.ID, u.Username, "server_restart", inst.Slug, "", remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleForceStop(w http.ResponseWriter, r *http.Request) {
+	inst, err := a.requestInstance(r)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
 	var req struct {
 		Confirm bool `json:"confirm"`
@@ -672,24 +785,25 @@ func (a *App) handleForceStop(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("force stop requires explicit confirmation"))
 		return
 	}
-	if err := a.Runner.ForceStop(); err != nil {
+	if err := runner.ForceStop(); err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "server_force_stop", "", "", remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "server_force_stop", inst.Slug, "", remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
-	st, ps := a.Runner.State()
-	out := map[string]any{"state": st}
-	if ps != nil {
-		out["detail"] = ps
-	}
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, a.status(a.requestServerID(r)))
 }
 
 func (a *App) handleCommand(w http.ResponseWriter, r *http.Request) {
+	inst, err := a.requestInstance(r)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
 	var req struct {
 		Command string `json:"command"`
@@ -703,11 +817,11 @@ func (a *App) handleCommand(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid console command"))
 		return
 	}
-	if err := a.Runner.SendCommand(cmd); err != nil {
+	if err := runner.SendCommand(cmd); err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "console_command", "", cmd, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "console_command", inst.Slug, consoleAuditDetail(cmd), remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -716,26 +830,51 @@ func (a *App) handleCommand(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
-	st, ps := a.Runner.State()
+	id := a.requestServerID(r)
+	st, ps := a.RunnerFor(id).State()
 	out := map[string]any{"state": st, "version": Version}
 	if ps != nil {
 		out["supervisor"] = ps
 	}
-	if inst, err := a.activeInstance(); err == nil {
+	if inst, err := a.requestInstance(r); err == nil {
 		out["instance"] = inst
+		out["eula"] = a.eulaAccepted(inst)
+		p, _ := game.Lookup(inst.ServerType)
 		dir := inst.AbsoluteDir(a.Home)
-		if props, err := minecraft.ReadProperties(dir); err == nil {
+		if props, err := game.ReadSettings(dir, p); err == nil {
 			out["motd"] = props["motd"]
+			if p.ID == game.Bedrock {
+				out["motd"] = props["server-name"]
+			}
 			out["port"] = props["server-port"]
 			out["max_players"] = props["max-players"]
 		}
 	}
-	out["sample"] = a.collectSample()
+	if inst, err := a.requestInstance(r); err == nil {
+		p, _ := game.Lookup(inst.ServerType)
+		out["game"] = p.Name
+		out["endpoints"], _ = p.Endpoints(inst.AbsoluteDir(a.Home))
+		if ps != nil && a.RunnerFor(id).Online() && len(ps.Endpoints) > 0 {
+			out["endpoints"] = ps.Endpoints
+		}
+		out["player_management"] = p.MinecraftJava
+		out["public_address"] = a.publicEndpoint(inst.ID)
+		if ip := localLANIPv4(a.Cfg.BindAddress); ip != "" {
+			out["lan_ip"] = ip
+		}
+		out["reason"] = a.status(inst.ID)["reason"]
+		out["state"] = a.status(inst.ID)["state"]
+	}
+	if a.hasPermission(currentUser(r).Role, authorization.PermPerformanceView) {
+		out["sample"] = a.collectSample(id)
+	}
 
 	// last backup
-	if inst, err := a.activeInstance(); err == nil {
-		if list, err := a.Backups.List(inst.ID); err == nil && len(list) > 0 {
-			out["last_backup"] = list[0]
+	if inst, err := a.requestInstance(r); err == nil {
+		if a.hasPermission(currentUser(r).Role, authorization.PermBackupsView) {
+			if list, err := a.Backups.List(inst.ID); err == nil && len(list) > 0 {
+				out["last_backup"] = list[0]
+			}
 		}
 		if scheds, err := a.Sched.List(inst.ID); err == nil {
 			var next *time.Time
@@ -754,7 +893,58 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if address := a.playitAddress(id); address != "" {
+		out["playit_address"] = address
+	}
 	writeJSON(w, 200, out)
+}
+
+func localLANIPv4(bindAddress string) string {
+	if ip := net.ParseIP(bindAddress); ip != nil && !ip.IsLoopback() && !ip.IsUnspecified() {
+		if ipv4 := ip.To4(); ipv4 != nil {
+			return ipv4.String()
+		}
+	}
+	if conn, err := net.DialTimeout("udp", "8.8.8.8:80", 100*time.Millisecond); err == nil {
+		defer conn.Close()
+		if address, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+			if ipv4 := address.IP.To4(); ipv4 != nil && !ipv4.IsLoopback() && !ipv4.IsUnspecified() {
+				return ipv4.String()
+			}
+		}
+	}
+
+	var fallback string
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			ip, _, err := net.ParseCIDR(address.String())
+			if err != nil || ip.IsLoopback() {
+				continue
+			}
+			ipv4 := ip.To4()
+			if ipv4 == nil || ipv4.IsLinkLocalUnicast() {
+				continue
+			}
+			if ipv4.IsPrivate() {
+				return ipv4.String()
+			}
+			if fallback == "" {
+				fallback = ipv4.String()
+			}
+		}
+	}
+	return fallback
 }
 
 func (a *App) handleMetrics(w http.ResponseWriter, r *http.Request) {
@@ -762,7 +952,7 @@ func (a *App) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	if h, err := strconv.Atoi(r.URL.Query().Get("hours")); err == nil && h > 0 && h <= 24*14 {
 		hours = h
 	}
-	samples, err := monitoring.History(a.DB, time.Now().Add(-time.Duration(hours)*time.Hour), 5000)
+	samples, err := monitoring.History(a.DB, a.requestServerID(r), time.Now().Add(-time.Duration(hours)*time.Hour), 5000)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
@@ -785,6 +975,7 @@ func (a *App) handleHost(w http.ResponseWriter, r *http.Request) {
 		"systemd":           systemd.Available(),
 		"service_bonghos":   systemd.Status(systemd.ServiceControlPlane),
 		"service_minecraft": systemd.Status(systemd.ServiceMinecraft),
+		"running_servers":   a.runningServerCount(),
 		"version":           Version,
 		"note":              "Local listening does not prove public accessibility. Port forwarding, firewalls and tunnels remain your responsibility.",
 	}
@@ -810,7 +1001,7 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var instID int64
-	if inst, err := a.activeInstance(); err == nil {
+	if inst, err := a.requestInstance(r); err == nil {
 		instID = inst.ID
 	}
 	events, err := a.listEvents(instID, limit)
@@ -818,13 +1009,19 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
+	redactDiagnosticEvidence(events, a.hasPermission(currentUser(r).Role, authorization.PermConsoleView))
 	writeJSON(w, 200, map[string]any{"events": events})
 }
 
 func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 	limit := 100
-	rows, err := a.DB.Query(`SELECT id, user_id, username, action, target, detail, remote_addr, occurred_at
-		FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
+	query := `SELECT id, user_id, username, action, target, detail, remote_addr, occurred_at FROM audit_log`
+	var args []any
+	if r.PathValue("serverID") != "" {
+		query += " WHERE instance_id=?"
+		args = append(args, a.requestServerID(r))
+	}
+	rows, err := a.DB.Query(query+" ORDER BY id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
@@ -846,6 +1043,33 @@ func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+func (a *App) websocketTopicAllowed(role authorization.Role, topic string) bool {
+	switch topic {
+	case "session":
+		return true
+	case "console":
+		return a.hasPermission(role, authorization.PermConsoleView)
+	case "console_use", "console_auth":
+		return a.hasPermission(role, authorization.PermConsoleUse)
+	case "players":
+		return a.hasPermission(role, authorization.PermPlayersView)
+	case "backups":
+		return a.hasPermission(role, authorization.PermBackupsView)
+	case "activity":
+		return a.hasPermission(role, authorization.PermConfigManage)
+	case "schedules":
+		return a.hasPermission(role, authorization.PermSchedulesManage)
+	case "operations":
+		return a.hasPermission(role, authorization.PermImportManage)
+	case "performance":
+		return a.hasPermission(role, authorization.PermPerformanceView)
+	case "servers", "overview":
+		return a.hasPermission(role, authorization.PermServerView)
+	default:
+		return false
+	}
+}
+
 // handleWS upgrades the authenticated websocket.
 func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 	u, err := a.sessionUser(r)
@@ -853,29 +1077,61 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, errors.New("authentication required"))
 		return
 	}
-	canUse := func(topic string) bool {
-		switch topic {
-		case "console":
-			return authorization.Has(u.Role, authorization.PermConsoleView)
-		case "players":
-			return authorization.Has(u.Role, authorization.PermPlayersView)
-		case "backups":
-			return authorization.Has(u.Role, authorization.PermBackupsView)
-		default:
-			return authorization.Has(u.Role, authorization.PermServerView)
-		}
-	}
-	onCommand := func(cmd string) {
-		if !authorization.Has(u.Role, authorization.PermConsoleUse) {
+	id := a.activeInstanceIDQuiet()
+	if r.PathValue("serverID") != "" {
+		inst, err := a.requestInstance(r)
+		if err != nil {
+			writeErr(w, 404, err)
 			return
 		}
+		id = inst.ID
+	}
+	runner := a.RunnerFor(id)
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil {
+		writeErr(w, 401, errors.New("authentication required"))
+		return
+	}
+	token := cookie.Value
+	canUse := func(topic string) bool {
+		role, err := a.Auth.SessionRole(token, u.ID)
+		if err != nil {
+			return false
+		}
+		return a.websocketTopicAllowed(role, topic)
+	}
+	onCommand := func(cmd string) {
 		cmd = strings.TrimSpace(cmd)
 		if cmd == "" || len(cmd) > 1024 || strings.ContainsAny(cmd, "\n\r") {
 			return
 		}
-		if err := a.Runner.SendCommand(cmd); err == nil {
-			a.audit(u.ID, u.Username, "console_command", "", cmd, remoteIP(r))
+		if err := runner.SendCommand(cmd); err == nil {
+			a.auditServer(id, u.ID, u.Username, "console_command", strconv.FormatInt(id, 10), consoleAuditDetail(cmd), remoteIP(r))
 		}
 	}
-	a.Hub.Serve(w, r, u.ID, canUse, onCommand)
+	a.Hub.Serve(w, r, u.ID, id, auth.HashToken(token), canUse, onCommand)
+}
+
+func (a *App) handleConsoleHistory(w http.ResponseWriter, r *http.Request) {
+	inst, err := a.requestInstance(r)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	msg, err := console.Request(a.Home, inst.ID, "history", "", "", 5*time.Second)
+	if err != nil {
+		writeJSON(w, 200, []string{})
+		return
+	}
+	lines := msg.Lines
+	p, _ := game.Lookup(inst.ServerType)
+	if !a.hasPermission(currentUser(r).Role, authorization.PermConsoleUse) {
+		lines = make([]string, 0, len(msg.Lines))
+		for _, line := range msg.Lines {
+			if !p.OperatorConsoleLine(line) {
+				lines = append(lines, line)
+			}
+		}
+	}
+	writeJSON(w, 200, lines)
 }

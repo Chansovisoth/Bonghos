@@ -2,7 +2,6 @@ package files
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -72,21 +71,8 @@ func (m *Manager) List(rel string) ([]Entry, error) {
 }
 
 func (m *Manager) ReadText(rel string) (string, error) {
-	p, err := m.resolve(rel)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Stat(p)
-	if err != nil {
-		return "", err
-	}
-	if info.IsDir() {
-		return "", errors.New("is a directory")
-	}
-	if m.MaxEditBytes > 0 && info.Size() > m.MaxEditBytes {
-		return "", fmt.Errorf("file too large to edit (%d bytes)", info.Size())
-	}
-	data, err := os.ReadFile(p)
+	relative := strings.TrimPrefix(strings.TrimSpace(rel), "/")
+	data, err := security.ReadRegular(m.Root, relative, m.MaxEditBytes)
 	if err != nil {
 		return "", err
 	}

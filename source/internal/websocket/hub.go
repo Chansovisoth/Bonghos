@@ -35,27 +35,32 @@ var upgrader = ws.Upgrader{
 
 // Event is a broadcast message.
 type Event struct {
-	Topic string          `json:"topic"`
-	Type  string          `json:"type"`
-	Data  json.RawMessage `json:"data"`
+	Topic    string          `json:"topic"`
+	ServerID int64           `json:"server_id,omitempty"`
+	Type     string          `json:"type"`
+	Data     json.RawMessage `json:"data"`
+}
+
+type delivery struct {
+	topic   string
+	payload []byte
 }
 
 type client struct {
-	conn    *ws.Conn
-	send    chan []byte
-	topics  map[string]bool
-	userID  int64
-	canUse  func(topic string) bool // per-role topic authorization
-	mu      sync.Mutex
-	onInput func(topic string, data json.RawMessage)
+	conn       *ws.Conn
+	send       chan delivery
+	topics     map[string]bool
+	userID     int64
+	sessionKey string
+	serverID   int64
+	canUse     func(topic string) bool // per-role topic authorization
+	mu         sync.Mutex
 }
 
 // Hub tracks connected clients and their subscriptions.
 type Hub struct {
 	mu      sync.RWMutex
 	clients map[*client]bool
-	// OnConsoleCommand is invoked for console input events (authorized upstream).
-	OnConsoleCommand func(userID int64, command string)
 }
 
 func NewHub() *Hub {
@@ -64,13 +69,13 @@ func NewHub() *Hub {
 
 // SubscriberCount returns how many clients subscribe to a topic (used to
 // avoid unnecessary polling like periodic `list` when nobody is watching).
-func (h *Hub) SubscriberCount(topic string) int {
+func (h *Hub) ServerSubscriberCount(serverID int64, topic string) int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	n := 0
 	for c := range h.clients {
 		c.mu.Lock()
-		if c.topics[topic] {
+		if c.serverID == serverID && c.topics[topic] {
 			n++
 		}
 		c.mu.Unlock()
@@ -80,22 +85,26 @@ func (h *Hub) SubscriberCount(topic string) int {
 
 // Broadcast sends an event to all clients subscribed to its topic.
 func (h *Hub) Broadcast(topic, typ string, data any) {
+	h.BroadcastServer(0, topic, typ, data)
+}
+
+func (h *Hub) BroadcastServer(serverID int64, topic, typ string, data any) {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return
 	}
-	msg, _ := json.Marshal(Event{Topic: topic, Type: typ, Data: raw})
+	msg, _ := json.Marshal(Event{Topic: topic, ServerID: serverID, Type: typ, Data: raw})
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for c := range h.clients {
 		c.mu.Lock()
 		subscribed := c.topics[topic]
 		c.mu.Unlock()
-		if !subscribed {
+		if !subscribed || (serverID > 0 && c.serverID != serverID) {
 			continue
 		}
 		select {
-		case c.send <- msg:
+		case c.send <- delivery{topic: topic, payload: msg}:
 		default: // slow client: drop message rather than block
 		}
 	}
@@ -103,22 +112,22 @@ func (h *Hub) Broadcast(topic, typ string, data any) {
 
 // Serve upgrades an already-authenticated request. canUse gates topics by
 // the user's role (e.g. Members cannot subscribe to console).
-func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, userID int64,
+func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, userID, serverID int64, sessionKey string,
 	canUse func(topic string) bool, onCommand func(command string)) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	c := &client{
-		conn: conn, send: make(chan []byte, 256),
-		topics: map[string]bool{}, userID: userID, canUse: canUse,
+		conn: conn, send: make(chan delivery, 256),
+		topics: map[string]bool{}, userID: userID, serverID: serverID, sessionKey: sessionKey, canUse: canUse,
 	}
 	h.mu.Lock()
 	h.clients[c] = true
 	h.mu.Unlock()
 
 	go c.writeLoop()
-	c.readLoop(h, onCommand)
+	c.readLoop(onCommand)
 
 	h.mu.Lock()
 	delete(h.clients, c)
@@ -126,7 +135,26 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, userID int64,
 	close(c.send)
 }
 
-func (c *client) readLoop(h *Hub, onCommand func(string)) {
+// DisconnectUser applies account changes to all of its existing sockets.
+func (h *Hub) DisconnectUser(id int64) {
+	h.disconnect(func(c *client) bool { return c.userID == id })
+}
+
+func (h *Hub) DisconnectSession(key string) {
+	h.disconnect(func(c *client) bool { return c.sessionKey == key })
+}
+
+func (h *Hub) disconnect(matches func(*client) bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for c := range h.clients {
+		if matches(c) {
+			_ = c.conn.Close()
+		}
+	}
+}
+
+func (c *client) readLoop(onCommand func(string)) {
 	defer c.conn.Close()
 	c.conn.SetReadLimit(maxMessageBytes)
 	c.conn.SetReadDeadline(time.Now().Add(pongWait))
@@ -175,6 +203,7 @@ func (c *client) readLoop(h *Hub, onCommand func(string)) {
 }
 
 func (c *client) writeLoop() {
+	defer c.conn.Close()
 	ticker := time.NewTicker(pingPeriod)
 	defer ticker.Stop()
 	for {
@@ -185,10 +214,16 @@ func (c *client) writeLoop() {
 				c.conn.WriteMessage(ws.CloseMessage, []byte{})
 				return
 			}
-			if err := c.conn.WriteMessage(ws.TextMessage, msg); err != nil {
+			if !c.canUse(msg.topic) {
+				continue
+			}
+			if err := c.conn.WriteMessage(ws.TextMessage, msg.payload); err != nil {
 				return
 			}
 		case <-ticker.C:
+			if !c.canUse("session") {
+				return
+			}
 			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := c.conn.WriteMessage(ws.PingMessage, nil); err != nil {
 				return

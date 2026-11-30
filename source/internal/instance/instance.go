@@ -31,6 +31,8 @@ type Instance struct {
 	ModloaderVersion            string `json:"modloader_version"`
 	ServerDirectory             string `json:"server_directory"` // relative unless external
 	ExternalDirectory           bool   `json:"external_directory"`
+	ServerDirectoryID           int64  `json:"server_directory_id,omitempty"`
+	DirectoryMissing            bool   `json:"directory_missing,omitempty"`
 	StartupScript               string `json:"startup_script"`
 	JavaSelection               string `json:"java_selection"`
 	JVMConfigurationSource      string `json:"jvm_configuration_source"`
@@ -102,7 +104,25 @@ func RelativeDirFor(slug string) string {
 	return path.Join(config.ServersJavaModded, slug)
 }
 
-// BackupDirFor returns the relative backup directory for a project slug.
+// DirectoryFor returns the default relative server directory for a new project.
+func DirectoryFor(serverType, slug string) string {
+	switch serverType {
+	case "", "minecraft-java-modded":
+		return RelativeDirFor(slug)
+	case "minecraft-java-vanilla":
+		return path.Join(config.ServersJavaVanilla, slug)
+	default:
+		return path.Join(config.DirServers, serverType, slug)
+	}
+}
+
+func (i *Instance) BackupDirectory() string {
+	if i.ServerType == "" || i.ServerType == "minecraft-java-modded" {
+		return BackupDirFor(i.Slug)
+	}
+	return path.Join(config.DirBackups, i.ServerType, i.Slug)
+}
+
 func BackupDirFor(slug string) string {
 	return path.Join(config.BackupsJavaModded, slug)
 }
@@ -118,7 +138,9 @@ const cols = `id, slug, display_name, server_type, source_type, source_url_host,
  startup_script, java_selection, jvm_configuration_source, jvm_xms, jvm_xmx, jvm_extra_args,
  icon_revision, autostart_enabled, boot_delay_seconds, recover_after_unclean_shutdown,
  restart_policy, restart_delay_seconds, created_at, updated_at,
- COALESCE(last_started_at,''), COALESCE(last_stopped_at,'')`
+ COALESCE(last_started_at,''), COALESCE(last_stopped_at,''), COALESCE(server_directory_id,0)`
+
+const attachedProject = `(server_directory_id IS NULL OR server_directory_id IN (SELECT id FROM server_directories WHERE linked=1))`
 
 func scan(row interface{ Scan(...any) error }) (*Instance, error) {
 	var i Instance
@@ -129,7 +151,7 @@ func scan(row interface{ Scan(...any) error }) (*Instance, error) {
 		&i.JVMConfigurationSource, &i.JVMXms, &i.JVMXmx, &i.JVMExtraArgs,
 		&i.IconRevision, &auto, &i.BootDelaySeconds, &recover,
 		&i.RestartPolicy, &i.RestartDelaySeconds, &i.CreatedAt, &i.UpdatedAt,
-		&i.LastStartedAt, &i.LastStoppedAt)
+		&i.LastStartedAt, &i.LastStoppedAt, &i.ServerDirectoryID)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +171,9 @@ func (s *Store) Create(i *Instance) error {
 	if i.ServerType == "" {
 		i.ServerType = "minecraft-java-modded"
 	}
+	if i.ServerDirectory == "" {
+		i.ServerDirectory = DirectoryFor(i.ServerType, i.Slug)
+	}
 	if i.RestartPolicy == "" {
 		i.RestartPolicy = "on-failure"
 	}
@@ -165,39 +190,60 @@ func (s *Store) Create(i *Instance) error {
 	// recovery after an unclean shutdown on. Callers that want recovery
 	// disabled turn it off through Update once the project exists.
 	i.RecoverAfterUncleanShutdown = true
-	res, err := s.DB.Exec(`INSERT INTO instances
-		(slug, display_name, server_type, source_type, source_url_host, minecraft_version,
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var nextID int64
+	err = tx.QueryRow(`UPDATE instance_id_sequence SET last_id=MAX(last_id,COALESCE((SELECT MAX(id) FROM instances),0))+1 WHERE singleton=1 RETURNING last_id`).Scan(&nextID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO instances
+		(id, slug, display_name, server_type, source_type, source_url_host, minecraft_version,
 		 modloader, modloader_version, server_directory, external_directory, startup_script,
 		 java_selection, jvm_configuration_source, jvm_xms, jvm_xmx, jvm_extra_args,
 		 autostart_enabled, boot_delay_seconds, recover_after_unclean_shutdown,
-		 restart_policy, restart_delay_seconds, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		i.Slug, i.DisplayName, i.ServerType, i.SourceType, i.SourceURLHost,
+		 restart_policy, restart_delay_seconds, created_at, updated_at, server_directory_id)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,0))`,
+		nextID, i.Slug, i.DisplayName, i.ServerType, i.SourceType, i.SourceURLHost,
 		i.MinecraftVersion, i.Modloader, i.ModloaderVersion, i.ServerDirectory,
 		b2i(i.ExternalDirectory), i.StartupScript, i.JavaSelection,
 		i.JVMConfigurationSource, i.JVMXms, i.JVMXmx, i.JVMExtraArgs,
 		b2i(i.AutostartEnabled), i.BootDelaySeconds, b2i(i.RecoverAfterUncleanShutdown),
-		i.RestartPolicy, i.RestartDelaySeconds, now(), now())
+		i.RestartPolicy, i.RestartDelaySeconds, now(), now(), i.ServerDirectoryID)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return ErrSlugTaken
 		}
 		return err
 	}
-	i.ID, _ = res.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	i.ID = nextID
 	return nil
 }
 
 func (s *Store) ByID(id int64) (*Instance, error) {
-	return scan(s.DB.QueryRow(`SELECT `+cols+` FROM instances WHERE id=?`, id))
+	return scan(s.DB.QueryRow(`SELECT `+cols+` FROM instances WHERE id=? AND `+attachedProject, id))
 }
 
 func (s *Store) BySlug(serverType, slug string) (*Instance, error) {
-	return scan(s.DB.QueryRow(`SELECT `+cols+` FROM instances WHERE server_type=? AND slug=?`, serverType, slug))
+	return scan(s.DB.QueryRow(`SELECT `+cols+` FROM instances WHERE server_type=? AND slug=? AND `+attachedProject, serverType, slug))
 }
 
 func (s *Store) List() ([]*Instance, error) {
-	rows, err := s.DB.Query(`SELECT ` + cols + ` FROM instances ORDER BY display_name COLLATE NOCASE`)
+	return s.list(` WHERE ` + attachedProject)
+}
+
+func (s *Store) ListIncludingUnlinked() ([]*Instance, error) {
+	return s.list("")
+}
+
+func (s *Store) list(where string) ([]*Instance, error) {
+	rows, err := s.DB.Query(`SELECT ` + cols + ` FROM instances` + where + ` ORDER BY display_name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +271,13 @@ func (s *Store) Update(i *Instance) error {
 		i.JVMXms, i.JVMXmx, i.JVMExtraArgs, i.IconRevision,
 		b2i(i.AutostartEnabled), i.BootDelaySeconds, b2i(i.RecoverAfterUncleanShutdown),
 		i.RestartPolicy, i.RestartDelaySeconds, now(), i.ID)
+	return err
+}
+
+// SetDirectory records an explicit storage relocation.
+func (s *Store) SetDirectory(i *Instance) error {
+	_, err := s.DB.Exec(`UPDATE instances SET server_directory=?,external_directory=?,server_directory_id=NULLIF(?,0),updated_at=? WHERE id=?`,
+		i.ServerDirectory, b2i(i.ExternalDirectory), i.ServerDirectoryID, now(), i.ID)
 	return err
 }
 
@@ -263,6 +316,11 @@ func (s *Store) SetActive(id int64) error {
 		return fmt.Errorf("instance %d not found", id)
 	}
 	_, err := s.DB.Exec(`UPDATE active_instance SET instance_id=? WHERE id=1`, id)
+	return err
+}
+
+func (s *Store) SetDefaultIfEmpty(id int64) error {
+	_, err := s.DB.Exec(`UPDATE active_instance SET instance_id=? WHERE id=1 AND instance_id IS NULL`, id)
 	return err
 }
 

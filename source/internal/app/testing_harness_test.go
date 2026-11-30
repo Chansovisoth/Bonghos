@@ -32,6 +32,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
 	}
+	// Tests opt in to a local fake for managed Playit operations.
+	a.PlayitDaemonAvailable = func() bool { return false }
+	a.PlayitAPI.BaseURL = "http://127.0.0.1:0"
+	// Leave room for fixtures on hosts with a small temporary volume.
+	a.Cfg.FreeSpaceReserveMB = 1
+	a.Backups.RestoreReserve = 1 << 20
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(func() {
 		srv.Close()

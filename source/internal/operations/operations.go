@@ -4,6 +4,7 @@
 package operations
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
@@ -63,6 +65,22 @@ type Operation struct {
 	FinishedAt      string          `json:"finished_at,omitempty"`
 	Error           string          `json:"error,omitempty"`
 	Detail          json.RawMessage `json:"detail"`
+}
+
+// ForViewer removes operator-only details before sending an operation over
+// an inventory stream. Old URL import records may contain signed URLs.
+func (op Operation) ForViewer(canManage bool) Operation {
+	if !canManage || op.Kind == "import-url" {
+		op.Detail = nil
+		op.StatusMessage = ""
+		if op.Error != "" {
+			op.Error = "Import failed. Review the source and try again."
+		}
+	}
+	if !canManage {
+		op.CreatedBy = 0
+	}
+	return op
 }
 
 type Store struct {
@@ -170,15 +188,28 @@ func (s *Store) Get(id string) (*Operation, error) {
 }
 
 func (s *Store) List(activeOnly bool) ([]*Operation, error) {
+	return s.ListFor(0, activeOnly)
+}
+
+func (s *Store) ListFor(id int64, activeOnly bool) ([]*Operation, error) {
 	q := `SELECT id, kind, COALESCE(instance_id,0), stage, status_message,
 		bytes_processed, total_bytes, COALESCE(created_by,0), created_at,
 		COALESCE(started_at,''), COALESCE(last_progress_at,''), COALESCE(finished_at,''),
 		error, detail_json FROM operations`
+	var predicates []string
+	var args []any
+	if id > 0 {
+		predicates = append(predicates, "instance_id=?")
+		args = append(args, id)
+	}
 	if activeOnly {
-		q += ` WHERE stage NOT IN ('completed','failed','cancelled')`
+		predicates = append(predicates, `stage NOT IN ('completed','failed','cancelled')`)
+	}
+	if len(predicates) > 0 {
+		q += " WHERE " + strings.Join(predicates, " AND ")
 	}
 	q += ` ORDER BY created_at DESC LIMIT 100`
-	rows, err := s.DB.Query(q)
+	rows, err := s.DB.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -297,3 +328,47 @@ func processAlive(pid int) bool {
 }
 
 var _ = strings.TrimSpace
+
+// ServerLock serializes conflicting operations across the panel, CLI, and
+// installer processes. Linux releases the lease when a process exits.
+func ServerLock(home string, id int64) (func(), error) {
+	return RuntimeLock(home, id, ".operation.lock")
+}
+
+var ErrLockBusy = errors.New("another operation is in progress")
+
+func RuntimeLock(home string, id int64, suffix string) (func(), error) {
+	f, err := os.OpenFile(config.ServerRuntimePath(home, id, suffix), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrLockBusy
+		}
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
+}
+
+// WaitRuntimeLock handles a short handoff from an exiting process while
+// preserving cancellation and propagating errors other than contention.
+func WaitRuntimeLock(ctx context.Context, home string, id int64, suffix string) (func(), error) {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		release, err := RuntimeLock(home, id, suffix)
+		if !errors.Is(err, ErrLockBusy) {
+			return release, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}

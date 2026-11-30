@@ -11,12 +11,12 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
@@ -24,13 +24,15 @@ const maxFrame = 64 * 1024
 
 // Message types exchanged on the socket.
 type Message struct {
-	Type    string   `json:"type"` // hello | history | line | status | command | internal_command | error | ok
-	Line    string   `json:"line,omitempty"`
-	Lines   []string `json:"lines,omitempty"`
-	State   string   `json:"state,omitempty"`
-	Command string   `json:"command,omitempty"`
-	Error   string   `json:"error,omitempty"`
-	Auth    string   `json:"auth,omitempty"`
+	Type        string   `json:"type"` // hello | history | line | status | command | internal_command | error | ok
+	Line        string   `json:"line,omitempty"`
+	Lines       []string `json:"lines,omitempty"`
+	State       string   `json:"state,omitempty"`
+	Command     string   `json:"command,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	Auth        string   `json:"auth,omitempty"`
+	RequestOnly bool     `json:"request_only,omitempty"`
+	Match       string   `json:"match,omitempty"`
 }
 
 func writeFrame(w io.Writer, m *Message) error {
@@ -41,12 +43,10 @@ func writeFrame(w io.Writer, m *Message) error {
 	if len(data) > maxFrame {
 		return errors.New("frame too large")
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(data)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err = w.Write(data)
+	frame := make([]byte, 4+len(data))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(data)))
+	copy(frame[4:], data)
+	_, err = w.Write(frame)
 	return err
 }
 
@@ -113,8 +113,9 @@ func readFrame(r io.Reader) (*Message, error) {
 
 // Server exposes the supervisor console on the runtime Unix socket.
 type Server struct {
-	Home string
-	Sup  *supervisor.Supervisor
+	Home     string
+	ServerID int64
+	Sup      *supervisor.Supervisor
 
 	ln   net.Listener
 	auth string // shared token written next to the socket, mode 0600
@@ -123,7 +124,7 @@ type Server struct {
 
 // Start creates the socket (0600, supervisor lifetime only) and serves.
 func (s *Server) Start() error {
-	sockPath := filepath.Join(s.Home, config.FileSupSocket)
+	sockPath := config.SupervisorSocket(s.Home, s.ServerID)
 	// remove verified stale socket
 	if _, err := os.Stat(sockPath); err == nil {
 		if conn, err := net.DialTimeout("unix", sockPath, time.Second); err == nil {
@@ -165,7 +166,7 @@ func (s *Server) Close() {
 	if s.ln != nil {
 		s.ln.Close()
 	}
-	sockPath := filepath.Join(s.Home, config.FileSupSocket)
+	sockPath := config.SupervisorSocket(s.Home, s.ServerID)
 	os.Remove(sockPath)
 	os.Remove(sockPath + ".token")
 }
@@ -186,6 +187,10 @@ func (s *Server) handle(conn net.Conn) {
 	hello, err := readFrame(conn)
 	if err != nil || hello.Type != "hello" || hello.Auth != s.auth {
 		writeFrame(conn, &Message{Type: "error", Error: "authentication failed"})
+		return
+	}
+	if hello.RequestOnly {
+		s.request(conn)
 		return
 	}
 	conn.SetReadDeadline(time.Time{})
@@ -225,17 +230,7 @@ func (s *Server) handle(conn net.Conn) {
 				}
 			case "control":
 				// Fixed lifecycle verbs only — never a shell.
-				var err error
-				switch m.Command {
-				case "stop":
-					err = s.Sup.Stop(true)
-				case "restart":
-					err = s.Sup.Restart()
-				case "force-stop":
-					err = s.Sup.ForceStop()
-				default:
-					err = fmt.Errorf("unknown control verb %q", m.Command)
-				}
+				err := s.control(m.Command)
 				if err != nil {
 					writeFrame(conn, &Message{Type: "error", Error: err.Error()})
 				} else {
@@ -271,18 +266,29 @@ type Client struct {
 }
 
 // Dial connects and authenticates using the socket token.
-func Dial(home string) (*Client, error) {
-	sockPath := filepath.Join(home, config.FileSupSocket)
+func Dial(home string, id int64) (*Client, error) {
+	return dial(home, id, false)
+}
+
+func dial(home string, id int64, requestOnly bool) (*Client, error) {
+	sockPath := config.SupervisorSocket(home, id)
+	if id > 0 {
+		if _, err := os.Stat(sockPath); errors.Is(err, os.ErrNotExist) {
+			if legacy, err := supervisor.LoadPersisted(home); err == nil && legacy.InstanceID == id {
+				sockPath = config.SupervisorSocket(home, 0)
+			}
+		}
+	}
 	tok, err := os.ReadFile(sockPath + ".token")
 	if err != nil {
-		return nil, errors.New("no active supervisor console is available (is Minecraft running?)")
+		return nil, errors.New("no active supervisor console is available (is the server running?)")
 	}
 	conn, err := net.DialTimeout("unix", sockPath, 3*time.Second)
 	if err != nil {
-		return nil, errors.New("no active supervisor console is available (is Minecraft running?)")
+		return nil, errors.New("no active supervisor console is available (is the server running?)")
 	}
 	c := &Client{Home: home, conn: conn}
-	if err := writeFrame(conn, &Message{Type: "hello", Auth: strings.TrimSpace(string(tok))}); err != nil {
+	if err := writeFrame(conn, &Message{Type: "hello", Auth: strings.TrimSpace(string(tok)), RequestOnly: requestOnly}); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -378,3 +384,105 @@ func (s *lineScanner) Scan() bool {
 }
 
 func (s *lineScanner) Text() string { return s.line }
+
+// Request sends a single authenticated RPC and waits for application-level
+// acknowledgement. A successful socket write alone does not acknowledge a command.
+func Request(home string, id int64, kind, command, match string, timeout time.Duration) (*Message, error) {
+	c, err := dial(home, id, true)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	_ = c.conn.SetDeadline(time.Now().Add(timeout))
+	if err := writeFrame(c.conn, &Message{Type: kind, Command: command, Match: match}); err != nil {
+		return nil, err
+	}
+	msg, err := c.Read()
+	if err != nil {
+		return nil, err
+	}
+	if msg.Type == "error" {
+		return nil, errors.New(msg.Error)
+	}
+	if msg.Type != "ok" {
+		return nil, errors.New("supervisor did not acknowledge the request")
+	}
+	return msg, nil
+}
+
+func (s *Server) request(conn net.Conn) {
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
+	m, err := readFrame(conn)
+	if err != nil {
+		return
+	}
+	result := &Message{Type: "ok"}
+	switch m.Type {
+	case "history":
+		history, _, cancel := s.Sup.Subscribe()
+		cancel()
+		result.Lines = history
+		for {
+			frame, _ := json.Marshal(result)
+			if len(frame) <= maxFrame || len(result.Lines) == 0 {
+				break
+			}
+			result.Lines = result.Lines[1:]
+		}
+	case "command":
+		if m.Match == "" {
+			err = s.Sup.SendCommand(m.Command)
+		} else {
+			err = s.waitCommand(m.Command, m.Match)
+		}
+	case "internal_command":
+		err = s.Sup.SendInternalCommand(m.Command)
+	case "player_list":
+		result.Line, err = s.Sup.ListPlayerLine()
+	case "control":
+		err = s.control(m.Command)
+	default:
+		err = errors.New("unknown supervisor request")
+	}
+	if err != nil {
+		result.Type = "error"
+		result.Error = err.Error()
+	}
+	_ = writeFrame(conn, result)
+}
+
+func (s *Server) control(verb string) error {
+	switch verb {
+	case "stop":
+		return s.Sup.Stop(true)
+	case "restart":
+		return s.Sup.Restart()
+	case "force-stop":
+		return s.Sup.ForceStop()
+	default:
+		return fmt.Errorf("unknown control verb %q", verb)
+	}
+}
+
+func (s *Server) waitCommand(command, match string) error {
+	_, lines, cancel := s.Sup.Subscribe()
+	defer cancel()
+	if err := s.Sup.SendCommand(command); err != nil {
+		return err
+	}
+	timer := time.NewTimer(45 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+			return errors.New("game did not confirm its save")
+		case line, ok := <-lines:
+			if !ok {
+				return errors.New("server console disconnected")
+			}
+			if minecraft.JavaServerMessage(line) == match {
+				return nil
+			}
+		}
+	}
+}

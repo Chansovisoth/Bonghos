@@ -63,6 +63,10 @@ func ValidatePassword(p string) error {
 // CreateUser creates an account with an encrypted TOTP secret and hashed
 // recovery codes, returning the user and plaintext recovery codes.
 func (s *Store) CreateUser(username, password, totpSecret string, role authorization.Role) (*User, []string, error) {
+	return s.createUser(username, password, totpSecret, role, nil)
+}
+
+func (s *Store) createUser(username, password, totpSecret string, role authorization.Role, beforeCommit func(*sql.Tx, int64) error) (*User, []string, error) {
 	if err := ValidateUsername(username); err != nil {
 		return nil, nil, err
 	}
@@ -101,6 +105,11 @@ func (s *Store) CreateUser(username, password, totpSecret string, role authoriza
 	for _, c := range codes {
 		if _, err := tx.Exec(`INSERT INTO recovery_codes (user_id, code_hash) VALUES (?,?)`,
 			id, HashToken(c)); err != nil {
+			return nil, nil, err
+		}
+	}
+	if beforeCommit != nil {
+		if err := beforeCommit(tx, id); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -166,21 +175,15 @@ func (s *Store) countActiveOwners() (int, error) {
 	return n, err
 }
 
-// guardLastOwner returns ErrLastOwner if the change would leave no active Owner.
-func (s *Store) guardLastOwner(targetID int64) error {
-	var role string
-	var disabled int
-	if err := s.DB.QueryRow(`SELECT role, disabled FROM users WHERE id=?`, targetID).Scan(&role, &disabled); err != nil {
+// guardLastOwner is called in the same immediate transaction as the change.
+func guardLastOwner(tx *sql.Tx, targetID int64) error {
+	var last bool
+	if err := tx.QueryRow(`SELECT role='owner' AND disabled=0 AND NOT EXISTS
+   (SELECT 1 FROM users WHERE id<>? AND role='owner' AND disabled=0)
+   FROM users WHERE id=?`, targetID, targetID).Scan(&last); err != nil {
 		return err
 	}
-	if role != "owner" || disabled != 0 {
-		return nil
-	}
-	n, err := s.countActiveOwners()
-	if err != nil {
-		return err
-	}
-	if n <= 1 {
+	if last {
 		return ErrLastOwner
 	}
 	return nil
@@ -190,37 +193,56 @@ func (s *Store) SetRole(targetID int64, role authorization.Role) error {
 	if !authorization.ValidRole(role) {
 		return errors.New("invalid role")
 	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	if role != authorization.RoleOwner {
-		if err := s.guardLastOwner(targetID); err != nil {
+		if err := guardLastOwner(tx, targetID); err != nil {
 			return err
 		}
 	}
-	_, err := s.DB.Exec(`UPDATE users SET role=?, updated_at=? WHERE id=?`, string(role), now(), targetID)
-	return err
+	if _, err := tx.Exec(`UPDATE users SET role=?, updated_at=? WHERE id=?`, string(role), now(), targetID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) SetDisabled(targetID int64, disabled bool) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	if disabled {
-		if err := s.guardLastOwner(targetID); err != nil {
+		if err := guardLastOwner(tx, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE sessions SET revoked=1 WHERE user_id=?`, targetID); err != nil {
 			return err
 		}
 	}
-	if _, err := s.DB.Exec(`UPDATE users SET disabled=?, updated_at=? WHERE id=?`,
+	if _, err := tx.Exec(`UPDATE users SET disabled=?, updated_at=? WHERE id=?`,
 		boolInt(disabled), now(), targetID); err != nil {
 		return err
 	}
-	if disabled {
-		return s.RevokeAllSessions(targetID)
-	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) DeleteUser(targetID int64) error {
-	if err := s.guardLastOwner(targetID); err != nil {
+	tx, err := s.DB.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := s.DB.Exec(`DELETE FROM users WHERE id=?`, targetID)
-	return err
+	defer tx.Rollback()
+	if err := guardLastOwner(tx, targetID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM users WHERE id=?`, targetID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ----- rate limiting ---------------------------------------------------------
@@ -374,6 +396,24 @@ func (s *Store) ValidateSession(token string) (*User, error) {
 	return u, nil
 }
 
+// SessionRole checks a live connection's session without writing an activity
+// timestamp for every message delivered by a game server.
+func (s *Store) SessionRole(token string, userID int64) (authorization.Role, error) {
+	var role authorization.Role
+	var expires string
+	err := s.DB.QueryRow(`SELECT u.role, s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.id=? AND s.user_id=? AND s.revoked=0 AND u.disabled=0`,
+		HashToken(token), userID).Scan(&role, &expires)
+	if err != nil {
+		return "", ErrInvalidCredentials
+	}
+	expiry, err := time.Parse(time.RFC3339, expires)
+	if err != nil || !time.Now().Before(expiry) || !authorization.ValidRole(role) {
+		return "", ErrInvalidCredentials
+	}
+	return role, nil
+}
+
 func (s *Store) RevokeSession(token string) error {
 	_, err := s.DB.Exec(`UPDATE sessions SET revoked=1 WHERE id=?`, HashToken(token))
 	return err
@@ -420,7 +460,7 @@ func (s *Store) CheckInvitation(token string) (authorization.Role, int64, error)
 	var role, expires string
 	var usedBy sql.NullInt64
 	var revoked int
-	err := s.DB.QueryRow(`SELECT id, role, expires_at, used_by, revoked FROM invitations WHERE token_hash=?`,
+	err := s.DB.QueryRow(`SELECT id, role, expires_at, used_by, revoked FROM invitations WHERE token_hash=? AND used_at IS NULL`,
 		HashToken(token)).Scan(&id, &role, &expires, &usedBy, &revoked)
 	if err != nil {
 		return "", 0, errors.New("invitation is invalid")
@@ -441,20 +481,19 @@ func (s *Store) ActivateInvitation(token, username, password, totpSecret, totpCo
 	if !VerifyTOTP(totpSecret, totpCode, time.Now()) {
 		return nil, nil, errors.New("authentication code did not match; scan the QR again and retry")
 	}
-	u, codes, err := s.CreateUser(username, password, totpSecret, role)
-	if err != nil {
-		return nil, nil, err
-	}
-	res, err := s.DB.Exec(`UPDATE invitations SET used_by=?, used_at=? WHERE id=? AND used_by IS NULL AND revoked=0`,
-		u.ID, now(), invID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		s.DB.Exec(`DELETE FROM users WHERE id=?`, u.ID)
-		return nil, nil, errors.New("invitation was already used")
-	}
-	return u, codes, nil
+	return s.createUser(username, password, totpSecret, role, func(tx *sql.Tx, userID int64) error {
+		ts := now()
+		res, err := tx.Exec(`UPDATE invitations SET used_by=?, used_at=?
+   WHERE id=? AND role=? AND used_by IS NULL AND used_at IS NULL AND revoked=0 AND expires_at>?`,
+			userID, ts, invID, string(role), ts)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.New("invitation is invalid, expired, or already used")
+		}
+		return nil
+	})
 }
 
 func (s *Store) RevokeInvitation(id int64) error {

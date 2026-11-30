@@ -12,7 +12,6 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/app"
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
-	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 )
@@ -40,11 +39,11 @@ func cmdServer(home string, args []string) error {
 	case "import":
 		return serverImport(a, rest)
 	case "start":
-		return serverStart(a)
+		return serverStart(a, rest)
 	case "stop":
-		return serverStop(a)
+		return serverStop(a, rest)
 	case "restart":
-		return serverRestart(a)
+		return serverRestart(a, rest)
 	case "force-stop":
 		return serverForceStop(a, rest)
 	default:
@@ -63,20 +62,20 @@ func serverList(a *app.App) error {
 		return nil
 	}
 	activeID, _ := a.Instances.ActiveID()
-	state, _ := a.Runner.State()
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tSLUG\tDISPLAY NAME\tSOURCE\tACTIVE\tSTATE")
 	for _, i := range all {
-		active, st := "", "-"
+		state, _ := a.RunnerFor(i.ID).State()
+		active := ""
 		if i.ID == activeID {
-			active, st = "*", state
+			active = "*"
 		}
 		name := i.DisplayName
 		if i.ExternalDirectory {
 			name += " (external)"
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i.ID, i.Slug, name, i.SourceType, active, st)
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i.ID, i.Slug, name, i.SourceType, active, state)
 	}
 	return w.Flush()
 }
@@ -86,15 +85,29 @@ func resolveInstance(a *app.App, ref string) (*instance.Instance, error) {
 	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
 		return a.Instances.ByID(id)
 	}
-	return a.Instances.BySlug("minecraft-java-modded", ref)
+	all, err := a.Instances.List()
+	if err != nil {
+		return nil, err
+	}
+	var match *instance.Instance
+	for _, inst := range all {
+		if inst.Slug != ref {
+			continue
+		}
+		if match != nil {
+			return nil, errors.New("server slug is ambiguous; select by ID")
+		}
+		match = inst
+	}
+	if match == nil {
+		return nil, errors.New("server not found")
+	}
+	return match, nil
 }
 
 func serverSelect(a *app.App, args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: bonghos server select <slug|id>")
-	}
-	if a.Runner.Online() {
-		return errors.New("a server is currently running; stop it before switching the active project")
 	}
 	inst, err := resolveInstance(a, args[0])
 	if err != nil {
@@ -123,7 +136,20 @@ func serverImport(a *app.App, args []string) error {
 		}
 		return errors.New("stop that server before importing its directory")
 	}
-	name := strings.TrimSpace(strings.Join(args[1:], " "))
+	serverType := ""
+	var nameParts []string
+	for i := 1; i < len(args); i++ {
+		if args[i] == "--type" {
+			i++
+			if i >= len(args) {
+				return errors.New("--type requires a server type")
+			}
+			serverType = args[i]
+		} else {
+			nameParts = append(nameParts, args[i])
+		}
+	}
+	name := strings.TrimSpace(strings.Join(nameParts, " "))
 	if name == "" {
 		fmt.Print("Project display name: ")
 		name = readLine()
@@ -141,7 +167,7 @@ func serverImport(a *app.App, args []string) error {
 		fmt.Println("Cancelled.")
 		return nil
 	}
-	inst, err := a.ImportDirectoryCLI(context.Background(), name, slug, dir)
+	inst, err := a.ImportDirectoryCLI(context.Background(), name, slug, dir, serverType)
 	if err != nil {
 		return err
 	}
@@ -162,46 +188,91 @@ func requireActive(a *app.App) (*instance.Instance, error) {
 	return inst, nil
 }
 
-func serverStart(a *app.App) error {
-	inst, err := requireActive(a)
+func targetArgs(a *app.App, args []string) (*instance.Instance, []string, error) {
+	var inst *instance.Instance
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		if args[i] != "--server" {
+			rest = append(rest, args[i])
+			continue
+		}
+		if inst != nil || i+1 >= len(args) {
+			return nil, nil, errors.New("expected a single --server ID or slug")
+		}
+		i++
+		var err error
+		inst, err = resolveInstance(a, args[i])
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if inst == nil {
+		var err error
+		inst, err = requireActive(a)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return inst, rest, nil
+}
+
+func serverStart(a *app.App, args []string) error {
+	inst, rest, err := targetArgs(a, args)
 	if err != nil {
 		return err
 	}
-	if a.Runner.Online() {
+	if len(rest) != 0 {
+		return errors.New("usage: bonghos server start [--server ID]")
+	}
+	runner := a.RunnerFor(inst.ID)
+	if runner.Online() {
 		return errors.New("the server is already running")
 	}
 	fmt.Printf("Starting %s …\n", inst.DisplayName)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if err := a.Runner.Start(ctx); err != nil {
+	if err := runner.Start(ctx); err != nil {
 		return err
 	}
-	fmt.Println("Started. Watch the console with: bonghos console")
+	fmt.Printf("Start requested. Watch the console with: bonghos console --server %d\n", inst.ID)
 	return nil
 }
 
-func serverStop(a *app.App) error {
-	if !a.Runner.Online() {
+func serverStop(a *app.App, args []string) error {
+	inst, rest, err := targetArgs(a, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) != 0 {
+		return errors.New("usage: bonghos server stop [--server ID]")
+	}
+	runner := a.RunnerFor(inst.ID)
+	if !runner.Online() {
 		return errors.New("the server is not running")
 	}
 	fmt.Println("Stopping gracefully (saving the world; this can take a while) …")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if err := a.Runner.Stop(ctx); err != nil {
+	if err := runner.Stop(ctx); err != nil {
 		return err
 	}
 	fmt.Println("Stopped.")
 	return nil
 }
 
-func serverRestart(a *app.App) error {
-	if _, err := requireActive(a); err != nil {
+func serverRestart(a *app.App, args []string) error {
+	inst, rest, err := targetArgs(a, args)
+	if err != nil {
 		return err
 	}
+	if len(rest) != 0 {
+		return errors.New("usage: bonghos server restart [--server ID]")
+	}
+	runner := a.RunnerFor(inst.ID)
 	fmt.Println("Restarting (save, graceful stop, wait for exit, start) …")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	if err := a.Runner.Restart(ctx); err != nil {
+	if err := runner.Restart(ctx); err != nil {
 		return err
 	}
 	fmt.Println("Restarted.")
@@ -209,7 +280,12 @@ func serverRestart(a *app.App) error {
 }
 
 func serverForceStop(a *app.App, args []string) error {
-	if !a.Runner.Online() {
+	inst, args, err := targetArgs(a, args)
+	if err != nil {
+		return err
+	}
+	runner := a.RunnerFor(inst.ID)
+	if !runner.Online() {
 		return errors.New("the server is not running")
 	}
 	confirmed := false
@@ -219,7 +295,7 @@ func serverForceStop(a *app.App, args []string) error {
 		}
 	}
 	if !confirmed {
-		fmt.Println("Force stop kills the server process group immediately.")
+		fmt.Printf("Force stop will kill %s (server %d) immediately.\n", inst.DisplayName, inst.ID)
 		fmt.Println("RECENT WORLD CHANGES MAY BE LOST. Use 'bonghos server stop' unless that already failed.")
 		fmt.Print("Type FORCE to continue: ")
 		if readLine() != "FORCE" {
@@ -227,7 +303,7 @@ func serverForceStop(a *app.App, args []string) error {
 			return nil
 		}
 	}
-	if err := a.Runner.ForceStop(); err != nil {
+	if err := runner.ForceStop(); err != nil {
 		return err
 	}
 	fmt.Println("Force stopped. This was recorded in the audit log.")
@@ -356,10 +432,13 @@ func userRevokeSessions(a *app.App, args []string) error {
 // bonghos backup list|verify|restore   (create lives in main.go)
 // ---------------------------------------------------------------------------
 
-func backupList(a *app.App) error {
-	inst, err := requireActive(a)
+func backupList(a *app.App, args []string) error {
+	inst, rest, err := targetArgs(a, args)
 	if err != nil {
 		return err
+	}
+	if len(rest) != 0 {
+		return errors.New("usage: bonghos backup list [--server ID]")
 	}
 	recs, err := a.Backups.List(inst.ID)
 	if err != nil {
@@ -388,7 +467,7 @@ func backupVerify(a *app.App, args []string) error {
 		return errors.New("usage: bonghos backup verify <backup-id>")
 	}
 	fmt.Println("Verifying archive contents and checksum …")
-	if err := a.Backups.Verify(args[0]); err != nil {
+	if err := a.VerifyBackup(context.Background(), args[0], 0); err != nil {
 		return fmt.Errorf("verification FAILED: %w", err)
 	}
 	fmt.Println("Backup verified.")
@@ -398,6 +477,13 @@ func backupVerify(a *app.App, args []string) error {
 func backupRestore(a *app.App, args []string) error {
 	if len(args) < 1 {
 		return errors.New("usage: bonghos backup restore <backup-id> [--scope full_server|world_only|configuration_only]")
+	}
+	inst, args, err := targetArgs(a, args)
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errors.New("backup ID is required")
 	}
 	id := args[0]
 	scope := "full_server"
@@ -411,16 +497,15 @@ func backupRestore(a *app.App, args []string) error {
 	default:
 		return errors.New("scope must be full_server, world_only or configuration_only")
 	}
-	if a.Runner.Online() {
-		return errors.New("the server is running; stop it first (bonghos server stop)")
-	}
-	inst, err := requireActive(a)
-	if err != nil {
-		return err
+	if a.RunnerFor(inst.ID).Online() {
+		return errors.New("the server is running; stop it first")
 	}
 	rec, err := a.Backups.Get(id)
 	if err != nil {
 		return fmt.Errorf("no such backup: %s", id)
+	}
+	if rec.InstanceID != inst.ID {
+		return errors.New("this backup belongs to a different server")
 	}
 	fmt.Printf("\nRestore %s (%s, created %s) into %s\n", rec.BackupID, rec.BackupType, rec.CreatedAt, inst.Slug)
 	fmt.Printf("Scope: %s\n", scope)
@@ -430,12 +515,10 @@ func backupRestore(a *app.App, args []string) error {
 		fmt.Println("Cancelled.")
 		return nil
 	}
-	fmt.Println("Creating emergency pre-restore backup …")
-	if _, err := a.RunBackup(context.Background(), inst, backup.TypeFull, "offline", "emergency-pre-restore", 0); err != nil {
-		return fmt.Errorf("emergency backup failed, refusing to restore: %w", err)
-	}
-	fmt.Println("Restoring …")
-	res, err := a.Backups.Restore(rec, inst.AbsoluteDir(a.Home), scope)
+	fmt.Println("Creating an emergency backup and restoring …")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	res, err := a.RestoreBackup(ctx, inst, rec, scope)
 	if err != nil {
 		return err
 	}

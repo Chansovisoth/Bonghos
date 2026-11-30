@@ -162,3 +162,42 @@ func TestFreeSpaceReportsSomethingForARealDirectory(t *testing.T) {
 		t.Errorf("FreeSpace on a missing path returned %d, want 0", got)
 	}
 }
+
+func TestExtractPreservesContainedSymlink(t *testing.T) {
+	dest := t.TempDir()
+	src := filepath.Join(t.TempDir(), "relative.tar")
+	f, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(f)
+	for _, header := range []*tar.Header{
+		{Name: "pack/config", Typeflag: tar.TypeReg, Mode: 0o600, Size: 4},
+		{Name: "pack/current", Typeflag: tar.TypeSymlink, Linkname: "config"},
+	} {
+		if err := tw.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if header.Size > 0 {
+			if _, err := tw.Write([]byte("data")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Extract(src, dest, lim(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateTree(filepath.Join(dest, "pack")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dest, "pack/current"))
+	if err != nil || string(data) != "data" {
+		t.Fatalf("preserved symlink: %q %v", data, err)
+	}
+}

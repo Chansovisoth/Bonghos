@@ -12,15 +12,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 )
 
 // State is the supervisor's view of the Minecraft lifecycle.
@@ -47,9 +51,12 @@ const (
 type Config struct {
 	Home                string
 	InstanceID          int64
+	RuntimeID           int64
+	Launch              game.Launch
+	Profile             game.Profile
+	Endpoints           []game.Endpoint
+	AcquireLaunch       func(context.Context) (func(), error)
 	ServerDir           string // absolute
-	StartupScript       string // relative to ServerDir
-	JavaPath            string // resolved absolute java (exported as JAVA for scripts honoring it)
 	RestartPolicy       string // never | on-failure | always
 	RestartDelaySeconds int
 	GracefulStopSeconds int
@@ -58,17 +65,22 @@ type Config struct {
 
 // PersistedState is written atomically to system/runtime/supervisor-state.json.
 type PersistedState struct {
-	InstanceID   int64  `json:"instance_id"`
-	State        State  `json:"state"`
-	ScriptPID    int    `json:"script_pid"`
-	JavaPID      int    `json:"java_pid"`
-	PGID         int    `json:"pgid"`
-	StartedAt    string `json:"started_at"`
-	LastExitCode int    `json:"last_exit_code"`
-	LastSignal   string `json:"last_signal"`
-	LastClass    string `json:"last_classification"`
-	RestartCount int    `json:"restart_count"`
-	UpdatedAt    string `json:"updated_at"`
+	InstanceID      int64           `json:"instance_id"`
+	SupervisorPID   int             `json:"supervisor_pid,omitempty"`
+	Endpoints       []game.Endpoint `json:"endpoints,omitempty"`
+	ProcessIdentity string          `json:"process_identity,omitempty"`
+	State           State           `json:"state"`
+	ScriptPID       int             `json:"script_pid"`
+	JavaPID         int             `json:"java_pid"`
+	ScriptIdentity  string          `json:"script_identity,omitempty"`
+	JavaIdentity    string          `json:"java_identity,omitempty"`
+	PGID            int             `json:"pgid"`
+	StartedAt       string          `json:"started_at"`
+	LastExitCode    int             `json:"last_exit_code"`
+	LastSignal      string          `json:"last_signal"`
+	LastClass       string          `json:"last_classification"`
+	RestartCount    int             `json:"restart_count"`
+	UpdatedAt       string          `json:"updated_at"`
 }
 
 // Supervisor manages one Minecraft process at a time.
@@ -76,7 +88,10 @@ type Supervisor struct {
 	cfg Config
 
 	mu            sync.Mutex
+	persistMu     sync.Mutex
+	readerDone    chan struct{}
 	state         State
+	ready         bool
 	cmd           *exec.Cmd
 	tty           *os.File
 	scriptPID     int
@@ -88,6 +103,9 @@ type Supervisor struct {
 	restartCount  int
 	stopIntent    bool // requested shutdown overrides restart policy
 	restartIntent bool
+	stopCh        chan struct{}
+	stopOnce      sync.Once
+	identity      string
 
 	crashTimes []time.Time
 
@@ -103,7 +121,9 @@ type Supervisor struct {
 	// online" every twelve seconds buries whatever the operator was reading.
 	suppressMu    sync.Mutex
 	suppressUntil time.Time
-	suppressRe    *regexp.Regexp
+	listReply     chan string
+	listMu        sync.Mutex
+	commandMu     sync.Mutex
 	suppressEcho  string
 
 	onLine  func(line string) // log-parser hook
@@ -130,7 +150,10 @@ func New(cfg Config) *Supervisor {
 	if cfg.MaxCrashLoop <= 0 {
 		cfg.MaxCrashLoop = 5
 	}
-	return &Supervisor{cfg: cfg, state: StateStopped, subs: map[chan string]bool{}}
+	if cfg.Profile.ID == "" {
+		cfg.Profile, _ = game.Lookup(game.ModdedJava)
+	}
+	return &Supervisor{cfg: cfg, state: StateStopped, stopCh: make(chan struct{}), identity: processIdentity(os.Getpid()), subs: map[chan string]bool{}}
 }
 
 func (s *Supervisor) OnLine(fn func(string))                 { s.onLine = fn }
@@ -145,21 +168,26 @@ func (s *Supervisor) Snapshot() PersistedState {
 func (s *Supervisor) snapshotLocked() PersistedState {
 	ps := PersistedState{
 		InstanceID: s.cfg.InstanceID, State: s.state,
+		SupervisorPID: os.Getpid(), ProcessIdentity: s.identity, Endpoints: s.cfg.Endpoints,
 		ScriptPID: s.scriptPID, JavaPID: s.findJavaPID(), PGID: s.pgid,
 		LastExitCode: s.lastExitCode, LastSignal: s.lastSignal,
 		LastClass: s.lastClass, RestartCount: s.restartCount,
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
+	ps.ScriptIdentity = processIdentity(ps.ScriptPID)
+	ps.JavaIdentity = processIdentity(ps.JavaPID)
 	if !s.startedAt.IsZero() {
-		ps.StartedAt = s.startedAt.UTC().Format(time.RFC3339)
+		ps.StartedAt = s.startedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return ps
 }
 
 func (s *Supervisor) persist() {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
 	ps := s.Snapshot()
 	data, _ := json.MarshalIndent(ps, "", "  ")
-	config.AtomicWrite(filepath.Join(s.cfg.Home, config.FileSupState), data, 0o600)
+	config.AtomicWrite(config.SupervisorState(s.cfg.Home, s.cfg.RuntimeID), data, 0o600)
 	if s.onState != nil {
 		s.onState(ps.State, ps)
 	}
@@ -172,81 +200,76 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-s.stopCh:
+			return nil
 		default:
 		}
-		err := s.startOnce(ctx)
-		if err != nil {
-			s.mu.Lock()
-			s.state = StateCrashed
-			s.lastClass = ClassCrash
-			s.mu.Unlock()
-			s.persist()
+		if err := s.startOnce(ctx); err != nil {
 			s.broadcast(fmt.Sprintf("[bonghos] start failed: %v", err))
 		}
-		exitCode, sig := s.wait(ctx)
-
+		exitCode, signal := s.wait(ctx)
 		s.mu.Lock()
 		s.lastExitCode = exitCode
-		s.lastSignal = sig
-		stopReq := s.stopIntent
-		restartReq := s.restartIntent
+		s.lastSignal = signal
+		requestedRestart := s.restartIntent
+		requestedStop := s.stopIntent && !requestedRestart
 		s.stopIntent = false
 		s.restartIntent = false
 		policy := s.cfg.RestartPolicy
-
 		switch {
-		case restartReq:
-			s.lastClass = ClassRequestedRestart
-			s.state = StateRestarting
-		case stopReq || ctx.Err() != nil:
+		case requestedStop || ctx.Err() != nil:
 			s.lastClass = ClassCleanStop
 			s.state = StateStopped
-		case exitCode == 0:
+		case requestedRestart:
+			s.lastClass = ClassRequestedRestart
+			s.state = StateRestarting
+		case exitCode == 0 && s.ready && policy != "always":
 			s.lastClass = ClassCleanStop
 			s.state = StateStopped
 		default:
 			s.lastClass = ClassCrash
+			s.crashTimes = append(s.recentCrashes(10*time.Minute), time.Now())
 			s.state = StateCrashed
-			s.crashTimes = append(s.crashTimes, time.Now())
+			if policy != "never" && len(s.crashTimes) < s.cfg.MaxCrashLoop {
+				s.state = StateRestarting
+			}
 		}
 		state := s.state
+		delay := time.Duration(s.cfg.RestartDelaySeconds) * time.Second
+		if state == StateRestarting && !requestedRestart {
+			s.restartCount++
+			for i := 1; i < len(s.crashTimes) && i < 5; i++ {
+				delay *= 2
+			}
+		}
+		if requestedRestart {
+			s.restartCount++
+			delay = time.Second
+		}
+		crashLoop := state == StateCrashed && policy != "never"
 		s.mu.Unlock()
 		s.persist()
-
-		// decide restart
-		switch {
-		case ctx.Err() != nil:
-			return nil
-		case state == StateRestarting:
-			// fall through to restart after delay
-		case state == StateStopped:
-			// requested stop or clean exit: never restart, regardless of policy
-			return nil
-		case state == StateCrashed:
-			if policy == "never" {
-				return nil
-			}
-			if policy == "on-failure" || policy == "always" {
-				if s.crashLooping() {
-					s.broadcast("[bonghos] crash-loop protection engaged; automatic restarts paused")
-					return errors.New("crash loop detected")
-				}
-			}
+		if crashLoop {
+			s.broadcast("[bonghos] crash-loop protection engaged; automatic restarts paused")
 		}
-		s.mu.Lock()
-		s.restartCount++
-		delay := time.Duration(s.cfg.RestartDelaySeconds) * time.Second
-		// exponential backoff on repeated crashes
-		recent := len(s.recentCrashes(10 * time.Minute))
-		for i := 1; i < recent && i < 5; i++ {
-			delay *= 2
+		if state != StateRestarting {
+			return nil
 		}
-		s.mu.Unlock()
 		s.broadcast(fmt.Sprintf("[bonghos] restarting in %s", delay))
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil
-		case <-time.After(delay):
+		case <-s.stopCh:
+			timer.Stop()
+			s.mu.Lock()
+			s.state = StateStopped
+			s.lastClass = ClassCleanStop
+			s.mu.Unlock()
+			s.persist()
+			return nil
+		case <-timer.C:
 		}
 	}
 }
@@ -262,12 +285,6 @@ func (s *Supervisor) recentCrashes(window time.Duration) []time.Time {
 	return out
 }
 
-func (s *Supervisor) crashLooping() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.recentCrashes(10*time.Minute)) >= s.cfg.MaxCrashLoop
-}
-
 // startOnce launches the startup script on a PTY in its own process group.
 func (s *Supervisor) startOnce(ctx context.Context) error {
 	s.mu.Lock()
@@ -276,43 +293,63 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 		return errors.New("already running")
 	}
 	s.state = StateStarting
+	s.ready = false
 	s.startedAt = time.Now()
 	s.mu.Unlock()
-	s.persist()
+	// Reconnects replay only this attempt. Retaining an earlier crashed run's
+	// output here would attribute its failures to the new run's diagnostics.
+	// Earlier findings remain in the control plane's durable event timeline.
+	s.subMu.Lock()
+	s.history = nil
+	s.historySize = 0
+	s.subMu.Unlock()
 
-	script := filepath.Join(s.cfg.ServerDir, s.cfg.StartupScript)
-	if _, err := os.Stat(script); err != nil {
-		return fmt.Errorf("startup script missing: %w", err)
+	if s.cfg.AcquireLaunch != nil {
+		release, err := s.cfg.AcquireLaunch(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
-	cmd := exec.Command("/bin/bash", script)
-	cmd.Dir = s.cfg.ServerDir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	if s.cfg.JavaPath != "" {
-		javaDir := filepath.Dir(s.cfg.JavaPath)
-		cmd.Env = append(cmd.Env,
-			"JAVA="+s.cfg.JavaPath,
-			"JAVA_HOME="+filepath.Dir(javaDir),
-			"PATH="+javaDir+":"+os.Getenv("PATH"),
-		)
+	args := s.cfg.Launch.Args
+	if len(args) == 0 {
+		return errors.New("server launch configuration is missing")
 	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = s.cfg.Launch.Dir
+	if cmd.Dir == "" {
+		cmd.Dir = s.cfg.ServerDir
+	}
+	cmd.Env = append(append(os.Environ(), "TERM=xterm-256color"), s.cfg.Launch.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // own session+pgid; pty gives controlling terminal
 
 	tty, err := pty.Start(cmd)
 	if err != nil {
 		return fmt.Errorf("starting under pty: %w", err)
 	}
-	pty.Setsize(tty, &pty.Winsize{Rows: 40, Cols: 160})
+	_ = pty.Setsize(tty, &pty.Winsize{Rows: 40, Cols: 160})
+	if terminal, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS); err == nil {
+		terminal.Lflag &^= unix.ECHO | unix.ECHONL
+		_ = unix.IoctlSetTermios(int(tty.Fd()), unix.TCSETS, terminal)
+	}
 
 	s.mu.Lock()
 	s.cmd = cmd
 	s.tty = tty
+	done := make(chan struct{})
+	s.readerDone = done
 	s.scriptPID = cmd.Process.Pid
 	s.pgid, _ = syscall.Getpgid(cmd.Process.Pid)
 	s.state = StateStarting
 	s.mu.Unlock()
 	s.persist()
 
-	go s.readConsole(tty)
+	go func() { defer close(done); s.readConsole(tty) }()
+	select {
+	case <-s.stopCh:
+		_ = s.Stop(true)
+	default:
+	}
 	return nil
 }
 
@@ -347,10 +384,11 @@ func (s *Supervisor) readConsole(tty *os.File) {
 			s.broadcast(line)
 		}
 		// running detection: "Done (12.3s)!" from the server
-		if strings.Contains(line, "Done (") && strings.Contains(line, ")!") {
+		if s.cfg.Profile.Ready(line) {
 			s.mu.Lock()
 			if s.state == StateStarting {
 				s.state = StateRunning
+				s.ready = true
 			}
 			s.mu.Unlock()
 			s.persist()
@@ -395,25 +433,42 @@ func (s *Supervisor) Subscribe() (history []string, ch chan string, cancel func(
 // window. The output is still written to the log file and still passed to the
 // log parser, so player tracking is unaffected.
 func (s *Supervisor) SendInternalCommand(cmd string) error {
-	cmd = strings.TrimSpace(cmd)
-	reply, ok := internalReplies[cmd]
-	if !ok {
-		// Only known bookkeeping commands may be hidden. Anything else is
-		// treated as an ordinary command so nothing can be issued invisibly.
+	if cmd != "list" {
 		return s.SendCommand(cmd)
 	}
 	s.suppressMu.Lock()
 	s.suppressUntil = time.Now().Add(5 * time.Second)
-	s.suppressRe = reply
 	s.suppressEcho = cmd
 	s.suppressMu.Unlock()
 	return s.SendCommand(cmd)
 }
 
-// internalReplies maps a bookkeeping command to the reply it produces. Keeping
-// this list closed means an operator's own commands can never be suppressed.
-var internalReplies = map[string]*regexp.Regexp{
-	"list": regexp.MustCompile(`players online|There are \d+ of a max`),
+// ListPlayerLine returns a single typed Java response while keeping it out
+// of the visible history. At most one internal query is pending per game.
+func (s *Supervisor) ListPlayerLine() (string, error) {
+	if !s.cfg.Profile.MinecraftJava {
+		return "", errors.New("player polling is unavailable for this server type")
+	}
+	s.listMu.Lock()
+	defer s.listMu.Unlock()
+	reply := make(chan string, 1)
+	s.suppressMu.Lock()
+	s.listReply = reply
+	s.suppressMu.Unlock()
+	defer func() {
+		s.suppressMu.Lock()
+		s.listReply = nil
+		s.suppressMu.Unlock()
+	}()
+	if err := s.SendInternalCommand("list"); err != nil {
+		return "", err
+	}
+	select {
+	case line := <-reply:
+		return line, nil
+	case <-time.After(4 * time.Second):
+		return "", errors.New("game did not return a player list")
+	}
 }
 
 // suppressed reports whether a console line came from an internal command and
@@ -429,7 +484,10 @@ func (s *Supervisor) suppressed(line string) bool {
 	if s.suppressEcho != "" && (trimmed == s.suppressEcho || strings.HasSuffix(trimmed, "> "+s.suppressEcho)) {
 		return true
 	}
-	if s.suppressRe != nil && s.suppressRe.MatchString(line) {
+	if ev := minecraft.ParseLogLine(line); ev != nil && ev.Kind == "list" {
+		if s.listReply != nil {
+			s.listReply <- line
+		}
 		// The reply has arrived; stop suppressing so a command the operator
 		// types themselves is never hidden.
 		s.suppressUntil = time.Time{}
@@ -441,24 +499,26 @@ func (s *Supervisor) suppressed(line string) bool {
 // SendCommand forwards a Minecraft console command. Input is rejected while
 // the server is not running/starting; a Linux shell is never reachable.
 func (s *Supervisor) SendCommand(cmd string) error {
-	cmd = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' {
-			return -1
-		}
-		return r
-	}, cmd))
+	if len(cmd) > 1024 || !utf8.ValidString(cmd) || strings.IndexFunc(cmd, unicode.IsControl) >= 0 {
+		return errors.New("command must be at most 1024 bytes of printable text")
+	}
+	cmd = strings.TrimSpace(cmd)
 	if cmd == "" {
 		return errors.New("empty command")
 	}
+	s.commandMu.Lock()
+	defer s.commandMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state != StateRunning && s.state != StateStarting && s.state != StateStopping {
+	state, tty := s.state, s.tty
+	s.mu.Unlock()
+	if state != StateRunning && state != StateStarting && state != StateStopping {
 		return errors.New("server is not running; command rejected")
 	}
-	if s.tty == nil {
+	if tty == nil {
 		return errors.New("console not attached")
 	}
-	_, err := s.tty.WriteString(cmd + "\n")
+	_ = tty.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_, err := tty.WriteString(cmd + "\n")
 	return err
 }
 
@@ -467,6 +527,7 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 	s.mu.Lock()
 	cmd := s.cmd
 	tty := s.tty
+	readerDone := s.readerDone
 	s.mu.Unlock()
 	if cmd == nil {
 		return -1, ""
@@ -475,14 +536,19 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 	if tty != nil {
 		tty.Close()
 	}
+	if readerDone != nil {
+		<-readerDone
+	}
 	s.mu.Lock()
+	pgid := s.pgid
 	s.cmd = nil
 	s.tty = nil
+	s.scriptPID = 0
+	s.pgid = 0
 	s.mu.Unlock()
 
-	// ensure no orphans: kill the whole process group if anything survived
-	if s.pgid > 0 {
-		syscall.Kill(-s.pgid, syscall.SIGKILL)
+	if pgid > 0 {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
 
 	if err == nil {
@@ -503,6 +569,9 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 // Stop performs a graceful stop: save-all flush, stop, wait, escalate.
 func (s *Supervisor) Stop(graceful bool) error {
 	s.mu.Lock()
+	if !s.restartIntent {
+		s.stopOnce.Do(func() { close(s.stopCh) })
+	}
 	if s.state == StateStopped || s.state == StateCrashed {
 		s.mu.Unlock()
 		return nil
@@ -516,9 +585,7 @@ func (s *Supervisor) Stop(graceful bool) error {
 	s.persist()
 
 	if graceful && tty != nil {
-		tty.WriteString("save-all flush\n")
-		time.Sleep(2 * time.Second)
-		tty.WriteString("stop\n")
+		_, _ = tty.WriteString(s.cfg.Profile.Stop + "\n")
 		deadline := time.Now().Add(time.Duration(s.cfg.GracefulStopSeconds) * time.Second)
 		for time.Now().Before(deadline) {
 			if !processAlive(pid) {
@@ -557,7 +624,9 @@ func (s *Supervisor) Restart() error {
 
 // ForceStop kills the process group immediately.
 func (s *Supervisor) ForceStop() error {
+	s.stopOnce.Do(func() { close(s.stopCh) })
 	s.mu.Lock()
+	s.restartIntent = false
 	s.stopIntent = true
 	pgid := s.pgid
 	s.mu.Unlock()
@@ -602,7 +671,26 @@ func processAlive(pid int) bool {
 
 // LoadPersisted reads the last supervisor-state.json (may be stale).
 func LoadPersisted(home string) (*PersistedState, error) {
-	data, err := os.ReadFile(filepath.Join(home, config.FileSupState))
+	return loadPersisted(home, 0)
+}
+
+// LoadServerState reads scoped state and recognizes legacy state for its owner.
+func LoadServerState(home string, id int64) (*PersistedState, error) {
+	if id <= 0 {
+		return nil, os.ErrNotExist
+	}
+	ps, err := loadPersisted(home, id)
+	if errors.Is(err, os.ErrNotExist) {
+		ps, err = LoadPersisted(home)
+	}
+	if err == nil && ps.InstanceID != id {
+		return nil, os.ErrNotExist
+	}
+	return ps, err
+}
+
+func loadPersisted(home string, id int64) (*PersistedState, error) {
+	data, err := os.ReadFile(config.SupervisorState(home, id))
 	if err != nil {
 		return nil, err
 	}
@@ -620,10 +708,55 @@ func StaleCheck(ps *PersistedState) (stale bool, unclean bool) {
 	if ps == nil {
 		return true, false
 	}
-	alive := processAlive(ps.ScriptPID) || processAlive(ps.JavaPID)
+	alive := verifiedProcess(ps.SupervisorPID, ps.ProcessIdentity) ||
+		verifiedProcess(ps.ScriptPID, ps.ScriptIdentity) || verifiedProcess(ps.JavaPID, ps.JavaIdentity)
+	if ps.ScriptIdentity == "" && ps.JavaIdentity == "" && (ps.SupervisorPID == 0 || ps.ProcessIdentity == "") {
+		alive = alive || legacyGroupAlive(ps.ScriptPID, ps.PGID) || legacyGroupAlive(ps.JavaPID, ps.PGID)
+	}
 	if alive {
 		return false, false
 	}
-	wasRunning := ps.State == StateRunning || ps.State == StateStarting || ps.State == StateStopping
+	wasRunning := ps.State == StateRunning || ps.State == StateStarting || ps.State == StateStopping || ps.State == StateRestarting
 	return true, wasRunning
+}
+
+// Orphaned reports a verified child left behind by a terminated supervisor.
+func Orphaned(ps *PersistedState) bool {
+	return ps != nil && ps.SupervisorPID > 0 && ps.ProcessIdentity != "" &&
+		!verifiedProcess(ps.SupervisorPID, ps.ProcessIdentity) &&
+		(verifiedProcess(ps.ScriptPID, ps.ScriptIdentity) || verifiedProcess(ps.JavaPID, ps.JavaIdentity))
+}
+
+func verifiedProcess(pid int, identity string) bool {
+	return pid > 0 && identity != "" && processIdentity(pid) == identity
+}
+
+func legacyGroupAlive(pid, group int) bool {
+	if pid <= 0 || group <= 0 || processIdentity(pid) == "" {
+		return false
+	}
+	actual, err := syscall.Getpgid(pid)
+	return err == nil && actual == group
+}
+
+// processIdentity includes the kernel boot ID and process start ticks so that
+// an old state file cannot claim a recycled Linux PID.
+func processIdentity(pid int) string {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	end := strings.LastIndexByte(string(stat), ')')
+	if end < 0 {
+		return ""
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) <= 19 || fields[0] == "Z" {
+		return ""
+	}
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(boot)) + ":" + fields[19]
 }

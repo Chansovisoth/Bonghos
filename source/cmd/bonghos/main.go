@@ -7,6 +7,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -25,12 +26,16 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/database"
-	"github.com/Chansovisoth/Bonghos/internal/minecraft"
+	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
+	"github.com/Chansovisoth/Bonghos/internal/playit"
 	"github.com/Chansovisoth/Bonghos/internal/portability"
 	"github.com/Chansovisoth/Bonghos/internal/qrcode"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/tmux"
+	"github.com/Chansovisoth/Bonghos/internal/security"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
@@ -57,8 +62,10 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = cmdServe(*home)
+	case "playit-agent":
+		err = cmdPlayitAgent(*home)
 	case "supervisor":
-		err = cmdSupervisor(*home)
+		err = cmdSupervisor(*home, args)
 	case "setup":
 		err = cmdSetup(*home)
 	case "console":
@@ -67,6 +74,12 @@ func main() {
 		err = cmdDoctor(*home, args)
 	case "fix-permissions":
 		err = cmdFixPerms(*home)
+	case "database-snapshot":
+		if len(args) != 1 {
+			err = errors.New("usage: bonghos database-snapshot DESTINATION")
+		} else {
+			err = database.Snapshot(filepath.Join(*home, config.FileDatabase), args[0])
+		}
 	case "export":
 		err = cmdExport(*home, args)
 	case "import":
@@ -192,7 +205,15 @@ func cmdServe(home string) error {
 // supervisor (invoked by systemd; runs one Minecraft server)
 // ---------------------------------------------------------------------------
 
-func cmdSupervisor(home string) error {
+func cmdSupervisor(home string, args []string) error {
+	fs := flag.NewFlagSet("supervisor", flag.ContinueOnError)
+	runtimeID := fs.Int64("server", 0, "server ID")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *runtimeID < 0 || fs.NArg() != 0 {
+		return errors.New("expected supervisor [--server ID]")
+	}
 	if err := config.InitHome(home); err != nil {
 		return err
 	}
@@ -209,46 +230,68 @@ func cmdSupervisor(home string) error {
 		return err
 	}
 
-	var instID int64
-	if err := db.QueryRow(`SELECT instance_id FROM active_instance WHERE id=1`).Scan(&instID); err != nil || instID == 0 {
-		return fmt.Errorf("no active server project selected")
+	instID := *runtimeID
+	if instID == 0 {
+		if err := db.QueryRow(`SELECT instance_id FROM active_instance WHERE id=1`).Scan(&instID); err != nil || instID == 0 {
+			return fmt.Errorf("no active server project selected")
+		}
 	}
-	var slug, relDir, script, javaSel, restartPolicy string
-	var external, restartDelay int
-	err = db.QueryRow(`SELECT slug, server_directory, external_directory, startup_script,
-		java_selection, restart_policy, restart_delay_seconds
-		FROM instances WHERE id=?`, instID).
-		Scan(&slug, &relDir, &external, &script, &javaSel, &restartPolicy, &restartDelay)
+	leaseCtx, stopWaiting := context.WithTimeout(context.Background(), 10*time.Second)
+	release, err := operations.WaitRuntimeLock(leaseCtx, home, instID, ".supervisor.lock")
+	stopWaiting()
 	if err != nil {
-		return fmt.Errorf("loading active project: %w", err)
+		return fmt.Errorf("supervisor lease for server %d: %w", instID, err)
 	}
-	dir := relDir
-	if external == 0 {
-		dir = filepath.Join(home, relDir)
+	defer release()
+	if previous, err := supervisor.LoadServerState(home, instID); err == nil {
+		for i := 0; ; i++ {
+			if stale, _ := supervisor.StaleCheck(previous); stale {
+				break
+			}
+			if i == 20 || !supervisor.Orphaned(previous) {
+				return errors.New("a previous game process is still running for this server")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
-	javaPath, err := minecraft.ResolveJava(javaSel)
+	inst, err := (&instance.Store{DB: db}).ByID(instID)
 	if err != nil {
-		return fmt.Errorf("java selection: %w", err)
+		return fmt.Errorf("loading server %d: %w", instID, err)
 	}
-
+	if err := app.CheckStorage(home, inst); err != nil {
+		return err
+	}
+	dir := inst.AbsoluteDir(home)
+	profile, err := game.Lookup(inst.ServerType)
+	if err != nil {
+		return err
+	}
+	launch, err := profile.Launch(dir, inst.StartupScript, inst.JavaSelection, inst.JVMXms, inst.JVMXmx)
+	if err != nil {
+		return err
+	}
+	endpoints, err := profile.Endpoints(dir)
+	if err != nil {
+		return err
+	}
 	sup := supervisor.New(supervisor.Config{
-		Home:                home,
-		InstanceID:          instID,
-		ServerDir:           dir,
-		StartupScript:       script,
-		JavaPath:            javaPath,
-		RestartPolicy:       restartPolicy,
-		RestartDelaySeconds: restartDelay,
+		Home:       home,
+		InstanceID: instID,
+		RuntimeID:  *runtimeID,
+		ServerDir:  dir,
+		Launch:     launch, Profile: profile, Endpoints: endpoints,
+		AcquireLaunch: func(ctx context.Context) (func(), error) {
+			return app.LockSupervisorLaunch(ctx, home, db, inst, profile)
+		},
+		RestartPolicy:       inst.RestartPolicy,
+		RestartDelaySeconds: inst.RestartDelaySeconds,
 		GracefulStopSeconds: cfg.GracefulStopSeconds,
 	})
-	srv := &console.Server{Home: home, Sup: sup}
+	srv := &console.Server{Home: home, ServerID: *runtimeID, Sup: sup}
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("console socket: %w", err)
 	}
 	defer srv.Close()
-
-	_ = slug // tmux console attaches on demand via `bonghos console`
-	_ = tmux.Installed
 
 	ctx, cancel := context.WithCancel(context.Background())
 	sig := make(chan os.Signal, 2)
@@ -416,15 +459,23 @@ func readSecret() (string, error) {
 // ---------------------------------------------------------------------------
 
 func cmdConsole(home string, args []string) error {
+	a, err := app.New(home, nil)
+	if err != nil {
+		return err
+	}
+	inst, args, err := targetArgs(a, args)
+	a.Close()
+	if err != nil {
+		return err
+	}
 	direct := false
 	for _, arg := range args {
 		switch arg {
 		case "--direct":
 			direct = true
 		case "attach":
-			// Internal tmux child invocation: bonghos console attach --direct.
 		default:
-			return fmt.Errorf("usage: bonghos console [--direct]")
+			return fmt.Errorf("usage: bonghos console [--server ID] [--direct]")
 		}
 	}
 	if !direct {
@@ -432,18 +483,14 @@ func cmdConsole(home string, args []string) error {
 		if err != nil {
 			return err
 		}
-		return tmux.Console(self, home)
+		return tmux.Console(self, home, inst.ID)
 	}
-	return cmdConsoleDirect(home)
-}
-
-func cmdConsoleDirect(home string) error {
-	c, err := console.Dial(home)
+	c, err := console.Dial(home, inst.ID)
 	if err != nil {
-		return fmt.Errorf("cannot connect to the supervisor (is the server running?): %w", err)
+		return err
 	}
 	defer c.Close()
-	fmt.Println("Connected. Type Minecraft commands; Ctrl+C to detach (the server keeps running).")
+	fmt.Println("Connected to " + inst.DisplayName + ". Ctrl+C detaches the console.")
 	return c.Interactive(os.Stdin, os.Stdout)
 }
 
@@ -572,7 +619,7 @@ func cmdBackup(home string, args []string) error {
 		defer a.Close()
 		switch args[0] {
 		case "list":
-			return backupList(a)
+			return backupList(a, args[1:])
 		case "verify":
 			return backupVerify(a, args[1:])
 		default:
@@ -582,6 +629,15 @@ func cmdBackup(home string, args []string) error {
 	// "create" is optional: `bonghos backup full` and `bonghos backup create full`.
 	if args[0] == "create" {
 		args = args[1:]
+	}
+	a, err := app.New(home, nil)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	inst, args, err := targetArgs(a, args)
+	if err != nil {
+		return err
 	}
 	if len(args) != 1 {
 		return fmt.Errorf("usage: bonghos backup <world|full|configuration>")
@@ -597,17 +653,8 @@ func cmdBackup(home string, args []string) error {
 	default:
 		return fmt.Errorf("type must be world, full or configuration")
 	}
-	a, err := app.New(home, nil)
-	if err != nil {
-		return err
-	}
-	defer a.Close()
-	inst, err := a.ActiveInstance()
-	if err != nil {
-		return err
-	}
 	mode := "offline"
-	if a.Runner.Online() {
+	if a.RunnerFor(inst.ID).Online() {
 		mode = "online"
 	}
 	fmt.Printf("Creating %s backup of %s (%s mode)…\n", args[0], inst.Slug, mode)
@@ -637,7 +684,7 @@ func cmdService(home string, args []string) error {
 		if err := systemd.Install(home, cfg.GracefulStopSeconds); err != nil {
 			return err
 		}
-		fmt.Println("Installed and enabled", systemd.ServiceControlPlane, "and", systemd.ServiceMinecraft)
+		fmt.Println("Installed", systemd.ServiceControlPlane+",", systemd.ServerTemplate, "and", systemd.ServicePlayit)
 		if hint, err := systemd.LingerHint(); err == nil && hint != "" {
 			fmt.Println(hint)
 		}
@@ -653,6 +700,7 @@ func cmdService(home string, args []string) error {
 		fmt.Println("Services removed. Bonghos data was left untouched.")
 	case "status":
 		fmt.Println(systemd.ServiceControlPlane+":", systemd.Status(systemd.ServiceControlPlane))
+		fmt.Println(systemd.ServicePlayit+":", systemd.Status(systemd.ServicePlayit))
 		fmt.Println(systemd.ServiceMinecraft+":", systemd.Status(systemd.ServiceMinecraft))
 	default:
 		return fmt.Errorf("unknown service verb %q", args[0])
@@ -719,4 +767,35 @@ func cmdUser(home string, args []string) error {
 		return fmt.Errorf("unknown user verb %q", args[0])
 	}
 	return nil
+}
+
+// cmdPlayitAgent is an internal service entry point. The command intentionally
+// stays out of help output because users manage it through Settings.
+func cmdPlayitAgent(home string) error {
+	if err := config.InitHome(home); err != nil {
+		return err
+	}
+	key, err := security.LoadSecretKey(filepath.Join(home, config.FileSecretKey))
+	if err != nil {
+		return err
+	}
+	db, err := database.Open(filepath.Join(home, config.FileDatabase))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		return err
+	}
+	store := &playit.Store{DB: db, SecretKey: key}
+	settings, err := store.Config()
+	if err != nil {
+		return err
+	}
+	if !settings.Enabled || settings.ManagementMode != playit.ManagementBonghos || !settings.SecretConfigured {
+		return errors.New("Bonghos-managed Playit is not enabled and linked")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return playit.RunManagedAgent(ctx, home, store)
 }

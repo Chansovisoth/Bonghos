@@ -7,6 +7,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -84,35 +85,47 @@ func DetectFormat(path string) (string, error) {
 	return "", ErrUnsupported
 }
 
-// safeEntryPath validates an archive entry name and returns its destination.
+// safeEntryPath rejects traversal and existing non-directory parents. Staging
+// belongs exclusively to the caller for the duration of extraction.
 func safeEntryPath(dest, name string) (string, error) {
-	name = strings.ReplaceAll(name, "\\", "/") // normalize Windows separators
+	name = strings.ReplaceAll(name, "\\", "/")
 	if name == "" {
 		return "", ErrTraversal
 	}
-	if strings.HasPrefix(name, "/") || filepath.IsAbs(name) ||
-		(len(name) >= 2 && name[1] == ':') { // C:\ style
+	if strings.HasPrefix(name, "/") || (len(name) >= 2 && name[1] == ':') {
 		return "", ErrAbsolute
 	}
-	clean := filepath.Clean(name)
-	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", ErrTraversal
-	}
-	out := filepath.Join(dest, clean)
-	rel, err := filepath.Rel(dest, out)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", ErrTraversal
+	parts := strings.Split(name, "/")
+	out := dest
+	for i, part := range parts {
+		switch part {
+		case "..":
+			return "", ErrTraversal
+		case "", ".":
+			continue
+		}
+		out = filepath.Join(out, part)
+		if i == len(parts)-1 {
+			continue
+		}
+		info, err := os.Lstat(out)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", ErrUnsafeLink
+		}
 	}
 	return out, nil
 }
 
-// Extract unpacks archive at src into dest with full safety validation.
-// Format is auto-detected. progress (may be nil) receives decompressed bytes.
-// ErrDiskSpace reports that extraction would consume the configured reserve.
 var ErrDiskSpace = errors.New("not enough free disk space to extract this archive safely")
 
 // FreeSpace returns the bytes available to an unprivileged user on the
-// filesystem holding dir. A zero result means the check is unavailable.
+// filesystem holding dir. A zero result can also mean statistics are unavailable.
 func FreeSpace(dir string) int64 {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil {
@@ -121,131 +134,188 @@ func FreeSpace(dir string) int64 {
 	return int64(st.Bavail) * int64(st.Bsize)
 }
 
-// checkSpace reports whether extracting `incoming` more bytes into dir would
-// eat into the reserve. Unavailable statistics never block extraction.
-func checkSpace(dir string, incoming int64, lim Limits) error {
-	if lim.FreeSpaceReserve <= 0 {
+// CheckSpace verifies that a prospective write leaves the configured reserve.
+func CheckSpace(dir string, incoming, reserve int64) error {
+	if reserve <= 0 {
 		return nil
 	}
-	free := FreeSpace(dir)
-	if free == 0 {
-		return nil
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return err
 	}
-	if free < lim.FreeSpaceReserve+incoming {
+	free := int64(st.Bavail) * int64(st.Bsize)
+	if free < reserve || incoming > free-reserve {
 		return ErrDiskSpace
 	}
 	return nil
 }
 
-func Extract(src, dest string, lim Limits, progress func(bytes int64)) error {
+func Extract(src, dest string, lim Limits, progress func(int64)) error {
+	return ExtractContext(context.Background(), src, dest, lim, progress)
+}
+
+// ExtractContext validates each archive entry before writing it. Progress
+// reports the cumulative number of regular-file bytes written.
+func ExtractContext(ctx context.Context, src, dest string, lim Limits, progress func(int64)) error {
 	format, err := DetectFormat(src)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dest, 0o755); err != nil {
+	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
-	// Check before starting: a compressed archive typically expands several
-	// times over, so its own size is a conservative lower bound.
-	if st, serr := os.Stat(src); serr == nil {
-		if err := checkSpace(dest, st.Size(), lim); err != nil {
-			return err
-		}
+	info, err := os.Lstat(dest)
+	if err != nil {
+		return err
 	}
+	if !info.IsDir() {
+		return ErrUnsafeLink
+	}
+	if err := CheckSpace(dest, 0, lim.FreeSpaceReserve); err != nil {
+		return err
+	}
+	x := extraction{ctx: ctx, dest: dest, limits: lim, progress: progress}
 	switch format {
 	case "zip":
-		return extractZip(src, dest, lim, progress)
-	case "tar":
-		return extractTarStream(src, dest, lim, progress, func(r io.Reader) (io.Reader, error) { return r, nil })
-	case "tar.gz":
-		return extractTarStream(src, dest, lim, progress, func(r io.Reader) (io.Reader, error) {
-			return gzip.NewReader(r)
-		})
+		err = x.zip(src)
+	case "tar", "tar.gz", "tar.zst":
+		err = x.tarFile(src, format)
 	case "tar.xz":
-		return extractExternal(src, dest, lim, "tar", "--no-same-owner", "-xJf", src, "-C", dest)
-	case "tar.zst":
-		return extractTarStream(src, dest, lim, progress, func(r io.Reader) (io.Reader, error) {
-			zr, err := zstd.NewReader(r)
-			if err != nil {
-				return nil, err
-			}
-			return zr.IOReadCloser(), nil
-		})
-	case "7z":
-		if _, err := exec.LookPath("7z"); err != nil {
-			return fmt.Errorf("%w: install p7zip-full for .7z support", ErrUnsupported)
+		err = x.external("xz", "--decompress", "--stdout", "--memlimit-decompress=128MiB", "--", src)
+	case "7z", "rar":
+		if _, err := exec.LookPath("bsdtar"); err != nil {
+			return fmt.Errorf("%w: install libarchive-tools for .7z and .rar imports", ErrUnsupported)
 		}
-		return extractExternal(src, dest, lim, "7z", "x", "-y", "-o"+dest, src)
-	case "rar":
-		bin := ""
-		for _, c := range []string{"unrar", "unar"} {
-			if _, err := exec.LookPath(c); err == nil {
-				bin = c
-				break
-			}
-		}
-		if bin == "" {
-			return fmt.Errorf("%w: install unrar or unar for .rar support", ErrUnsupported)
-		}
-		if bin == "unrar" {
-			return extractExternal(src, dest, lim, "unrar", "x", "-y", src, dest+string(filepath.Separator))
-		}
-		return extractExternal(src, dest, lim, "unar", "-quiet", "-o", dest, src)
+		// libarchive converts entries to a stream. Only Bonghos writes extracted
+		// files, applying the same bounds and path validation as for native TAR.
+		err = x.external("prlimit", "--as=536870912", "--", "bsdtar", "-cf", "-", "--format", "pax", "@"+src)
+	default:
+		return ErrUnsupported
 	}
-	return ErrUnsupported
+	if err != nil {
+		return err
+	}
+	return ValidateTree(dest)
 }
 
-func extractZip(src, dest string, lim Limits, progress func(int64)) error {
+type extraction struct {
+	ctx          context.Context
+	dest         string
+	limits       Limits
+	progress     func(int64)
+	total, count int64
+}
+
+func (x *extraction) entry(name string) (string, error) {
+	if err := x.ctx.Err(); err != nil {
+		return "", err
+	}
+	x.count++
+	if x.limits.MaxFiles > 0 && x.count > x.limits.MaxFiles {
+		return "", ErrTooMany
+	}
+	out, err := safeEntryPath(x.dest, name)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", err, name)
+	}
+	return out, nil
+}
+
+func (x *extraction) regular(out string, r io.Reader, mode os.FileMode, size int64) error {
+	if size < 0 || (x.limits.MaxBytes > 0 && size > x.limits.MaxBytes-x.total) {
+		return ErrTooLarge
+	}
+	if err := CheckSpace(x.dest, size, x.limits.FreeSpaceReserve); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm()|0o600)
+	if err != nil {
+		return err
+	}
+	n, err := io.CopyN(f, archiveReader{x.ctx, r}, size)
+	if err == nil {
+		// Read to EOF so ZIP verifies its checksum. A false declared size cannot
+		// cause even one byte beyond that limit to be written.
+		var extra [1]byte
+		if more, readErr := io.ReadFull(archiveReader{x.ctx, r}, extra[:]); more != 0 {
+			err = ErrTooLarge
+		} else if !errors.Is(readErr, io.EOF) {
+			err = readErr
+		}
+	}
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		_ = os.Remove(out)
+		return errors.Join(err, closeErr)
+	}
+	x.total += n
+	if x.progress != nil {
+		x.progress(x.total)
+	}
+	return nil
+}
+
+type archiveReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r archiveReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func (x *extraction) zip(src string) error {
 	zr, err := zip.OpenReader(src)
 	if err != nil {
 		return err
 	}
 	defer zr.Close()
-	var total, count int64
 	for _, f := range zr.File {
-		count++
-		if lim.MaxFiles > 0 && count > lim.MaxFiles {
-			return ErrTooMany
-		}
-		out, err := safeEntryPath(dest, f.Name)
+		out, err := x.entry(f.Name)
 		if err != nil {
-			return fmt.Errorf("%w: %s", err, f.Name)
+			return err
 		}
 		mode := f.Mode()
-		if mode&os.ModeSymlink != 0 {
-			// resolve link target safely (must stay inside dest)
+		switch {
+		case mode.IsDir():
+			err = os.MkdirAll(out, 0o755)
+		case mode&os.ModeSymlink != 0:
+			if f.UncompressedSize64 > 4096 {
+				return ErrUnsafeLink
+			}
 			rc, err := f.Open()
 			if err != nil {
 				return err
 			}
-			target, err := io.ReadAll(io.LimitReader(rc, 4096))
+			target, err := io.ReadAll(io.LimitReader(rc, 4097))
 			rc.Close()
 			if err != nil {
 				return err
 			}
-			if err := safeSymlink(dest, out, string(target)); err != nil {
+			if err := safeSymlink(out, string(target)); err != nil {
 				return err
 			}
-			continue
-		}
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(out, 0o755); err != nil {
+		case mode.IsRegular():
+			if f.UncompressedSize64 > uint64(1<<63-1) {
+				return ErrTooLarge
+			}
+			rc, err := f.Open()
+			if err != nil {
 				return err
 			}
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-			return err
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		n, err := writeLimited(out, rc, mode.Perm(), lim.MaxBytes-total)
-		rc.Close()
-		total += n
-		if progress != nil {
-			progress(total)
+			err = x.regular(out, rc, mode, int64(f.UncompressedSize64))
+			rc.Close()
+			if err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("%w: unsupported entry type for %s", ErrUnsupported, f.Name)
 		}
 		if err != nil {
 			return err
@@ -254,163 +324,170 @@ func extractZip(src, dest string, lim Limits, progress func(int64)) error {
 	return nil
 }
 
-func extractTarStream(src, dest string, lim Limits, progress func(int64),
-	wrap func(io.Reader) (io.Reader, error)) error {
+func (x *extraction) tarFile(src, format string) error {
 	f, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	r, err := wrap(f)
-	if err != nil {
-		return err
+	switch format {
+	case "tar.gz":
+		r, err := gzip.NewReader(f)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		return x.tar(r)
+	case "tar.zst":
+		r, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(128<<20))
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		return x.tar(r)
+	default:
+		return x.tar(f)
 	}
-	if c, ok := r.(io.Closer); ok {
-		defer c.Close()
-	}
-	tr := tar.NewReader(r)
-	var total, count int64
+}
+
+func (x *extraction) tar(src io.Reader) error {
+	reader := archiveReader{x.ctx, src}
+	tr := tar.NewReader(reader)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			// TAR allows trailing records of zero padding. Read a bounded tail so
+			// compressed inputs can check their trailers and converters can finish.
+			n, err := io.Copy(io.Discard, io.LimitReader(reader, 1<<20))
+			if n == 1<<20 {
+				return ErrTooLarge
+			}
+			return err
 		}
 		if err != nil {
 			return err
 		}
-		count++
-		if lim.MaxFiles > 0 && count > lim.MaxFiles {
-			return ErrTooMany
-		}
-		out, err := safeEntryPath(dest, hdr.Name)
+		out, err := x.entry(hdr.Name)
 		if err != nil {
-			return fmt.Errorf("%w: %s", err, hdr.Name)
+			return err
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(out, 0o755); err != nil {
-				return err
-			}
+			err = os.MkdirAll(out, 0o755)
 		case tar.TypeSymlink:
-			if err := safeSymlink(dest, out, hdr.Linkname); err != nil {
-				return err
-			}
+			err = safeSymlink(out, hdr.Linkname)
 		case tar.TypeLink:
-			// hard link target must live inside the destination
-			targetOut, err := safeEntryPath(dest, hdr.Linkname)
-			if err != nil {
-				return fmt.Errorf("hard-link escape: %w", err)
+			target, targetErr := safeEntryPath(x.dest, hdr.Linkname)
+			if targetErr != nil {
+				return targetErr
+			}
+			fi, statErr := os.Lstat(target)
+			if statErr != nil || !fi.Mode().IsRegular() {
+				return ErrUnsafeLink
 			}
 			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 				return err
 			}
-			if err := os.Link(targetOut, out); err != nil {
-				return err
-			}
+			err = os.Link(target, out)
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-				return err
-			}
-			n, err := writeLimited(out, tr, os.FileMode(hdr.Mode).Perm(), lim.MaxBytes-total)
-			total += n
-			if progress != nil {
-				progress(total)
-			}
-			if err != nil {
-				return err
-			}
+			err = x.regular(out, tr, os.FileMode(hdr.Mode), hdr.Size)
 		default:
-			// char/block devices, fifos etc. are skipped deliberately
+			return fmt.Errorf("%w: unsupported entry type for %s", ErrUnsupported, hdr.Name)
 		}
-	}
-}
-
-// extractExternal shells out (argument arrays only, never shell strings) for
-// formats without a safe pure-Go reader, then post-validates the result.
-func extractExternal(src, dest string, lim Limits, bin string, args ...string) error {
-	cmd := exec.Command(bin, args...)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s extraction failed: %w", bin, err)
-	}
-	return postValidateTree(dest, lim)
-}
-
-// postValidateTree walks an extracted tree removing links that escape dest
-// and enforcing limits (defense for external extractors).
-func postValidateTree(dest string, lim Limits) error {
-	var total, count int64
-	return filepath.Walk(dest, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		count++
-		if lim.MaxFiles > 0 && count > lim.MaxFiles {
-			return ErrTooMany
+	}
+}
+
+func (x *extraction) external(bin string, args ...string) error {
+	cmd := exec.CommandContext(x.ctx, bin, args...)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if err := x.tar(out); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return err
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("%s archive conversion failed: %w", bin, err)
+	}
+	return nil
+}
+
+func safeSymlink(path, target string) error {
+	if target == "" || len(target) > 4096 || filepath.IsAbs(target) {
+		return ErrUnsafeLink
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.Symlink(target, path)
+}
+
+// ValidateTree checks links against the root that will actually be installed.
+// A valid link within outer staging may escape a nested project after moving it.
+func ValidateTree(root string) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(p)
-			if err != nil {
-				return err
-			}
-			resolved := target
-			if !filepath.IsAbs(resolved) {
-				resolved = filepath.Join(filepath.Dir(p), target)
-			}
-			rel, err := filepath.Rel(dest, filepath.Clean(resolved))
-			if err != nil || rel == ".." || strings.HasPrefix(rel, "..") || filepath.IsAbs(target) {
-				os.Remove(p) // remove the unsafe link
-				return nil
-			}
+		if entry.IsDir() || entry.Type().IsRegular() {
+			return nil
 		}
-		if info.Mode().IsRegular() {
-			total += info.Size()
-			if lim.MaxBytes > 0 && total > lim.MaxBytes {
-				return ErrTooLarge
-			}
+		if entry.Type()&os.ModeSymlink == 0 {
+			return fmt.Errorf("%w: unsupported entry type for %s", ErrUnsupported, path)
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if err := ValidateLink(root, rel); err != nil {
+			return fmt.Errorf("%w: %s", err, rel)
 		}
 		return nil
 	})
 }
 
-func safeSymlink(dest, linkPath, target string) error {
-	if filepath.IsAbs(target) {
-		return fmt.Errorf("%w: absolute symlink %s", ErrUnsafeLink, target)
+// ValidateLink checks that a relative symlink chain stays within root.
+func ValidateLink(root, rel string) error {
+	var parts []string
+	pending := strings.Split(rel, "/")
+	links := 0
+	for len(pending) > 0 {
+		next := pending[0]
+		pending = pending[1:]
+		switch next {
+		case "", ".":
+			continue
+		case "..":
+			if len(parts) == 0 {
+				return ErrUnsafeLink
+			}
+			parts = parts[:len(parts)-1]
+			continue
+		}
+		path := filepath.Join(root, filepath.Join(append(parts, next)...))
+		target, err := os.Readlink(path)
+		if errors.Is(err, os.ErrInvalid) || errors.Is(err, syscall.EINVAL) || errors.Is(err, os.ErrNotExist) {
+			parts = append(parts, next)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		links++
+		if filepath.IsAbs(target) || links > 40 {
+			return ErrUnsafeLink
+		}
+		pending = append(strings.Split(target, "/"), pending...)
 	}
-	resolved := filepath.Join(filepath.Dir(linkPath), target)
-	rel, err := filepath.Rel(dest, filepath.Clean(resolved))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("%w: %s -> %s", ErrUnsafeLink, linkPath, target)
-	}
-	if err := os.MkdirAll(filepath.Dir(linkPath), 0o755); err != nil {
-		return err
-	}
-	os.Remove(linkPath)
-	return os.Symlink(target, linkPath)
-}
-
-func writeLimited(path string, r io.Reader, mode os.FileMode, remaining int64) (int64, error) {
-	if remaining <= 0 {
-		return 0, ErrTooLarge
-	}
-	if mode == 0 {
-		mode = 0o644
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
-	if err != nil {
-		return 0, err
-	}
-	n, err := io.Copy(f, io.LimitReader(r, remaining+1))
-	cerr := f.Close()
-	if n > remaining {
-		os.Remove(path)
-		return n, ErrTooLarge
-	}
-	if err != nil {
-		return n, err
-	}
-	return n, cerr
+	return nil
 }
 
 // FindServerRoot identifies the actual server root inside an extracted

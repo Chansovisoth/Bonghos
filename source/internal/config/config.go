@@ -38,9 +38,31 @@ const (
 	FileOpLock    = "system/runtime/operation.lock"
 	FileSupSocket = "system/runtime/supervisor.sock"
 
-	ServersJavaModded = "servers/minecraft-java/modded"
-	BackupsJavaModded = "backups/minecraft-java/modded"
+	ServersJavaModded  = "servers/minecraft-java/modded"
+	ServersJavaVanilla = "servers/minecraft-java/vanilla"
+	BackupsJavaModded  = "backups/minecraft-java/modded"
 )
+
+// ServerRuntimePath returns the private path for a runtime artifact.
+func ServerRuntimePath(home string, id int64, suffix string) string {
+	return filepath.Join(home, DirRuntime, strconv.FormatInt(id, 10)+suffix)
+}
+
+// SupervisorSocket retains the legacy socket path for upgrade compatibility.
+func SupervisorSocket(home string, id int64) string {
+	if id == 0 {
+		return filepath.Join(home, FileSupSocket)
+	}
+	return ServerRuntimePath(home, id, ".sock")
+}
+
+// SupervisorState retains the legacy state path for upgrade compatibility.
+func SupervisorState(home string, id int64) string {
+	if id == 0 {
+		return filepath.Join(home, FileSupState)
+	}
+	return ServerRuntimePath(home, id, ".json")
+}
 
 // ResolveHome resolves the Bonghos runtime root in priority order:
 // 1. explicit --home flag value, 2. BONGHOS_HOME env, 3. ~/bonghos.
@@ -76,7 +98,7 @@ func absClean(p string) (string, error) {
 // Layout returns all directories that must exist inside the runtime root.
 func Layout() []string {
 	return []string{
-		DirServers, ServersJavaModded, "servers/minecraft-java/vanilla",
+		DirServers, ServersJavaModded, ServersJavaVanilla,
 		"servers/minecraft-bedrock/vanilla",
 		DirBackups, BackupsJavaModded, "backups/minecraft-java/vanilla",
 		"backups/minecraft-bedrock/vanilla",
@@ -96,6 +118,16 @@ func InitHome(home string) error {
 		if err := os.Chmod(filepath.Join(home, d), 0o700); err != nil {
 			return err
 		}
+	}
+	// Restrict the managed parent so legacy archives retain their metadata
+	// and locations while being protected from other local accounts.
+	backups := filepath.Join(home, DirBackups)
+	info, err := os.Lstat(backups)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() && info.Mode().Perm() != 0o700 {
+		return os.Chmod(backups, 0o700)
 	}
 	return nil
 }

@@ -1,0 +1,485 @@
+// Package game describes the differences between the dedicated servers Bonghos runs.
+package game
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/Chansovisoth/Bonghos/internal/minecraft"
+	"github.com/Chansovisoth/Bonghos/internal/security"
+)
+
+const (
+	ModdedJava  = "minecraft-java-modded"
+	VanillaJava = "minecraft-java-vanilla"
+	Bedrock     = "minecraft-bedrock-vanilla"
+	Terraria    = "terraria-vanilla"
+	Hytale      = "hytale"
+)
+
+type Profile struct {
+	ID, Name                    string
+	Java, MinecraftJava         bool
+	Stop, Save, List, Broadcast string
+}
+
+func Profiles() []Profile {
+	return []Profile{
+		{ModdedJava, "Modded Minecraft Java", true, true, "stop", "save-all flush", "list", "say"},
+		{VanillaJava, "Vanilla Minecraft Java", true, true, "stop", "save-all flush", "list", "say"},
+		{Bedrock, "Minecraft Bedrock", false, false, "stop", "", "list", "say"},
+		{Terraria, "Terraria", false, false, "exit", "save", "playing", "say"},
+		{Hytale, "Hytale", true, false, "stop", "", "", ""},
+	}
+}
+
+func Lookup(id string) (Profile, error) {
+	if id == "" {
+		id = ModdedJava
+	}
+	for _, p := range Profiles() {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return Profile{}, fmt.Errorf("unsupported server type %q", id)
+}
+
+func (p Profile) Ready(line string) bool {
+	line = strings.ToLower(line)
+	switch p.ID {
+	case Bedrock:
+		return strings.Contains(line, "server started.")
+	case Terraria:
+		return strings.Contains(line, "server started")
+	case Hytale:
+		return strings.Contains(line, "hytale server booted")
+	default:
+		return strings.Contains(line, "done (") && strings.Contains(line, ")!")
+	}
+}
+
+// OperatorConsoleLine reports provider authorization material that should
+// be visible only to operators who can authenticate the game.
+func (p Profile) OperatorConsoleLine(line string) bool {
+	if p.ID != Hytale {
+		return false
+	}
+	line = strings.ToLower(line)
+	return strings.Contains(line, "enter code:") ||
+		(strings.Contains(line, "accounts.hytale.com/device") && strings.Contains(line, "user_code="))
+}
+
+func (p Profile) Root(staging string) string {
+	if p.ID == ModdedJava {
+		return staging
+	}
+	entries, err := os.ReadDir(staging)
+	if err != nil {
+		return staging
+	}
+	if p.hasFiles(staging) {
+		return staging
+	}
+	for _, entry := range entries {
+		path := filepath.Join(staging, entry.Name())
+		if entry.IsDir() && p.hasFiles(path) {
+			return path
+		}
+	}
+	return staging
+}
+
+func regular(dir, name string) (string, error) {
+	full, err := security.EvalWithinRoot(dir, filepath.Join(dir, name))
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("expected a regular server file")
+	}
+	return full, nil
+}
+
+func hytaleJar(dir string) (string, error) {
+	jar, err := regular(dir, "HytaleServer.jar")
+	if err == nil {
+		return jar, nil
+	}
+	return regular(dir, "Server/HytaleServer.jar")
+}
+
+// RuntimeDirectory resolves the directory in which the game keeps writable
+// state. An existing flat Hytale world or configuration keeps its location
+// when upgrading a project started by an earlier Bonghos release.
+func (p Profile) RuntimeDirectory(root string) string {
+	if p.ID != Hytale {
+		return root
+	}
+	jar, err := hytaleJar(root)
+	if err != nil {
+		return root
+	}
+	for _, name := range []string{"universe", "config.json", "auth.enc", "auth.key"} {
+		if _, err := os.Lstat(filepath.Join(root, name)); err == nil {
+			return root
+		}
+	}
+	return filepath.Dir(jar)
+}
+
+func (p Profile) ConfigurationPath(root string) string {
+	switch p.ID {
+	case Terraria:
+		return "serverconfig.txt"
+	case Hytale:
+		rel, _ := filepath.Rel(root, p.RuntimeDirectory(root))
+		return filepath.ToSlash(filepath.Join(rel, "config.json"))
+	default:
+		return "server.properties"
+	}
+}
+
+func (p Profile) hasFiles(dir string) bool {
+	switch p.ID {
+	case VanillaJava:
+		_, err := regular(dir, "server.jar")
+		return err == nil
+	case Bedrock:
+		_, err := regular(dir, "bedrock_server")
+		return err == nil
+	case Terraria:
+		_, err := terrariaExecutable(dir)
+		return err == nil
+	case Hytale:
+		if _, err := hytaleJar(dir); err != nil {
+			return false
+		}
+		_, err := regular(dir, "Assets.zip")
+		return err == nil
+	}
+	return false
+}
+
+func terrariaExecutable(dir string) (string, error) {
+	for _, name := range []string{"TerrariaServer.bin.x86_64", "Linux/TerrariaServer.bin.x86_64"} {
+		if full, err := regular(dir, name); err == nil {
+			return full, nil
+		}
+	}
+	return "", errors.New("the Linux Terraria dedicated server binary is missing")
+}
+
+type Launch struct {
+	Dir  string
+	Args []string
+	Env  []string
+}
+
+func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
+	javaPath := ""
+	if p.Java {
+		var err error
+		if p.ID == Hytale && (java == "" || java == "auto") {
+			java = "java-25"
+		}
+		javaPath, err = minecraft.ResolveJava(java)
+		if err != nil {
+			return Launch{}, err
+		}
+	}
+	switch p.ID {
+	case ModdedJava:
+		if script == "" {
+			return Launch{}, errors.New("no startup script selected for this project")
+		}
+		path, err := regular(dir, script)
+		if err != nil {
+			return Launch{}, fmt.Errorf("startup script: %w", err)
+		}
+		return Launch{Args: []string{"/bin/bash", path}, Env: []string{
+			"JAVA=" + javaPath, "JAVA_HOME=" + filepath.Dir(filepath.Dir(javaPath)),
+			"PATH=" + filepath.Dir(javaPath) + ":" + os.Getenv("PATH"),
+		}}, nil
+	case VanillaJava, Hytale:
+		name := "server.jar"
+		if p.ID == Hytale {
+			name = "HytaleServer.jar"
+		}
+		jar, err := regular(dir, name)
+		if p.ID == Hytale {
+			jar, err = hytaleJar(dir)
+		}
+		if err != nil {
+			return Launch{}, fmt.Errorf("%s: %w", name, err)
+		}
+		args := []string{javaPath}
+		if min != "" {
+			args = append(args, "-Xms"+min)
+		}
+		if max != "" {
+			args = append(args, "-Xmx"+max)
+		}
+		args = append(args, "-jar", jar)
+		if p.ID == VanillaJava {
+			args = append(args, "nogui")
+		} else {
+			assets, err := regular(dir, "Assets.zip")
+			if err != nil {
+				return Launch{}, fmt.Errorf("Assets.zip: %w", err)
+			}
+			endpoints, err := p.Endpoints(dir)
+			if err != nil {
+				return Launch{}, err
+			}
+			bind := net.JoinHostPort(endpoints[0].Address, strconv.Itoa(endpoints[0].Port))
+			args = append(args, "--assets", assets, "--bind", bind)
+		}
+		return Launch{Dir: p.RuntimeDirectory(dir), Args: args}, nil
+	case Bedrock:
+		if runtime.GOARCH != "amd64" {
+			return Launch{}, errors.New("the supported Linux Bedrock distribution requires x86-64")
+		}
+		bin, err := regular(dir, "bedrock_server")
+		if err != nil {
+			return Launch{}, err
+		}
+		return Launch{Args: []string{bin}, Env: []string{"LD_LIBRARY_PATH=" + dir}}, nil
+	case Terraria:
+		if runtime.GOARCH != "amd64" {
+			return Launch{}, errors.New("the supported Linux Terraria distribution requires x86-64")
+		}
+		bin, err := terrariaExecutable(dir)
+		if err != nil {
+			return Launch{}, err
+		}
+		cfg, err := regular(dir, "serverconfig.txt")
+		if err != nil {
+			return Launch{}, fmt.Errorf("Terraria needs serverconfig.txt with an explicit world: %w", err)
+		}
+		props, err := ReadSettings(dir, p)
+		if err != nil || strings.TrimSpace(props["world"]) == "" {
+			return Launch{}, errors.New("set world in serverconfig.txt for unattended startup")
+		}
+		world := props["world"]
+		if !filepath.IsAbs(world) {
+			world = filepath.Join(dir, world)
+		}
+		if _, err := security.EvalWithinRoot(dir, world); err != nil {
+			return Launch{}, err
+		}
+		if _, err := os.Stat(world); err != nil {
+			_, parentErr := security.EvalWithinRoot(dir, filepath.Dir(world))
+			if parentErr != nil || props["autocreate"] == "" {
+				return Launch{}, errors.New("the Terraria world must exist inside the server directory or have autocreate configured")
+			}
+		}
+		return Launch{Args: []string{bin, "-config", cfg, "-savedirectory", dir, "-noupnp"}, Env: []string{"LD_LIBRARY_PATH=" + filepath.Dir(bin), "MONO_IOMAP=all", "XDG_DATA_HOME=" + dir}, Dir: dir}, nil
+	}
+	return Launch{}, errors.New("unsupported launch type")
+}
+
+func ReadSettings(dir string, p Profile) (map[string]string, error) {
+	name := "serverconfig.txt"
+	switch p.ID {
+	case Terraria:
+	case Hytale:
+		name = "hytale-network.properties"
+	default:
+		return minecraft.ReadProperties(dir)
+	}
+	data, err := security.ReadRegular(dir, name, 2<<20)
+	out := map[string]string{}
+	if err != nil {
+		return out, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		key, value, ok := strings.Cut(line, "=")
+		if ok && !strings.HasPrefix(line, "#") {
+			out[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+	}
+	return out, nil
+}
+
+type Endpoint struct {
+	Protocol string `json:"protocol"`
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
+	EndPort  int    `json:"end_port,omitempty"`
+}
+
+func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
+	props, err := ReadSettings(dir, p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var result []Endpoint
+	add := func(protocol, address, key string, fallback int) error {
+		port := fallback
+		if val := props[key]; val != "" {
+			port, err = strconv.Atoi(val)
+			if err != nil || port < 1 || port > 65535 {
+				return fmt.Errorf("%s must be a port between 1 and 65535", key)
+			}
+		}
+		if address != "" && net.ParseIP(address) == nil {
+			return fmt.Errorf("invalid bind address %q", address)
+		}
+		result = append(result, Endpoint{Protocol: protocol, Address: address, Port: port})
+		return nil
+	}
+	switch p.ID {
+	case Bedrock:
+		if strings.EqualFold(props["transport"], "nethernet") {
+			bind := props["server-ip"]
+			if err := add("tcp", bind, "server-port", 19132); err != nil {
+				return nil, err
+			}
+			if setting := strings.TrimSpace(props["server-udp-ports"]); setting != "" {
+				low, high, err := netherNetPorts(setting)
+				if err != nil {
+					return nil, fmt.Errorf("server-udp-ports: %w", err)
+				}
+				udp := Endpoint{Protocol: "udp", Address: bind, Port: low}
+				if high > low {
+					udp.EndPort = high
+				}
+				result = append(result, udp)
+			}
+			return result, nil
+		}
+		if err = add("udp", "0.0.0.0", "server-port", 19132); err != nil {
+			return nil, err
+		}
+		if err = add("udp", "::", "server-portv6", 19133); err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(props["enable-lan-visibility"], "false") {
+			if result[0].Port != 19132 {
+				result = append(result, Endpoint{Protocol: "udp", Address: "0.0.0.0", Port: 19132})
+			}
+			if result[1].Port != 19133 {
+				result = append(result, Endpoint{Protocol: "udp", Address: "::", Port: 19133})
+			}
+		}
+	case Terraria:
+		err = add("tcp", "", "port", 7777)
+	case Hytale:
+		err = add("udp", props["bind-address"], "port", 5520)
+	default:
+		if err = add("tcp", props["server-ip"], "server-port", 25565); err != nil {
+			return nil, err
+		}
+		if props["enable-query"] == "true" {
+			if err = add("udp", props["server-ip"], "query.port", 25565); err != nil {
+				return nil, err
+			}
+		}
+		if props["enable-rcon"] == "true" {
+			err = add("tcp", props["server-ip"], "rcon.port", 25575)
+		}
+	}
+	return result, err
+}
+
+// Prepare checks installed artifacts and enables execution of known native
+// binaries. The game runs later under the supervisor.
+func (p Profile) Prepare(dir string) error {
+	if !p.hasFiles(dir) {
+		return fmt.Errorf("%s server files are missing from the import", p.Name)
+	}
+	var executable string
+	var err error
+	switch p.ID {
+	case Terraria:
+		path := filepath.Join(dir, "serverconfig.txt")
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			if err := os.WriteFile(path, []byte("world=world.wld\nautocreate=1\nport=7777\n"), 0o640); err != nil {
+				return err
+			}
+		}
+		executable, err = terrariaExecutable(dir)
+	case Bedrock:
+		executable, err = regular(dir, "bedrock_server")
+	case Hytale:
+		path := filepath.Join(dir, "hytale-network.properties")
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = file.WriteString("port=5520\nbind-address=0.0.0.0\n")
+		return errors.Join(err, file.Close())
+	default:
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return os.Chmod(executable, 0o750)
+}
+
+func (e Endpoint) LastPort() int {
+	if e.EndPort > e.Port {
+		return e.EndPort
+	}
+	return e.Port
+}
+
+func netherNetPorts(setting string) (int, int, error) {
+	invalid := errors.New("expected a UDP port or range, optionally with a public-to-local mapping")
+	if strings.HasPrefix(setting, "[") {
+		address, tail, ok := strings.Cut(setting, "]:")
+		if !ok || net.ParseIP(address[1:]) == nil || !strings.Contains(tail, ":") {
+			return 0, 0, invalid
+		}
+		setting = tail
+	}
+	parts := strings.Split(setting, ":")
+	if len(parts) == 3 && net.ParseIP(parts[0]) != nil {
+		parts = parts[1:]
+	}
+	if len(parts) > 2 {
+		return 0, 0, invalid
+	}
+	parse := func(value string) (int, int, error) {
+		low, high, ranged := strings.Cut(value, "-")
+		first, err := strconv.Atoi(low)
+		if err != nil || first < 1 || first > 65535 {
+			return 0, 0, invalid
+		}
+		if !ranged {
+			return first, first, nil
+		}
+		last, err := strconv.Atoi(high)
+		if err != nil || last < first || last > 65535 {
+			return 0, 0, invalid
+		}
+		return first, last, nil
+	}
+	start, end, err := parse(parts[len(parts)-1])
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(parts) == 2 {
+		publicStart, publicEnd, err := parse(parts[0])
+		if err != nil || publicEnd-publicStart != end-start {
+			return 0, 0, invalid
+		}
+	}
+	return start, end, nil
+}

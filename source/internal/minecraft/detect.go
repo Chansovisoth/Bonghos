@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+
+	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
 // ----- startup script detection ---------------------------------------------
@@ -88,8 +91,8 @@ func DetectStartupScripts(root string, maxDepth int) ([]StartupCandidate, error)
 }
 
 func inspectScript(root, rel string) *StartupCandidate {
-	data, err := os.ReadFile(filepath.Join(root, rel))
-	if err != nil || len(data) > 1<<20 {
+	data, err := security.ReadRegular(root, rel, 1<<20)
+	if err != nil {
 		return nil
 	}
 	body := string(data)
@@ -128,13 +131,10 @@ func inspectScript(root, rel string) *StartupCandidate {
 	}
 	// follow sourced scripts one level for java hints
 	for _, m := range reSourced.FindAllStringSubmatch(body, 5) {
-		sub := filepath.Join(root, filepath.Dir(rel), strings.Trim(m[1], `"'`))
-		if resolved, err := filepath.EvalSymlinks(sub); err == nil &&
-			strings.HasPrefix(resolved, root+string(filepath.Separator)) {
-			if sd, err := os.ReadFile(resolved); err == nil && reJavaCmd.Match(sd) {
-				c.HasJava = true
-				c.Score += 10
-			}
+		sub := filepath.Join(filepath.Dir(rel), strings.Trim(m[1], `"'`))
+		if sd, err := security.ReadRegular(root, sub, 1<<20); err == nil && reJavaCmd.Match(sd) {
+			c.HasJava = true
+			c.Score += 10
 		}
 	}
 	if c.Score == 0 {
@@ -594,7 +594,9 @@ func ResolveJava(selection string) (string, error) {
 		// prefer the newest version when unambiguous ordering exists
 		best := installs[0]
 		for _, j := range installs[1:] {
-			if j.Version > best.Version {
+			version, _ := strconv.Atoi(j.Version)
+			bestVersion, _ := strconv.Atoi(best.Version)
+			if version > bestVersion {
 				best = j
 			}
 		}

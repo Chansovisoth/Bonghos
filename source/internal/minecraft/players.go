@@ -8,20 +8,34 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
 // ----- console log parsing ---------------------------------------------------
 
 var (
 	// [12:34:56] [Server thread/INFO]: Alice joined the game
-	reJoined = regexp.MustCompile(`\]:?\s+([A-Za-z0-9_]{1,16}) joined the game`)
-	reLeft   = regexp.MustCompile(`\]:?\s+([A-Za-z0-9_]{1,16}) left the game`)
+	reJoined = regexp.MustCompile(`^([A-Za-z0-9_]{1,16}) joined the game$`)
+	reLeft   = regexp.MustCompile(`^([A-Za-z0-9_]{1,16}) left the game$`)
 	// UUID of player Alice is 5d5c...
 	reUUID = regexp.MustCompile(`UUID of player ([A-Za-z0-9_]{1,16}) is ([0-9a-fA-F-]{32,36})`)
 	// There are 3 of a max of 20 players online: Alice, Bob, Carol
-	reListHeader = regexp.MustCompile(`There are (\d+) of a max(?: of)? (\d+) players online:?\s*(.*)`)
-	reDone       = regexp.MustCompile(`\]:?\s+Done \(([\d.]+)s\)!`)
+	reListHeader = regexp.MustCompile(`^There are (\d+) of a max(?: of)? (\d+) players online:?\s*(.*)$`)
+	reDone       = regexp.MustCompile(`^Done \(([\d.]+)s\)!`)
 )
+
+// JavaServerMessage recognizes console messages emitted by the game thread,
+// including prefixes used by vanilla, Forge and Fabric.
+var javaServerPrefix = regexp.MustCompile(`^(?:\[[0-9:.]+\] \[Server thread/INFO\](?: \[[^\r\n\]]+\])?:|\[[0-9:.]+\] \[Server thread/INFO\] \[[^\r\n\]]+\]/:) +`)
+
+func JavaServerMessage(line string) string {
+	i := javaServerPrefix.FindStringIndex(line)
+	if i == nil {
+		return ""
+	}
+	return strings.TrimSpace(line[i[1]:])
+}
 
 // LogEvent is a parsed console event.
 type LogEvent struct {
@@ -38,16 +52,17 @@ type LogEvent struct {
 // return nil and must never crash player tracking.
 func ParseLogLine(line string) *LogEvent {
 	defer func() { recover() }() // absolute safety on hostile log content
-	if m := reJoined.FindStringSubmatch(line); m != nil {
+	body := JavaServerMessage(line)
+	if m := reJoined.FindStringSubmatch(body); m != nil {
 		return &LogEvent{Kind: "joined", Player: m[1]}
 	}
-	if m := reLeft.FindStringSubmatch(line); m != nil {
+	if m := reLeft.FindStringSubmatch(body); m != nil {
 		return &LogEvent{Kind: "left", Player: m[1]}
 	}
 	if m := reUUID.FindStringSubmatch(line); m != nil {
 		return &LogEvent{Kind: "uuid", Player: m[1], UUID: strings.ToLower(m[2])}
 	}
-	if m := reListHeader.FindStringSubmatch(line); m != nil {
+	if m := reListHeader.FindStringSubmatch(body); m != nil {
 		ev := &LogEvent{Kind: "list"}
 		fmt.Sscanf(m[1], "%d", &ev.Count)
 		fmt.Sscanf(m[2], "%d", &ev.Max)
@@ -57,9 +72,12 @@ func ParseLogLine(line string) *LogEvent {
 				ev.Online = append(ev.Online, name)
 			}
 		}
+		if len(ev.Online) != ev.Count {
+			return nil
+		}
 		return ev
 	}
-	if m := reDone.FindStringSubmatch(line); m != nil {
+	if m := reDone.FindStringSubmatch(body); m != nil {
 		ev := &LogEvent{Kind: "done"}
 		fmt.Sscanf(m[1], "%f", &ev.StartSec)
 		return ev
@@ -177,15 +195,15 @@ type AdminFiles struct {
 
 func ReadAdminFiles(serverDir string) *AdminFiles {
 	a := &AdminFiles{}
-	readJSON(filepath.Join(serverDir, "whitelist.json"), &a.Whitelist)
-	readJSON(filepath.Join(serverDir, "ops.json"), &a.Ops)
-	readJSON(filepath.Join(serverDir, "banned-players.json"), &a.Banned)
-	readJSON(filepath.Join(serverDir, "banned-ips.json"), &a.BannedIPs)
+	readJSON(serverDir, "whitelist.json", &a.Whitelist)
+	readJSON(serverDir, "ops.json", &a.Ops)
+	readJSON(serverDir, "banned-players.json", &a.Banned)
+	readJSON(serverDir, "banned-ips.json", &a.BannedIPs)
 	return a
 }
 
-func readJSON(path string, out any) {
-	data, err := os.ReadFile(path)
+func readJSON(root, name string, out any) {
+	data, err := security.ReadRegular(root, name, 8<<20)
 	if err != nil {
 		return
 	}
@@ -196,7 +214,7 @@ func readJSON(path string, out any) {
 
 // ReadProperties parses server.properties into an ordered map view.
 func ReadProperties(serverDir string) (map[string]string, error) {
-	data, err := os.ReadFile(filepath.Join(serverDir, "server.properties"))
+	data, err := security.ReadRegular(serverDir, "server.properties", 2<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +235,7 @@ func ReadProperties(serverDir string) (map[string]string, error) {
 // comments and unrelated formatting; writes atomically.
 func WriteProperty(serverDir, key, value string) error {
 	path := filepath.Join(serverDir, "server.properties")
-	data, err := os.ReadFile(path)
+	data, err := security.ReadRegular(serverDir, "server.properties", 2<<20)
 	if err != nil {
 		return err
 	}

@@ -169,11 +169,9 @@ func Doctor(home string, repair bool) (*Report, error) {
 	}{
 		{"tmux", true, "optional console client; install with: sudo apt install tmux"},
 		{"tar", false, ""},
-		{"unzip", true, "needed for .zip imports via external fallback"},
 		{"xz", true, "needed for .tar.xz archives"},
 		{"zstd", true, "external zstd not required (built-in Go zstd is used)"},
-		{"7z", true, "needed only for .7z archives"},
-		{"unrar", true, "needed only for .rar archives"},
+		{"bsdtar", true, "install libarchive-tools for .7z and .rar archives"},
 	} {
 		if _, err := exec.LookPath(tool.name); err != nil {
 			if tool.optional {

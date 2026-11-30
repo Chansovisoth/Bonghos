@@ -5,16 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/backup"
+	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/files"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/scheduler"
 )
 
@@ -23,9 +27,12 @@ import (
 const maxTextEditBytes = 2 << 20 // 2 MiB
 
 // activeFiles returns a path-jailed file manager for the active project.
-func (a *App) activeFiles() (*files.Manager, *instance.Instance, error) {
-	inst, err := a.activeInstance()
+func (a *App) activeFiles(r *http.Request) (*files.Manager, *instance.Instance, error) {
+	inst, err := a.requestInstance(r)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := a.checkStorage(inst); err != nil {
 		return nil, nil, err
 	}
 	// MaxEditBytes keeps the text editor away from huge or binary files;
@@ -41,7 +48,7 @@ func (a *App) activeFiles() (*files.Manager, *instance.Instance, error) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleFileList(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.activeFiles()
+	fm, _, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -64,7 +71,7 @@ func (a *App) handleFileList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleFileRead(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.activeFiles()
+	fm, _, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -79,7 +86,7 @@ func (a *App) handleFileRead(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	fm, inst, err := a.activeFiles()
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -101,7 +108,7 @@ func (a *App) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.activeFiles()
+	fm, _, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -122,7 +129,7 @@ func (a *App) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleFileRename(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	fm, inst, err := a.activeFiles()
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -139,13 +146,13 @@ func (a *App) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "file_renamed", inst.Slug, req.From+" -> "+req.To, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "file_renamed", inst.Slug, req.From+" -> "+req.To, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	fm, inst, err := a.activeFiles()
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -162,13 +169,13 @@ func (a *App) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "file_deleted", inst.Slug, req.Path, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "file_deleted", inst.Slug, req.Path, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	fm, inst, err := a.activeFiles()
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -202,7 +209,7 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.activeFiles()
+	fm, _, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -223,37 +230,37 @@ func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	dir := inst.AbsoluteDir(a.Home)
-	props, _ := minecraft.ReadProperties(dir)
+	p, _ := game.Lookup(inst.ServerType)
+	props, _ := game.ReadSettings(dir, p)
 	var jvm *minecraft.JVMConfig
-	if inst.StartupScript != "" {
-		jvm, _ = minecraft.DetectJVMConfig(dir, inst.StartupScript)
-	}
-	scripts, _ := minecraft.DetectStartupScripts(dir, 3)
-	eula := false
-	if fm := (&files.Manager{Root: dir}); fm != nil {
-		if s, err := fm.ReadText("eula.txt"); err == nil {
-			eula = containsEulaTrue(s)
+	var scripts []minecraft.StartupCandidate
+	if p.ID == game.ModdedJava {
+		if inst.StartupScript != "" {
+			jvm, _ = minecraft.DetectJVMConfig(dir, inst.StartupScript)
 		}
+		scripts, _ = minecraft.DetectStartupScripts(dir, 3)
+	}
+	var java []minecraft.JavaInstall
+	if p.Java {
+		java = minecraft.DiscoverJava()
 	}
 	writeJSON(w, 200, map[string]any{
-		"instance":   inst,
-		"properties": props,
-		"jvm":        jvm,
-		"scripts":    scripts,
-		"java":       minecraft.DiscoverJava(),
-		"eula":       eula,
+		"instance": inst, "properties": props, "jvm": jvm, "scripts": scripts,
+		"java": java, "has_java": p.Java, "has_eula": p.MinecraftJava, "eula": a.eulaAccepted(inst),
+		"game": p.Name, "configuration_path": p.ConfigurationPath(dir),
+		"list_command": p.List, "save_command": p.Save,
 	})
 }
 
 func (a *App) handleConfigJVM(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -271,19 +278,26 @@ func (a *App) handleConfigJVM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := a.applyJVMMemory(inst, req.Xms, req.Xmx); err != nil {
-		writeErr(w, 400, err)
+	p, _ := game.Lookup(inst.ServerType)
+	if !p.Java {
+		writeErr(w, 409, errors.New("this server does not use Java"))
 		return
+	}
+	if p.ID == game.ModdedJava {
+		if err := a.applyJVMMemory(inst, req.Xms, req.Xmx); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
 	}
 	inst.JVMXms, inst.JVMXmx = req.Xms, req.Xmx
 	_ = a.Instances.Update(inst)
-	a.audit(u.ID, u.Username, "jvm_updated", inst.Slug, fmt.Sprintf("Xms=%s Xmx=%s", req.Xms, req.Xmx), remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "jvm_updated", inst.Slug, fmt.Sprintf("Xms=%s Xmx=%s", req.Xms, req.Xmx), remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true, "restart_required": true})
 }
 
 func (a *App) handleConfigStartup(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -305,13 +319,13 @@ func (a *App) handleConfigStartup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "startup_script_selected", inst.Slug, rel, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "startup_script_selected", inst.Slug, rel, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -328,13 +342,26 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "property_updated", inst.Slug, req.Key, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "property_updated", inst.Slug, req.Key, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true, "restart_required": true})
+}
+
+func (a *App) eulaAccepted(inst *instance.Instance) bool {
+	p, _ := game.Lookup(inst.ServerType)
+	if !p.MinecraftJava {
+		return true
+	}
+	if err := a.checkStorage(inst); err != nil {
+		return false
+	}
+	fm := &files.Manager{Root: inst.AbsoluteDir(a.Home), MaxEditBytes: maxTextEditBytes}
+	content, err := fm.ReadText("eula.txt")
+	return err == nil && containsEulaTrue(content)
 }
 
 func (a *App) handleConfigEULA(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -352,7 +379,8 @@ func (a *App) handleConfigEULA(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "eula_accepted", inst.Slug, "", remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "eula_accepted", inst.Slug, "", remoteIP(r))
+	a.broadcastStatus(inst.ID)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -365,7 +393,7 @@ func (a *App) handleJavaList(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleBackupList(w http.ResponseWriter, r *http.Request) {
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -380,46 +408,98 @@ func (a *App) handleBackupList(w http.ResponseWriter, r *http.Request) {
 
 // runBackup executes the online/offline backup workflow.
 func (a *App) runBackup(ctx context.Context, inst *instance.Instance, t backup.Type, mode, trigger string, by int64) (*backup.Record, error) {
-	release, err := a.OpLock.Acquire("backup")
+	release, err := operations.ServerLock(a.Home, inst.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	return a.runBackupLocked(ctx, inst, t, mode, trigger, by)
+	return a.runBackupLocked(ctx, inst, t, trigger, by, false)
 }
 
 // runBackupLocked performs a backup assuming the caller already holds the
 // operation lock. Restore uses this for its emergency pre-restore copy, which
 // happens inside the restore lock and must not try to take a second one.
-func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t backup.Type, mode, trigger string, by int64) (*backup.Record, error) {
-	online := mode == "online" && a.Runner.Online()
-	if online {
-		_ = a.Runner.SendCommand("say Backup starting…")
-		_ = a.Runner.SendCommand("save-off")
-		_ = a.Runner.SendCommand("save-all flush")
-		time.Sleep(3 * time.Second) // allow flush to settle
-		defer func() {
-			_ = a.Runner.SendCommand("save-on")
-			_ = a.Runner.SendCommand("say Backup finished.")
-		}()
+func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t backup.Type, trigger string, by int64, alreadyOffline bool) (*backup.Record, error) {
+	if err := a.checkStorage(inst); err != nil {
+		return nil, err
 	}
-
-	rec, err := a.Backups.Create(inst, t, mode, trigger, by, nil, nil,
+	slot, err := a.workSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer slot()
+	if a.Cfg.FreeSpaceReserveMB > 0 {
+		if total, free := monitoring.DiskUsage(filepath.Join(a.Home, config.DirBackups)); total > 0 && free < (a.Cfg.FreeSpaceReserveMB<<20) {
+			return nil, errors.New("backup would exceed the host's free disk space reserve")
+		}
+	}
+	runner := a.RunnerFor(inst.ID)
+	state, before := runner.State()
+	online := runtimeOnline(state)
+	if !online && !alreadyOffline {
+		offline, err := a.lockOffline(inst.ID)
+		if err != nil {
+			return nil, err
+		}
+		defer offline()
+	}
+	if online && state != "running" {
+		return nil, errors.New("wait for the server to finish its lifecycle operation before taking a backup")
+	}
+	mode := "offline"
+	if state == "running" {
+		p, _ := runner.profile()
+		if !p.MinecraftJava {
+			return nil, errors.New("stop this game server before making a consistent backup")
+		}
+		const resume = "save-on"
+		marker := config.ServerRuntimePath(a.Home, inst.ID, ".resume-save")
+		if err := config.AtomicWrite(marker, []byte(resume), 0o600); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err := runner.request("command", resume, "Automatic saving is now enabled", 47*time.Second); err == nil {
+				_ = os.Remove(marker)
+			}
+		}()
+		if err := runner.request("command", "save-off", "Automatic saving is now disabled", 47*time.Second); err != nil {
+			return nil, err
+		}
+		if err := runner.request("command", "save-all flush", "Saved the game", 47*time.Second); err != nil {
+			return nil, err
+		}
+		mode = "online"
+	}
+	rec, err := a.Backups.CreateChecked(ctx, inst, t, mode, trigger, by, nil, nil,
 		func(stage string, done, total int64) {
-			a.Hub.Broadcast("backups", "progress", map[string]any{
+			a.broadcastServer(inst.ID, "backups", "progress", map[string]any{
 				"stage": stage, "bytes_processed": done, "total_bytes": total,
 			})
+		}, func() error {
+			if err := a.checkStorage(inst); err != nil {
+				return err
+			}
+			if mode == "online" {
+				current, after := runner.State()
+				if current != "running" || before == nil || after == nil || before.StartedAt != after.StartedAt {
+					return errors.New("server stopped or restarted while the backup was being written")
+				}
+			}
+			return nil
 		})
 	if err != nil {
 		return nil, err
 	}
-	a.Hub.Broadcast("backups", "created", rec)
+	a.broadcastServer(inst.ID, "backups", "created", rec)
+	if trigger != "emergency-pre-restore" {
+		a.pruneBackups(inst.ID)
+	}
 	return rec, nil
 }
 
 func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -444,22 +524,40 @@ func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode := "offline"
-	if a.Runner.Online() {
+	if a.RunnerFor(inst.ID).Online() {
 		mode = "online"
 	}
 	go func() {
 		if _, err := a.runBackup(context.Background(), inst, t, mode, "manual", u.ID); err != nil {
 			a.Logf("manual backup failed: %v", err)
-			a.Hub.Broadcast("backups", "failed", map[string]string{"error": err.Error()})
+			a.broadcastServer(inst.ID, "backups", "failed", map[string]string{"error": err.Error()})
 		}
 	}()
-	a.audit(u.ID, u.Username, "backup_started", inst.Slug, string(t), remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "backup_started", inst.Slug, string(t), remoteIP(r))
 	writeJSON(w, 202, map[string]bool{"started": true})
 }
 
+func backupLockStatus(err error) int {
+	if errors.Is(err, operations.ErrLockBusy) {
+		return http.StatusConflict
+	}
+	return http.StatusNotFound
+}
+
 func (a *App) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := a.Backups.Verify(id); err != nil {
+	rec, release, err := a.lockBackupRecord(r)
+	if err != nil {
+		writeErr(w, backupLockStatus(err), err)
+		return
+	}
+	defer release()
+	slot, err := a.workSlot(r.Context())
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer slot()
+	if err := a.Backups.Verify(rec.BackupID); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -468,12 +566,12 @@ func (a *App) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	if a.Runner.Online() {
+	if a.RunnerFor(inst.ID).Online() {
 		writeErr(w, 409, errors.New("stop the server before restoring a backup"))
 		return
 	}
@@ -498,37 +596,59 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	release, err := a.OpLock.Acquire("restore")
+	release, err := operations.ServerLock(a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	defer release()
+	if rec.InstanceID != inst.ID {
+		writeErr(w, 409, errors.New("this backup belongs to a different server"))
+		return
+	}
+	offline, err := a.lockOffline(inst.ID)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer offline()
+	if err := a.checkStorage(inst); err != nil {
+		writeErr(w, 409, err)
+		return
+	}
 
 	// A restore overwrites live server files, so take an emergency safety copy
 	// of the current state first. If that fails, refuse to restore: losing the
 	// present world to recover an older one is not an acceptable trade.
 	if req.SkipEmergencyBackup {
-		a.audit(u.ID, u.Username, "backup_restore_without_safety_copy", inst.Slug, rec.BackupID, remoteIP(r))
+		a.auditServer(inst.ID, u.ID, u.Username, "backup_restore_without_safety_copy", inst.Slug, rec.BackupID, remoteIP(r))
 		a.Logf("restore of %s proceeding WITHOUT an emergency pre-restore backup (requested by %s)",
 			rec.BackupID, u.Username)
 	} else {
-		a.Hub.Broadcast("backups", "progress", map[string]any{
+		a.broadcastServer(inst.ID, "backups", "progress", map[string]any{
 			"stage": "emergency_pre_restore_backup", "backup_id": rec.BackupID,
 		})
 		safety, err := a.runBackupLocked(context.Background(), inst, backup.TypeFull,
-			"offline", "emergency-pre-restore", u.ID)
+			"emergency-pre-restore", u.ID, true)
 		if err != nil {
 			writeErr(w, 500, fmt.Errorf("emergency pre-restore backup failed, refusing to restore: %w", err))
 			return
 		}
-		a.audit(u.ID, u.Username, "backup_emergency_pre_restore", inst.Slug, safety.BackupID, remoteIP(r))
+		a.auditServer(inst.ID, u.ID, u.Username, "backup_emergency_pre_restore", inst.Slug, safety.BackupID, remoteIP(r))
 	}
 
-	a.Hub.Broadcast("backups", "progress", map[string]any{
+	a.broadcastServer(inst.ID, "backups", "progress", map[string]any{
 		"stage": "restoring", "backup_id": rec.BackupID,
 	})
-	res, err := a.Backups.Restore(rec, inst.AbsoluteDir(a.Home), scope)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	slot, err := a.workSlot(ctx)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer slot()
+	res, err := a.Backups.Restore(ctx, rec, inst, scope)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
@@ -537,11 +657,11 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	if res.LevelNameUpdated {
 		detail += fmt.Sprintf(" level-name %s→%s", res.PreviousLevel, res.WorldName)
 	}
-	a.audit(u.ID, u.Username, "backup_restored", inst.Slug, detail, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "backup_restored", inst.Slug, detail, remoteIP(r))
 	a.recordEvent(inst.ID, CatBackup, "restore_completed", SevWarning,
 		"Restored backup "+rec.BackupID+" ("+strings.ReplaceAll(scope, "_", " ")+")",
 		map[string]any{"backup_id": rec.BackupID, "scope": scope})
-	a.Hub.Broadcast("backups", "restored", map[string]any{"backup_id": rec.BackupID, "scope": scope})
+	a.broadcastServer(inst.ID, "backups", "restored", map[string]any{"backup_id": rec.BackupID, "scope": scope})
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "scope": scope,
 		"world_name":         res.WorldName,
@@ -551,6 +671,12 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleBackupProtect(w http.ResponseWriter, r *http.Request) {
+	rec, release, err := a.lockBackupRecord(r)
+	if err != nil {
+		writeErr(w, backupLockStatus(err), err)
+		return
+	}
+	defer release()
 	var req struct {
 		Protected bool `json:"protected"`
 	}
@@ -558,7 +684,7 @@ func (a *App) handleBackupProtect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if err := a.Backups.SetProtected(r.PathValue("id"), req.Protected); err != nil {
+	if err := a.Backups.SetProtected(rec.BackupID, req.Protected); err != nil {
 		writeErr(w, 404, err)
 		return
 	}
@@ -566,8 +692,14 @@ func (a *App) handleBackupProtect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleBackupDelete(w http.ResponseWriter, r *http.Request) {
+	rec, release, err := a.lockBackupRecord(r)
+	if err != nil {
+		writeErr(w, backupLockStatus(err), err)
+		return
+	}
+	defer release()
 	u := currentUser(r)
-	id := r.PathValue("id")
+	id := rec.BackupID
 	if err := a.Backups.Delete(id); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -581,7 +713,7 @@ func (a *App) handleBackupDelete(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleScheduleList(w http.ResponseWriter, r *http.Request) {
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -619,7 +751,7 @@ func defString(v, d string) string {
 
 func (a *App) handleScheduleCreate(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -635,11 +767,19 @@ func (a *App) handleScheduleCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "schedule_created", inst.Slug, s.Name, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "schedule_created", inst.Slug, s.Name, remoteIP(r))
 	writeJSON(w, 200, s)
 }
 
 func (a *App) handleScheduleUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("serverID") != "" {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		s, err := a.Sched.Get(id)
+		if err != nil || s.InstanceID != a.requestServerID(r) {
+			writeErr(w, 404, errors.New("schedule not found for this server"))
+			return
+		}
+	}
 	u := currentUser(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	existing, err := a.Sched.Get(id)
@@ -658,11 +798,19 @@ func (a *App) handleScheduleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "schedule_updated", s.Name, "", remoteIP(r))
+	a.auditServer(s.InstanceID, u.ID, u.Username, "schedule_updated", s.Name, "", remoteIP(r))
 	writeJSON(w, 200, s)
 }
 
 func (a *App) handleScheduleDelete(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("serverID") != "" {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		s, err := a.Sched.Get(id)
+		if err != nil || s.InstanceID != a.requestServerID(r) {
+			writeErr(w, 404, errors.New("schedule not found for this server"))
+			return
+		}
+	}
 	u := currentUser(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err := a.Sched.Delete(id); err != nil {
@@ -674,6 +822,14 @@ func (a *App) handleScheduleDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleScheduleRunNow(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("serverID") != "" {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		s, err := a.Sched.Get(id)
+		if err != nil || s.InstanceID != a.requestServerID(r) {
+			writeErr(w, 404, errors.New("schedule not found for this server"))
+			return
+		}
+	}
 	u := currentUser(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	s, err := a.Sched.Get(id)
@@ -681,12 +837,23 @@ func (a *App) handleScheduleRunNow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, errors.New("schedule not found"))
 		return
 	}
-	go a.Sched.RunNow(context.Background(), s)
-	a.audit(u.ID, u.Username, "schedule_run_now", s.Name, "", remoteIP(r))
+	if err := a.Sched.RunNow(context.Background(), s); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	a.auditServer(s.InstanceID, u.ID, u.Username, "schedule_run_now", s.Name, "", remoteIP(r))
 	writeJSON(w, 202, map[string]bool{"started": true})
 }
 
 func (a *App) handleScheduleHistory(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("serverID") != "" {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		s, err := a.Sched.Get(id)
+		if err != nil || s.InstanceID != a.requestServerID(r) {
+			writeErr(w, 404, errors.New("schedule not found for this server"))
+			return
+		}
+	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	hist, err := a.Sched.RunHistory(id, 50)
 	if err != nil {
@@ -701,7 +868,7 @@ func (a *App) handleScheduleHistory(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -756,7 +923,18 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
+	inst, err := a.requestInstance(r)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
+	p, _ := runner.profile()
+	if !p.MinecraftJava {
+		writeErr(w, 409, errors.New("use the game console for player actions on this server"))
+		return
+	}
 	var req struct {
 		// kick | ban | pardon | ban_ip | pardon_ip | op | deop |
 		// whitelist_add | whitelist_remove | send_message
@@ -789,11 +967,11 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := a.Runner.SendCommand(cmd); err != nil {
+	if err := runner.SendCommand(cmd); err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "player_"+req.Action, target, strings.TrimSpace(extra), remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "player_"+req.Action, target, strings.TrimSpace(extra), remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

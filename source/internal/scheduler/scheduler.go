@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
 type Schedule struct {
@@ -46,15 +48,15 @@ type SequenceStep struct {
 
 // Executor performs schedule actions against the running system.
 type Executor interface {
-	ServerOnline() bool
-	StartServer(ctx context.Context) error
-	StopServer(ctx context.Context) error
-	RestartServer(ctx context.Context) error
-	SendCommand(cmd string) error
-	Broadcast(msg string) error
-	SaveAll() error
+	ServerOnline(id int64) bool
+	StartServer(ctx context.Context, id int64) error
+	StopServer(ctx context.Context, id int64) error
+	RestartServer(ctx context.Context, id int64) error
+	SendCommand(id int64, cmd string) error
+	Broadcast(id int64, msg string) error
+	SaveAll(id int64) error
 	CreateBackup(ctx context.Context, instanceID int64, backupType string) error
-	OperationInProgress() bool
+	OperationInProgress(id int64) bool
 }
 
 type Scheduler struct {
@@ -364,156 +366,208 @@ func (sc *Scheduler) List(instanceID int64) ([]*Schedule, error) {
 // Run polls due schedules once per tick until ctx is cancelled. Browser
 // connections are irrelevant: this runs inside the control plane.
 func (sc *Scheduler) Run(ctx context.Context) {
-	sc.handleMissed()
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
+	_, _ = sc.DB.Exec(`UPDATE schedule_runs SET status='failed',detail='interrupted: panel stopped before the outcome was recorded',finished_at=? WHERE status='running'`, now())
+	sc.enqueueDue(true)
+	sc.dispatchDue(ctx)
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			sc.tick(ctx)
+		case <-tick.C:
+			sc.enqueueDue(false)
+			sc.dispatchDue(ctx)
 		}
 	}
 }
 
-// handleMissed applies missed-run policies at startup.
-func (sc *Scheduler) handleMissed() {
+func (sc *Scheduler) enqueueDue(startup bool) {
 	all, err := sc.List(0)
 	if err != nil {
 		return
 	}
-	nowT := time.Now()
+	at := time.Now()
 	for _, s := range all {
 		if !s.Enabled || s.NextRunAt == "" {
 			continue
 		}
-		nr, err := time.Parse(time.RFC3339, s.NextRunAt)
-		if err != nil || nr.After(nowT) {
+		planned, err := time.Parse(time.RFC3339, s.NextRunAt)
+		if err != nil || planned.After(at) {
 			continue
 		}
-		switch s.MissedRunPolicy {
-		case "run_once_after_startup":
-			go sc.execute(context.Background(), s, nr)
-		default: // skip_missed_run
-			sc.recordRun(s, nr, "skipped", "missed while Bonghos was not running")
+		status, detail := "queued", ""
+		if startup && s.MissedRunPolicy != "run_once_after_startup" {
+			status, detail = "skipped", "missed while Bonghos was not running"
 		}
-		sc.advance(s, nowT)
+		if err := sc.enqueue(s, planned, at, status, detail); err != nil && sc.Log != nil {
+			sc.Log("enqueue schedule %d: %v", s.ID, err)
+		}
 	}
 }
 
-func (sc *Scheduler) tick(ctx context.Context) {
-	all, err := sc.List(0)
-	if err != nil {
-		return
-	}
-	nowT := time.Now()
-	for _, s := range all {
-		if !s.Enabled || s.NextRunAt == "" {
-			continue
-		}
-		nr, err := time.Parse(time.RFC3339, s.NextRunAt)
-		if err != nil || nr.After(nowT) {
-			continue
-		}
-		s := s
-		if !sc.lease(s, nr) {
-			sc.advance(s, nowT)
-			continue // another process/run already took it
-		}
-		go sc.execute(ctx, s, nr)
-		sc.advance(s, nowT)
-	}
-}
-
-// lease inserts a unique (schedule, planned time) row: duplicate-run protection.
-func (sc *Scheduler) lease(s *Schedule, planned time.Time) bool {
-	key := fmt.Sprintf("%d@%s", s.ID, planned.UTC().Format(time.RFC3339))
-	_, err := sc.DB.Exec(`INSERT INTO schedule_runs (schedule_id, lease_key, planned_at, status)
-		VALUES (?,?,?,'queued')`, s.ID, key, planned.UTC().Format(time.RFC3339))
-	return err == nil
-}
-
-func (sc *Scheduler) advance(s *Schedule, after time.Time) {
+func (sc *Scheduler) enqueue(s *Schedule, planned, after time.Time, status, detail string) error {
 	next, err := NextRun(s, after)
-	nextStr := ""
-	if err == nil && !next.IsZero() {
-		nextStr = next.UTC().Format(time.RFC3339)
-	}
-	sc.DB.Exec(`UPDATE schedules SET next_run_at=? WHERE id=?`, nullStr(nextStr), s.ID)
-}
-
-func (sc *Scheduler) recordRun(s *Schedule, planned time.Time, status, detail string) {
-	key := fmt.Sprintf("%d@%s", s.ID, planned.UTC().Format(time.RFC3339))
-	sc.DB.Exec(`INSERT OR IGNORE INTO schedule_runs (schedule_id, lease_key, planned_at, status, detail)
-		VALUES (?,?,?,?,?)`, s.ID, key, planned.UTC().Format(time.RFC3339), status, detail)
-	sc.DB.Exec(`UPDATE schedule_runs SET status=?, detail=?, finished_at=? WHERE lease_key=?`,
-		status, detail, now(), key)
-	sc.DB.Exec(`UPDATE schedules SET last_run_at=?, last_result=? WHERE id=?`, now(), status, s.ID)
-}
-
-// execute performs the schedule action honoring offline and conflict policies.
-// RunNow executes a schedule immediately (manual trigger), recording the run
-// but leaving next_run_at untouched.
-func (sc *Scheduler) RunNow(ctx context.Context, s *Schedule) {
-	now := time.Now()
-	if err := sc.runAction(ctx, s, now); err != nil {
-		sc.recordRun(s, now, "failed", err.Error())
-		return
-	}
-	sc.recordRun(s, now, "success", "manual run")
-}
-
-func (sc *Scheduler) execute(ctx context.Context, s *Schedule, planned time.Time) {
-	logf := sc.Log
-	if logf == nil {
-		logf = func(string, ...any) {}
-	}
-	key := fmt.Sprintf("%d@%s", s.ID, planned.UTC().Format(time.RFC3339))
-	sc.DB.Exec(`UPDATE schedule_runs SET status='running', started_at=? WHERE lease_key=?`, now(), key)
-
-	if sc.Exec.OperationInProgress() && s.Action != "create_backup" {
-		if s.ConflictPolicy == "retry_later" {
-			sc.recordRun(s, planned, "queued", "conflict: will retry")
-			time.AfterFunc(2*time.Minute, func() { sc.execute(ctx, s, planned) })
-			return
-		}
-		sc.recordRun(s, planned, "skipped", "conflicting operation in progress")
-		return
-	}
-
-	needsOnline := map[string]bool{
-		"send_console_command": true, "broadcast_message": true, "save_all": true,
-	}
-	if needsOnline[s.Action] && !sc.Exec.ServerOnline() {
-		switch s.OfflinePolicy {
-		case "start_then_execute":
-			if err := sc.Exec.StartServer(ctx); err != nil {
-				sc.recordRun(s, planned, "failed", "start before execute failed: "+err.Error())
-				return
-			}
-		case "wait_until_online":
-			deadline := time.Now().Add(10 * time.Minute)
-			for !sc.Exec.ServerOnline() && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Second)
-			}
-			if !sc.Exec.ServerOnline() {
-				sc.recordRun(s, planned, "skipped", "server did not come online in time")
-				return
-			}
-		default:
-			sc.recordRun(s, planned, "skipped", "server offline")
-			return
-		}
-	}
-
-	err := sc.runAction(ctx, s, planned)
 	if err != nil {
-		logf("schedule %q failed: %v", s.Name, err)
-		sc.recordRun(s, planned, "failed", err.Error())
+		return err
+	}
+	var nextAt any
+	if !next.IsZero() {
+		nextAt = next.UTC().Format(time.RFC3339)
+	}
+	tx, err := sc.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE schedules SET next_run_at=? WHERE id=? AND enabled=1 AND next_run_at=?`,
+		nextAt, s.ID, s.NextRunAt)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil || rows == 0 {
+		return err
+	}
+	key := fmt.Sprintf("%d@%s", s.ID, planned.UTC().Format(time.RFC3339))
+	var finished any
+	if status == "skipped" {
+		finished = now()
+	}
+	_, err = tx.Exec(`INSERT INTO schedule_runs (schedule_id,lease_key,planned_at,status,detail,finished_at) VALUES (?,?,?,?,?,?) ON CONFLICT(lease_key) DO NOTHING`,
+		s.ID, key, planned.UTC().Format(time.RFC3339), status, detail, finished)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (sc *Scheduler) dispatchDue(ctx context.Context) {
+	rows, err := sc.DB.QueryContext(ctx, `SELECT r.lease_key,r.planned_at,r.schedule_id FROM schedule_runs r
+		JOIN schedules s ON s.id=r.schedule_id WHERE r.status='queued'
+		AND (r.retry_at IS NULL OR r.retry_at<=?) ORDER BY r.planned_at,r.id LIMIT 50`, now())
+	if err != nil {
 		return
 	}
-	sc.recordRun(s, planned, "succeeded", "")
+	type due struct {
+		key, planned string
+		id           int64
+	}
+	var pending []due
+	for rows.Next() {
+		var item due
+		if rows.Scan(&item.key, &item.planned, &item.id) == nil {
+			pending = append(pending, item)
+		}
+	}
+	rows.Close()
+	for _, item := range pending {
+		s, err := sc.Get(item.id)
+		if err != nil {
+			continue
+		}
+		planned, err := time.Parse(time.RFC3339, item.planned)
+		if err != nil {
+			continue
+		}
+		if !s.Enabled && !strings.Contains(item.key, "@manual:") {
+			sc.finish(s, item.key, "skipped", "schedule disabled")
+			continue
+		}
+		sc.dispatch(ctx, s, planned, item.key)
+	}
+}
+
+func (sc *Scheduler) dispatch(ctx context.Context, s *Schedule, planned time.Time, key string) {
+	result, err := sc.DB.ExecContext(ctx, `UPDATE schedule_runs SET status='running',started_at=COALESCE(started_at,?),retry_at=NULL
+		WHERE lease_key=? AND status='queued'`, now(), key)
+	if err != nil {
+		return
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return
+	}
+	go sc.execute(ctx, s, planned, key)
+}
+
+// RunNow persists a distinct manual run and uses the same policy as the timer.
+func (sc *Scheduler) RunNow(ctx context.Context, s *Schedule) error {
+	token, err := security.RandomToken(12)
+	if err != nil {
+		return err
+	}
+	planned := time.Now()
+	key := fmt.Sprintf("%d@manual:%s", s.ID, token)
+	_, err = sc.DB.Exec(`INSERT INTO schedule_runs(schedule_id,lease_key,planned_at,status) VALUES (?,?,?,'queued')`, s.ID, key, planned.UTC().Format(time.RFC3339))
+	if err != nil {
+		return err
+	}
+	sc.dispatch(ctx, s, planned, key)
+	return nil
+}
+
+func (sc *Scheduler) finish(s *Schedule, key, status, detail string) {
+	_, _ = sc.DB.Exec(`UPDATE schedule_runs SET status=?,detail=?,finished_at=?,retry_at=NULL WHERE lease_key=?`,
+		status, detail, now(), key)
+	_, _ = sc.DB.Exec(`UPDATE schedules SET last_run_at=?,last_result=? WHERE id=?`, now(), status, s.ID)
+}
+
+func (sc *Scheduler) execute(ctx context.Context, s *Schedule, planned time.Time, key string) {
+	if sc.Exec.OperationInProgress(s.InstanceID) {
+		var started string
+		_ = sc.DB.QueryRow(`SELECT started_at FROM schedule_runs WHERE lease_key=?`, key).Scan(&started)
+		when, _ := time.Parse(time.RFC3339, started)
+		if s.ConflictPolicy == "retry_later" && time.Since(when) < 10*time.Minute {
+			_, _ = sc.DB.Exec(`UPDATE schedule_runs SET status='queued',detail='waiting for conflicting operation',retry_at=? WHERE lease_key=?`,
+				time.Now().Add(2*time.Minute).UTC().Format(time.RFC3339), key)
+			return
+		}
+		sc.finish(s, key, "skipped", "conflicting operation in progress")
+		return
+	}
+	err := sc.runAction(ctx, s, planned)
+	switch {
+	case err == nil:
+		sc.finish(s, key, "succeeded", "")
+	case errors.Is(err, errOffline):
+		sc.finish(s, key, "skipped", err.Error())
+	default:
+		sc.finish(s, key, "failed", err.Error())
+	}
+}
+
+var errOffline = errors.New("server offline")
+
+func (sc *Scheduler) waitOnline(ctx context.Context, s *Schedule) error {
+	if sc.Exec.ServerOnline(s.InstanceID) {
+		return nil
+	}
+	switch s.OfflinePolicy {
+	case "start_then_execute":
+		if err := sc.Exec.StartServer(ctx, s.InstanceID); err != nil && !sc.Exec.ServerOnline(s.InstanceID) {
+			return err
+		}
+	case "wait_until_online":
+	default:
+		return errOffline
+	}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	deadline := time.NewTimer(10 * time.Minute)
+	defer deadline.Stop()
+	for {
+		if sc.Exec.ServerOnline(s.InstanceID) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("%w: readiness timed out", errOffline)
+		case <-tick.C:
+		}
+	}
 }
 
 func (sc *Scheduler) runAction(ctx context.Context, s *Schedule, planned time.Time) error {
@@ -523,24 +577,37 @@ func (sc *Scheduler) runAction(ctx context.Context, s *Schedule, planned time.Ti
 		Type    string         `json:"backup_type"`
 		Steps   []SequenceStep `json:"steps"`
 	}
-	json.Unmarshal(s.ActionPayload, &payload)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if len(s.ActionPayload) > 0 {
+		if err := json.Unmarshal(s.ActionPayload, &payload); err != nil {
+			return err
+		}
+	}
+	switch s.Action {
+	case "send_console_command", "broadcast_message", "save_all":
+		if err := sc.waitOnline(ctx, s); err != nil {
+			return err
+		}
+	}
 
 	switch s.Action {
 	case "start_server":
-		return sc.Exec.StartServer(ctx)
+		return sc.Exec.StartServer(ctx, s.InstanceID)
 	case "stop_server":
-		return sc.Exec.StopServer(ctx)
+		return sc.Exec.StopServer(ctx, s.InstanceID)
 	case "restart_server":
-		return sc.Exec.RestartServer(ctx)
+		return sc.Exec.RestartServer(ctx, s.InstanceID)
 	case "send_console_command":
 		if !safeConsoleCommand(payload.Command) {
 			return errors.New("command rejected by policy")
 		}
-		return sc.Exec.SendCommand(payload.Command)
+		return sc.Exec.SendCommand(s.InstanceID, payload.Command)
 	case "broadcast_message":
-		return sc.Exec.Broadcast(payload.Message)
+		return sc.Exec.Broadcast(s.InstanceID, payload.Message)
 	case "save_all":
-		return sc.Exec.SaveAll()
+		return sc.Exec.SaveAll(s.InstanceID)
 	case "create_backup":
 		bt := payload.Type
 		if bt == "" {
@@ -559,7 +626,10 @@ func (sc *Scheduler) runAction(ctx context.Context, s *Schedule, planned time.Ti
 				case <-time.After(wait):
 				}
 			}
-			sub := &Schedule{InstanceID: s.InstanceID, Action: step.Action,
+			if step.Action == "sequence" {
+				return errors.New("nested schedule sequences are unsupported")
+			}
+			sub := &Schedule{InstanceID: s.InstanceID, Action: step.Action, OfflinePolicy: s.OfflinePolicy,
 				ActionPayload: mustJSON(map[string]string{
 					"command": step.Payload, "message": step.Payload, "backup_type": step.Payload,
 				})}
