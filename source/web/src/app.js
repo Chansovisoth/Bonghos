@@ -517,8 +517,11 @@ function initializeThemeToggles() {
 function setTheme(choice) {
   localStorage.setItem(THEME_KEY, choice);
   applyTheme(choice);
-  document.querySelectorAll("[data-theme-choice]").forEach((b) =>
-    b.classList.toggle("active", b.dataset.themeChoice === choice));
+  document.querySelectorAll("[data-theme-choice]").forEach((button) => {
+    const selected = button.dataset.themeChoice === choice;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
 }
 
 themeQuery.addEventListener("change", () => { if (themeChoice() === "system") applyTheme("system"); });
@@ -562,12 +565,13 @@ const DEMO_PERMISSION_CATALOG = [
   ["roles.manage", "People and integrations", "Manage role permissions", "Configure permissions for lower roles.", [], ["admin"]],
   ["playit.manage", "People and integrations", "Manage Playit.gg", "Configure the public game-server tunnel and Playit agent.", ["server.view"], ["admin"]],
   ["bots.manage", "People and integrations", "Manage notification bots", "Configure Discord and Telegram bots.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["security.manage", "System", "Manage security", "Manage host-wide login protection.", [], []],
   ["host.view", "System", "View host", "See Bonghos installation, listener, and service details.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
 ].map(([id, group, label, description, requires, assignable_roles]) => ({ id, group, label, description, requires, assignable_roles }));
 const DEMO_PERMS = DEMO_PERMISSION_CATALOG.map(({ id }) => id);
 const DEMO_ROLE_DEFAULTS = {
   owner: [...DEMO_PERMS],
-  admin: DEMO_PERMS.filter((permission) => permission !== "roles.manage" && permission !== "playit.manage"),
+  admin: DEMO_PERMS.filter((permission) => !["roles.manage", "playit.manage", "security.manage"].includes(permission)),
   member: ["server.view", "server.start", "server.stop", "server.restart", "server.players.view"],
   viewer: ["server.view", "server.players.view", "server.console.view"],
 };
@@ -2118,9 +2122,10 @@ const PAGES = [
   { section: "Manage", id: "schedules", label: "Schedules", icon: "calendar-linear", perm: "server.schedules.manage" },
   { section: "System", id: "activity", label: "Activity", icon: "history-linear", perm: "activity.view" },
   { section: "System", id: "users", label: "Users", icon: "users-group-two-rounded-linear", anyPerm: ["users.manage", "roles.manage"] },
+  { section: "System", id: "settings", label: "Settings", icon: "settings-linear", anyPerm: ["host.view", "playit.manage", "bots.manage", "security.manage"] },
   { section: "Account", id: "account", label: "Account", icon: "users-group-rounded-linear", fallbackOnly: true, accountPage: true },
   { section: "Account", id: "security", label: "Security", icon: "shield-keyhole-linear", accountPage: true },
-  { section: "Account", id: "settings", label: "Settings", icon: "settings-linear", accountPage: true },
+  { section: "Account", id: "appearance", label: "Appearance", icon: "sun-2-linear", accountPage: true },
 ];
 
 function buildNav() {
@@ -2236,6 +2241,7 @@ function hashPage() {
   let page = "";
   try { page = decodeURIComponent((location.hash || "").replace(/^#/, "")).trim(); }
   catch { page = ""; }
+  if (page === "settings" && !pageAllowed(page)) return "appearance";
   return pageAllowed(page) ? page : "";
 }
 
@@ -2593,6 +2599,7 @@ async function renderPage({ createServerIfEmpty = false } = {}) {
       case "users": return await pageUsers(main);
       case "account": return pageAccount(main);
       case "security": return await pageSecurity(main);
+      case "appearance": return pageAppearance(main);
       case "settings": return await pageSettings(main);
     }
   } catch (err) {
@@ -3685,10 +3692,10 @@ function pageAccount(main) {
       solarIcon("shield-keyhole-linear"),
       el("div", {},
         el("h3", {}, "No primary workspace assigned"),
-        el("p", { class: "muted" }, `The ${capitalizeFirst(S.me.role)} role currently has no server, activity, or user-management page. An Owner can change the role configuration.`)),
+        el("p", { class: "muted" }, `The ${capitalizeFirst(S.me.role)} role currently has no workspace pages assigned. An Owner can change the role configuration.`)),
       el("div", { class: "actions" },
         el("button", { class: "btn ghost", onclick: () => navigate("security") }, "Account security"),
-        el("button", { class: "btn ghost", onclick: () => navigate("settings") }, "Appearance"))),
+        el("button", { class: "btn ghost", onclick: () => navigate("appearance") }, "Appearance"))),
   );
 }
 
@@ -5339,6 +5346,21 @@ function serverGameFilter(types, results, gameType, label, controls, onChange) {
   return typeStrip;
 }
 
+function serverRecordGameSections(types, results, gameType, { pathFor, renderCard, empty }) {
+  const sections = [];
+  for (const type of types) {
+    if (type.id === "all" || (gameType !== "all" && gameType !== type.id)) continue;
+    const servers = results.filter(({ server }) => serverGameType(server) === type.id);
+    if (!servers.length && gameType === "all") continue;
+    const path = pathFor(type, servers);
+    sections.push(el("section", { class: "server-directory-group" },
+      el("div", { class: "server-directory-heading" }, el("div", {},
+        el("h2", {}, type.name), path ? el("span", { class: "muted mono" }, path) : null)),
+      servers.length ? el("div", { class: "server-record-stack" }, ...servers.map(renderCard)) : el("p", { class: "muted" }, empty)));
+  }
+  return sections;
+}
+
 function tableScrollSync(container, selector) {
   let scrollLeft = 0;
   const syncedScrollPositions = new WeakMap();
@@ -5441,10 +5463,8 @@ async function pageBackups(main) {
   const syncTableScroll = tableScrollSync(groupsHost, ".backups-table");
   let filterMode = "newest";
   const byNewest = (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
+  const backupRoot = (storage?.path || "backups").replace(/\/+$/, "");
   const draw = (query = "") => {
-    const visibleResults = results.filter(({ server }) =>
-      (!S.backupServerId || server.id === S.backupServerId) &&
-      (gameType === "all" || serverGameType(server) === gameType));
     const serverGroup = ({ server, backups, error }) => {
       let visible = (backups || []).filter((backup) => recordMatchesSearch(backup, query, server.display_name, fmtBytes(backup.compressed_size), fmtTime(backup.created_at)));
       if (filterMode === "full") visible = visible.filter((backup) => backup.backup_type === "full_server");
@@ -5473,17 +5493,13 @@ async function pageBackups(main) {
           el("tbody", {}, ...(visible.length ? visible.map((backup) => backupRow(backup, server)) :
             [el("tr", {}, el("td", { colspan: "6", class: "muted backup-empty-cell" }, el("span", {}, "No matching backups.")))])))));
     };
-    const gameGroups = S.backupServerId ? visibleResults.map(serverGroup) : types.filter((type) => type.id !== "all" && (gameType === "all" || gameType === type.id))
-      .map((type) => {
-        const servers = visibleResults.filter(({ server }) => serverGameType(server) === type.id);
-        if (!servers.length && gameType === "all") return null;
-        const relativeDir = type.id === "minecraft-java-modded" ? "minecraft-java/modded" : type.id;
-        const backupRoot = (storage?.path || "backups").replace(/\/+$/, "");
-        return el("section", { class: "server-directory-group" },
-          el("div", { class: "server-directory-heading" }, el("div", {},
-            el("h2", {}, type.name), el("span", { class: "muted mono" }, `${backupRoot}/${relativeDir}`))),
-          ...(servers.length ? servers.map(serverGroup) : [el("p", { class: "muted" }, "No backups yet.")]));
-      }).filter(Boolean);
+    const gameGroups = scopedServer
+      ? results.filter(({ server }) => server.id === scopedServer.id).map(serverGroup)
+      : serverRecordGameSections(types, results, gameType, {
+        pathFor: (type) => `${backupRoot}/${type.id === "minecraft-java-modded" ? "minecraft-java/modded" : type.id}`,
+        renderCard: serverGroup,
+        empty: "No backups yet.",
+      });
     clearScreenCaption(groupsHost);
     groupsHost.replaceChildren(...(gameGroups.length ? gameGroups : [el("p", { class: "muted" }, "No backups yet.")]));
     syncTableScroll();
@@ -5661,6 +5677,17 @@ function restoreBackup(b, server) {
 }
 
 // ----- schedules ------------------------------------------------------------
+function scheduleGamePath(type, servers) {
+  const folders = servers.map(({ server }) => {
+    const path = (server.server_directory || "").replace(/\/+$/, "");
+    const separator = path.lastIndexOf("/");
+    return separator < 0 ? "" : (path.slice(0, separator) || "/");
+  });
+  const managedFolder = defaultServerStoragePath(type.id);
+  if (folders.includes(managedFolder)) return managedFolder;
+  return folders.every((folder) => folder === folders[0]) ? folders[0] : "";
+}
+
 async function pageSchedules(main) {
   await refreshServers();
   if (!main.isConnected || S.page !== "schedules") return;
@@ -5672,7 +5699,7 @@ async function pageSchedules(main) {
   }));
   if (!main.isConnected || S.page !== "schedules") return;
   const types = gameTypesForServers(results);
-  const groups = el("div", { id: "schedule-server-groups", class: "server-directory-groups" });
+  const groups = el("div", { id: "schedule-server-groups" });
   const syncTableScroll = tableScrollSync(groups, ".schedules-table");
   let gameType = "all";
   clearScreenCaption(main);
@@ -5724,10 +5751,13 @@ async function pageSchedules(main) {
           el("tbody", {}, ...visible.map((schedule) => scheduleRow(schedule, server))))));
   };
   const draw = (query = "") => {
-    const cards = results.filter(({ server }) => gameType === "all" || serverGameType(server) === gameType)
-      .map((result) => serverGroup(result, query));
+    const renderCard = (result) => serverGroup(result, query);
+    const empty = "No servers for this view.";
+    const cards = scope ? results.map(renderCard) : serverRecordGameSections(types, results, gameType, {
+      pathFor: scheduleGamePath, renderCard, empty,
+    });
     clearScreenCaption(groups);
-    groups.replaceChildren(...(cards.length ? cards : [el("p", { class: "muted" }, "No servers for this view.")]));
+    groups.replaceChildren(...(cards.length ? cards : [el("p", { class: "muted" }, empty)]));
     syncTableScroll();
   };
   const search = pageSearchInput("schedules", draw);
@@ -8700,7 +8730,7 @@ function importWizard() {
 }
 
 // ----- activity --------------------------------------------------------------
-const SECURITY_ACTIVITY_ACTION = /^(login_|passkey_|invitation_|role_|account_|sessions_|user_)/;
+const SECURITY_ACTIVITY_ACTION = /^(login_|passkey_|invitation_|role_|account_|sessions_|user_|turnstile_)/;
 const isSecurityActivity = (event) => SECURITY_ACTIVITY_ACTION.test(String(event?.action || ""));
 
 async function pageActivity(main) {
@@ -9490,21 +9520,13 @@ function passkeyCard(passkeys, hasLocalPasskey) {
 }
 
 async function pageSecurity(main) {
-  const canViewActivity = can("activity.view");
-  const canViewHost = can("host.view");
-  const [activity, host, passkeys, recoveryCodes, turnstile] = await Promise.all([
-    canViewActivity ? api("/activity").catch(() => []) : Promise.resolve([]),
-    canViewHost ? api("/host").catch(() => null) : Promise.resolve(null),
+  const [host, passkeys, recoveryCodes] = await Promise.all([
+    can("host.view") ? api("/host").catch(() => null) : Promise.resolve(null),
     api("/passkeys").catch(() => []),
     api("/account/recovery-codes").catch(() => []),
-    S.me?.role === "owner" ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
   ]);
   const hasLocalPasskey = accountHasLocalPasskey(passkeys || []);
-  const securityActivity = (activity || []).filter(isSecurityActivity).slice(0, 8);
   const secureConnection = location.protocol === "https:";
-  const bindAddress = String(host?.bind_address || "").trim();
-  const localListener = !host?.lan_bind_address && /^(localhost|127(?:\.|$)|::1$)/i.test(bindAddress);
-  const listenerAddress = host ? panelListenAddresses(host) : "";
   const sessionHours = Number(host?.session_hours);
   const postureItem = (icon, title, status, note, warning = false) => el("div", { class: "security-posture-item" },
     el("span", { class: "security-posture-icon", "aria-hidden": "true" }, solarIcon(icon)),
@@ -9524,16 +9546,11 @@ async function pageSecurity(main) {
       secureConnection ? "Traffic between this browser and the panel is encrypted." : "Traffic is not encrypted. Use HTTPS before exposing the panel.",
       !secureConnection),
   ];
-  if (host) {
-    protectionItems.push(postureItem("server-square-linear", "Panel listener", localListener ? "Local only" : "Network",
-      `${listenerAddress}. ${localListener ? "A tunnel or reverse proxy may still provide external access." : "Restrict access with a firewall or trusted reverse proxy."}`,
-      !localListener));
-  }
   const protectionSection = el("section", {
     id: "account-protection-details",
     class: "security-protection-details hidden",
   },
-    securitySectionHead("Account protection", "Security controls currently protecting your account and this panel."),
+    securitySectionHead("Account protection", "Protections for your sign-in and current session."),
     el("div", { class: "card security-posture-card" },
       el("div", { class: "security-posture-list" }, protectionItems)));
   const protectionToggle = el("button", {
@@ -9556,20 +9573,6 @@ async function pageSecurity(main) {
     ...passkeyCard(passkeys || [], hasLocalPasskey),
     securitySectionHead("Recovery codes", "One-time fallback codes. Their plaintext is shown only when generated and cannot be viewed again."),
     recoveryCodeCard(recoveryCodes || [], hasLocalPasskey),
-    ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
-    ...(canViewActivity ? [securitySectionHead("Recent security activity", "Latest sign-in and account-management events.",
-      el("button", { class: "btn ghost small", onclick: () => navigate("activity") }, solarIcon("history-linear"), "View all")),
-    securityActivity.length
-      ? el("div", { class: "table-wrap security-activity-table" },
-        el("table", {},
-          el("thead", {}, el("tr", {}, el("th", {}, "When"), el("th", {}, "Actor"), el("th", {}, "Event"), el("th", {}, "Target"), el("th", {}, "Address"))),
-          el("tbody", {}, securityActivity.map((entry) => el("tr", {},
-            el("td", {}, fmtTime(entry.at)),
-            el("td", {}, entry.username || "System"),
-            el("td", {}, String(entry.action || "").replace(/_/g, " ")),
-            el("td", {}, entry.target || "Not available"),
-            el("td", { class: "mono" }, entry.remote_addr || "Not available"))))))
-      : el("div", { class: "card" }, el("p", { class: "muted" }, "No recent sign-in or account-management activity."))] : []),
     el("div", { class: "security-yapping-toggle-row" }, protectionToggle),
     protectionSection);
 }
@@ -10775,8 +10778,8 @@ function turnstileSettingsSection(config) {
         status)),
   ], [["Done", "primary", (close) => close()]], null, "turnstile-editor-modal");
 
-  return el("section", {},
-    securitySectionHead("Login protection", "Block automated sign-in attempts."),
+  return el("section", { class: "settings-page-section", "aria-labelledby": "login-protection-title" },
+    settingsSectionHeading("login-protection-title", "Login protection", "Block automated sign-in attempts across the panel."),
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "settings-row" },
         el("div", {},
@@ -10793,10 +10796,6 @@ function panelListenAddressList(host) {
     .map((address) => `${address.includes(":") ? `[${address}]` : address}:${host.port}`);
 }
 
-function panelListenAddresses(host) {
-  return panelListenAddressList(host).join(", ");
-}
-
 function copyAddressButton(address, label) {
   return el("button", {
     class: "copy-value mono", type: "button", title: `Copy ${label}`,
@@ -10805,33 +10804,42 @@ function copyAddressButton(address, label) {
   }, el("span", {}, address), solarIcon("copy-linear"));
 }
 
-async function pageSettings(main) {
-  const [version, rawPlayit, rawBots, host] = await Promise.all([
-    api("/version").catch(() => ({ version: "unknown" })),
-    can("playit.manage") ? api("/playit").catch(() => null) : Promise.resolve(null),
-    can("bots.manage") ? api("/bots") : Promise.resolve([]),
-    can("host.view") ? api("/host").catch(() => null) : Promise.resolve(null),
-  ]);
-  const bots = Array.isArray(rawBots) ? rawBots : [];
+function pageAppearance(main) {
+  const selected = themeChoice();
   const makeThemeButton = (value, label) => el("button", {
-    class: "btn ghost" + (themeChoice() === value ? " active" : ""),
+    class: "btn ghost" + (selected === value ? " active" : ""),
+    type: "button",
+    "aria-pressed": String(selected === value),
     "data-theme-choice": value,
     onclick: () => setTheme(value),
   }, label);
   main.innerHTML = "";
   main.append(
-    pageHeader("Settings", "Appearance, connectivity, integrations, and installation details."),
-    el("section", { class: "settings-page-section", "aria-labelledby": "general-settings-title" },
-      settingsSectionHeading("general-settings-title", "General", "Appearance and local preferences."),
-      el("div", { class: "card" },
+    pageHeader("Appearance", "Choose how Bonghos looks in this browser."),
+    el("div", { class: "card" },
       el("div", { class: "settings-row" },
-        el("div", {}, el("h3", {}, "Theme"), el("p", { class: "muted theme-settings-description" }, "System follows the OS color scheme and reacts to changes.")),
-        el("div", { class: "segmented-choice theme-choice" },
+        el("div", {}, el("h3", {}, "Theme"), el("p", { class: "muted theme-settings-description" }, "System follows your device’s color scheme.")),
+        el("div", { class: "segmented-choice theme-choice", role: "group", "aria-label": "Theme" },
           makeThemeButton("system", "System"),
           makeThemeButton("dark", "Dark"),
-          makeThemeButton("light", "Light"))))),
+          makeThemeButton("light", "Light")))));
+}
+
+async function pageSettings(main) {
+  const [version, rawPlayit, rawBots, host, turnstile] = await Promise.all([
+    api("/version").catch(() => ({ version: "unknown" })),
+    can("playit.manage") ? api("/playit").catch(() => null) : Promise.resolve(null),
+    can("bots.manage") ? api("/bots") : Promise.resolve([]),
+    can("host.view") ? api("/host").catch(() => null) : Promise.resolve(null),
+    can("security.manage") ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
+  ]);
+  const bots = Array.isArray(rawBots) ? rawBots : [];
+  main.innerHTML = "";
+  main.append(
+    pageHeader("Settings", "Manage connectivity, integrations, and security for this Bonghos installation."),
     ...(can("playit.manage") && rawPlayit ? [playitSettingsSection(rawPlayit)] : []),
     ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
+    ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
     el("section", { class: "settings-page-section", "aria-labelledby": "about-settings-title" },
       settingsSectionHeading("about-settings-title", "About", "Installation details and service status."),
       el("div", { class: "card" },

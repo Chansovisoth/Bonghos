@@ -959,7 +959,6 @@ body.security-page-active .btn.small { height: 34px; min-height: 34px; }
 .passkey-support-warning { margin-bottom: var(--space-3); }
 .passkey-empty { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-5); }
 .passkey-empty p { margin: 0; }
-.security-activity-table table { min-width: 720px; }
 .passkey-enrollment-note { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-3); background: var(--surface-2); border: 1px solid var(--border); }
 .passkey-enrollment-note .icon { flex: 0 0 20px; width: 20px; height: 20px; color: var(--accent); }
 .bot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); align-items: start; gap: var(--space-4); }
@@ -1096,6 +1095,7 @@ body.security-page-active .btn.small { height: 34px; min-height: 34px; }
 .configuration-server-icon-copy > strong { display: block; margin-bottom: var(--space-1); }
 .configuration-server-icon-copy > p { margin-bottom: var(--space-3); }
 #backup-server-groups, #schedule-server-groups { display: grid; gap: var(--space-6); margin-top: var(--space-6); }
+.server-record-stack { display: grid; gap: var(--space-6); }
 .server-record-card { min-width: 0; border: 1px solid var(--border); background: var(--surface); }
 .server-record-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); background: var(--surface-2); }
 .server-record-identity { display: flex; align-items: center; gap: var(--space-3); flex: 1 1 auto; min-width: 0; }
