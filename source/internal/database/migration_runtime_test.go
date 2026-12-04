@@ -121,7 +121,7 @@ func TestCombineRuntimeAndSettingsMigrationHistories(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if version, err := Version(db); err != nil || version != 26 {
+			if version, err := Version(db); err != nil || version != 28 {
 				t.Fatalf("combined schema version = %d, %v", version, err)
 			}
 			if err := IntegrityCheck(db); err != nil {
@@ -158,5 +158,55 @@ func TestCombineRuntimeAndSettingsMigrationHistories(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNotificationRouteMigrationPreservesEffectiveSettings(t *testing.T) {
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "routes.db")+"?_foreign_keys=on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	files, err := migrations.FS.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if file.Name() >= "0028" {
+			break
+		}
+		body, err := migrations.FS.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(string(body)); err != nil {
+			t.Fatalf("%s: %v", file.Name(), err)
+		}
+	}
+	if _, err := db.Exec(`PRAGMA user_version=27;
+		INSERT INTO instances(id,slug,display_name,source_type,server_directory,created_at,updated_at)
+			VALUES(17,'world','World','existing-directory','servers/world','old','old');
+		INSERT INTO notification_bots(id,server_id,name,provider,token_enc,destination_id,created_at,updated_at,notify_server_started,notify_player_joined)
+			VALUES(1,17,'Old bot','telegram',X'CAFE','-100111','old','old',1,0),
+			      (2,NULL,'Unassigned bot','discord',X'BEEF','123456789012345678','old','old',1,1);
+		INSERT INTO notification_bot_destinations(bot_id,destination_id,thread_id,added_at,notify_server_started,notify_player_joined)
+			VALUES(1,'-100111',42,'old',0,1), (2,'123456789012345678',0,'old',NULL,NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ bot, server, thread, started, joined int }{{1, 17, 42, 0, 1}, {2, 0, 0, 1, 1}} {
+		var server, thread, started, joined int
+		var addedAt string
+		err := db.QueryRow(`SELECT COALESCE(r.server_id,0),r.thread_id,r.notify_server_started,r.notify_player_joined,d.added_at
+			FROM notification_bot_routes r JOIN notification_bot_destinations d USING(bot_id,destination_id,thread_id)
+			WHERE r.bot_id=?`, want.bot).Scan(&server, &thread, &started, &joined, &addedAt)
+		if err != nil || server != want.server || thread != want.thread || started != want.started || joined != want.joined || addedAt != "old" {
+			t.Fatalf("bot %d: server=%d topic=%d start=%d join=%d date=%q, %v", want.bot, server, thread, started, joined, addedAt, err)
+		}
+	}
+	if err := IntegrityCheck(db); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -57,7 +57,6 @@ window.BonghosEditor = (() => {
     const controls = document.createElement("div");
     controls.className = "toolbar editor-controls";
     const label = document.createElement("label");
-    label.textContent = "Language";
     const select = document.createElement("select");
     select.setAttribute("aria-label", "Syntax language");
     const highlighter = window.hljs;

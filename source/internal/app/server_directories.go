@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -17,6 +18,41 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
+
+func (a *App) watchLinkedDirectories(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	seen := make(map[int64]string)
+	for {
+		unlock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+		if err == nil {
+			dirs, listErr := a.linkedDirectories()
+			if listErr == nil {
+				for _, dir := range dirs {
+					if !dir.Linked {
+						continue
+					}
+					result, scanErr := a.scanLinkedDirectory(dir, true)
+					if scanErr != nil {
+						continue
+					}
+					key := fmt.Sprint(result.Candidates)
+					previous, known := seen[dir.ID]
+					seen[dir.ID] = key
+					if result.Added > 0 || (known && previous != key) {
+						a.Hub.Broadcast("servers", "directories_changed", map[string]any{"directory_id": dir.ID})
+					}
+				}
+			}
+			unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
 
 type linkedDirectory struct {
 	ID         int64  `json:"id"`
@@ -488,6 +524,40 @@ func (a *App) handleUnlinkDirectory(w http.ResponseWriter, r *http.Request) {
 	}
 	u := currentUser(r)
 	a.audit(u.ID, u.Username, "server_directory_unlinked", dir.Path, "", remoteIP(r))
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleDismissDirectoryNotice hides an unlinked directory from the temporary
+// 24-hour notice without deleting its record or changing any server data.
+func (a *App) handleDismissDirectoryNotice(w http.ResponseWriter, r *http.Request) {
+	unlock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer unlock()
+
+	dir, err := a.directoryByRequest(r)
+	if err != nil || dir.Linked || dir.UnlinkedAt == "" {
+		writeErr(w, 404, errors.New("unlinked directory notice not found"))
+		return
+	}
+	result, err := a.DB.Exec("UPDATE server_directories SET unlinked_at=NULL WHERE id=? AND linked=0", dir.ID)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	if changed != 1 {
+		writeErr(w, 404, errors.New("unlinked directory notice not found"))
+		return
+	}
+	u := currentUser(r)
+	a.audit(u.ID, u.Username, "server_directory_notice_dismissed", dir.Path, "", remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

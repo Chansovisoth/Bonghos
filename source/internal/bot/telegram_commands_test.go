@@ -131,7 +131,7 @@ func TestTelegramMembershipAppearsBeforeDestinationIsConfigured(t *testing.T) {
 		}
 		updatesCalls++
 		if updatesCalls == 1 {
-			_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":21,"my_chat_member":{"chat":{"id":-100444,"type":"supergroup","title":"Operators"},"new_chat_member":{"status":"administrator"}}}]}`))
+			_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":21,"my_chat_member":{"chat":{"id":-100444,"type":"supergroup","title":"Operators"},"date":1796135280,"old_chat_member":{"status":"left"},"new_chat_member":{"status":"administrator"}}}]}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":22,"my_chat_member":{"chat":{"id":-100444,"type":"supergroup","title":"Operators"},"new_chat_member":{"status":"restricted","is_member":false}}}]}`))
@@ -149,6 +149,9 @@ func TestTelegramMembershipAppearsBeforeDestinationIsConfigured(t *testing.T) {
 	if len(observed.Destinations) != 0 || len(observed.DiscoveredDestinations) != 1 || observed.DiscoveredDestinations[0].Name != "Operators" {
 		t.Fatalf("membership discovery = %+v, configured = %+v", observed.DiscoveredDestinations, observed.Destinations)
 	}
+	if got := observed.DiscoveredDestinations[0].JoinedAt; got != "2026-12-01T14:28:00Z" {
+		t.Fatalf("Telegram join date = %q", got)
+	}
 	if err := store.SetTelegramDestination(config.ID, Destination{ID: "-100444", Name: "Operators", Type: "supergroup"}); err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +161,9 @@ func TestTelegramMembershipAppearsBeforeDestinationIsConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(observed.DiscoveredDestinations) != 0 || len(observed.Destinations) != 0 {
-		t.Fatalf("departed group remains configured or discovered: configured=%+v discovered=%+v", observed.Destinations, observed.DiscoveredDestinations)
+	if len(observed.DiscoveredDestinations) != 1 || len(observed.Destinations) != 1 ||
+		observed.DiscoveredDestinations[0].Connected || observed.Destinations[0].Connected {
+		t.Fatalf("departed group is not retained as disconnected: configured=%+v discovered=%+v", observed.Destinations, observed.DiscoveredDestinations)
 	}
 }
 

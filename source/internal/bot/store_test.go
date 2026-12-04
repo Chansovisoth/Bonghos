@@ -65,6 +65,45 @@ func TestStoreEncryptsAndRedactsTokens(t *testing.T) {
 	}
 }
 
+func TestDestinationOverridesPreserveOtherDestinationsAndSurviveEdits(t *testing.T) {
+	store := testStore(t)
+	first := Destination{ID: "123456789012345678", Name: "staff", GuildID: "223456789012345678", GuildName: "Community"}
+	second := Destination{ID: "123456789012345679", Name: "alerts", GuildID: first.GuildID, GuildName: first.GuildName}
+	config, err := store.Create(CreateInput{
+		ServerID: 1,
+		Name:     "Discord alerts", Provider: ProviderDiscord, Token: "discord_bot_token_for_override_test",
+		Enabled: true, NotifyServerStarted: true, Destinations: []Destination{first, second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addedAt := config.Destinations[0].AddedAt
+	if addedAt == "" || len(config.DiscoveredDestinations) != 1 || config.DiscoveredDestinations[0].ID != first.GuildID {
+		t.Fatalf("unexpected destination metadata: %+v, %+v", config.Destinations, config.DiscoveredDestinations)
+	}
+	off, on := false, true
+	if err := store.PatchDestinationEvents(config.ID, first.ID, DestinationEvents{NotifyServerStarted: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PatchDestinationEvents(config.ID, first.ID, DestinationEvents{NotifyPlayerJoined: &on}); err != nil {
+		t.Fatal(err)
+	}
+	reordered := []Destination{second, first}
+	config, err = store.Patch(config.ID, Patch{Destinations: &reordered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Destinations[1].AddedAt != addedAt {
+		t.Fatal("reordering reset the channel timestamp")
+	}
+	for event, want := range map[string]string{EventServerStarted: second.ID, EventPlayerJoined: first.ID} {
+		targets, err := store.TargetsFor(event, config.ServerID)
+		if err != nil || len(targets) != 1 || targets[0].DestinationID != want {
+			t.Fatalf("%s targets = %+v, err = %v, want %s", event, targets, err, want)
+		}
+	}
+}
+
 func TestStoreListEmptyReturnsNonNilSlice(t *testing.T) {
 	configs, err := testStore(t).List()
 	if err != nil {
@@ -78,7 +117,8 @@ func TestStoreListEmptyReturnsNonNilSlice(t *testing.T) {
 func TestStorePatchAndEventFiltering(t *testing.T) {
 	store := testStore(t)
 	config, err := store.Create(CreateInput{
-		Name: "Discord staff", Provider: ProviderDiscord,
+		ServerID: 1,
+		Name:     "Discord staff", Provider: ProviderDiscord,
 		Token: "discord_bot_token_that_is_long_enough", DNSServer: "1.1.1.1",
 		DestinationID: "123456789012345678",
 		Enabled:       true, NotifyServerStarted: true, NotifyServerStopped: false,
@@ -183,7 +223,7 @@ func TestStoreRejectsProviderChange(t *testing.T) {
 	}
 }
 
-func TestStoreTelegramSupportsThreeDestinations(t *testing.T) {
+func TestStoreTelegramSupportsMultipleDestinations(t *testing.T) {
 	store := testStore(t)
 	destinations := []Destination{
 		{ID: "-1001111111111", Name: "Alpha", Type: "supergroup", ThreadID: 42, ThreadName: "Announcements"},
@@ -191,7 +231,8 @@ func TestStoreTelegramSupportsThreeDestinations(t *testing.T) {
 		{ID: "-1003333333333", Name: "Gamma", Type: "group"},
 	}
 	config, err := store.Create(CreateInput{
-		Name: "Telegram groups", Provider: ProviderTelegram,
+		ServerID: 1,
+		Name:     "Telegram groups", Provider: ProviderTelegram,
 		Token: "123456789:telegram_multi_group_secret", Destinations: destinations,
 		Enabled: true, NotifyServerStarted: true,
 	})
@@ -218,7 +259,7 @@ func TestStoreTelegramSupportsThreeDestinations(t *testing.T) {
 	}
 
 	four := append(append([]Destination{}, destinations...), Destination{ID: "-1004444444444", Name: "Delta"})
-	if _, err := store.Patch(config.ID, Patch{Destinations: &four}); err == nil || !strings.Contains(err.Error(), "at most 3") {
+	if _, err := store.Patch(config.ID, Patch{Destinations: &four}); err != nil {
 		t.Fatalf("four-destination patch error = %v", err)
 	}
 }
@@ -325,7 +366,7 @@ func TestStoreEnforcesExpandedBotLimits(t *testing.T) {
 	}
 }
 
-func TestStoreDiscordSupportsTokenFirstAndThreeCommandDestinations(t *testing.T) {
+func TestStoreDiscordSupportsTokenFirstAndFourCommandDestinations(t *testing.T) {
 	store := testStore(t)
 	config, err := store.Create(CreateInput{
 		Name: "Discord", Provider: ProviderDiscord,
@@ -348,11 +389,11 @@ func TestStoreDiscordSupportsTokenFirstAndThreeCommandDestinations(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetDiscordDestination(config.ID, Destination{ID: "423456789012345678", Name: "Fourth"}); err == nil || !strings.Contains(err.Error(), "three") {
+	if err := store.SetDiscordDestination(config.ID, Destination{ID: "423456789012345678", Name: "Fourth", GuildID: "523456789012345678"}); err != nil {
 		t.Fatalf("fourth Discord destination error = %v", err)
 	}
 	updated, err := store.ByID(config.ID)
-	if err != nil || len(updated.Destinations) != 3 {
+	if err != nil || len(updated.Destinations) != 4 {
 		t.Fatalf("Discord destinations = %+v, %v", updated.Destinations, err)
 	}
 	if updated.Destinations[0].ID != "123456789012345678" || updated.Destinations[0].Name != "Updated first channel" {
@@ -368,7 +409,53 @@ func TestStoreDiscordSupportsTokenFirstAndThreeCommandDestinations(t *testing.T)
 		t.Fatal(err)
 	}
 	updated, err = store.ByID(config.ID)
-	if err != nil || len(updated.Destinations) != 0 || len(updated.DiscoveredDestinations) != 0 || updated.DestinationID != "" {
-		t.Fatalf("departed Discord server remains configured or discovered: %+v, %v", updated, err)
+	if err != nil || len(updated.Destinations) != 4 || len(updated.DiscoveredDestinations) != 1 || updated.DiscoveredDestinations[0].Connected {
+		t.Fatalf("departed Discord server did not retain disconnected destinations: %+v, %v", updated, err)
+	}
+	for _, destination := range updated.Destinations {
+		if destination.Connected {
+			t.Fatalf("departed destination is still connected: %+v", destination)
+		}
+	}
+}
+
+func TestTelegramTopicRoutesKeepIndependentConnectionState(t *testing.T) {
+	store := testStore(t)
+	config, err := store.Create(CreateInput{
+		Name: "Telegram routes", Provider: ProviderTelegram, Token: "123456789:telegram_topic_route_test",
+		Enabled: true, NotifyServerStarted: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const chat = "-1004444444444"
+	for _, topic := range []int64{23, 91} {
+		if err := store.SetTelegramDestination(config.ID, Destination{ID: chat, Name: "Community", ThreadID: topic}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CreateRoute(config.ID, chat, topic, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.renameDestination(config.ID, chat, 91, "", "Renamed topic"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetTelegramDestination(config.ID, Destination{ID: chat, Name: "Community", ThreadID: 91}); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := store.TelegramDestination(config.ID, chat, 91)
+	if err != nil || renamed.ThreadName != "Renamed topic" {
+		t.Fatalf("reconnecting a topic reset its name: %+v, %v", renamed, err)
+	}
+	if err := store.DisconnectTelegramDestination(config.ID, chat, 23); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := store.TargetsFor(EventServerStarted, 1)
+	if err != nil || len(targets) != 1 || targets[0].ThreadID != 91 {
+		t.Fatalf("topic-specific disconnect changed a sibling topic: %+v, %v", targets, err)
+	}
+	updated, err := store.ByID(config.ID)
+	if err != nil || len(updated.Routes) != 2 {
+		t.Fatalf("disconnect lost route settings: %+v, %v", updated, err)
 	}
 }

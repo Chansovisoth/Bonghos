@@ -145,6 +145,47 @@ func (m *Manager) Rename(fromRel, toRel string) error {
 	return os.Rename(from, to)
 }
 
+// CopyFile copies one regular file inside this project without overwriting.
+func (m *Manager) CopyFile(from, to string) error {
+	root, err := os.OpenRoot(m.Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Stat(from)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("source must be a regular file")
+	}
+	in, err := root.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	token, err := security.RandomToken(16)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(filepath.Dir(to), ".bonghos-tmp-"+token)
+	out, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp)
+	_, copyErr := io.Copy(out, in)
+	if err := errors.Join(copyErr, out.Close()); err != nil {
+		return err
+	}
+	if err := root.Link(tmp, to); errors.Is(err, os.ErrExist) {
+		return errors.New("destination already exists")
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
 func (m *Manager) Delete(rel string) error {
 	p, err := m.resolve(rel)
 	if err != nil {

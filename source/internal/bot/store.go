@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
@@ -31,11 +32,12 @@ const (
 )
 
 var (
-	telegramDestinationRE = regexp.MustCompile(`^(?:-?\d+|@[A-Za-z0-9_]{5,})$`)
-	discordDestinationRE  = regexp.MustCompile(`^\d{10,25}$`)
-	ErrNotFound           = errors.New("notification bot not found")
-	ErrDisabled           = errors.New("notification bot is disabled")
-	ErrNoDestinations     = errors.New("notification bot has no destinations")
+	telegramDestinationRE  = regexp.MustCompile(`^(?:-?\d+|@[A-Za-z0-9_]{5,})$`)
+	discordDestinationRE   = regexp.MustCompile(`^\d{10,25}$`)
+	ErrNotFound            = errors.New("notification bot not found")
+	ErrDisabled            = errors.New("notification bot is disabled")
+	ErrNoDestinations      = errors.New("notification bot has no destinations")
+	ErrDestinationNotFound = errors.New("notification destination not found")
 )
 
 type Config struct {
@@ -45,6 +47,7 @@ type Config struct {
 	Provider               string        `json:"provider"`
 	DestinationID          string        `json:"destination_id"`
 	Destinations           []Destination `json:"destinations"`
+	Routes                 []Route       `json:"routes"`
 	DiscoveredDestinations []Destination `json:"discovered_destinations,omitempty"`
 	Enabled                bool          `json:"enabled"`
 	NotifyServerStarted    bool          `json:"notify_server_started"`
@@ -58,19 +61,31 @@ type Config struct {
 }
 
 type Destination struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name"`
-	Type         string  `json:"type"`
-	PhotoFileID  string  `json:"photo_file_id,omitempty"`
-	PhotoDataURL string  `json:"photo_data_url,omitempty"`
-	Forum        bool    `json:"forum,omitempty"`
-	ThreadID     int64   `json:"thread_id,omitempty"`
-	ThreadName   string  `json:"thread_name,omitempty"`
-	Topics       []Topic `json:"topics,omitempty"`
-	GuildID      string  `json:"guild_id,omitempty"`
-	GuildName    string  `json:"guild_name,omitempty"`
-	GuildIcon    string  `json:"guild_icon,omitempty"`
-	DiscoveredAt string  `json:"discovered_at,omitempty"`
+	DestinationEvents
+	ID                string  `json:"id"`
+	Name              string  `json:"name"`
+	Type              string  `json:"type"`
+	PhotoFileID       string  `json:"photo_file_id,omitempty"`
+	PhotoDataURL      string  `json:"photo_data_url,omitempty"`
+	Forum             bool    `json:"forum,omitempty"`
+	ThreadID          int64   `json:"thread_id,omitempty"`
+	ThreadName        string  `json:"thread_name,omitempty"`
+	Topics            []Topic `json:"topics,omitempty"`
+	GuildID           string  `json:"guild_id,omitempty"`
+	GuildName         string  `json:"guild_name,omitempty"`
+	GuildIcon         string  `json:"guild_icon,omitempty"`
+	DiscoveredAt      string  `json:"discovered_at,omitempty"`
+	AddedAt           string  `json:"added_at,omitempty"`
+	JoinedAt          string  `json:"joined_at,omitempty"`
+	Connected         bool    `json:"connected"`
+	connectionVersion int64
+}
+
+type DestinationEvents struct {
+	NotifyServerStarted *bool `json:"notify_server_started,omitempty"`
+	NotifyServerStopped *bool `json:"notify_server_stopped,omitempty"`
+	NotifyPlayerJoined  *bool `json:"notify_player_joined,omitempty"`
+	NotifyPlayerLeft    *bool `json:"notify_player_left,omitempty"`
 }
 
 type Topic struct {
@@ -110,13 +125,14 @@ type Patch struct {
 }
 
 type Target struct {
-	ID            int64
-	Name          string
-	Provider      string
-	Token         string
-	DNSServer     string
-	DestinationID string
-	ThreadID      int64
+	ID                int64
+	Name              string
+	Provider          string
+	Token             string
+	DNSServer         string
+	DestinationID     string
+	ThreadID          int64
+	ConnectionVersion int64
 }
 
 // Credential returns one provider credential without requiring a configured
@@ -209,20 +225,11 @@ func normalizeDestinations(provider string, values []Destination, legacy string)
 	if len(values) == 0 && strings.TrimSpace(legacy) != "" {
 		values = []Destination{{ID: legacy}}
 	}
-	limit := 1
-	if provider == ProviderTelegram || provider == ProviderDiscord {
-		limit = 3
+	type destinationKey struct {
+		id     string
+		thread int64
 	}
-	if len(values) == 0 && (provider == ProviderTelegram || provider == ProviderDiscord) {
-		return []Destination{}, nil
-	}
-	if len(values) == 0 {
-		return nil, errors.New("at least one notification destination is required")
-	}
-	if len(values) > limit {
-		return nil, fmt.Errorf("%s supports at most %d notification destinations", provider, limit)
-	}
-	seen := make(map[string]bool, len(values))
+	seen := make(map[destinationKey]bool, len(values))
 	normalized := make([]Destination, 0, len(values))
 	for _, value := range values {
 		value.ID = strings.TrimSpace(value.ID)
@@ -235,10 +242,6 @@ func normalizeDestinations(provider string, values []Destination, legacy string)
 		value.GuildName = strings.TrimSpace(value.GuildName)
 		value.GuildIcon = strings.TrimSpace(value.GuildIcon)
 		value.Topics = nil
-		if seen[value.ID] {
-			return nil, errors.New("notification destinations must be unique")
-		}
-		seen[value.ID] = true
 		if provider == ProviderTelegram && !telegramDestinationRE.MatchString(value.ID) {
 			return nil, errors.New("Telegram chat ID must be a numeric ID or @channel username")
 		}
@@ -260,6 +263,11 @@ func normalizeDestinations(provider string, values []Destination, legacy string)
 		} else if value.GuildID != "" && !discordDestinationRE.MatchString(value.GuildID) {
 			return nil, errors.New("Discord server ID must be a numeric snowflake")
 		}
+		key := destinationKey{value.ID, value.ThreadID}
+		if seen[key] {
+			return nil, errors.New("notification destinations must be unique")
+		}
+		seen[key] = true
 		if len([]rune(value.Name)) > 120 || len(value.Type) > 30 || len(value.PhotoFileID) > 512 || len([]rune(value.ThreadName)) > 128 || len([]rune(value.GuildName)) > 120 || len(value.GuildIcon) > 128 {
 			return nil, errors.New("notification destination metadata is too long")
 		}
@@ -327,6 +335,11 @@ func normalizeDiscovered(provider string, values []Destination) ([]Destination, 
 		value.GuildID = strings.TrimSpace(value.GuildID)
 		value.GuildName = strings.TrimSpace(value.GuildName)
 		value.GuildIcon = strings.TrimSpace(value.GuildIcon)
+		if joined, err := time.Parse(time.RFC3339, value.JoinedAt); err == nil {
+			value.JoinedAt = joined.UTC().Format(time.RFC3339)
+		} else {
+			value.JoinedAt = ""
+		}
 		if provider == ProviderTelegram && !telegramDestinationRE.MatchString(value.ID) {
 			return nil, errors.New("Telegram chat ID must be a numeric ID or @channel username")
 		}
@@ -379,6 +392,9 @@ func normalizeDiscovered(provider string, values []Destination) ([]Destination, 
 			if value.GuildIcon == "" {
 				value.GuildIcon = existing.GuildIcon
 			}
+			if value.JoinedAt == "" {
+				value.JoinedAt = existing.JoinedAt
+			}
 		}
 		byID[value.ID] = value
 	}
@@ -393,21 +409,60 @@ func normalizeDiscovered(provider string, values []Destination) ([]Destination, 
 	return normalized, nil
 }
 
-func insertDestinations(tx *sql.Tx, botID int64, destinations []Destination) error {
-	for position, destination := range destinations {
-		if _, err := tx.Exec(`INSERT INTO notification_bot_destinations
-			(bot_id, destination_id, display_name, destination_type, photo_file_id, thread_id, thread_name, position, guild_id, guild_name, guild_icon)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?)`, botID, destination.ID, destination.Name, destination.Type,
-			destination.PhotoFileID, destination.ThreadID, destination.ThreadName, position,
-			destination.GuildID, destination.GuildName, destination.GuildIcon); err != nil {
-			return err
+func destinationContainers(provider string, destinations []Destination) []Destination {
+	if provider != ProviderDiscord {
+		return destinations
+	}
+	containers := make([]Destination, 0, len(destinations))
+	for _, destination := range destinations {
+		if destination.GuildID != "" {
+			containers = append(containers, Destination{
+				ID: destination.GuildID, Name: destination.GuildName, Type: "guild",
+				GuildID: destination.GuildID, GuildName: destination.GuildName, GuildIcon: destination.GuildIcon,
+			})
 		}
 	}
-	return nil
+	return containers
 }
 
-func (s *Store) destinations(botID int64) ([]Destination, error) {
-	rows, err := s.DB.Query(`SELECT destination_id, display_name, destination_type, photo_file_id, thread_id, thread_name, guild_id, guild_name, guild_icon
+func upsertDestination(tx *sql.Tx, botID int64, destination Destination, position int) error {
+	_, err := tx.Exec(`INSERT INTO notification_bot_destinations
+		(bot_id, destination_id, display_name, destination_type, photo_file_id, thread_id, thread_name, position,
+		 guild_id, guild_name, guild_icon, added_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(bot_id, destination_id, thread_id) DO UPDATE SET
+		display_name=excluded.display_name, destination_type=excluded.destination_type,
+		photo_file_id=COALESCE(NULLIF(excluded.photo_file_id,''), photo_file_id),
+		thread_name=COALESCE(NULLIF(excluded.thread_name,''),thread_name), position=excluded.position,
+		connected=1, connection_version=connection_version+1,
+		guild_id=excluded.guild_id, guild_name=excluded.guild_name, guild_icon=excluded.guild_icon`,
+		botID, destination.ID, destination.Name, destination.Type, destination.PhotoFileID, destination.ThreadID,
+		destination.ThreadName, position, destination.GuildID, destination.GuildName, destination.GuildIcon, now())
+	return err
+}
+
+func replaceDestinations(tx *sql.Tx, botID int64, destinations []Destination) error {
+	args := []any{botID}
+	placeholders := make([]string, 0, len(destinations))
+	for position, destination := range destinations {
+		if err := upsertDestination(tx, botID, destination, position); err != nil {
+			return err
+		}
+		args = append(args, destination.ID, destination.ThreadID)
+		placeholders = append(placeholders, "(?,?)")
+	}
+	query := `DELETE FROM notification_bot_destinations WHERE bot_id=?`
+	if len(placeholders) > 0 {
+		query += ` AND (destination_id,thread_id) NOT IN (VALUES ` + strings.Join(placeholders, ",") + `)`
+	}
+	_, err := tx.Exec(query, args...)
+	return err
+}
+
+func readDestinations(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, botID int64) ([]Destination, error) {
+	rows, err := db.Query(`SELECT destination_id, display_name, destination_type, photo_file_id, thread_id, thread_name,
+		guild_id, guild_name, guild_icon, added_at, notify_server_started, notify_server_stopped, notify_player_joined, notify_player_left, connected, connection_version
 		FROM notification_bot_destinations WHERE bot_id=? ORDER BY position, destination_id`, botID)
 	if err != nil {
 		return nil, err
@@ -417,12 +472,44 @@ func (s *Store) destinations(botID int64) ([]Destination, error) {
 	for rows.Next() {
 		var destination Destination
 		if err := rows.Scan(&destination.ID, &destination.Name, &destination.Type, &destination.PhotoFileID,
-			&destination.ThreadID, &destination.ThreadName, &destination.GuildID, &destination.GuildName, &destination.GuildIcon); err != nil {
+			&destination.ThreadID, &destination.ThreadName, &destination.GuildID, &destination.GuildName, &destination.GuildIcon,
+			&destination.AddedAt, &destination.NotifyServerStarted, &destination.NotifyServerStopped,
+			&destination.NotifyPlayerJoined, &destination.NotifyPlayerLeft, &destination.Connected, &destination.connectionVersion); err != nil {
 			return nil, err
 		}
 		values = append(values, destination)
 	}
 	return values, rows.Err()
+}
+
+func (s *Store) PatchDestinationEvents(botID int64, destinationID string, events DestinationEvents) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, table := range []string{"notification_bot_destinations", "notification_bot_routes"} {
+		query := `UPDATE ` + table + ` SET
+			notify_server_started=COALESCE(?,notify_server_started),
+			notify_server_stopped=COALESCE(?,notify_server_stopped),
+			notify_player_joined=COALESCE(?,notify_player_joined),
+			notify_player_left=COALESCE(?,notify_player_left)
+			WHERE bot_id=? AND destination_id=?`
+		if table == "notification_bot_routes" {
+			query += ` AND legacy=1`
+		}
+		result, err := tx.Exec(query, events.NotifyServerStarted, events.NotifyServerStopped,
+			events.NotifyPlayerJoined, events.NotifyPlayerLeft, botID, destinationID)
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil {
+			return err
+		} else if count == 0 && table == "notification_bot_destinations" {
+			return ErrDestinationNotFound
+		}
+	}
+	return tx.Commit()
 }
 
 func topicsFromJSON(raw string) []Topic {
@@ -452,8 +539,8 @@ func mergeDiscoveredTx(tx *sql.Tx, botID int64, values []Destination) error {
 		}
 		if _, err := tx.Exec(`INSERT INTO notification_bot_discoveries
 			(bot_id, destination_id, display_name, destination_type, photo_file_id, is_forum, topics_json, last_seen_at,
-			 guild_id, guild_name, guild_icon, discovered_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+			 guild_id, guild_name, guild_icon, discovered_at, joined_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(bot_id, destination_id) DO UPDATE SET
 			display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE display_name END,
 			destination_type=CASE WHEN excluded.destination_type<>'' THEN excluded.destination_type ELSE destination_type END,
@@ -462,9 +549,10 @@ func mergeDiscoveredTx(tx *sql.Tx, botID int64, values []Destination) error {
 			guild_id=CASE WHEN excluded.guild_id<>'' THEN excluded.guild_id ELSE guild_id END,
 			guild_name=CASE WHEN excluded.guild_name<>'' THEN excluded.guild_name ELSE guild_name END,
 			guild_icon=CASE WHEN excluded.guild_icon<>'' THEN excluded.guild_icon ELSE guild_icon END,
-			last_seen_at=excluded.last_seen_at`,
+			joined_at=COALESCE(NULLIF(excluded.joined_at,''), joined_at),
+			last_seen_at=excluded.last_seen_at, connected=1`,
 			botID, value.ID, value.Name, value.Type, value.PhotoFileID, boolInt(value.Forum), string(encoded), now(),
-			value.GuildID, value.GuildName, value.GuildIcon, now()); err != nil {
+			value.GuildID, value.GuildName, value.GuildIcon, now(), value.JoinedAt); err != nil {
 			return err
 		}
 	}
@@ -473,7 +561,7 @@ func mergeDiscoveredTx(tx *sql.Tx, botID int64, values []Destination) error {
 
 func (s *Store) discovered(botID int64) ([]Destination, error) {
 	rows, err := s.DB.Query(`SELECT destination_id, display_name, destination_type, photo_file_id,
-		is_forum, topics_json, guild_id, guild_name, guild_icon, discovered_at FROM notification_bot_discoveries
+		is_forum, topics_json, guild_id, guild_name, guild_icon, discovered_at, joined_at, connected FROM notification_bot_discoveries
 		WHERE bot_id=? ORDER BY display_name COLLATE NOCASE, destination_id`, botID)
 	if err != nil {
 		return nil, err
@@ -485,7 +573,7 @@ func (s *Store) discovered(botID int64) ([]Destination, error) {
 		var forum int
 		var raw string
 		if err := rows.Scan(&value.ID, &value.Name, &value.Type, &value.PhotoFileID, &forum, &raw,
-			&value.GuildID, &value.GuildName, &value.GuildIcon, &value.DiscoveredAt); err != nil {
+			&value.GuildID, &value.GuildName, &value.GuildIcon, &value.DiscoveredAt, &value.JoinedAt, &value.Connected); err != nil {
 			return nil, err
 		}
 		value.Forum = forum != 0
@@ -520,10 +608,8 @@ func (s *Store) MergeDiscovered(botID int64, values []Destination) ([]Destinatio
 	return s.discovered(botID)
 }
 
-// ForgetDiscovered removes a provider container after the bot leaves it. Any
-// configured targets inside that container are no longer reachable and are
-// removed in the same transaction so the UI and broadcaster cannot retain a
-// stale destination.
+// ForgetDiscovered marks the provider container and its destinations disconnected.
+// Their metadata and routes remain available for reconnection.
 func (s *Store) ForgetDiscovered(botID int64, destinationID string) error {
 	destinationID = strings.TrimSpace(destinationID)
 	if destinationID == "" {
@@ -540,28 +626,23 @@ func (s *Store) ForgetDiscovered(botID int64, destinationID string) error {
 	} else if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM notification_bot_discoveries WHERE bot_id=? AND destination_id=?`,
+	if _, err := tx.Exec(`UPDATE notification_bot_discoveries SET connected=0 WHERE bot_id=? AND destination_id=?`,
 		botID, destinationID); err != nil {
 		return err
 	}
 	if provider == ProviderTelegram {
-		_, err = tx.Exec(`DELETE FROM notification_bot_destinations WHERE bot_id=? AND destination_id=?`, botID, destinationID)
+		_, err = tx.Exec(`UPDATE notification_bot_destinations SET connected=0, connection_version=connection_version+1 WHERE bot_id=? AND destination_id=?`, botID, destinationID)
 	} else {
-		_, err = tx.Exec(`DELETE FROM notification_bot_destinations WHERE bot_id=? AND guild_id=?`, botID, destinationID)
+		_, err = tx.Exec(`UPDATE notification_bot_destinations SET connected=0, connection_version=connection_version+1 WHERE bot_id=? AND guild_id=?`, botID, destinationID)
 	}
 	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE notification_bots SET destination_id=COALESCE((SELECT destination_id
-		FROM notification_bot_destinations WHERE bot_id=? ORDER BY position LIMIT 1), ''), updated_at=? WHERE id=?`,
-		botID, now(), botID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *Store) attachDestinations(config *Config) error {
-	destinations, err := s.destinations(config.ID)
+	destinations, err := readDestinations(s.DB, config.ID)
 	if err != nil {
 		return err
 	}
@@ -574,7 +655,8 @@ func (s *Store) attachDestinations(config *Config) error {
 		return err
 	}
 	config.DiscoveredDestinations = discovered
-	return nil
+	config.Routes, err = s.routes(config.ID)
+	return err
 }
 
 func validateServer(tx *sql.Tx, id int64) error {
@@ -634,11 +716,6 @@ func (s *Store) Create(input CreateInput) (*Config, error) {
 	if totalBots >= MaxBots || providerBots >= MaxPerProvider {
 		return nil, fmt.Errorf("up to %d Telegram bots and %d Discord bots can be connected", MaxPerProvider, MaxPerProvider)
 	}
-	if input.ServerID == 0 {
-		if err := tx.QueryRow(`SELECT COALESCE(instance_id, 0) FROM active_instance WHERE id=1`).Scan(&input.ServerID); err != nil {
-			return nil, err
-		}
-	}
 	if err := validateServer(tx, input.ServerID); err != nil {
 		return nil, err
 	}
@@ -656,15 +733,20 @@ func (s *Store) Create(input CreateInput) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := insertDestinations(tx, id, destinations); err != nil {
+	if err := replaceDestinations(tx, id, destinations); err != nil {
 		return nil, err
+	}
+	if input.ServerID > 0 {
+		if err := seedLegacyRoutes(tx, id); err != nil {
+			return nil, err
+		}
 	}
 	if input.Provider == ProviderTelegram {
 		if _, err := tx.Exec(`INSERT INTO notification_bot_telegram_state (bot_id, last_update_id) VALUES (?, 0)`, id); err != nil {
 			return nil, err
 		}
 	}
-	discovered, err := normalizeDiscovered(input.Provider, append(input.DiscoveredDestinations, destinations...))
+	discovered, err := normalizeDiscovered(input.Provider, append(input.DiscoveredDestinations, destinationContainers(input.Provider, destinations)...))
 	if err != nil {
 		return nil, err
 	}
@@ -742,10 +824,15 @@ func (s *Store) List() ([]*Config, error) {
 }
 
 func (s *Store) Patch(id int64, patch Patch) (*Config, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var current CreateInput
 	var encrypted []byte
 	var enabled, started, stopped, joined, left int
-	err := s.DB.QueryRow(`SELECT name, provider, token_enc, dns_server, destination_id, enabled,
+	err = tx.QueryRow(`SELECT name, provider, token_enc, dns_server, destination_id, enabled,
 		notify_server_started, notify_server_stopped, notify_player_joined, notify_player_left
 		FROM notification_bots WHERE id=?`, id).Scan(
 		&current.Name, &current.Provider, &encrypted, &current.DNSServer, &current.DestinationID,
@@ -761,7 +848,7 @@ func (s *Store) Patch(id int64, patch Patch) (*Config, error) {
 	current.NotifyServerStopped = stopped != 0
 	current.NotifyPlayerJoined = joined != 0
 	current.NotifyPlayerLeft = left != 0
-	currentDestinations, err := s.destinations(id)
+	currentDestinations, err := readDestinations(tx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -826,11 +913,6 @@ func (s *Store) Patch(id int64, patch Patch) (*Config, error) {
 			return nil, err
 		}
 	}
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
 	if patch.ServerID != nil {
 		if err := validateServer(tx, *patch.ServerID); err != nil {
 			return nil, err
@@ -849,11 +931,21 @@ func (s *Store) Patch(id int64, patch Patch) (*Config, error) {
 	if affected, _ := result.RowsAffected(); affected == 0 {
 		return nil, ErrNotFound
 	}
-	if _, err := tx.Exec(`DELETE FROM notification_bot_destinations WHERE bot_id=?`, id); err != nil {
-		return nil, err
+	if patch.Destinations != nil || patch.DestinationID != nil {
+		if err := replaceDestinations(tx, id, destinations); err != nil {
+			return nil, err
+		}
 	}
-	if err := insertDestinations(tx, id, destinations); err != nil {
-		return nil, err
+	if patch.ServerID != nil || patch.Destinations != nil || patch.DestinationID != nil ||
+		patch.NotifyServerStarted != nil || patch.NotifyServerStopped != nil || patch.NotifyPlayerJoined != nil || patch.NotifyPlayerLeft != nil {
+		if err := updateLegacyRoutes(tx, id, patch); err != nil {
+			return nil, err
+		}
+	}
+	if newToken != "" {
+		if _, err := tx.Exec(`UPDATE notification_bot_destinations SET connected=0, connection_version=connection_version+1 WHERE bot_id=?`, id); err != nil {
+			return nil, err
+		}
 	}
 	if newToken != "" && current.Provider == ProviderTelegram {
 		if _, err := tx.Exec(`DELETE FROM notification_bot_telegram_state WHERE bot_id=?`, id); err != nil {
@@ -865,12 +957,14 @@ func (s *Store) Patch(id int64, patch Patch) (*Config, error) {
 			return nil, err
 		}
 	}
-	discovered, err := normalizeDiscovered(current.Provider, destinations)
-	if err != nil {
-		return nil, err
-	}
-	if err := mergeDiscoveredTx(tx, id, discovered); err != nil {
-		return nil, err
+	if newToken == "" && (patch.Destinations != nil || patch.DestinationID != nil) {
+		discovered, err := normalizeDiscovered(current.Provider, destinationContainers(current.Provider, destinations))
+		if err != nil {
+			return nil, err
+		}
+		if err := mergeDiscoveredTx(tx, id, discovered); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -948,17 +1042,16 @@ func (s *Store) InitializeTelegramUpdates(botID, updateID int64) error {
 	return err
 }
 
-// SetTelegramDestination connects or replaces the one broadcast topic for a
-// group. A Telegram bot may be connected to at most three groups.
+// SetTelegramDestination registers the exact chat and topic.
 func (s *Store) SetTelegramDestination(botID int64, destination Destination) error {
-	return s.setProviderDestination(botID, ProviderTelegram, "Telegram", "groups", destination)
+	return s.setProviderDestination(botID, ProviderTelegram, destination)
 }
 
 func (s *Store) SetDiscordDestination(botID int64, destination Destination) error {
-	return s.setProviderDestination(botID, ProviderDiscord, "Discord", "channels", destination)
+	return s.setProviderDestination(botID, ProviderDiscord, destination)
 }
 
-func (s *Store) setProviderDestination(botID int64, provider, label, destinationLabel string, destination Destination) error {
+func (s *Store) setProviderDestination(botID int64, provider string, destination Destination) error {
 	values, err := normalizeDestinations(provider, []Destination{destination}, "")
 	if err != nil {
 		return err
@@ -976,19 +1069,11 @@ func (s *Store) setProviderDestination(botID int64, provider, label, destination
 		return err
 	}
 	if actualProvider != provider {
-		return fmt.Errorf("destination commands are available only for %s bots", label)
-	}
-	var count int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM notification_bot_destinations
-		WHERE bot_id=? AND destination_id<>?`, botID, destination.ID).Scan(&count); err != nil {
-		return err
-	}
-	if count >= 3 {
-		return fmt.Errorf("%s already has three connected %s", label, destinationLabel)
+		return fmt.Errorf("destination commands are available only for %s bots", provider)
 	}
 	var position int
 	err = tx.QueryRow(`SELECT position FROM notification_bot_destinations
-		WHERE bot_id=? AND destination_id=?`, botID, destination.ID).Scan(&position)
+		WHERE bot_id=? AND destination_id=? AND thread_id=?`, botID, destination.ID, destination.ThreadID).Scan(&position)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := tx.QueryRow(`SELECT COALESCE(MAX(position), -1)+1 FROM notification_bot_destinations
 			WHERE bot_id=?`, botID).Scan(&position); err != nil {
@@ -997,15 +1082,7 @@ func (s *Store) setProviderDestination(botID int64, provider, label, destination
 	} else if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO notification_bot_destinations
-		(bot_id, destination_id, display_name, destination_type, photo_file_id, thread_id, thread_name, position, guild_id, guild_name, guild_icon)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(bot_id, destination_id) DO UPDATE SET
-		display_name=excluded.display_name, destination_type=excluded.destination_type,
-		photo_file_id=CASE WHEN excluded.photo_file_id<>'' THEN excluded.photo_file_id ELSE photo_file_id END,
-		thread_id=excluded.thread_id, thread_name=excluded.thread_name,
-		guild_id=excluded.guild_id, guild_name=excluded.guild_name, guild_icon=excluded.guild_icon`, botID, destination.ID,
-		destination.Name, destination.Type, destination.PhotoFileID, destination.ThreadID, destination.ThreadName, position,
-		destination.GuildID, destination.GuildName, destination.GuildIcon); err != nil {
+	if err := upsertDestination(tx, botID, destination, position); err != nil {
 		return err
 	}
 	container := destination
@@ -1030,54 +1107,49 @@ func (s *Store) setProviderDestination(botID int64, provider, label, destination
 	return tx.Commit()
 }
 
-func (s *Store) DisconnectTelegramDestination(botID int64, destinationID string) error {
-	return s.disconnectProviderDestination(botID, ProviderTelegram, destinationID)
+func (s *Store) DisconnectTelegramDestination(botID int64, destinationID string, threadID int64) error {
+	return s.disconnectProviderDestination(botID, ProviderTelegram, destinationID, threadID)
 }
 
 func (s *Store) DisconnectDiscordDestination(botID int64, destinationID string) error {
-	return s.disconnectProviderDestination(botID, ProviderDiscord, destinationID)
+	return s.disconnectProviderDestination(botID, ProviderDiscord, destinationID, 0)
 }
 
-func (s *Store) disconnectProviderDestination(botID int64, provider, destinationID string) error {
-	destinationID = strings.TrimSpace(destinationID)
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM notification_bot_destinations WHERE bot_id=? AND destination_id=?
-		AND EXISTS (SELECT 1 FROM notification_bots WHERE id=? AND provider=?)`, botID, destinationID, botID, provider); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE notification_bots SET destination_id=COALESCE((SELECT destination_id
-		FROM notification_bot_destinations WHERE bot_id=? ORDER BY position LIMIT 1), ''), updated_at=? WHERE id=?`,
-		botID, now(), botID); err != nil {
-		return err
-	}
-	return tx.Commit()
+func (s *Store) disconnectProviderDestination(botID int64, provider, destinationID string, threadID int64) error {
+	_, err := s.DB.Exec(`UPDATE notification_bot_destinations SET connected=0, connection_version=connection_version+1
+		WHERE bot_id=? AND destination_id=? AND thread_id=?
+		AND EXISTS (SELECT 1 FROM notification_bots WHERE id=? AND provider=?)`, botID, destinationID, threadID, botID, provider)
+	return err
 }
 
-func (s *Store) TelegramDestination(botID int64, destinationID string) (*Destination, error) {
-	return s.providerDestination(botID, ProviderTelegram, destinationID)
+func (s *Store) TelegramDestination(botID int64, destinationID string, threadID int64) (*Destination, error) {
+	return s.providerDestination(botID, ProviderTelegram, destinationID, threadID)
 }
 
 func (s *Store) DiscordDestination(botID int64, destinationID string) (*Destination, error) {
-	return s.providerDestination(botID, ProviderDiscord, destinationID)
+	return s.providerDestination(botID, ProviderDiscord, destinationID, 0)
 }
 
-func (s *Store) providerDestination(botID int64, provider, destinationID string) (*Destination, error) {
+func (s *Store) providerDestination(botID int64, provider, destinationID string, threadID int64) (*Destination, error) {
 	var destination Destination
 	err := s.DB.QueryRow(`SELECT d.destination_id, d.display_name, d.destination_type, d.photo_file_id,
 		d.thread_id, d.thread_name, d.guild_id, d.guild_name, d.guild_icon FROM notification_bot_destinations d
 		JOIN notification_bots b ON b.id=d.bot_id
-		WHERE d.bot_id=? AND d.destination_id=? AND b.provider=?`,
-		botID, strings.TrimSpace(destinationID), provider).Scan(&destination.ID, &destination.Name, &destination.Type,
+		WHERE d.bot_id=? AND d.destination_id=? AND d.thread_id=? AND d.connected=1 AND b.provider=?`,
+		botID, destinationID, threadID, provider).Scan(&destination.ID, &destination.Name, &destination.Type,
 		&destination.PhotoFileID, &destination.ThreadID, &destination.ThreadName,
 		&destination.GuildID, &destination.GuildName, &destination.GuildIcon)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return &destination, err
+}
+
+func (s *Store) markDestinationDisconnected(target Target) error {
+	_, err := s.DB.Exec(`UPDATE notification_bot_destinations SET connected=0, connection_version=connection_version+1
+		WHERE bot_id=? AND destination_id=? AND thread_id=? AND connection_version=?`,
+		target.ID, target.DestinationID, target.ThreadID, target.ConnectionVersion)
+	return err
 }
 
 func (s *Store) DiscordCommandBots() ([]DiscordCommandState, error) {
@@ -1121,15 +1193,19 @@ func (s *Store) Targets(id int64) ([]Target, error) {
 		return nil, fmt.Errorf("decrypting %s bot credentials: %w", target.Provider, err)
 	}
 	target.Token = string(token)
-	destinations, err := s.destinations(id)
+	destinations, err := readDestinations(s.DB, id)
 	if err != nil {
 		return nil, err
 	}
 	targets := make([]Target, 0, len(destinations))
 	for _, destination := range destinations {
+		if !destination.Connected {
+			continue
+		}
 		copy := target
 		copy.DestinationID = destination.ID
 		copy.ThreadID = destination.ThreadID
+		copy.ConnectionVersion = destination.connectionVersion
 		targets = append(targets, copy)
 	}
 	return targets, nil
@@ -1154,7 +1230,8 @@ func (s *Store) TelegramPhotoTarget(id int64, destinationID string) (Target, str
 		LEFT JOIN notification_bot_discoveries discovered
 			ON discovered.bot_id=b.id AND discovered.destination_id=?
 		WHERE b.id=? AND b.provider=?
-			AND (d.destination_id IS NOT NULL OR discovered.destination_id IS NOT NULL)`,
+			AND (d.destination_id IS NOT NULL OR discovered.destination_id IS NOT NULL)
+		ORDER BY (d.photo_file_id<>'') DESC, d.position LIMIT 1`,
 		destinationID, destinationID, id, ProviderTelegram).Scan(
 		&target.ID, &target.Name, &target.Provider, &encrypted, &target.DNSServer,
 		&target.DestinationID, &photoFileID)
@@ -1182,14 +1259,18 @@ func (s *Store) TargetsFor(event string, serverID int64) ([]Target, error) {
 	if serverID <= 0 {
 		return nil, nil
 	}
-	rows, err := s.DB.Query(`SELECT b.id, b.name, b.provider, b.token_enc, b.dns_server, d.destination_id, d.thread_id
-		FROM notification_bots b JOIN notification_bot_destinations d ON d.bot_id=b.id
-		WHERE b.server_id=? AND b.enabled=1 AND CASE ?
-		    WHEN 'server_started' THEN b.notify_server_started
-		    WHEN 'server_stopped' THEN b.notify_server_stopped
-		    WHEN 'player_joined' THEN b.notify_player_joined
-		    WHEN 'player_left' THEN b.notify_player_left
-		END=1 ORDER BY b.id, d.position`, serverID, event)
+	rows, err := s.DB.Query(`SELECT b.id,b.name,b.provider,b.token_enc,b.dns_server,d.destination_id,d.thread_id,d.connection_version,i.server_type
+		FROM notification_bot_routes r JOIN notification_bots b ON b.id=r.bot_id
+		JOIN notification_bot_destinations d USING (bot_id,destination_id,thread_id)
+		JOIN instances i ON i.id=r.server_id
+		WHERE r.server_id=? AND r.enabled=1 AND b.enabled=1 AND d.connected=1
+		AND (i.server_directory_id IS NULL OR EXISTS (SELECT 1 FROM server_directories WHERE id=i.server_directory_id AND linked=1))
+		AND CASE ?
+		    WHEN 'server_started' THEN r.notify_server_started
+		    WHEN 'server_stopped' THEN r.notify_server_stopped
+		    WHEN 'player_joined' THEN r.notify_player_joined
+		    WHEN 'player_left' THEN r.notify_player_left
+		END=1 ORDER BY b.id, d.position, r.id`, serverID, event)
 	if err != nil {
 		return nil, err
 	}
@@ -1198,8 +1279,14 @@ func (s *Store) TargetsFor(event string, serverID int64) ([]Target, error) {
 	for rows.Next() {
 		var target Target
 		var encrypted []byte
-		if err := rows.Scan(&target.ID, &target.Name, &target.Provider, &encrypted, &target.DNSServer, &target.DestinationID, &target.ThreadID); err != nil {
+		var serverType string
+		if err := rows.Scan(&target.ID, &target.Name, &target.Provider, &encrypted, &target.DNSServer,
+			&target.DestinationID, &target.ThreadID, &target.ConnectionVersion, &serverType); err != nil {
 			return nil, err
+		}
+		profile, err := game.Lookup(serverType)
+		if err != nil || !profile.SupportsNotification(event) {
+			continue
 		}
 		token, decryptErr := security.Decrypt(s.SecretKey, encrypted)
 		if decryptErr != nil {

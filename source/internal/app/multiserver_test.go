@@ -164,6 +164,76 @@ func TestLinkedStorageWaitsForExpectedMount(t *testing.T) {
 	}
 }
 
+func TestStoppedServerPlayerActionsSaveAccessLists(t *testing.T) {
+	env := newTestEnv(t)
+	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	client := env.newClient()
+	client.mustLogin("owner", "correct horse battery", secret)
+	server := createScopedFixture(t, env.app, "player-access")
+	dir := server.AbsoluteDir(env.app.Home)
+	if err := os.WriteFile(filepath.Join(dir, "server.properties"), []byte("online-mode=false\nop-permission-level=2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/servers/%d/players/action", server.ID)
+	for _, tc := range []struct{ action, file string }{
+		{"ban", "banned-players.json"}, {"whitelist_add", "whitelist.json"}, {"op", "ops.json"},
+	} {
+		for range 2 {
+			status, body := client.do(http.MethodPost, path, map[string]string{"action": tc.action, "username": "NewMiner", "reason": "Precaution"}, nil)
+			if status != 200 || !strings.Contains(body, `"saved_for_next_start":true`) {
+				t.Fatalf("%s: %d %s", tc.action, status, body)
+			}
+		}
+		data, err := os.ReadFile(filepath.Join(dir, tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []struct {
+			Name, UUID, Reason, Expires string
+			Level                       int
+		}
+		if err := json.Unmarshal(data, &entries); err != nil || len(entries) != 1 {
+			t.Fatalf("%s: %s (%v)", tc.file, data, err)
+		}
+		entry := entries[0]
+		if entry.Name != "NewMiner" || entry.UUID != "ed711c1a-dd74-3c36-bc71-193d8421b64e" ||
+			(tc.action == "op" && entry.Level != 2) ||
+			(tc.action == "ban" && (entry.Reason != "Precaution" || entry.Expires != "forever")) {
+			t.Fatalf("%s: unexpected entry %+v", tc.file, entry)
+		}
+	}
+}
+
+func TestBackupDownloadServesStoredArchiveForOwningServer(t *testing.T) {
+	env := newTestEnv(t)
+	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	client := env.newClient()
+	client.mustLogin("owner", "correct horse battery", secret)
+	source := createScopedFixture(t, env.app, "download-source")
+	sibling := createScopedFixture(t, env.app, "download-sibling")
+	if err := os.WriteFile(filepath.Join(source.AbsoluteDir(env.app.Home), "server.properties"), []byte("level-name=world\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []backup.Type{backup.TypeFull, backup.TypeWorld, backup.TypeConfig} {
+		record, err := env.app.RunBackup(context.Background(), source, kind, "offline", "manual", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile(filepath.Join(env.app.Home, record.ArchivePath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := fmt.Sprintf("/api/servers/%d/backups/%s/download", source.ID, record.BackupID)
+		if status, body := client.do(http.MethodGet, path, nil, nil); status != 200 || body != string(want) {
+			t.Fatalf("%s download: status %d, received %d bytes, want %d", kind, status, len(body), len(want))
+		}
+		otherPath := fmt.Sprintf("/api/servers/%d/backups/%s/download", sibling.ID, record.BackupID)
+		if status, _ := client.do(http.MethodGet, otherPath, nil, nil); status != http.StatusNotFound {
+			t.Fatalf("%s wrong-server download: status %d", kind, status)
+		}
+	}
+}
+
 func TestBackupRetentionAndRestoreAsNewStayScoped(t *testing.T) {
 	env := newTestEnv(t)
 	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)

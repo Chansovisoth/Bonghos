@@ -192,6 +192,7 @@ func (a *App) Serve(ctx context.Context) error {
 	go a.playerPollLoop(ctx)
 	go a.bootAutostart(ctx)
 	go a.watchRuntimes(ctx)
+	go a.watchLinkedDirectories(ctx)
 
 	srv := &http.Server{
 		Addr:              addr,

@@ -483,3 +483,24 @@ func netherNetPorts(setting string) (int, int, error) {
 	}
 	return start, end, nil
 }
+
+func (p Profile) SupportsNotification(event string) bool {
+	switch event {
+	case "server_started", "server_stopped":
+		return true
+	case "player_joined", "player_left":
+		return p.MinecraftJava
+	default:
+		return false
+	}
+}
+
+func (p Profile) NotificationEvents() []string {
+	events := make([]string, 0, 4)
+	for _, event := range []string{"server_started", "server_stopped", "player_joined", "player_left"} {
+		if p.SupportsNotification(event) {
+			events = append(events, event)
+		}
+	}
+	return events
+}

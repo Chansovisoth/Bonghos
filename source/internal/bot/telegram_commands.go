@@ -100,15 +100,15 @@ func (d *Dispatcher) observeTelegramMembership(state TelegramCommandState, updat
 		return
 	}
 	chatID := strconv.FormatInt(membership.Chat.ID, 10)
-	status := strings.ToLower(strings.TrimSpace(membership.NewChatMember.Status))
-	if status == "left" || status == "kicked" ||
-		(status == "restricted" && membership.NewChatMember.IsMember != nil && !*membership.NewChatMember.IsMember) {
+	if membership.NewChatMember.absent() {
 		if err := d.Store.ForgetDiscovered(state.BotID, chatID); err != nil {
 			d.logCommand("forgetting Telegram group for %s: %v", state.BotName, err)
 		}
 		return
 	}
-	if _, err := d.Store.MergeDiscovered(state.BotID, []Destination{telegramGroupContainer(membership.Chat)}); err != nil {
+	group := telegramGroupContainer(membership.Chat)
+	group.JoinedAt = membership.joinedAt()
+	if _, err := d.Store.MergeDiscovered(state.BotID, []Destination{group}); err != nil {
 		d.logCommand("remembering Telegram group for %s: %v", state.BotName, err)
 	}
 }
@@ -164,6 +164,12 @@ func (d *Dispatcher) handleTelegramCommand(ctx context.Context, state TelegramCo
 			d.logCommand("remembering Telegram command group for %s: %v", state.BotName, err)
 		}
 	}
+	if message.MessageThreadID > 1 && message.ForumTopicEdited != nil && strings.TrimSpace(message.ForumTopicEdited.Name) != "" {
+		chatID := strconv.FormatInt(message.Chat.ID, 10)
+		if err := d.Store.renameDestination(state.BotID, chatID, message.MessageThreadID, "", message.ForumTopicEdited.Name); err != nil {
+			d.logCommand("updating Telegram topic for %s: %v", state.BotName, err)
+		}
+	}
 	command := telegramCommand(message.Text)
 	if command == "" {
 		return
@@ -182,7 +188,7 @@ func (d *Dispatcher) handleTelegramCommand(ctx context.Context, state TelegramCo
 		}
 	}
 	if command == "help" {
-		reply("Bonghos commands:\n<code>/bonghos here</code> : Send notifications to this topic\n<code>/bonghos where</code> : Check this group's destination\n<code>/bonghos disconnect</code> : Stop notifications to this group\n\nOnly group administrators can change destinations.")
+		reply("Bonghos commands:\n<code>/bonghos here</code> : Connect this topic in Bonghos\n<code>/bonghos where</code> : Check this topic's status\n<code>/bonghos disconnect</code> : Stop notifications to this topic\n\nOnly group administrators can change destinations.")
 		return
 	}
 	if !d.telegramAdmin(ctx, state, message) {
@@ -194,11 +200,6 @@ func (d *Dispatcher) handleTelegramCommand(ctx context.Context, state TelegramCo
 	case "here":
 		destination := Destination{ID: chatID, Name: strings.TrimSpace(message.Chat.Title), Type: message.Chat.Type,
 			Forum: message.Chat.IsForum || target.ThreadID > 0, ThreadID: target.ThreadID}
-		if target.ThreadID > 0 {
-			destination.ThreadName = "Selected topic"
-		} else {
-			destination.ThreadName = "General"
-		}
 		var fullChat telegramChat
 		query := url.Values{}
 		query.Set("chat_id", chatID)
@@ -210,37 +211,37 @@ func (d *Dispatcher) handleTelegramCommand(ctx context.Context, state TelegramCo
 				destination.PhotoFileID = strings.TrimSpace(fullChat.Photo.SmallFileID)
 			}
 		}
-		if err := d.Store.SetTelegramDestination(state.BotID, destination); err != nil {
-			if strings.Contains(err.Error(), "three connected groups") {
-				reply("Bonghos already has three connected Telegram groups.")
-				return
+		if target.ThreadID > 0 {
+			if event := message.ForumTopicCreated; event != nil {
+				destination.ThreadName = event.Name
 			}
+			if message.ReplyToMessage != nil && message.ReplyToMessage.ForumTopicCreated != nil {
+				destination.ThreadName = message.ReplyToMessage.ForumTopicCreated.Name
+			}
+		}
+		if err := d.Store.SetTelegramDestination(state.BotID, destination); err != nil {
 			d.logCommand("connecting a Telegram destination for %s: %v", state.BotName, err)
 			reply("Bonghos could not connect this destination. Check the Bonghos logs for details.")
 			return
 		}
-		reply("Bonghos notifications will be sent here.")
+		reply("This destination is connected. Assign game servers in Settings → Bots → Edit.")
 	case "disconnect":
-		if err := d.Store.DisconnectTelegramDestination(state.BotID, chatID); err != nil {
-			reply("Bonghos could not disconnect this group.")
+		if err := d.Store.DisconnectTelegramDestination(state.BotID, chatID, target.ThreadID); err != nil {
+			reply("Bonghos could not disconnect this destination.")
 			return
 		}
-		reply("Bonghos notifications are disconnected from this group.")
+		reply("Bonghos notifications are disconnected from this destination.")
 	case "where":
-		destination, err := d.Store.TelegramDestination(state.BotID, chatID)
+		_, err := d.Store.TelegramDestination(state.BotID, chatID, target.ThreadID)
 		if errors.Is(err, ErrNotFound) {
-			reply("This group is not connected. Run <code>/bonghos here</code> in the topic that should receive notifications.")
+			reply("This destination is not connected. Run <code>/bonghos here</code> in the topic that should receive notifications.")
 			return
 		}
 		if err != nil {
 			reply("Bonghos could not read this destination.")
 			return
 		}
-		if destination.ThreadID == target.ThreadID {
-			reply("Bonghos notifications are configured for this topic.")
-		} else {
-			reply("Bonghos notifications are configured for another topic in this group.")
-		}
+		reply("This destination is connected. View its game server routes in Settings → Bots → Edit.")
 	}
 }
 

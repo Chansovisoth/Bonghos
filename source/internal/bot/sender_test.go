@@ -255,6 +255,19 @@ func TestDispatcherTestSendsToEveryTelegramDestination(t *testing.T) {
 	if len(chatIDs) != 2 || chatIDs[0] != "-1001111111111" || chatIDs[1] != "-1002222222222" {
 		t.Fatalf("test notification chat IDs = %v", chatIDs)
 	}
+	chatIDs = nil
+	if err := dispatcher.TestDestination(context.Background(), config.ID, "-1002222222222"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chatIDs) != 1 || chatIDs[0] != "-1002222222222" {
+		t.Fatalf("scoped test notification chat IDs = %v", chatIDs)
+	}
+	if err := dispatcher.TestDestination(context.Background(), config.ID, "-1003333333333"); !errors.Is(err, ErrDestinationNotFound) {
+		t.Fatalf("test for an unconfigured destination = %v", err)
+	}
+	if len(chatIDs) != 1 {
+		t.Fatalf("unconfigured destination sent a notification: %v", chatIDs)
+	}
 }
 
 func TestDispatcherTestRejectsDisabledBot(t *testing.T) {

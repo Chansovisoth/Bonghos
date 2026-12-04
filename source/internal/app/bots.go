@@ -62,7 +62,7 @@ func (a *App) integrationServers() ([]integrationServer, error) {
 }
 
 func (a *App) handleBotOptions(w http.ResponseWriter, _ *http.Request) {
-	servers, err := a.integrationServers()
+	servers, err := a.Bots.RouteServers()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -286,6 +286,31 @@ func (a *App) handleBotDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (a *App) handleBotDestinationEvents(w http.ResponseWriter, r *http.Request) {
+	id, err := botID(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var events bot.DestinationEvents
+	if err := readJSON(r, &events, 4096); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid request"))
+		return
+	}
+	destination := r.PathValue("destination")
+	if err := a.Bots.PatchDestinationEvents(id, destination, events); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, bot.ErrDestinationNotFound) {
+			status = http.StatusNotFound
+		}
+		writeErr(w, status, err)
+		return
+	}
+	user := currentUser(r)
+	a.audit(user.ID, user.Username, "notification_destination_updated", strconv.FormatInt(id, 10), destination, remoteIP(r))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (a *App) handleBotTest(w http.ResponseWriter, r *http.Request) {
 	id, err := botID(r)
 	if err != nil {
@@ -294,9 +319,10 @@ func (a *App) handleBotTest(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	if err := a.BotNotify.Test(ctx, id); err != nil {
+	destination := r.URL.Query().Get("destination_id")
+	if err := a.BotNotify.TestDestination(ctx, id, destination); err != nil {
 		status := http.StatusBadGateway
-		if errors.Is(err, bot.ErrNotFound) {
+		if errors.Is(err, bot.ErrNotFound) || errors.Is(err, bot.ErrDestinationNotFound) {
 			status = http.StatusNotFound
 		} else if errors.Is(err, bot.ErrDisabled) || errors.Is(err, bot.ErrNoDestinations) {
 			status = http.StatusConflict
@@ -310,7 +336,7 @@ func (a *App) handleBotTest(w http.ResponseWriter, r *http.Request) {
 	if config != nil {
 		target = config.Name
 	}
-	a.audit(user.ID, user.Username, "notification_bot_tested", target, "", remoteIP(r))
+	a.audit(user.ID, user.Username, "notification_bot_tested", target, destination, remoteIP(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

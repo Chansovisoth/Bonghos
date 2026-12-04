@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -109,6 +110,31 @@ func (a *App) lockBackupRecord(r *http.Request) (*backup.Record, func(), error) 
 		}
 	}
 	return a.lockBackup(r.PathValue("id"), id)
+}
+
+func (a *App) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
+	rec, release, err := a.lockBackupRecord(r)
+	if err != nil {
+		writeErr(w, backupLockStatus(err), err)
+		return
+	}
+	file, err := a.Backups.OpenArchive(rec)
+	release()
+	if err != nil {
+		writeErr(w, http.StatusNotFound, errors.New("backup archive is unavailable"))
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("could not read backup archive"))
+		return
+	}
+	name := filepath.Base(rec.ArchivePath)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "private, no-store")
+	http.ServeContent(w, r, name, info.ModTime(), file)
 }
 
 func (a *App) lockBackup(backupID string, id int64) (*backup.Record, func(), error) {

@@ -64,6 +64,16 @@ func TestBotAPIEncryptsTokenAndSupportsToggles(t *testing.T) {
 	if status != http.StatusOK || len(listed) != 1 || strings.Contains(body, token) {
 		t.Fatalf("list bots: %d %s", status, body)
 	}
+	status, body = client.do(http.MethodPatch, "/api/bots/"+itoa(created.ID)+"/destinations/"+created.DestinationID+"/events",
+		map[string]any{"notify_player_joined": true}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("update destination notifications: %d %s", status, body)
+	}
+	status, body = client.do(http.MethodGet, "/api/bots", nil, &listed)
+	if status != http.StatusOK || len(listed) != 1 || len(listed[0].Destinations) != 1 ||
+		listed[0].NotifyPlayerJoined || listed[0].Destinations[0].NotifyPlayerJoined == nil || !*listed[0].Destinations[0].NotifyPlayerJoined {
+		t.Fatalf("list destination notifications: %d %s", status, body)
+	}
 
 	status, body = client.do(http.MethodDelete, "/api/bots/"+itoa(created.ID), nil, nil)
 	if status != http.StatusOK {
@@ -343,7 +353,8 @@ func TestBotNotificationsIncludeServerAndPlayerNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := env.app.Bots.Create(bot.CreateInput{
-		Name: "Telegram", Provider: bot.ProviderTelegram,
+		ServerID: instance.ID,
+		Name:     "Telegram", Provider: bot.ProviderTelegram,
 		Token: "123456789:telegram_event_secret", DestinationID: "-1001234567890",
 		Enabled: true, NotifyServerStarted: true, NotifyServerStopped: true,
 		NotifyPlayerJoined: true, NotifyPlayerLeft: true,

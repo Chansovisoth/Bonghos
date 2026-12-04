@@ -919,6 +919,20 @@ func (m *Manager) Get(backupID string) (*Record, error) {
 	return scanRec(m.DB.QueryRow(`SELECT `+recCols+` FROM backups WHERE backup_id=?`, backupID))
 }
 
+// OpenArchive opens the stored archive without reading it into memory.
+func (m *Manager) OpenArchive(rec *Record) (*os.File, error) {
+	root := filepath.Join(m.Home, config.DirBackups)
+	full, err := security.SafeJoin(m.Home, rec.ArchivePath)
+	if err != nil || !security.WithinRoot(root, full) || full == root {
+		return nil, errors.New("invalid backup archive path")
+	}
+	rel, err := filepath.Rel(root, full)
+	if err != nil {
+		return nil, err
+	}
+	return security.OpenRegular(root, rel)
+}
+
 const recCols = `id, backup_id, COALESCE(instance_id,0), instance_slug, display_name,
  backup_type, consistency_mode, trigger_type, COALESCE(triggered_by,0), archive_path,
  archive_format, compressed_size, uncompressed_size, file_count, checksum_algorithm,

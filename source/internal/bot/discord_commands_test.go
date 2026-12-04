@@ -60,7 +60,7 @@ func TestDiscordInteractionCommandsEnforceAdministrator(t *testing.T) {
 		t.Fatalf("non-admin where reply = %+v", deniedWhere)
 	}
 	connected := dispatcher.handleDiscordInteraction(state, discordTestInteraction("here", "8"))
-	if connected == nil || !strings.Contains(connected.Content, "will be sent") {
+	if connected == nil || !strings.Contains(connected.Content, "Assign game servers") {
 		t.Fatalf("admin reply = %+v", connected)
 	}
 	destination, err := store.DiscordDestination(config.ID, "223456789012345678")
@@ -68,7 +68,7 @@ func TestDiscordInteractionCommandsEnforceAdministrator(t *testing.T) {
 		t.Fatalf("connected destination = %+v, %v", destination, err)
 	}
 	where := dispatcher.handleDiscordInteraction(state, discordTestInteraction("where", "32"))
-	if where == nil || !strings.Contains(where.Content, "configured") {
+	if where == nil || !strings.Contains(where.Content, "game server routes") {
 		t.Fatalf("where reply = %+v", where)
 	}
 	disconnected := dispatcher.handleDiscordInteraction(state, discordTestInteraction("disconnect", "32"))
@@ -289,6 +289,7 @@ func TestDiscordGatewayDispatchesInteraction(t *testing.T) {
 		}})
 		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "GUILD_CREATE", "s": 2, "d": map[string]any{
 			"id": "123456789012345678", "name": "Bonghos Lab", "icon": "guild-icon-hash",
+			"joined_at": "2026-12-01T14:28:00+00:00",
 		}})
 		interaction := discordTestInteraction("help", "8")
 		_ = conn.WriteJSON(map[string]any{"op": 0, "t": "INTERACTION_CREATE", "s": 3, "d": interaction})
@@ -321,6 +322,9 @@ func TestDiscordGatewayDispatchesInteraction(t *testing.T) {
 	observed, err := store.ByID(config.ID)
 	if err != nil || len(observed.Destinations) != 0 || len(observed.DiscoveredDestinations) != 1 || observed.DiscoveredDestinations[0].GuildName != "Bonghos Lab" {
 		t.Fatalf("gateway server discovery = %+v, %v", observed.DiscoveredDestinations, err)
+	}
+	if got := observed.DiscoveredDestinations[0].JoinedAt; got != "2026-12-01T14:28:00Z" {
+		t.Fatalf("Discord join date = %q", got)
 	}
 	cancel()
 	select {

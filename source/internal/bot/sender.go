@@ -69,18 +69,37 @@ type telegramUser struct {
 }
 
 type telegramUpdate struct {
-	UpdateID          int64            `json:"update_id"`
-	Message           *telegramMessage `json:"message"`
-	EditedMessage     *telegramMessage `json:"edited_message"`
-	ChannelPost       *telegramMessage `json:"channel_post"`
-	EditedChannelPost *telegramMessage `json:"edited_channel_post"`
-	MyChatMember      *struct {
-		Chat          telegramChat `json:"chat"`
-		NewChatMember struct {
-			Status   string `json:"status"`
-			IsMember *bool  `json:"is_member,omitempty"`
-		} `json:"new_chat_member"`
-	} `json:"my_chat_member"`
+	UpdateID          int64               `json:"update_id"`
+	Message           *telegramMessage    `json:"message"`
+	EditedMessage     *telegramMessage    `json:"edited_message"`
+	ChannelPost       *telegramMessage    `json:"channel_post"`
+	EditedChannelPost *telegramMessage    `json:"edited_channel_post"`
+	MyChatMember      *telegramMembership `json:"my_chat_member"`
+}
+
+type telegramMembership struct {
+	Chat          telegramChat       `json:"chat"`
+	Date          int64              `json:"date"`
+	OldChatMember telegramChatMember `json:"old_chat_member"`
+	NewChatMember telegramChatMember `json:"new_chat_member"`
+}
+
+type telegramChatMember struct {
+	Status   string `json:"status"`
+	IsMember *bool  `json:"is_member,omitempty"`
+}
+
+func (member telegramChatMember) absent() bool {
+	status := strings.ToLower(strings.TrimSpace(member.Status))
+	return status == "left" || status == "kicked" ||
+		(status == "restricted" && member.IsMember != nil && !*member.IsMember)
+}
+
+func (membership telegramMembership) joinedAt() string {
+	if membership.Date <= 0 || !membership.OldChatMember.absent() || membership.NewChatMember.absent() {
+		return ""
+	}
+	return time.Unix(membership.Date, 0).UTC().Format(time.RFC3339)
 }
 
 func (s *Sender) telegramGet(ctx context.Context, token, method, query string, output any) error {
@@ -306,13 +325,17 @@ func (s *Sender) DiscoverTelegramGroups(ctx context.Context, token string) (Tele
 		addMessage(update.EditedMessage)
 		addMessage(update.ChannelPost)
 		addMessage(update.EditedChannelPost)
-		if update.MyChatMember != nil {
-			status := update.MyChatMember.NewChatMember.Status
-			if status == "left" || status == "kicked" ||
-				(status == "restricted" && update.MyChatMember.NewChatMember.IsMember != nil && !*update.MyChatMember.NewChatMember.IsMember) {
-				delete(byID, strconv.FormatInt(update.MyChatMember.Chat.ID, 10))
+		if membership := update.MyChatMember; membership != nil {
+			chatID := strconv.FormatInt(membership.Chat.ID, 10)
+			if membership.NewChatMember.absent() {
+				delete(byID, chatID)
 			} else {
-				add(update.MyChatMember.Chat)
+				add(membership.Chat)
+				if joined := membership.joinedAt(); joined != "" {
+					destination := byID[chatID]
+					destination.JoinedAt = joined
+					byID[chatID] = destination
+				}
 			}
 		}
 	}
@@ -494,8 +517,26 @@ func (s *Sender) postJSON(ctx context.Context, endpoint, authorization string, p
 		return fmt.Errorf("%s request failed", provider)
 	}
 	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("reading %s response failed", provider)
+	}
+	var result struct {
+		OK          *bool  `json:"ok"`
+		Description string `json:"description"`
+	}
+	_ = json.Unmarshal(data, &result)
+	if response.StatusCode < 200 || response.StatusCode >= 300 || (result.OK != nil && !*result.OK) {
+		detail := strings.ToLower(strings.TrimSpace(result.Description))
+		detail = strings.TrimPrefix(strings.TrimPrefix(detail, "forbidden: "), "bad request: ")
+		switch detail {
+		case "chat not found", "message thread not found", "bot was kicked from the group chat",
+			"bot was kicked from the supergroup chat", "bot is not a member of the channel chat",
+			"not enough rights to send text messages to the chat", "bot is not a member of the supergroup chat":
+			if response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusForbidden {
+				return fmt.Errorf("%w (Telegram HTTP %d)", ErrDestinationDisconnected, response.StatusCode)
+			}
+		}
 		return fmt.Errorf("%s returned HTTP %d", provider, response.StatusCode)
 	}
 	return nil
@@ -523,7 +564,7 @@ func (d *Dispatcher) Notify(event string, serverID int64, message string) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			if err := d.Sender.Send(ctx, target, message); err != nil && d.Logf != nil {
+			if err := d.deliver(ctx, target, message); err != nil && d.Logf != nil {
 				d.Logf("%s notification through %s failed: %v", event, target.Name, err)
 			}
 		}()
@@ -531,6 +572,10 @@ func (d *Dispatcher) Notify(event string, serverID int64, message string) {
 }
 
 func (d *Dispatcher) Test(ctx context.Context, id int64) error {
+	return d.TestDestination(ctx, id, "")
+}
+
+func (d *Dispatcher) TestDestination(ctx context.Context, id int64, destinationID string) error {
 	config, err := d.Store.ByID(id)
 	if err != nil {
 		return err
@@ -546,9 +591,36 @@ func (d *Dispatcher) Test(ctx context.Context, id int64) error {
 		return ErrNoDestinations
 	}
 	for _, target := range targets {
-		if err := d.Sender.Send(ctx, target, "✅ Bonghos test notification\nYour "+target.Name+" bot is connected."); err != nil {
+		if destinationID != "" && target.DestinationID != destinationID {
+			continue
+		}
+		if err := d.deliver(ctx, target, "✅ Bonghos test notification\nYour "+target.Name+" bot is connected."); err != nil {
 			return err
 		}
+		if destinationID != "" {
+			return nil
+		}
+	}
+	if destinationID != "" {
+		return ErrDestinationNotFound
 	}
 	return nil
+}
+
+func (d *Dispatcher) TestRoute(ctx context.Context, botID, routeID int64) error {
+	target, serverName, err := d.Store.routeTestTarget(botID, routeID)
+	if err != nil {
+		return err
+	}
+	return d.deliver(ctx, target, "✅ Bonghos test notification\nGame server: "+serverName)
+}
+
+func (d *Dispatcher) deliver(ctx context.Context, target Target, message string) error {
+	err := d.Sender.Send(ctx, target, message)
+	if errors.Is(err, ErrDestinationDisconnected) {
+		if updateErr := d.Store.markDestinationDisconnected(target); updateErr != nil && d.Logf != nil {
+			d.Logf("recording disconnected destination for %s: %v", target.Name, updateErr)
+		}
+	}
+	return err
 }

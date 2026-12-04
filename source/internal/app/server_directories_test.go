@@ -89,6 +89,25 @@ func TestLinkMixedServerDirectory(t *testing.T) {
 	if len(listing.Servers) != 0 {
 		t.Fatal("unlinked servers remained visible")
 	}
+	var directoryListing struct {
+		Directories []linkedDirectory `json:"directories"`
+	}
+	request("GET", "/api/servers", nil, &directoryListing, http.StatusOK)
+	if len(directoryListing.Directories) != 1 || directoryListing.Directories[0].Linked {
+		t.Fatalf("unlinked directory notice missing before dismissal: %+v", directoryListing.Directories)
+	}
+	request("POST", dir+"/dismiss", nil, nil, http.StatusOK)
+	request("GET", "/api/servers", nil, &directoryListing, http.StatusOK)
+	if len(directoryListing.Directories) != 0 {
+		t.Fatalf("dismissed notice remained visible: %+v", directoryListing.Directories)
+	}
+	var directoryRecords int
+	if err := env.app.DB.QueryRow("SELECT COUNT(*) FROM server_directories WHERE id=?", linked.ID).Scan(&directoryRecords); err != nil {
+		t.Fatal(err)
+	}
+	if directoryRecords != 1 {
+		t.Fatal("dismissing the notice deleted the directory record")
+	}
 	request("POST", dirs, map[string]string{"path": root}, &linked, http.StatusOK)
 	if linked.Added != 0 {
 		t.Fatalf("relink registered duplicate servers: %+v", linked)

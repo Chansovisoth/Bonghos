@@ -150,6 +150,29 @@ func (a *App) handleFileRename(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+func (a *App) handleFileCopy(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	fm, inst, err := a.activeFiles(r)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := readJSON(r, &req, 1<<14); err != nil {
+		writeErr(w, 400, errors.New("invalid request"))
+		return
+	}
+	if err := fm.CopyFile(req.From, req.To); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	a.auditServer(inst.ID, u.ID, u.Username, "file_copied", inst.Slug, req.From+" -> "+req.To, remoteIP(r))
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
 func (a *App) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	fm, inst, err := a.activeFiles(r)
@@ -967,12 +990,35 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := runner.SendCommand(cmd); err != nil {
+	savedOffline := !runner.Online() && (req.Action == "ban" || req.Action == "whitelist_add" || req.Action == "op")
+	if savedOffline {
+		if err := a.saveOfflinePlayerAction(r.Context(), inst, req.Action, target, extra); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+	} else if err := runner.SendCommand(cmd); err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	a.auditServer(inst.ID, u.ID, u.Username, "player_"+req.Action, target, strings.TrimSpace(extra), remoteIP(r))
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, map[string]bool{"ok": true, "saved_for_next_start": savedOffline})
+}
+
+func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instance, action, username, reason string) error {
+	release, err := operations.ServerLock(a.Home, inst.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	offline, err := a.lockOffline(inst.ID)
+	if err != nil {
+		return err
+	}
+	defer offline()
+	if err := a.checkStorage(inst); err != nil {
+		return err
+	}
+	return minecraft.SaveOfflinePlayerAction(ctx, inst.AbsoluteDir(a.Home), action, username, reason)
 }
 
 // applyJVMMemory rewrites the detected editable JVM source with new values.

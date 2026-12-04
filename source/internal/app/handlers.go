@@ -70,7 +70,12 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/bots", a.requirePerm(authorization.PermBotsManage, a.handleBotCreate))
 	mux.HandleFunc("POST /api/bots/telegram/discover", a.requirePerm(authorization.PermBotsManage, a.handleBotTelegramDiscover))
 	mux.HandleFunc("PATCH /api/bots/{id}", a.requirePerm(authorization.PermBotsManage, a.handleBotUpdate))
+	mux.HandleFunc("PATCH /api/bots/{id}/destinations/{destination}/events", a.requirePerm(authorization.PermBotsManage, a.handleBotDestinationEvents))
 	mux.HandleFunc("DELETE /api/bots/{id}", a.requirePerm(authorization.PermBotsManage, a.handleBotDelete))
+	mux.HandleFunc("POST /api/bots/{id}/routes", a.requirePerm(authorization.PermBotsManage, a.handleBotRoute))
+	mux.HandleFunc("PATCH /api/bots/{id}/routes/{route}", a.requirePerm(authorization.PermBotsManage, a.handleBotRoute))
+	mux.HandleFunc("DELETE /api/bots/{id}/routes/{route}", a.requirePerm(authorization.PermBotsManage, a.handleBotRoute))
+	mux.HandleFunc("POST /api/bots/{id}/routes/{route}/test", a.requirePerm(authorization.PermBotsManage, a.handleBotRoute))
 	mux.HandleFunc("POST /api/bots/{id}/test", a.requirePerm(authorization.PermBotsManage, a.handleBotTest))
 	mux.HandleFunc("GET /api/bots/{id}/invite", a.requirePerm(authorization.PermBotsManage, a.handleBotInvite))
 	mux.HandleFunc("POST /api/bots/{id}/telegram/discover", a.requirePerm(authorization.PermBotsManage, a.handleBotTelegramDiscoverExisting))
@@ -79,6 +84,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/servers", a.requirePerm(authorization.PermServerView, a.handleServerList))
 	mux.HandleFunc("POST /api/server-directories", a.requirePerm(authorization.PermImportManage, a.handleLinkDirectory))
 	mux.HandleFunc("DELETE /api/server-directories/{id}", a.requirePerm(authorization.PermImportManage, a.handleUnlinkDirectory))
+	mux.HandleFunc("POST /api/server-directories/{id}/dismiss", a.requirePerm(authorization.PermImportManage, a.handleDismissDirectoryNotice))
 	mux.HandleFunc("GET /api/server-directories/{id}/projects", a.requirePerm(authorization.PermImportManage, a.handleDiscoverDirectory))
 	mux.HandleFunc("POST /api/server-directories/{id}/discover", a.requirePerm(authorization.PermImportManage, a.handleDiscoverDirectory))
 	mux.HandleFunc("POST /api/server-directories/{id}/projects", a.requirePerm(authorization.PermImportManage, a.handleLinkDirectoryProject))
@@ -131,6 +137,7 @@ func (a *App) routes() http.Handler {
 	a.serverRoute(mux, "GET", "/api/files/content", "files/content", authorization.PermFilesManage, a.handleFileRead)
 	a.serverRoute(mux, "POST", "/api/files/content", "files/content", authorization.PermFilesManage, a.handleFileWrite)
 	a.serverRoute(mux, "POST", "/api/files/mkdir", "files/mkdir", authorization.PermFilesManage, a.handleFileMkdir)
+	a.serverRoute(mux, "POST", "/api/files/copy-file", "files/copy-file", authorization.PermFilesManage, a.handleFileCopy)
 	a.serverRoute(mux, "POST", "/api/files/rename", "files/rename", authorization.PermFilesManage, a.handleFileRename)
 	a.serverRoute(mux, "POST", "/api/files/delete", "files/delete", authorization.PermFilesManage, a.handleFileDelete)
 	a.serverRoute(mux, "POST", "/api/files/upload", "files/upload", authorization.PermFilesManage, a.handleFileUpload)
@@ -148,6 +155,8 @@ func (a *App) routes() http.Handler {
 	a.serverRoute(mux, "GET", "/api/backups", "backups", authorization.PermBackupsView, a.handleBackupList)
 	a.serverRoute(mux, "POST", "/api/backups", "backups", authorization.PermBackupsCreate, a.handleBackupCreate)
 	a.serverRoute(mux, "POST", "/api/backups/{id}/verify", "backups/{id}/verify", authorization.PermBackupsCreate, a.handleBackupVerify)
+	mux.HandleFunc("GET /api/servers/{serverID}/backups/{id}/download", a.requirePerm(authorization.PermBackupsView,
+		a.requirePerm(authorization.PermFilesManage, a.handleBackupDownload)))
 	a.serverRoute(mux, "POST", "/api/backups/{id}/restore", "backups/{id}/restore", authorization.PermBackupsRestore, a.handleBackupRestore)
 	a.serverRoute(mux, "POST", "/api/backups/{id}/protect", "backups/{id}/protect", authorization.PermBackupsCreate, a.handleBackupProtect)
 	a.serverRoute(mux, "DELETE", "/api/backups/{id}", "backups/{id}", authorization.PermBackupsCreate, a.handleBackupDelete)
@@ -965,6 +974,7 @@ func (a *App) handleHost(w http.ResponseWriter, r *http.Request) {
 	diskT, diskF := monitoring.DiskUsage(a.Home)
 	out := map[string]any{
 		"bind_address":      a.Cfg.BindAddress,
+		"lan_ip":            localLANIPv4(a.Cfg.BindAddress),
 		"port":              a.Cfg.Port,
 		"home":              a.Home,
 		"mem_total":         memT,

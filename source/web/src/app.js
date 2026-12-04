@@ -55,13 +55,13 @@ const INLINE_SOLAR_ICONS = {
 const BUTTON_ICONS = {
   "Activate": "check-circle-linear",
   "Back": "undo-left-linear",
-  "Ban": "lock-keyhole-linear",
+  "Ban": "sledgehammer-bold",
   "Cancel": "close-circle-linear",
   "Choose Archive": "folder-open-linear",
   "Clear view": "trash-bin-trash-linear",
   "Continue": "play-linear",
   "Copy visible": "copy-linear",
-  "Deop": "key-linear",
+  "Deop": "crown-broken",
   "Disable": "close-circle-linear",
   "Discard": "undo-left-linear",
   "Download world": "download-linear",
@@ -70,9 +70,9 @@ const BUTTON_ICONS = {
   "Force stop": "danger-triangle-linear",
   "Generate authenticator secret": "key-linear",
   "Invite user": "add-circle-linear",
-  "Kick": "close-circle-linear",
+  "Kick": "sport-shoe-bold",
   "Make active": "check-circle-linear",
-  "Op": "key-linear",
+  "Op": "crown-bold",
   "Pause": "pause-linear",
   "Pause autoscroll": "pause-linear",
   "Refresh": "refresh-linear",
@@ -90,11 +90,11 @@ const BUTTON_ICONS = {
   "Sign in with a passkey": "key-linear",
   "Start": "power-linear",
   "Stop": "stop-linear",
-  "Unban": "check-circle-linear",
+  "Unban": "adhesive-plaster-bold",
   "Use crop": "gallery-linear",
   "Verify": "shield-check-linear",
   "Whitelist": "shield-check-linear",
-  "Unwhitelist": "shield-keyhole-linear",
+  "Unwhitelist": "shield-cross-bold",
   "list": "users-group-rounded-linear",
   "save-all": "diskette-linear",
 };
@@ -118,7 +118,10 @@ function buttonIconName(label) {
 }
 
 function hydrateSolarIcon(svg) {
-  const data = solarIconData[svg.dataset.solarIcon] || INLINE_SOLAR_ICONS[svg.dataset.solarIcon];
+  const name = svg.dataset.solarIcon;
+  const filled = name.endsWith("-linear") && !name.startsWith("alt-arrow-") && name !== "hamburger-menu-linear"
+    ? name.replace(/-linear$/, "-bold") : name;
+  const data = solarIconData[filled] || solarIconData[name] || INLINE_SOLAR_ICONS[name];
   if (data) svg.innerHTML = data.body;
 }
 
@@ -152,6 +155,10 @@ function lifecycleLoadingIcon(onCycleEnd = null) {
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    svg.innerHTML = '<circle cx="8" cy="12" r="4" fill="currentColor"/><circle cx="16" cy="12" r="4" fill="currentColor"/>';
+    return svg;
+  }
   svg.innerHTML = `
     <path d="M0 0h24v24H0z" fill="none"/>
     <defs>
@@ -279,13 +286,60 @@ function pageFilterMenu(label, modes, onChange, initialValue = modes[0]?.[0]) {
   return control;
 }
 
+const liveToastTimers = new Set();
+const toastInteractionHolds = new Set();
+function pauseAllToasts() { liveToastTimers.forEach((item) => item.pause()); }
+function resumeAllToasts() {
+  if (!toastInteractionHolds.size) liveToastTimers.forEach((item) => item.resume());
+}
+
 function toast(msg, kind = "", iconName = "") {
-  const message = typeof msg === "string" ? msg.trim() : "";
-  const t = el("div", { class: `toast ${kind}${iconName ? " has-icon" : ""}`, role: "status" },
-    iconName ? solarIcon(iconName, "toast-icon") : null,
-    el("span", {}, message || (kind === "err" ? "Something went wrong" : "Notification")));
+  const message = typeof msg === "string" ? msg.trim() : msg;
+  const variant = ({ ok: "success", success: "success", warn: "warning", warning: "warning", err: "error", error: "error", deny: "error", stopped: "stopped" })[kind] || "notice";
+  const icons = { notice: "info-circle-linear", warning: "danger-triangle-linear", success: "check-circle-linear", error: "close-circle-linear", stopped: "stop-bold" };
+  const countdown = el("span", { class: "toast-countdown", "aria-hidden": "true" }, "6s");
+  const close = el("button", { type: "button", class: "toast-close", "aria-label": "Dismiss notification" }, solarIcon("close-linear"));
+  const t = el("div", { class: `toast toast-notification toast-${variant}`, role: variant === "error" ? "alert" : "status" },
+    solarIcon(iconName || icons[variant], "toast-icon"),
+    el("div", { class: "toast-message" }, message || (variant === "error" ? "Something went wrong" : "Notification")),
+    el("span", { class: "toast-controls" }, countdown, close));
   $("#toast-host").append(t);
-  setTimeout(() => t.remove(), 6000);
+  t.querySelectorAll(".toast-server-name").forEach(observeServerNameTicker);
+  const state = { remaining: 6000, startedAt: 0, timer: 0, ticker: 0 };
+  const updateCountdown = () => { countdown.textContent = `${Math.ceil(Math.max(0, state.remaining - (state.timer ? performance.now() - state.startedAt : 0)) / 1000)}s`; };
+  state.dismiss = () => {
+    clearTimeout(state.timer); clearInterval(state.ticker);
+    liveToastTimers.delete(state);
+    toastInteractionHolds.delete(t);
+    t.remove();
+    resumeAllToasts();
+  };
+  state.resume = () => {
+    if (!t.isConnected || state.timer || toastInteractionHolds.size) return;
+    state.startedAt = performance.now();
+    state.timer = setTimeout(state.dismiss, state.remaining);
+    state.ticker = setInterval(updateCountdown, 200);
+    updateCountdown();
+  };
+  state.pause = () => {
+    if (!state.timer) return;
+    clearTimeout(state.timer);
+    clearInterval(state.ticker);
+    state.timer = 0;
+    state.remaining = Math.max(0, state.remaining - (performance.now() - state.startedAt));
+    updateCountdown();
+  };
+  liveToastTimers.add(state);
+  const hold = () => { toastInteractionHolds.add(t); pauseAllToasts(); };
+  const release = () => { toastInteractionHolds.delete(t); resumeAllToasts(); };
+  close.addEventListener("click", state.dismiss);
+  t.addEventListener("mouseenter", hold);
+  t.addEventListener("mouseleave", release);
+  t.addEventListener("focusin", hold);
+  t.addEventListener("focusout", () => setTimeout(() => {
+    if (!t.contains(document.activeElement)) release();
+  }, 0));
+  state.resume();
 }
 
 function offlineWifiIcon() {
@@ -351,20 +405,33 @@ function closeActiveModal() {
 }
 
 // Shared screen caption for controls that need a label away from the pointer.
+function clearScreenCaption(root) {
+  const caption = $("#screen-caption");
+  if (caption?._owner && root.contains(caption._owner)) {
+    caption.hidden = true;
+    caption._owner = null;
+  }
+}
+
 function attachScreenCaption(target, text) {
   let caption = document.getElementById("screen-caption");
   if (!caption) {
     caption = el("div", { id: "screen-caption", class: "screen-caption", hidden: "", "aria-hidden": "true" });
     document.body.append(caption);
   }
-  const show = () => { caption.textContent = text; caption.hidden = false; caption._owner = target; };
-  const hide = () => {
-    if (caption._owner === target) { caption.hidden = true; caption._owner = null; }
+  const show = () => {
+    caption.classList.toggle("screen-caption-page", !!target.closest("#app-view") && !target.closest('[role="dialog"]'));
+    caption.textContent = text;
+    caption.hidden = false;
+    caption._owner = target;
   };
+  const hide = () => clearScreenCaption(target);
+  target.removeAttribute("title");
   target.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") show(); });
   target.addEventListener("pointerleave", hide);
   target.addEventListener("focus", () => { if (target.matches(":focus-visible")) show(); });
   target.addEventListener("blur", hide);
+  return target;
 }
 
 function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
@@ -373,27 +440,37 @@ function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
   modalOnClose = onClose;
   host.innerHTML = "";
   const close = closeActiveModal;
+  const confirmActions = actions.length === 2 && actions.some(([label]) => /^Cancel$/i.test(label));
+  const orderedActions = confirmActions
+    ? [...actions].sort(([a], [b]) => Number(!/^Cancel$/i.test(a)) - Number(!/^Cancel$/i.test(b)))
+    : actions;
   const m = el("div", { class: "overlay", onclick: (e) => { if (e.target === m) close(); } },
     el("div", { class: `modal${modalClass ? " " + modalClass : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title },
-      el("h2", {}, title),
+      el("div", { class: "modal-heading" },
+        el("h2", {}, title),
+        el("button", { class: "modal-close", type: "button", "aria-label": "Close dialog", onclick: close },
+          el("span", { "aria-hidden": "true" }, "×"))),
       ...bodyNodes,
-      el("div", { class: "actions" },
-        ...actions.map(([label, cls, fn]) => {
+      el("div", { class: "actions" + (confirmActions ? " modal-confirm-actions" : "") },
+        ...orderedActions.map(([label, cls, fn, icon]) => {
           const bottomAction = /^(Cancel|Discard)$/i.test(label);
           return el("button", {
             class: "btn " + cls + (bottomAction ? " modal-bottom-action" : ""),
             onclick: (event) => fn(close, event),
-          }, label);
+          }, icon ? solarIcon(icon) : null, label);
         }))));
   host.append(m);
-  requestAnimationFrame(() => m.querySelector("input, select, textarea, button")?.focus());
+  requestAnimationFrame(() => {
+    const firstControl = m.querySelector("input, select, textarea, button:not(.modal-close)");
+    (firstControl || m.querySelector(".modal-close"))?.focus();
+  });
   return close;
 }
 
-function confirmModal(title, message, confirmLabel, onConfirm, danger = true) {
+function confirmModal(title, message, confirmLabel, onConfirm, danger = true, icon = null) {
   modal(title, [el("p", {}, message)], [
     ["Cancel", "ghost", (c) => c()],
-    [confirmLabel, danger ? "danger" : "primary", async (c) => { c(); await onConfirm(); }],
+    [confirmLabel, danger ? "danger" : "primary", async (c) => { c(); await onConfirm(); }, icon],
   ]);
 }
 
@@ -404,7 +481,7 @@ const THEME_KEY = "bonghos.theme";
 const themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
 function themeChoice() {
-  return localStorage.getItem(THEME_KEY) || "system";
+  return localStorage.getItem(THEME_KEY) || "dark";
 }
 
 function applyTheme(choice = themeChoice()) {
@@ -438,8 +515,7 @@ function initializeThemeToggles() {
 }
 
 function setTheme(choice) {
-  if (choice === "system") localStorage.removeItem(THEME_KEY);
-  else localStorage.setItem(THEME_KEY, choice);
+  localStorage.setItem(THEME_KEY, choice);
   applyTheme(choice);
   document.querySelectorAll("[data-theme-choice]").forEach((b) =>
     b.classList.toggle("active", b.dataset.themeChoice === choice));
@@ -519,14 +595,157 @@ const DEMO_SERVERS = [
 ];
 const demoServerState = { 1: "running", 2: "running" };
 let demoOverviewServerId = 1;
+const demoFilesByServer = new Map();
+
+function demoProjectFiles(serverId) {
+  if (!demoFilesByServer.has(serverId)) {
+    const files = [
+      ["world", true, 0, 3600],
+      ["mods", true, 0, 4200],
+      ["server-icon.png", false, 12175, 4800],
+      ["server.properties", false, 914, 7200],
+      ["user_jvm_args.txt", false, 72, 5400],
+      ["eula.txt", false, 9, 8200],
+      ["ops.json", false, 328, 9200],
+      ["forge-1.20.1-47.3.0.jar", false, 8427356, 10200],
+      ["run.sh", false, 124, 11200],
+    ].map(([path, is_dir, size, age]) => ({ path, is_dir, size, mod_time: new Date(Date.now() - age * 1000).toISOString() }));
+    demoFilesByServer.set(serverId, files);
+  }
+  return demoFilesByServer.get(serverId);
+}
+
 const DEMO_RECENT_SERVERS = [
   { id: "recent-1", display_name: "Weekend Adventure", demo_icon: "server-placeholder.png", last_online: "2 hours ago" },
   { id: "recent-2", display_name: "Skyblock World", demo_icon: "demo-server-bio1.png", last_online: "Yesterday" },
 ];
+function demoRouteServerOptions() {
+  return DEMO_SERVERS.filter((server) => server.server_type !== "demo-placeholder" &&
+    (!server.server_directory_id || DEMO_DIRECTORIES.some((directory) => directory.id === server.server_directory_id && directory.linked)))
+    .map((server) => ({
+      id: server.id, name: server.display_name, server_type: server.server_type, demo_icon: server.demo_icon,
+      created_at: server.created_at || "2026-11-28T03:12:00Z",
+      events: !server.server_type || server.server_type.startsWith("minecraft-java")
+        ? ["server_started", "server_stopped", "player_joined", "player_left"] : ["server_started", "server_stopped"],
+    }));
+}
+
+const demoDiscordGuild = "223456789012345678";
+const demoDiscordChannels = ["survival", "bedrock", "hytale", "terraria", "operations"].map((name, index) => ({
+  id: `12345678901234568${index}`, name, type: "channel", guild_id: demoDiscordGuild, guild_name: "Bonghos Community",
+  added_at: "2026-12-01T07:28:00Z", connected: true,
+}));
+const demoTelegramChat = "-1001234567890";
+const demoBuildChat = "-1005555555555";
+const demoPlayersChat = "-1009876543210";
+const demoCreativeGuild = "223456789012345679";
+const demoEventsGuild = "223456789012345680";
 const DEMO_BOTS = [
-  { id: 1, name: "Server alerts", provider: "telegram", destination_id: "-1001234567890", destinations: [{ id: "-1001234567890", name: "Server staff", type: "supergroup", photo_url: "/demo-server-bio1.png", forum: true, thread_id: 23, thread_name: "Server alerts" }, { id: "-1009876543210", name: "Players", type: "supergroup", photo_url: "/demo-server-creative-lab.png" }], discovered_destinations: [{ id: "-1001234567890", name: "Server staff", type: "supergroup", photo_url: "/demo-server-bio1.png", discovered_at: new Date(Date.now() - 21 * 86400000).toISOString() }, { id: "-1009876543210", name: "Players", type: "supergroup", photo_url: "/demo-server-creative-lab.png", discovered_at: new Date(Date.now() - 14 * 86400000).toISOString() }, { id: "-1005555555555", name: "Build Team", type: "supergroup", discovered_at: new Date(Date.now() - 2 * 86400000).toISOString() }], enabled: true, notify_server_started: true, notify_server_stopped: true, notify_player_joined: true, notify_player_left: true, token_configured: true },
-  { id: 2, name: "Staff channel", provider: "discord", dns_server: "", destination_id: "123456789012345678", destinations: [{ id: "123456789012345678", name: "bot-spam", type: "channel", guild_id: "223456789012345678", guild_name: "Bonghos Community", guild_icon: "demo" }], discovered_destinations: [{ id: "223456789012345678", name: "Bonghos Community", type: "guild", guild_id: "223456789012345678", guild_name: "Bonghos Community", guild_icon: "demo", discovered_at: new Date(Date.now() - 18 * 86400000).toISOString() }, { id: "323456789012345678", name: "Creative Server", type: "guild", guild_id: "323456789012345678", guild_name: "Creative Server", discovered_at: new Date(Date.now() - 5 * 86400000).toISOString() }], enabled: false, notify_server_started: true, notify_server_stopped: true, notify_player_joined: false, notify_player_left: false, token_configured: true },
+  {
+    id: 1, name: "Server alerts", provider: "telegram", destination_id: demoTelegramChat,
+    destinations: [
+      { id: demoTelegramChat, name: "Server staff", type: "supergroup", connected: true,
+        thread_id: 23, thread_name: "Server alerts", added_at: "2026-12-01T07:28:00Z" },
+      { id: demoTelegramChat, name: "Server staff", type: "supergroup", connected: true,
+        thread_id: 91, thread_name: "Admin chat", added_at: "2026-12-01T08:00:00Z" },
+      { id: demoBuildChat, name: "Build Team", type: "supergroup", connected: true,
+        thread_id: 31, thread_name: "Build alerts", added_at: "2026-12-02T04:10:00Z" },
+      { id: demoPlayersChat, name: "Weekend Players", type: "group", connected: true,
+        added_at: "2026-12-02T08:15:00Z" },
+    ],
+    discovered_destinations: [
+      { id: demoTelegramChat, name: "Server staff", type: "supergroup",
+        photo_url: "/demo-server-bio1.png", joined_at: "2026-11-28T03:12:00Z" },
+      { id: demoBuildChat, name: "Build Team", type: "supergroup",
+        photo_url: "/demo-server-creative-lab.png", joined_at: "2026-11-30T05:20:00Z" },
+      { id: demoPlayersChat, name: "Weekend Players", type: "group", joined_at: "2026-12-01T10:00:00Z" },
+    ],
+    routes: [
+      { id: 1, destination_id: demoTelegramChat, thread_id: 23, server_id: 1, enabled: true,
+        notify_server_started: true, notify_server_stopped: true, notify_player_joined: true, notify_player_left: false },
+      { id: 2, destination_id: demoTelegramChat, thread_id: 91, server_id: 0, enabled: true,
+        notify_server_started: true, notify_server_stopped: true, notify_player_joined: false, notify_player_left: false },
+      { id: 9, destination_id: demoBuildChat, thread_id: 31, server_id: 2, enabled: true,
+        notify_server_started: false, notify_server_stopped: false, notify_player_joined: true, notify_player_left: true },
+      { id: 10, destination_id: demoPlayersChat, thread_id: 0, server_id: 4, enabled: true,
+        notify_server_started: true, notify_server_stopped: true, notify_player_joined: false, notify_player_left: false },
+    ],
+    enabled: true, notify_server_started: true, notify_server_stopped: true,
+    notify_player_joined: true, notify_player_left: true, token_configured: true,
+  },
+  {
+    id: 2, name: "Staff channel", provider: "discord", dns_server: "", destination_id: demoDiscordChannels[0].id,
+    destinations: [
+      ...demoDiscordChannels,
+      { id: "123456789012345685", name: "build-alerts", type: "channel", guild_id: demoCreativeGuild,
+        guild_name: "Creative Workshop", added_at: "2026-12-02T04:40:00Z", connected: true },
+      { id: "123456789012345686", name: "announcements", type: "channel", guild_id: demoEventsGuild,
+        guild_name: "Adventure Club", added_at: "2026-12-02T08:30:00Z", connected: true },
+    ],
+    discovered_destinations: [
+      { id: demoDiscordGuild, name: "Bonghos Community", type: "guild", guild_id: demoDiscordGuild,
+        guild_name: "Bonghos Community", photo_url: "/demo-server-bio1.png", joined_at: "2026-11-28T03:12:00Z" },
+      { id: demoCreativeGuild, name: "Creative Workshop", type: "guild", guild_id: demoCreativeGuild,
+        guild_name: "Creative Workshop", photo_url: "/demo-server-creative-lab.png", joined_at: "2026-11-30T06:30:00Z" },
+      { id: demoEventsGuild, name: "Adventure Club", type: "guild", guild_id: demoEventsGuild,
+        guild_name: "Adventure Club", joined_at: "2026-12-01T08:10:00Z" },
+    ],
+    routes: [
+      ...[1, 4, 5, 6, 1, 6].map((serverID, index) => ({
+        id: index + 3, destination_id: demoDiscordChannels[Math.min(index, 4)].id, thread_id: 0, server_id: serverID,
+        enabled: true, notify_server_started: index !== 5, notify_server_stopped: index !== 4,
+        notify_player_joined: index === 0, notify_player_left: false,
+      })),
+      { id: 11, destination_id: "123456789012345685", thread_id: 0, server_id: 2, enabled: true,
+        notify_server_started: true, notify_server_stopped: false, notify_player_joined: true, notify_player_left: false },
+      { id: 12, destination_id: "123456789012345686", thread_id: 0, server_id: 5, enabled: true,
+        notify_server_started: true, notify_server_stopped: true, notify_player_joined: false, notify_player_left: false },
+    ],
+    enabled: true, notify_server_started: true, notify_server_stopped: true,
+    notify_player_joined: false, notify_player_left: false, token_configured: true,
+  },
 ];
+
+function demoBotRoute(method, botID, routeID, test, payload) {
+  const bot = DEMO_BOTS.find((entry) => entry.id === botID);
+  if (!bot) throw new Error("Notification bot not found");
+  const routes = bot.routes;
+  const route = routes.find((entry) => entry.id === routeID);
+  if (routeID && !route) throw new Error("Notification route not found");
+  if (test) {
+    const destination = bot.destinations.find((entry) => entry.id === route.destination_id && (entry.thread_id || 0) === route.thread_id);
+    if (!bot.enabled || !route.enabled || !route.server_id || !destination?.connected) throw new Error("Route is unavailable");
+    return { ok: true };
+  }
+  if (method === "DELETE") {
+    bot.routes = routes.filter((entry) => entry.id !== routeID);
+    return { ok: true };
+  }
+  const serverID = payload.server_id ?? route?.server_id;
+  const server = demoRouteServerOptions().find((entry) => entry.id === serverID);
+  if (payload.server_id !== undefined && !server) throw new Error("Choose an available game server");
+  const destinationID = route?.destination_id ?? payload.destination_id;
+  const threadID = route?.thread_id ?? payload.thread_id;
+  if (routes.some((entry) => entry.id !== routeID && entry.destination_id === destinationID &&
+    entry.thread_id === threadID && entry.server_id === serverID)) throw new Error("This game server already has a route");
+  if (method === "PATCH") {
+    for (const [field, value] of Object.entries(payload)) {
+      if (field.startsWith("notify_") && value && !server?.events.includes(field.slice("notify_".length))) {
+        throw new Error("This game doesn’t report this event yet");
+      }
+    }
+    Object.assign(route, payload);
+    return { ...route };
+  }
+  if (!bot.destinations.some((entry) => entry.id === destinationID &&
+    (entry.thread_id || 0) === threadID && entry.connected)) throw new Error("Notification destination is disconnected");
+  const created = { id: ++demoBotRouteID, destination_id: destinationID, thread_id: threadID, server_id: serverID, enabled: true };
+  for (const [field] of BOT_EVENT_FIELDS) created[field] = !!bot[field] && server.events.includes(field.slice("notify_".length));
+  routes.push(created);
+  return { ...created };
+}
+
+let demoBotRouteID = Math.max(...DEMO_BOTS.flatMap((bot) => bot.routes.map((route) => route.id)));
 let DEMO_PLAYIT = {
   enabled: false, account_mode: "guest", management_mode: "none",
   secret_configured: false, agent_id: "", agent_name: "", tunnel_id: "", public_address: "",
@@ -554,6 +773,7 @@ const DEMO_CONSOLE = [
   "[19:27:43] [Server thread/INFO]: Loading Forge mods from /home/klaude/bonghos/servers/minecraft-java/modded/bio1/mods",
   "[19:28:12] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2475ms behind",
   "[19:28:40] [Server thread/INFO]: Steve joined the game",
+  "[19:28:50] [Server thread/INFO]: [Server] Welcome to the server!",
   "[19:29:04] [Server thread/ERROR]: Example datapack warning for visual review only",
 ];
 const DEMO_INVITE_TOKEN = "demo-invite";
@@ -609,11 +829,37 @@ async function developmentBotApi(path, opts = {}) {
   return payload;
 }
 
+const demoSchedulesByServer = new Map();
+let demoScheduleId = 2;
+
 async function demoApi(path, opts = {}) {
   await demoDelay();
   const method = opts.method || "GET";
   const clean = path.split("?")[0];
   const query = new URL(path, "http://bonghos.demo").searchParams;
+  const playerActionRoute = clean.match(/^\/servers\/(\d+)\/players\/action$/);
+  if (playerActionRoute && method === "POST") {
+    return { ok: true, saved_for_next_start: demoServerState[Number(playerActionRoute[1])] !== "running" };
+  }
+  const scheduleRoute = clean.match(/^\/servers\/(\d+)\/schedules(?:\/(\d+)(\/run)?)?$/);
+  if (scheduleRoute) {
+    const serverId = Number(scheduleRoute[1]);
+    if (!demoSchedulesByServer.has(serverId)) {
+      demoSchedulesByServer.set(serverId, serverId === 1 ? await demoApi("/schedules") : []);
+    }
+    const schedules = demoSchedulesByServer.get(serverId);
+    if (method === "GET") return [...schedules];
+    if (method === "POST" && !scheduleRoute[2]) {
+      const schedule = { ...opts.json, id: ++demoScheduleId };
+      schedules.push(schedule);
+      return schedule;
+    }
+    const index = schedules.findIndex((schedule) => schedule.id === Number(scheduleRoute[2]));
+    if (index === -1) throw new Error("Schedule not found for this server.");
+    if (method === "PATCH") Object.assign(schedules[index], opts.json);
+    if (method === "DELETE") schedules.splice(index, 1);
+    return { ok: true };
+  }
   if (method === "GET" && clean === "/game-types") return [
     { id: "minecraft-java-modded", name: "Minecraft Java Modded" },
     { id: "minecraft-java-vanilla", name: "Minecraft Java Vanilla" },
@@ -674,14 +920,22 @@ async function demoApi(path, opts = {}) {
       DEMO_DIRECTORIES.push(dir);
     }
     dir.linked = true;
+    dir.dismissed = false;
     return demoDiscoverDirectory(dir, !opts.json?.review_only);
   }
-  const demoDirectory = clean.match(/^\/server-directories\/(\d+)(?:\/(projects|discover))?$/);
+  const demoDirectory = clean.match(/^\/server-directories\/(\d+)(?:\/(projects|discover|dismiss))?$/);
   if (demoDirectory) {
     const dir = DEMO_DIRECTORIES.find((entry) => entry.id === Number(demoDirectory[1]));
+    if (demoDirectory[2] === "dismiss" && method === "POST") {
+      if (!dir || dir.linked || dir.dismissed) throw new Error("Unlinked directory notice not found.");
+      dir.dismissed = true;
+      return { ok: true };
+    }
     if (!dir?.linked) throw new Error("Linked directory not found.");
     if (!demoDirectory[2] && method === "DELETE") {
       dir.linked = false;
+      dir.dismissed = false;
+      dir.unlinked_at = new Date().toISOString();
       return { ok: true };
     }
     if (demoDirectory[2] === "discover" && method === "POST") return demoDiscoverDirectory(dir, true);
@@ -702,9 +956,26 @@ async function demoApi(path, opts = {}) {
     return { server_type: server.server_type };
   }
   if (DEMO_DEBUG_BOTS && /^\/bots(?:\/|$)/.test(clean)) {
-    return developmentBotApi(clean, opts);
+    return developmentBotApi(path, opts);
   }
   if (method !== "GET") {
+    if (method === "POST" && (clean === "/files/rename" || clean === "/files/copy-file")) {
+      const { from, to } = opts.json;
+      const files = demoProjectFiles(Number(query.get("server_id")) || demoOverviewServerId);
+      if (!files.some((entry) => entry.path === from)) throw new Error("Source file or folder not found.");
+      if (files.some((entry) => entry.path === to)) throw new Error("Destination already exists.");
+      if (to.startsWith(from + "/")) throw new Error("A folder cannot be moved into itself.");
+      if (clean === "/files/copy-file") {
+        const entry = files.find((file) => file.path === from);
+        if (entry.is_dir) throw new Error("Source must be a regular file.");
+        files.push({ ...entry, path: to });
+        return { ok: true };
+      }
+      for (const entry of files) {
+        if (entry.path === from || entry.path.startsWith(from + "/")) entry.path = to + entry.path.slice(from.length);
+      }
+      return { ok: true };
+    }
     if (clean === "/auth/login") return demoUserSnapshot();
     if (clean === "/account/reauth/password") return { action_token: "demo-account-action" };
     if (clean === "/account/password") return { ok: true };
@@ -822,12 +1093,15 @@ async function demoApi(path, opts = {}) {
       return { bot_username: "bonghos_demo_bot", groups: DEMO_TELEGRAM_GROUPS.map((group) => ({ ...group })) };
     }
     if (method === "POST" && clean === "/bots") {
-      const created = { id: Math.max(0, ...DEMO_BOTS.map((bot) => bot.id)) + 1, ...opts.json, token_configured: true };
+      const created = { id: Math.max(0, ...DEMO_BOTS.map((bot) => bot.id)) + 1,
+        destinations: [], routes: [], ...opts.json, token_configured: true };
       delete created.token;
       if (Array.isArray(created.destinations) && created.destinations.length) created.destination_id = created.destinations[0].id;
       DEMO_BOTS.push(created);
       return { ...created };
     }
+    const botRouteMatch = clean.match(/^\/bots\/(\d+)\/routes(?:\/(\d+)(\/test)?)?$/);
+    if (botRouteMatch) return demoBotRoute(method, Number(botRouteMatch[1]), Number(botRouteMatch[2] || 0), !!botRouteMatch[3], opts.json || {});
     const botMatch = clean.match(/^\/bots\/(\d+)$/);
     if (botMatch) {
       const index = DEMO_BOTS.findIndex((bot) => bot.id === Number(botMatch[1]));
@@ -849,6 +1123,10 @@ async function demoApi(path, opts = {}) {
       const bot = DEMO_BOTS.find((entry) => entry.id === Number(demoBotTest[1]));
       if (!bot) throw new Error("Notification bot not found");
       if (!bot.enabled) throw new Error("Notification bot is disabled");
+      const destinationId = query.get("destination_id");
+      if (destinationId && !bot.destinations?.some((entry) => entry.id === destinationId)) {
+        throw new Error("Notification destination not found");
+      }
       return { ok: true };
     }
     const passkeyMatch = clean.match(/^\/passkeys\/(\d+)$/);
@@ -903,6 +1181,8 @@ async function demoApi(path, opts = {}) {
       ? "https://t.me/bonghos_demo_bot?startgroup"
       : "https://discord.com/oauth2/authorize?client_id=1536799744431755275&scope=bot%20applications.commands&permissions=274877910016&integration_type=0" };
   }
+  const scopedBackups = clean.match(/^\/servers\/(\d+)\/backups$/);
+  if (scopedBackups) return Number(scopedBackups[1]) <= 2 ? demoApi("/backups") : [];
   const scopedStatus = clean.match(/^\/servers\/(\d+)\/status$/);
   if (scopedStatus) {
     const id = Number(scopedStatus[1]);
@@ -918,10 +1198,11 @@ async function demoApi(path, opts = {}) {
     case "/auth/csrf": return { csrf: "demo-csrf-token" };
     case "/auth/me": return demoUserSnapshot();
     case `/invitations/${DEMO_INVITE_TOKEN}`: return { role: "admin" };
-    case "/bots": return DEMO_BOTS.map((bot) => ({ ...bot }));
+    case "/bots": return structuredClone(DEMO_BOTS);
+    case "/bots/options": return { servers: demoRouteServerOptions() };
     case "/playit": return { ...DEMO_PLAYIT };
     case "/version": return { version: "0.3.0-rc.1-demo" };
-    case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES, active_id: 1,
+    case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
       states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped" }])) };
     case "/server/status": return { server_id: demoOverviewServerId, state: demoServerState[demoOverviewServerId] || "stopped" };
     case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
@@ -941,7 +1222,7 @@ async function demoApi(path, opts = {}) {
         : DEMO_METRICS[DEMO_METRICS.length - 1],
     };
     case "/host": return {
-      bind_address: "127.0.0.1", port: 8080, home: "/home/demo/bonghos",
+      bind_address: "127.0.0.1", lan_ip: "192.168.1.42", port: 8080, home: "/home/demo/bonghos",
       session_hours: 72,
       metrics_interval_seconds: 10,
       mem_total: 32 * 1024 * 1024 * 1024, mem_available: 18 * 1024 * 1024 * 1024,
@@ -991,10 +1272,10 @@ async function demoApi(path, opts = {}) {
       };
     }
     case "/players": return { players: [
-      { username: "iKlaude", uuid: "03c69a88-5438-4b03-952a-17efcbcfe6f7", online: true, op: true, whitelisted: true, last_seen_at: new Date().toISOString(), observed_playtime_seconds: 7342 },
-      { username: "Alex", online: true, last_seen_at: new Date().toISOString(), observed_playtime_seconds: 3922 },
-      { username: "Long_Name_With_Underscores", online: true, last_seen_at: new Date().toISOString(), observed_playtime_seconds: 18422 },
-      { username: "OfflineMiner", online: false, banned: true, last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 7521 },
+      { username: "iKlaude", uuid: "03c69a88-5438-4b03-952a-17efcbcfe6f7", online: true, op: true, whitelisted: true, first_seen_at: new Date(Date.now() - 12 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 7342 },
+      { username: "Alex", online: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 3922 },
+      { username: "Long_Name_With_Underscores", online: true, first_seen_at: new Date(Date.now() - 7 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 18422 },
+      { username: "OfflineMiner", online: false, banned: true, first_seen_at: new Date(Date.now() - 20 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 7521 },
     ] };
     case "/files": {
       if (query.get("root") === "servers") {
@@ -1009,17 +1290,11 @@ async function demoApi(path, opts = {}) {
         }));
         return [];
       }
-      return [
-        { name: "world", is_dir: true, size: 0, mod_time: new Date(Date.now() - 3600000).toISOString() },
-        { name: "mods", is_dir: true, size: 0, mod_time: new Date(Date.now() - 4200000).toISOString() },
-        { name: "server-icon.png", is_dir: false, size: 12175, mod_time: new Date(Date.now() - 4800000).toISOString() },
-        { name: "server.properties", is_dir: false, size: 914, mod_time: new Date(Date.now() - 7200000).toISOString() },
-        { name: "user_jvm_args.txt", is_dir: false, size: 72, mod_time: new Date(Date.now() - 5400000).toISOString() },
-        { name: "eula.txt", is_dir: false, size: 9, mod_time: new Date(Date.now() - 8200000).toISOString() },
-        { name: "ops.json", is_dir: false, size: 328, mod_time: new Date(Date.now() - 9200000).toISOString() },
-        { name: "forge-1.20.1-47.3.0.jar", is_dir: false, size: 8427356, mod_time: new Date(Date.now() - 10200000).toISOString() },
-        { name: "run.sh", is_dir: false, size: 124, mod_time: new Date(Date.now() - 11200000).toISOString() },
-      ];
+      const path = query.get("path") || "";
+      const prefix = path ? path + "/" : "";
+      return demoProjectFiles(Number(query.get("server_id")) || demoOverviewServerId)
+        .filter((entry) => entry.path.startsWith(prefix) && entry.path !== path && !entry.path.slice(prefix.length).includes("/"))
+        .map((entry) => ({ ...entry, name: entry.path.slice(prefix.length) }));
     }
     case "/files/upload": throw new Error("File uploads are unavailable in demo mode.");
     case "/files/content": return { content: "motd=A precise Bonghos local demo\nserver-port=25565\nmax-players=20\n" };
@@ -1081,6 +1356,17 @@ function demoRolePermissionsPayload() {
 // API
 // ---------------------------------------------------------------------------
 let csrfToken = "";
+
+function selectedServerAPIPath(path) {
+  const url = new URL(path, location.origin);
+  const explicitId = url.searchParams.get("server_id");
+  const id = explicitId || S.selectedServerId;
+  if (!id || url.searchParams.get("root") === "servers") return path;
+  const endpoint = url.pathname.replace(/^\/server\//, "/");
+  if (!/^\/(?:start|stop|restart|force-stop|status|diagnostics|command|overview|events|metrics|console\/history|players(?:\/action)?|backups(?:\/(?!storage$)[^/]+(?:\/(?:verify|restore|protect))?)?|schedules(?:\/[^/]+(?:\/(?:run|history))?)?|files(?:\/[^/]+)?|configuration(?:\/[^/]+)?)$/.test(endpoint)) return path;
+  url.searchParams.delete("server_id");
+  return `/servers/${encodeURIComponent(id)}${endpoint}${url.search}`;
+}
 async function api(path, opts = {}) {
   if (DEMO_MODE) return demoApi(path, opts);
   const headers = opts.headers || {};
@@ -1089,7 +1375,7 @@ async function api(path, opts = {}) {
     headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(opts.json);
   }
-  const res = await fetch("/api" + path, { ...opts, headers, credentials: "same-origin" });
+  const res = await fetch("/api" + selectedServerAPIPath(path), { ...opts, headers, credentials: "same-origin" });
   if (res.status === 401 && !path.startsWith("/auth/")) {
     showLogin();
     throw new Error("Session expired — please sign in again.");
@@ -1113,14 +1399,16 @@ async function api(path, opts = {}) {
 const S = {
   me: null,
   servers: [],
+  serversLoaded: false,
   serverStates: {},
   serverCardRequests: new Map(),
   updateServerCard: null,
-  serverType: "minecraft-java-modded",
+  serverType: "all",
   activeId: 0,
   status: { state: "stopped" },
   ws: null,
-  page: "overview",
+  page: "servers",
+  selectedServerId: null,
   overviewReturn: false,
   lifecyclePending: null,
   onlinePlayerCount: null,
@@ -1145,8 +1433,11 @@ const S = {
   performanceTarget: "",
   serverTargetId: null,
   managedServerId: null,
+  backupServerId: null,
+  scheduleServerId: null,
   serverManagementReturn: false,
   consoleReturn: false,
+  overviewFromServers: false,
   pendingFileOpen: null,
   perfIntervalSeconds: 2,
   uptimeBase: null,
@@ -1156,7 +1447,9 @@ const canAny = (...permissions) => permissions.some(can);
 
 function syncCurrentUserUI() {
   if (!S.me) return;
-  $("#whoami").textContent = `${esc(S.me.username)} · ${esc(S.me.role)}`;
+  const whoami = $("#whoami");
+  whoami.classList.toggle("hidden", DEMO_MODE);
+  if (!DEMO_MODE) whoami.textContent = `${esc(S.me.username)} · ${esc(S.me.role)}`;
   const control = $("#demo-role-control");
   const select = $("#demo-role-select");
   control?.classList.toggle("hidden", !DEMO_MODE);
@@ -1173,7 +1466,7 @@ function changeDemoUserRole(role) {
   const url = new URL(location.href);
   if (role === "owner") url.searchParams.delete("demo-role");
   else url.searchParams.set("demo-role", role);
-  history.replaceState(null, "", url);
+  history.replaceState(history.state, "", url);
 
   syncCurrentUserUI();
   buildNav();
@@ -1304,12 +1597,14 @@ function connectWS() {
   if (DEMO_MODE) return;
   if (S.ws) try { S.ws.close(); } catch {}
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${location.host}/api/ws`);
+  const endpoint = S.selectedServerId ? `/api/servers/${S.selectedServerId}/ws` : "/api/ws";
+  const ws = new WebSocket(`${proto}//${location.host}${endpoint}`);
   S.ws = ws;
   ws.onopen = async () => {
     wsRetry = 1000;
     try {
       const me = await api("/auth/me");
+      if (S.ws !== ws) return;
       const changed = me.role !== S.me.role || JSON.stringify(me.permissions || []) !== JSON.stringify(S.me.permissions || []);
       S.me = me;
       syncCurrentUserUI();
@@ -1323,7 +1618,7 @@ function connectWS() {
         }
       }
     } catch {
-      showLogin();
+      if (S.ws === ws) showLogin();
       return;
     }
     // Always-on topics: status and long-running operations must keep arriving
@@ -1337,13 +1632,14 @@ function connectWS() {
     if (S.page === "servers") refreshServerCardStates();
   };
   ws.onmessage = (ev) => {
+    if (S.ws !== ws) return;
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     handleEvent(m);
   };
   ws.onclose = () => {
     updatePerformanceFreshness();
-    if (!S.me) return;
-    setTimeout(connectWS, wsRetry);
+    if (!S.me || S.ws !== ws) return;
+    setTimeout(() => { if (S.me && S.ws === ws) connectWS(); }, wsRetry);
     wsRetry = Math.min(wsRetry * 2, 15000);
   };
 }
@@ -1356,8 +1652,12 @@ function handleEvent(m) {
     appendConsoleLine(data.line);
   } else if (topic === "servers" && type === "server_status") {
     applyServerCardStatus(data);
+  } else if (topic === "servers" && type === "directories_changed") {
+    if (S.page === "servers") renderPage();
+    else refreshServers();
   } else if (type === "status") {
     S.status = data || S.status;
+    updateStartNotification(S.status.server_id || S.selectedServerId, S.status.state);
     markLifecyclePendingSettled(S.status.state);
     renderStatusPill();
     refreshEULANotice();
@@ -1573,6 +1873,7 @@ function showLogin() {
   stopPerformanceInternetPolling();
   cancelPerformanceSpeedTest();
   S.me = null;
+  S.selectedServerId = null;
   if (S.ws) try { S.ws.close(); } catch {}
   $("#app-view").classList.add("hidden");
   $("#login-view").classList.remove("hidden");
@@ -1672,7 +1973,12 @@ async function boot() {
     S.consoleLines = [...DEMO_CONSOLE];
     S.perf = [...DEMO_METRICS];
     enterApp();
-    setTimeout(() => toast("Demo mode uses local mock data. No server changes are made.", "ok"), 200);
+    setTimeout(() => {
+      toast("Demo mode uses local mock data. No server changes are made.");
+      toast("Warning toast preview", "warn");
+      toast("Success toast preview", "ok");
+      toast("Error toast preview", "err");
+    }, 200);
     return;
   }
   const c = await api("/auth/csrf");
@@ -1787,28 +2093,28 @@ $("#logout-btn").addEventListener("click", async () => {
 });
 
 function enterApp() {
+  S.serversLoaded = false;
   clearLoginTurnstileWidget();
   $("#login-view").classList.add("hidden");
   $("#app-view").classList.remove("hidden");
   syncCurrentUserUI();
   buildNav();
-  refreshPlayerCount();
   connectWS();
-  refreshServers().then(() => navigate(hashPage() || S.page, { replaceHash: true }));
+  refreshServers().then(navigateFromHash);
 }
 
 // ---------------------------------------------------------------------------
 // navigation
 // ---------------------------------------------------------------------------
 const PAGES = [
-  { section: "Operate", id: "overview", label: "Overview", icon: "home-2-linear", perm: "server.view" },
-  { section: "Operate", id: "console", label: "Console", icon: "command-linear", perm: "server.console.view" },
-  { section: "Operate", id: "performance", label: "Performance", icon: "chart-2-linear", perm: "server.performance.view" },
-  { section: "Operate", id: "players", label: "Players", icon: "users-group-rounded-linear", perm: "server.players.view" },
-  { section: "Manage", id: "servers", label: "Servers", icon: "server-square-linear", perm: "server.view" },
+  { section: "", id: "servers", label: "Servers", icon: "server-square-linear", perm: "server.view" },
+  { section: "Manage", id: "overview", label: "Overview", icon: "home-2-linear", perm: "server.view" },
+  { section: "Manage", id: "console", label: "Console", icon: "command-linear", perm: "server.console.view" },
+  { section: "Manage", id: "performance", label: "Performance", icon: "chart-2-linear", perm: "server.performance.view" },
+  { section: "Manage", id: "players", label: "Players", icon: "users-group-rounded-linear", perm: "server.players.view" },
   { section: "Manage", id: "files", label: "Files", icon: "folder-with-files-linear", perm: "server.files.manage" },
   { section: "Manage", id: "configuration", label: "Configuration", icon: "tuning-2-linear", perm: "server.configuration.manage" },
-  { section: "Manage", id: "backups", label: "Backups", icon: "archive-down-minimlistic-linear", perm: "server.backups.view" },
+  { section: "Manage", id: "backups", label: "Backups", icon: "archive-linear", perm: "server.backups.view" },
   { section: "Manage", id: "schedules", label: "Schedules", icon: "calendar-linear", perm: "server.schedules.manage" },
   { section: "System", id: "activity", label: "Activity", icon: "history-linear", perm: "activity.view" },
   { section: "System", id: "users", label: "Users", icon: "users-group-two-rounded-linear", anyPerm: ["users.manage", "roles.manage"] },
@@ -1823,9 +2129,19 @@ function buildNav() {
   for (const page of PAGES) {
     if (!pageAvailable(page)) continue;
     if (page.section !== lastSection) {
-      nav.append(el("div", { class: "nav-section" }, page.section));
+      const showHint = page.section === "Manage" && !S.selectedServerId && can("server.view");
+      nav.append(el("div", { class: showHint ? "nav-section nav-section-with-hint" : "nav-section" },
+        page.section, showHint ? el("a", {
+          id: "manage-server-hint", class: "nav-select-server", href: "#servers", hidden: "",
+          onclick: (event) => {
+            event.preventDefault();
+            S.serverType = "all";
+            navigate("servers", { createServerIfEmpty: !S.servers.length });
+          },
+        }) : null));
       lastSection = page.section;
     }
+    const disabled = page.section === "Manage" && !S.selectedServerId;
     const label = el("span", { class: "nav-item-label" }, page.label,
       page.id === "players"
         ? el("span", { class: "nav-player-count", id: "nav-player-count" }, `· ${S.onlinePlayerCount ?? "—"}`)
@@ -1839,10 +2155,20 @@ function buildNav() {
       }
       navigate(page.id);
     };
-    nav.append(el("div", { class: "nav-item", "data-page": page.id, tabindex: "0", onclick: openPage, onkeydown: (e) => {
+    nav.append(el("div", { class: "nav-item", "data-page": page.id, tabindex: disabled ? null : "0",
+      "aria-disabled": disabled ? "true" : null, onclick: disabled ? null : openPage, onkeydown: disabled ? null : (e) => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPage(); }
     } }, el("span", { class: "nav-icon", "aria-hidden": "true" }, solarIcon(page.icon)), label));
   }
+  syncManageServerHint();
+}
+
+function syncManageServerHint() {
+  const hint = $("#manage-server-hint");
+  if (!hint) return;
+  const hasServers = S.servers.length > 0;
+  hint.hidden = !S.serversLoaded || (!hasServers && !can("server.import.manage"));
+  hint.textContent = hasServers ? "Select a server" : "Create a server";
 }
 
 function setOnlinePlayerCount(players) {
@@ -1861,17 +2187,25 @@ function updateSidebarLiveStats(sample) {
 
 async function refreshPlayerCount() {
   if (!can("server.players.view")) return;
-  try { setOnlinePlayerCount((await api("/players")).players || []); } catch {}
+  const selectedId = S.selectedServerId;
+  if (!selectedId) return;
+  try {
+    const data = await api("/players");
+    if (selectedId === S.selectedServerId) setOnlinePlayerCount(data.players || []);
+  } catch {}
 }
 
 async function refreshOverviewPlayers() {
   if (S.page !== "overview" || !can("server.players.view")) return;
+  const selectedId = S.selectedServerId;
+  const card = $("#overview-player-summary");
+  if (!card) return;
   try {
     const players = (await api("/players")).players || [];
+    if (S.page !== "overview" || S.selectedServerId !== selectedId || !card.isConnected) return;
     setOnlinePlayerCount(players);
     const onlinePlayers = players.filter((player) => player.online);
-    const card = $("#overview-player-summary");
-    if (card) card.replaceWith(playerSummaryCard(onlinePlayers, onlinePlayers.length, S.overviewMaxPlayers));
+    card.replaceWith(playerSummaryCard(onlinePlayers, onlinePlayers.length, S.overviewMaxPlayers));
   } catch {}
 }
 
@@ -1906,34 +2240,90 @@ function hashPage() {
 }
 
 function syncHash(page, replace) {
-  if (location.hash === "#" + page) return;
+  const route = {
+    page,
+    serverId: S.selectedServerId,
+    fromOverview: S.overviewReturn,
+    fromServers: S.overviewFromServers || S.serverManagementReturn,
+    fromConsole: S.consoleReturn,
+    performanceTarget: S.performanceTarget,
+    backupServerId: S.backupServerId,
+    scheduleServerId: S.scheduleServerId,
+  };
+  const previous = history.state?.bonghosRoute;
   const url = new URL(location.href);
   url.hash = page;
-  const fn = replace ? "replaceState" : "pushState";
-  history[fn](null, "", url);
+  const samePage = location.hash === url.hash && (previous?.serverId ?? null) === route.serverId;
+  const fn = replace || samePage ? "replaceState" : "pushState";
+  history[fn]({ bonghosRoute: route }, "", url);
+}
+
+function selectManagedServer(server) {
+  if (S.selectedServerId !== (server?.id ?? null)) {
+    closeActiveModal();
+    S.selectedServerId = server?.id ?? null;
+    if (DEMO_MODE) demoOverviewServerId = server?.id ?? 1;
+    S.status = S.serverStates[server?.id] || {};
+    S.onlinePlayerCount = null;
+    S.lifecyclePending = null;
+    S.consoleLines = [];
+    S.consoleHistoryRequest++;
+    S.perf = [];
+    renderServerPicker();
+    buildNav();
+    connectWS();
+  }
+  if (server) refreshPlayerCount();
+}
+
+function openServerOverview(server) {
+  selectManagedServer(server);
+  navigate("overview", { fromServers: true });
 }
 
 function navigate(page, opts = {}) {
-  const next = pageAllowed(page) ? page : defaultPage();
+  let next = pageAllowed(page) ? page : defaultPage();
+  const previousPage = S.page;
+  const manage = PAGES.find((entry) => entry.id === next)?.section === "Manage";
+  const needsServer = manage && (!S.selectedServerId || (opts.serverId && opts.fromServers));
+  if (opts.restoreRoute || needsServer) {
+    const server = can("server.view") && S.servers.find((entry) => entry.id === opts.serverId);
+    if (server || opts.restoreRoute) selectManagedServer(server);
+    if (manage && !server) {
+      next = defaultPage();
+      opts = { ...opts, replaceHash: true };
+    }
+  }
   S.page = next;
   S.performanceTarget = next === "performance" ? (opts.performanceTarget || "") : "";
   S.serverTargetId = next === "servers" ? (opts.serverTargetId ?? null) : null;
-  S.managedServerId = next === "files" || next === "configuration" ? (opts.serverId ?? null) : null;
+  S.managedServerId = next === "files" || next === "configuration" ? (opts.serverId ?? S.selectedServerId) : null;
+  S.backupServerId = next === "backups" ? (opts.restoreRoute ? (opts.backupServerId ?? null) : (opts.fromServers ? opts.serverId : null)) : null;
+  S.scheduleServerId = next === "schedules" ? (opts.restoreRoute ? (opts.scheduleServerId ?? null) : (opts.fromServers ? opts.serverId : null)) : null;
   S.overviewReturn = !!opts.fromOverview && (next === "players" || next === "servers" || next === "configuration" || next === "performance");
+  S.overviewFromServers = !!opts.fromServers && next === "overview";
   S.serverManagementReturn = !!opts.fromServers && (next === "files" || next === "configuration");
   S.consoleReturn = !!opts.fromConsole && (next === "servers" || next === "files" || next === "configuration");
   setSidebarOpen(false);
-  if (!opts.fromHash) syncHash(next, !!opts.replaceHash);
+  syncHash(next, !!opts.replaceHash);
   syncPageSubscription(next);
   document.querySelectorAll(".nav-item").forEach((n) =>
     n.classList.toggle("active", n.dataset.page === next));
+  if (previousPage === "overview" && next === "overview") {
+    renderPage();
+    return;
+  }
   const previous = $("#main");
   const main = previous.cloneNode(false);
+  main.classList.remove("overview-switching");
+  main.removeAttribute("aria-busy");
   const title = PAGES.find((entry) => entry.id === next)?.label || "Bonghos";
-  main.append(pageHeader(title), el("p", { class: "muted", role: "status" }, "Loading…"));
+  const loadingBack = next === "overview" ? overviewBackButton() : null;
+  main.append(pageHeader(title, null, [], loadingBack), el("p", { class: "muted", role: "status" }, "Loading…"));
   // Async renderers on the previous page can no longer replace this view.
+  clearScreenCaption(previous);
   previous.replaceWith(main);
-  renderPage();
+  renderPage({ createServerIfEmpty: opts.createServerIfEmpty });
 }
 
 function serverScopedPath(path) {
@@ -1944,8 +2334,9 @@ function serverScopedPath(path) {
 function navigateFromHash() {
   if (!S.me) return;
   const page = hashPage();
-  if (page) navigate(page, { fromHash: true });
-  else navigate(defaultPage(), { replaceHash: true });
+  const route = history.state?.bonghosRoute;
+  const restoreRoute = !!page && route?.page === page;
+  navigate(page || defaultPage(), { ...(restoreRoute ? route : {}), restoreRoute, replaceHash: true });
 }
 
 window.addEventListener("hashchange", navigateFromHash);
@@ -1962,10 +2353,47 @@ document.addEventListener("keydown", (event) => {
   if (closeActiveModal() || closeMobileSidebar() || escapeBack()) event.preventDefault();
 });
 
+const startNotifications = new Map();
+const stopNotifications = new Map();
+
+function lifecycleToastMessage(action, name) {
+  return [el("div", {}, action), el("div", { class: "server-name toast-server-name", title: name }, serverNameTrack(name))];
+}
+
+function stopNotification(server) {
+  if (!server?.id) return;
+  stopNotifications.set(String(server.id), server.display_name || server.slug || "Server");
+  toast(lifecycleToastMessage("Stopping", stopNotifications.get(String(server.id))));
+}
+
+function startNotification(server) {
+  if (!server?.id) return;
+  startNotifications.set(String(server.id), server.display_name || server.slug || "Server");
+  toast(lifecycleToastMessage("Starting", startNotifications.get(String(server.id))));
+}
+
+function updateStartNotification(id, state) {
+  const key = String(id);
+  if (stopNotifications.has(key) && state === "stopped") {
+    toast(lifecycleToastMessage("Stopped", stopNotifications.get(key)), "stopped");
+    stopNotifications.delete(key);
+  }
+  if (state === "crashed" || state === "failed") stopNotifications.delete(key);
+  if (!startNotifications.has(key)) return;
+  if (state === "running") {
+    toast(lifecycleToastMessage("Started", startNotifications.get(key)), "ok");
+    startNotifications.delete(key);
+  } else if (state === "crashed" || state === "failed") {
+    startNotifications.delete(key);
+  }
+}
+
 function applyServerCardStatus(status) {
   if (!status?.server_id || !status.state) return;
+  updateStartNotification(status.server_id, status.state);
   const previous = S.serverStates[status.server_id]?.state;
   S.serverStates[status.server_id] = status;
+  if (previous !== status.state) renderStatusPill();
   if (S.page === "servers" && previous !== status.state) S.updateServerCard?.(status.server_id);
 }
 
@@ -1987,12 +2415,20 @@ async function refreshServers() {
     const previous = { ...S.serverStates };
     const d = await api("/servers");
     S.servers = d.servers || [];
+    S.serversLoaded = true;
+    syncManageServerHint();
     S.serverDirectories = d.directories || [];
     S.builtinServerDirectory = d.builtin_directory || "";
     S.activeId = d.active_id || 0;
+    if (S.selectedServerId && can("server.view") && !S.servers.some((server) => server.id === S.selectedServerId)) {
+      selectManagedServer(null);
+      if (PAGES.some((page) => page.id === S.page && page.section === "Manage")) navigate("servers", { replaceHash: true });
+      else syncHash(S.page, true);
+    }
     applyServerCardSnapshot(d.states, previous);
-    const st = await api("/server/status").catch(() => null);
-    if (st) S.status = st;
+    const selectedId = S.selectedServerId;
+    const st = selectedId ? await api("/server/status").catch(() => null) : null;
+    if (st && selectedId === S.selectedServerId) S.status = st;
     renderServerPicker();
   } catch (e) { /* server list may 403 for some roles */ }
 }
@@ -2083,38 +2519,40 @@ function renderServerPicker() {
   const host = $("#server-picker"); host.innerHTML = "";
   const header = $("#sidebar-project-header");
   header?.querySelector(":scope > .server-picker-icon")?.remove();
-  const active = S.servers.find((s) => s.id === S.activeId);
-  const name = active ? active.display_name : "None selected";
-  const icon = active
-    ? el("span", { class: "server-status-icon server-picker-icon", "aria-hidden": "true" }, serverCardIcon(active))
-    : null;
-  const track = serverNameTrack(name);
-  const ticker = el("div", { class: "server-name", title: name, "aria-label": name },
-    active ? el("a", {
+  const active = S.servers.find((s) => s.id === S.selectedServerId);
+  const art = active ? serverCardIcon(active) : el("span", { class: "server-type-art" });
+  const icon = el("span", { class: "server-status-icon server-picker-icon", "aria-hidden": "true" }, art);
+  const name = active?.display_name;
+  const track = active ? serverNameTrack(name) : null;
+  const ticker = active ? el("div", { class: "server-name", title: name, "aria-label": name },
+    can("server.view") ? el("a", {
       class: "server-name-link",
       href: "#servers",
-      "aria-label": `Open ${name} in Servers`,
+      "aria-label": `Switch server. Selected: ${name}`,
       onclick: (event) => {
         event.preventDefault();
-        navigate("servers", { serverTargetId: active.id });
+        S.serverType = "all";
+        navigate("servers");
       },
-    }, track) : track);
-  if (icon && header) header.prepend(icon);
+    }, track) : track) : el("div", { class: "server-name server-name-empty", "aria-hidden": "true" });
+  header?.prepend(icon);
   host.append(
-    el("div", { class: "server-picker-head" },
-      el("span", { class: "server-kicker" }, "Active project"),
-      renderStatusPillNode({ id: "status-pill" })),
+    el("div", { class: "server-picker-head" }, runningServerCountPill()),
     ticker);
-  observeServerNameTicker(ticker);
+  if (active) observeServerNameTicker(ticker);
 }
 
 function serverStatusBadge(state, opts = {}) {
   const status = String(state || "unknown").toLowerCase();
-  const icons = { running: "play-bold", stopped: "stop-bold", starting: "refresh-linear",
+  const icons = { running: "play-bold", stopped: "stop-bold", observed: "eye-linear", starting: "refresh-linear",
     stopping: "stop-linear", restarting: "refresh-linear", crashed: "danger-triangle-linear" };
   const attrs = { class: `server-status-badge ${status.replace(/[^a-z0-9-]+/g, "-")} ${opts.className || ""}`.trim() };
   if (opts.id) attrs.id = opts.id;
-  return el("span", attrs, solarIcon(icons[status] || "danger-triangle-linear", "server-status-badge-icon"), opts.label || capitalizeFirst(status));
+  const icon = ["starting", "stopping"].includes(status)
+    ? lifecycleLoadingIcon()
+    : solarIcon(icons[status] || "danger-triangle-linear", "server-status-badge-icon");
+  icon.classList.add("server-status-badge-icon");
+  return el("span", attrs, icon, opts.label || capitalizeFirst(status));
 }
 
 function renderStatusPillNode(opts = {}) {
@@ -2125,15 +2563,19 @@ function capitalizeFirst(value) {
   const text = String(value || "");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
+function runningServerCountPill() {
+  const count = S.servers.filter((server) => S.serverStates[server.id]?.state === "running").length;
+  return el("span", { id: "status-pill", class: "server-status-badge running" }, `${count} Running`);
+}
 function renderStatusPill() {
   const p = $("#status-pill");
-  if (p) p.replaceWith(renderStatusPillNode({ id: "status-pill" }));
+  if (p) p.replaceWith(runningServerCountPill());
 }
 
 // ---------------------------------------------------------------------------
 // pages
 // ---------------------------------------------------------------------------
-async function renderPage() {
+async function renderPage({ createServerIfEmpty = false } = {}) {
   const main = $("#main");
   document.body.classList.toggle("security-page-active", S.page === "security");
   try {
@@ -2146,7 +2588,7 @@ async function renderPage() {
       case "backups": return await pageBackups(main);
       case "schedules": return await pageSchedules(main);
       case "performance": return await pagePerformance(main);
-      case "servers": return await pageServers(main);
+      case "servers": return await pageServers(main, createServerIfEmpty);
       case "activity": return await pageActivity(main);
       case "users": return await pageUsers(main);
       case "account": return pageAccount(main);
@@ -2161,6 +2603,11 @@ async function renderPage() {
 }
 
 function overviewBackButton() {
+  if (S.page === "overview" && S.overviewFromServers) return el("button", {
+    class: "btn ghost page-back-button", type: "button",
+    "aria-label": "Back to Servers", title: "Back to Servers",
+    onclick: () => navigate("servers", { serverTargetId: S.selectedServerId }),
+  }, solarIcon("alt-arrow-left-linear"));
   if (S.consoleReturn) return el("button", {
     class: "btn ghost page-back-button", type: "button",
     "aria-label": "Back to Console", title: "Back to Console",
@@ -2183,12 +2630,13 @@ function managedPageBackButton() {
   }, solarIcon("alt-arrow-left-linear"));
 }
 
-function pageHeader(title, subtitle, actions = [], leading = null) {
+function pageHeader(title, subtitle, actions = [], leading = null, actionClassName = "") {
   const heading = el("h1", {}, title);
   const hasSearchFilter = actions.some((action) => action?.classList?.contains("page-search-filter-controls"));
   const neighboringActionCount = actions.filter((action) => action?.matches?.("button, a")).length;
   const actionsClass = [
     "actions",
+    actionClassName,
     hasSearchFilter ? "has-search-filter" : "",
     hasSearchFilter && neighboringActionCount > 1 ? "has-many-actions" : "",
   ].filter(Boolean).join(" ");
@@ -2213,34 +2661,24 @@ function projectContextSubtitle(prefix, project, isActive, includeArticle = true
     includeArticle ? (isActive ? " an " : " a ") : " ",
     el("strong", { class: "project-context-state" }, state),
     " project “",
-    el("span", { class: "project-context-name" }, project.display_name),
+    el("a", { class: "project-context-name", href: "#servers", onclick: (event) => { event.preventDefault(); navigate("servers", { serverTargetId: project.id }); } }, project.display_name),
     "”.");
 }
 
 // ----- overview -------------------------------------------------------------
-function demoServerSections(refresh) {
-  if (!DEMO_MODE) return null;
-  const running = DEMO_SERVERS.filter((server) => demoServerState[server.id] === "running");
-  const row = (server, detail, selectable) => el(selectable ? "button" : "div", {
-    class: "demo-overview-server",
-    ...(selectable ? { type: "button", onclick: () => {
-      demoOverviewServerId = server.id;
-      refresh();
-    }, "aria-current": server.id === demoOverviewServerId ? "true" : null } : {}),
-  }, el("img", { src: server.demo_icon, alt: "", width: "40", height: "40" }),
-  el("span", { class: "demo-overview-server-copy" }, el("strong", {}, server.display_name),
-    el("span", { class: "muted" }, detail)));
-  return el("section", { class: "demo-overview-servers flow-section" },
-    el("h2", {}, "Currently running"),
-    el("div", { class: "demo-overview-server-list" }, ...running.map((server) => row(server, "Running", true))),
-    el("h2", {}, "Recently online"),
-    el("div", { class: "demo-overview-server-list" }, ...DEMO_RECENT_SERVERS.map((server) => row(server, server.last_online, true))));
-}
-
 async function pageOverview(main) {
   const request = {};
+  const selectedId = S.selectedServerId;
   main.overviewRequest = request;
-  const isCurrent = () => main.isConnected && main.overviewRequest === request;
+  const isCurrent = () => main.isConnected && main.overviewRequest === request && S.selectedServerId === selectedId;
+  const switching = main.overviewServerId !== undefined && main.overviewServerId !== selectedId;
+  if (switching) {
+    main.classList.add("overview-switching");
+    main.setAttribute("aria-busy", "true");
+    for (const section of main.children) {
+      if (!section.matches(".demo-overview-arrow")) section.inert = true;
+    }
+  }
   const overviewRequest = api("/overview");
   const showPerformance = can("server.performance.view");
   const showPlayers = can("server.players.view");
@@ -2251,8 +2689,17 @@ async function pageOverview(main) {
   const historyRequest = showPerformance ? api("/metrics?hours=1").catch(() => null) : null;
   const playersRequest = showPlayers ? api("/players").catch(() => null) : null;
   let d;
-  try { d = await overviewRequest; }
-  catch (err) { if (isCurrent()) throw err; return; }
+  try {
+    d = await overviewRequest;
+    if (switching && isCurrent()) await Promise.all([hostRequest, eventsRequest, historyRequest, playersRequest]);
+  }
+  catch (err) {
+    if (!isCurrent()) return;
+    main.classList.remove("overview-switching");
+    main.removeAttribute("aria-busy");
+    delete main.overviewServerId;
+    throw err;
+  }
   if (!isCurrent()) return;
   S.status = { state: d.state, detail: d.supervisor, eula: d.eula };
   renderStatusPill();
@@ -2278,21 +2725,16 @@ async function pageOverview(main) {
       total > 0 ? "of " + fmtBytes(total) : "", "overview-live-host-memory", "host-memory-card");
   };
   const hostCPU = Number(s.host_cpu_percent);
-  const loadAverage = Number(s.load1);
   const maxPlayers = Number(d.max_players || s.max_players || 20);
   const playersCard = showPlayers ? playerSummaryCard([], Number(s.online_players || 0), maxPlayers) : null;
   const initialDisk = showPerformance ? diskCard(s) : null;
   const initialMemory = showPerformance ? hostMemoryCard(s) : null;
   S.overviewMaxPlayers = maxPlayers;
   const statusCard = serverStatusCard(d.state, inst);
-  const summaryCards = [statusCard];
-  if (showPerformance) {
-    summaryCards.push(
-      statCard("Uptime", currentUptimeSeconds() === null ? "—" : fmtDur(currentUptimeSeconds()), s.java_pid ? "Java PID " + s.java_pid : "not running", "uptime-value"),
-    );
-  }
-  if (playersCard) summaryCards.push(playersCard);
-  if (initialDisk) summaryCards.push(initialDisk);
+  const uptime = currentUptimeSeconds();
+  const uptimeCard = showPerformance
+    ? statCard("Uptime", uptime === null ? "—" : fmtDur(uptime), s.java_pid ? "Java PID " + s.java_pid : "not running", "uptime-value")
+    : null;
   const projectDetails = [
     el("dt", {}, "MOTD"), el("dd", {}, d.motd || "—"),
     ...(d.playit_address ? [
@@ -2319,32 +2761,18 @@ async function pageOverview(main) {
   if (showSchedules) projectDetails.push(
     el("dt", {}, "Next schedule"), el("dd", {}, d.next_schedule_at ? fmtTime(d.next_schedule_at) : "none"));
 
-  const overviewSections = [
-    pageHeader("Overview", "Server state, resource pressure, backups, and recent events for the active project.", [
-      lifecycleButtons(true),
-    ]),
-
-    // What is happening right now.
-    el("div", { class: "grid cols-4 overview-stat-grid" }, ...summaryCards),
-  ];
-  if (showPerformance) overviewSections.push(
-    // Host health, previously a separate tab.
-    el("div", { class: "grid cols-4 flow-section overview-stat-grid" },
-      statCard("CPU", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—", "whole-machine average",
-        "overview-live-cpu", "performance-host-cpu-card"),
-      statCard("Load average", Number.isFinite(loadAverage) ? loadAverage.toFixed(2) : "—", "1 minute",
-        "overview-live-load", "performance-load-card"),
-      statCard("Process memory", fmtBytes(s.rss_bytes), "resident set (not Java heap)",
-        "overview-live-rss", "allocated-memory-card"),
-      initialMemory),
-
-    // Trends, previously the Performance tab.
-    el("div", { class: "grid cols-2 flow-section" },
-      overviewCPUTrendCard(),
-      overviewMemoryTrendCard()));
+  const cpuCard = showPerformance ? statCard("CPU", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—",
+    "whole-machine average", "overview-live-cpu", "performance-host-cpu-card") : null;
+  const temperatureCard = showPerformance ? statCard("CPU temperature", formatCPUTemperature(s.cpu_temp_celsius),
+    "Avg of CPU sensors", "overview-live-cpu-temp", "performance-chart-cpu-temp") : null;
+  const processCard = showPerformance ? statCard("Process memory", fmtBytes(s.rss_bytes), "resident set (not Java heap)",
+    "overview-live-rss", "allocated-memory-card") : null;
+  const trends = showPerformance ? el("div", { class: "grid cols-2 flow-section" },
+    overviewCPUTrendCard(), overviewMemoryTrendCard()) : null;
+  const controls = lifecycleButtons(true);
+  const back = overviewBackButton();
   const activityContent = el("p", { class: "muted", role: "status" }, "Loading recent activity…");
-  overviewSections.push(
-    el("div", { class: "grid cols-2 flow-section" },
+  const details = el("div", { class: "grid cols-2 flow-section" },
       // The timeline: what the server did, in its own words.
       el("div", { class: "card" },
         el("h3", {}, "Recent activity"),
@@ -2353,12 +2781,21 @@ async function pageOverview(main) {
       el("div", { class: "card" },
         el("h3", {}, "Project"),
         inst ? el("dl", { class: "kv" }, ...projectDetails)
-            : el("p", { class: "muted" }, "No active project selected."))));
+            : el("p", { class: "muted" }, "No active project selected.")));
+  const overviewSections = [
+    pageHeader("Overview", null, [controls], back),
+    el("div", { class: "grid cols-4 overview-stat-grid" }, statusCard, uptimeCard, playersCard, initialDisk),
+    ...(showPerformance ? [
+      el("div", { class: "grid cols-4 flow-section overview-stat-grid" }, cpuCard, temperatureCard, processCard, initialMemory),
+      trends,
+    ] : []),
+    details,
+  ];
   if (DEMO_MODE) {
     const running = DEMO_SERVERS.filter((server) => demoServerState[server.id] === "running");
     const selectOverviewServer = (id) => {
-      demoOverviewServerId = id;
-      pageOverview(main);
+      const server = S.servers.find((entry) => entry.id === id);
+      if (server) openServerOverview(server);
     };
     const arrow = (direction, icon, offset) => el("button", {
       type: "button", class: `btn demo-overview-arrow ${direction}`,
@@ -2372,10 +2809,17 @@ async function pageOverview(main) {
     if (running.length > 1) overviewSections.push(
       arrow("previous", "alt-arrow-left-linear", -1),
       arrow("next", "alt-arrow-right-linear", 1));
-    overviewSections.push(demoServerSections(() => pageOverview(main)));
   }
   overviewSections.splice(1, 0, el("div", { id: "eula-region" }, eulaNotice(d.eula)), el("div", { id: "diagnostics-region" }));
+  const focusedArrow = main.contains(document.activeElement) && document.activeElement.matches(".demo-overview-arrow")
+    ? document.activeElement.classList.contains("next") ? ".next" : ".previous"
+    : "";
+  clearScreenCaption(main);
   main.replaceChildren(...overviewSections);
+  main.overviewServerId = selectedId;
+  main.classList.remove("overview-switching");
+  main.removeAttribute("aria-busy");
+  if (focusedArrow) main.querySelector(`.demo-overview-arrow${focusedArrow}`)?.focus({ preventScroll: true });
   observeServerNameTicker(statusCard.querySelector(".server-name"));
   refreshDiagnostics();
   eventsRequest.then((data) => {
@@ -2396,9 +2840,6 @@ async function pageOverview(main) {
     const sample = { ...s, ...latestPerformanceSample() };
     initialDisk.replaceWith(diskCard(sample, host));
     initialMemory.replaceWith(hostMemoryCard(sample, host));
-    if (sample.load1 == null && Number.isFinite(Number(host.load1))) {
-      setNodeText("overview-live-load", Number(host.load1).toFixed(2));
-    }
   });
   historyRequest?.then((history) => {
     if (!isCurrent() || !Array.isArray(history)) return;
@@ -2594,7 +3035,9 @@ function statCard(title, value, sub, valueId = "", performanceTarget = "") {
       navigate("performance", { performanceTarget, fromOverview: true });
     };
   }
+  const metricIcons = { "uptime-value": "clock-circle-bold", "overview-live-disk-free": "ssd-square-bold", "overview-live-cpu": "cpu-bold", "overview-live-cpu-temp": "temperature-bold", "overview-live-rss": "server-bold", "overview-live-host-memory": "server-bold" };
   return el(performanceTarget ? "a" : "div", attrs,
+    metricIcons[valueId] ? solarIcon(metricIcons[valueId], "overview-metric-icon") : null,
     el("div", { class: "metric-label" + (performanceTarget ? " overview-performance-label-row" : "") },
       title, performanceTarget ? solarIcon("alt-arrow-right-linear", "player-summary-arrow") : null),
     el("div", valueAttrs, String(value)),
@@ -2689,13 +3132,19 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
     if (pendingAction?.settled) armLifecycleCompletionFallback(pendingAction);
   };
   const act = async (path, label, action = "", target = "", button = null) => {
+    const server = S.servers.find((item) => item.id === S.selectedServerId);
+    if (action === "start") startNotification(server);
+    if (action === "stop") stopNotification(server);
     if (action && target) S.lifecyclePending = { action, target, departed: action !== "restart", settled: false, completionTimer: null };
     if (button) showLoading(button);
     try {
       await api(path, { method: "POST", json: {} });
-      toast(label + " requested", "ok");
+      if (action !== "start" && action !== "stop") toast(label + " requested", "ok");
+      else if (DEMO_MODE && server) updateStartNotification(server.id, S.status.state);
       if (target) markLifecyclePendingSettled(S.status.state);
     } catch (e) {
+      if (action === "start" && server) startNotifications.delete(String(server.id));
+      if (action === "stop" && server) stopNotifications.delete(String(server.id));
       if (action && S.lifecyclePending?.action === action) {
         if (S.lifecyclePending.completionTimer) clearTimeout(S.lifecyclePending.completionTimer);
         S.lifecyclePending = null;
@@ -2724,22 +3173,31 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
   const appendOverviewManagementActions = () => {
     if (!includeServers) return;
     if (managementSource === "overview" && can("server.console.view")) {
-      wrap.append(el("button", {
+      wrap.append(attachScreenCaption(el("button", {
         class: "btn ghost mobile-icon-only overview-console-button",
         type: "button",
         title: "Console",
         "aria-label": "Console",
         onclick: () => navigate("console"),
-      }, solarIcon("command-linear")));
+      }, solarIcon("command-linear")), "Console"));
+    }
+    if (managementSource === "console" && can("server.view")) {
+      wrap.append(attachScreenCaption(el("button", {
+        class: "btn ghost mobile-icon-only console-overview-button",
+        type: "button",
+        title: "Overview",
+        "aria-label": "Overview",
+        onclick: () => navigate("overview"),
+      }, solarIcon("home-2-linear")), "Overview"));
     }
     if (can("server.configuration.manage")) {
-      wrap.append(el("button", {
+      wrap.append(attachScreenCaption(el("button", {
         class: "btn ghost mobile-icon-only overview-configuration-button",
         type: "button",
         title: "Configuration",
         "aria-label": "Configuration",
         onclick: () => navigate("configuration", managementSource === "console" ? { fromConsole: true } : { fromOverview: true }),
-      }, solarIcon("tuning-2-linear")));
+      }, solarIcon("tuning-2-linear")), "Configuration"));
     }
     const menuItems = [
       el("button", {
@@ -2752,7 +3210,9 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
         class: "action-menu-item danger", type: "button", role: "menuitem", onclick: forceStop,
       }, solarIcon("danger-triangle-linear"), "Force stop"));
     }
-    wrap.append(overflowActionsMenu("More server actions", menuItems, "overview-lifecycle-menu"));
+    const menu = overflowActionsMenu("More server actions", menuItems, "overview-lifecycle-menu");
+    attachScreenCaption($(".action-menu-trigger", menu), "More actions");
+    wrap.append(menu);
   };
   if (pending) {
     if (pending.action === "start" && can("server.start"))
@@ -2778,6 +3238,7 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
 
 // ----- console --------------------------------------------------------------
 async function pageConsole(main) {
+  clearScreenCaption(main);
   main.innerHTML = "";
   const stopped = (S.status.state || "stopped") === "stopped";
   const box = el("div", { class: "console" + (S.consolePaused ? " paused" : "") + (S.consoleWrap ? " is-wrapped" : ""), id: "console-box", role: "log", tabindex: "0", "aria-label": "Console output", "aria-live": S.consolePaused ? "off" : "polite" });
@@ -2868,12 +3329,12 @@ async function pageConsole(main) {
   el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
   el("span", { class: "bot-power-label" }, S.consoleWrap ? "On" : "Off"));
   main.append(
-    pageHeader("Console", "Live Minecraft output and command entry for the active server.", [renderStatusPillNode(), lifecycleButtons(true, "console")]),
+    pageHeader("Console", null, [lifecycleButtons(true, "console")]),
     el("div", { id: "eula-region" }, eulaNotice(S.status.eula)),
     el("div", { id: "diagnostics-region" }),
     el("div", { class: "console-shell" },
       el("div", { class: "console-toolbar" },
-        el("div", { class: "page-search-filter-controls console-search-controls" }, search, filter),
+        el("div", { class: "page-search-filter-controls" }, search, filter),
         el("button", {
           class: "btn ghost console-icon-control",
           "aria-label": S.consolePaused ? "Resume console" : "Pause console",
@@ -2892,11 +3353,10 @@ async function pageConsole(main) {
       viewport,
       el("div", { class: "console-input" },
         input,
-        can("server.console.use") && !stopped ? [
+        can("server.console.use") && !stopped ? el("div", { class: "console-quick-commands" },
           el("button", { class: "btn ghost", onclick: () => sendQuick("list") }, "list"),
           el("button", { class: "btn ghost", onclick: () => sendQuick("save-all") }, "save-all"),
-        ] : null)),
-    ...(DEMO_MODE ? [demoServerSections(() => pageConsole(main))] : []));
+        ) : null)));
   box.scrollTop = box.scrollHeight;
   updateConsoleJump(box);
   loadConsoleHistory(box);
@@ -2920,7 +3380,7 @@ async function loadConsoleHistory(box) {
   try {
     const d = await api(`/server/console/history?limit=${CONSOLE_LINE_LIMIT}`);
     if (requestId !== S.consoleHistoryRequest || S.page !== "console") return;
-    const history = Array.isArray(d.lines) ? d.lines : [];
+    const history = (Array.isArray(d) ? d : d.lines || []).slice(-CONSOLE_LINE_LIMIT);
     const liveTail = S.consoleLines.slice(liveStart);
     S.consoleLines = trimConsoleLines(history.concat(liveTail));
     const target = box && box.isConnected ? box : $("#console-box");
@@ -2962,7 +3422,10 @@ function consoleLineMatchesFilter(line, query = (S.consoleSearch || "").toLowerC
   if (S.consoleFilterMode === "warnings") return /WARN(?:ING)?/i.test(text);
   if (S.consoleFilterMode === "info") return /(?:\[|\/)INFO(?:\]|:)/i.test(text);
   if (S.consoleFilterMode === "players") return /joined the game|left the game|logged in with entity id|lost connection:/i.test(text);
-  if (S.consoleFilterMode === "chat") return /(?:\]:|\[CHAT\])\s*(?:\[Not Secure\]\s*)?<[^>]+>\s+/i.test(text);
+  if (S.consoleFilterMode === "chat") {
+    return /(?:\]:|\[CHAT\])\s*(?:\[Not Secure\]\s*)?(?:<[^>]+>|\[Server\])\s+/i.test(text)
+      || /^(?:\[[^\]]*\bINFO\]\s+)?\[Server\]\s+/i.test(text);
+  }
   return true;
 }
 
@@ -2985,8 +3448,11 @@ function appendConsoleLine(line) {
 
 // ----- players --------------------------------------------------------------
 async function pagePlayers(main) {
+  const serverId = S.selectedServerId;
   const d = await api("/players");
   if (!main.isConnected) return;
+  const server = S.servers.find((entry) => entry.id === serverId);
+  const manageByUsername = server && serverGameType(server).startsWith("minecraft-java-") && can("server.players.manage");
   const players = d.players || [];
   setOnlinePlayerCount(players);
   const search = el("input", { class: "page-search", type: "search", placeholder: "Search players", "aria-label": "Search players" });
@@ -3012,7 +3478,7 @@ async function pagePlayers(main) {
       return byName(a, b);
     });
     tbody.innerHTML = "";
-    tbody.append(...(visible.length ? visible.map((player) => playerRow(player, draw)) : [el("tr", {}, el("td", { colspan: "5", class: "muted" }, players.length ? "No matching players." : "No players seen yet."))]));
+    tbody.append(...(visible.length ? visible.map((player) => playerRow(player, draw)) : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, players.length ? "No matching players." : "No players seen yet."))]));
   };
   const filterModes = [
     ["name-asc", "Name: A-Z"],
@@ -3037,19 +3503,75 @@ async function pagePlayers(main) {
   main.innerHTML = "";
   main.append(
     pageHeader("Players", "Observed online and recent players with their server access state.", [
-      el("div", { class: "page-search-filter-controls players-search-controls" }, search, filterControl),
-    ], overviewBackButton()),
+      el("div", { class: "page-search-filter-controls players-search-controls" }, search, filterControl,
+        manageByUsername ? attachScreenCaption(el("button", {
+          class: "btn small icon-button player-name-action", type: "button",
+          title: "Manage player", "aria-label": "Manage player",
+          onclick: () => playerUsernameAction(server),
+        }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), "Manage player") : null),
+    ], overviewBackButton(), "mobile-header-action-row"),
     el("div", { class: "toolbar" },
-      el("span", { class: "status-label running" }, el("span", { class: "status-square" }), players.filter((p) => p.online).length + " Online"),
-      el("span", { class: "status-label" }, el("span", { class: "status-square" }), players.length + " Observed")),
+      serverStatusBadge("running", { label: `${players.filter((p) => p.online).length} Online` }),
+      serverStatusBadge("observed", { label: `${players.length} Observed` })),
     el("div", { class: "table-wrap players-table" },
       el("table", {},
         el("thead", {}, el("tr", {},
-          el("th", {}, "Player"), el("th", {}, "Status"), el("th", { class: "mobile-hide" }, "Last seen"),
+          el("th", {}, "Player"), el("th", {}, "Status"),
+          el("th", { class: "mobile-hide" }, "First seen"), el("th", { class: "mobile-hide" }, "Last seen"),
           el("th", { class: "mobile-hide player-observed-playtime" }, "Playtime"), el("th", {}, ""))),
-        tbody)),
-    ...(DEMO_MODE ? [demoServerSections(() => pagePlayers(main))] : []));
+        tbody)));
   draw();
+}
+
+function playerUsernameAction(server) {
+  const actions = { ban: "Ban", whitelist_add: "Whitelist", op: "OP" };
+  const icons = { ban: "lock-keyhole-linear", whitelist_add: "shield-check-linear", op: "key-linear" };
+  const username = el("input", { type: "text", required: "", pattern: "[A-Za-z0-9_]{1,16}",
+    autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+  const reason = el("input", { type: "text", placeholder: "Optional" });
+  const reasonRow = el("div", { class: "field-row hidden" }, el("label", {}, "Ban reason", reason));
+  let selectedAction = "";
+  const actionButtons = el("div", { class: "row-actions player-username-actions", role: "group", "aria-label": "Action" },
+    ...Object.entries(actions).map(([value, label]) => el("button", {
+      class: "btn ghost", type: "button", "aria-pressed": "false",
+      onclick: (event) => {
+        selectedAction = value;
+        for (const button of actionButtons.children) {
+          const selected = button === event.currentTarget;
+          button.setAttribute("aria-pressed", String(selected));
+          button.classList.toggle("ghost", !selected);
+          button.classList.toggle("danger", selected && value === "ban");
+          button.classList.toggle("primary", selected && value !== "ban");
+        }
+        reasonRow.classList.toggle("hidden", value !== "ban");
+      },
+    }, solarIcon(icons[value]), label)));
+
+  modal("Manage player", [
+    el("p", { class: "muted" }, `Manage player access for ${server.display_name}. Changes made while the server is stopped take effect on its next start.`),
+    el("div", { class: "field-row" }, el("label", {}, "Minecraft username", username)),
+    el("div", { class: "field-row" }, el("span", {}, "Action"), actionButtons),
+    reasonRow,
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Apply", "primary", async (close, event) => {
+      username.value = username.value.trim();
+      if (!username.reportValidity()) return;
+      if (!selectedAction) { actionButtons.firstElementChild.focus(); toast("Choose an action", "err"); return; }
+      const name = username.value;
+      const command = selectedAction;
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const result = await api(`/servers/${server.id}/players/action`, { method: "POST", json: {
+          username: name, action: command, reason: command === "ban" ? reason.value.trim() : "",
+        } });
+        if (button.isConnected) close();
+        toast(result.saved_for_next_start ? `${actions[command]} saved for ${name}` : `${actions[command]} sent for ${name}`, "ok");
+      } catch (error) { toast(error.message, "err"); }
+      finally { button.disabled = false; }
+    }],
+  ]);
 }
 
 function playerRow(p, onUpdated) {
@@ -3106,6 +3628,7 @@ function playerRow(p, onUpdated) {
           p.banned ? el("span", { class: "player-tag" }, "BANNED") : null),
         el("span", { class: "mobile-only mobile-row-detail player-status" + (p.online ? "" : " is-offline") }, p.online ? "Online" : "Offline")))),
     el("td", {}, el("span", { class: "player-status" + (p.online ? "" : " is-offline") }, p.online ? "Online" : "Offline")),
+    el("td", { class: "mobile-hide" }, fmtTime(p.first_seen_at)),
     el("td", { class: "mobile-hide" }, fmtTime(p.last_seen_at)),
     el("td", { class: "mobile-hide player-observed-playtime" }, fmtDur(p.observed_playtime_seconds)),
     el("td", { class: "table-actions" }, can("server.players.manage") ? playerActions(p, onUpdated) : ""));
@@ -3197,18 +3720,18 @@ function playerActions(p, onUpdated) {
        [label, buttonStyle, async (c) => {
          c();
          try {
-           await api("/players/action", { method: "POST", json: { action: apiAction, username: p.username, reason: reason.value || "" } });
+           const result = await api("/players/action", { method: "POST", json: { action: apiAction, username: p.username, reason: reason.value || "" } });
            if (onSuccess) onSuccess();
-           toast(`${label} sent for ${p.username}`, "ok");
+           toast(result.saved_for_next_start ? `${label} saved for ${p.username}` : `${label} sent for ${p.username}`, "ok");
          } catch (e) { toast(e.message, "err"); }
        }]]);
   };
   const actions = [
-    p.online ? { slot: "kick", label: "Kick", icon: "close-circle-linear", danger: true, run: act("Kick", "kick", true) } : null,
+    p.online ? { slot: "kick", label: "Kick", icon: "sport-shoe-bold", danger: true, run: act("Kick", "kick", true) } : null,
     {
       slot: "ban",
       label: p.banned ? "Unban" : "Ban",
-      icon: p.banned ? "check-circle-linear" : "lock-keyhole-linear",
+      icon: p.banned ? "adhesive-plaster-bold" : "sledgehammer-bold",
       danger: !p.banned,
       run: act(p.banned ? "Unban" : "Ban", p.banned ? "pardon" : "ban", !p.banned, () => {
         p.banned = !p.banned;
@@ -3218,7 +3741,7 @@ function playerActions(p, onUpdated) {
     {
       slot: "whitelist",
       label: p.whitelisted ? "Unwhitelist" : "Whitelist",
-      icon: p.whitelisted ? "shield-keyhole-linear" : "shield-check-linear",
+      icon: p.whitelisted ? "shield-cross-bold" : "shield-check-linear",
       run: act(p.whitelisted ? "Unwhitelist" : "Whitelist", p.whitelisted ? "whitelist_remove" : "whitelist_add", false, () => {
         p.whitelisted = !p.whitelisted;
         if (onUpdated) onUpdated();
@@ -3227,7 +3750,7 @@ function playerActions(p, onUpdated) {
     {
       slot: "op",
       label: p.op ? "Deop" : "Op",
-      icon: "key-linear",
+      icon: p.op ? "crown-broken" : "crown-bold",
       danger: p.op,
       run: act(p.op ? "Deop" : "Op", p.op ? "deop" : "op", false, () => {
         p.op = !p.op;
@@ -3303,7 +3826,8 @@ function fileScopeEndpoint(endpoint, scope) {
 
 function filePathEndpoint(endpoint, path) {
   const scope = fileRequestScope(path);
-  return { scope, url: appendFileQuery(fileScopeEndpoint(endpoint, scope), "path", scope.path) };
+  const pathWithQuery = appendFileQuery(fileScopeEndpoint(endpoint, scope), "path", scope.path);
+  return { scope, url: DEMO_MODE ? pathWithQuery : selectedServerAPIPath(pathWithQuery) };
 }
 
 function parentFileLocation(path) {
@@ -3322,19 +3846,19 @@ function fileContextSubtitle(scope) {
     return el("span", { class: "project-context" },
       el("strong", { class: "project-context-state" }, state),
       " project “",
-      el("span", { class: "project-context-name" }, scope.project.display_name),
+      el("a", { class: "project-context-name", href: "#servers", onclick: (event) => { event.preventDefault(); navigate("servers", { serverTargetId: scope.project.id }); } }, scope.project.display_name),
       "”.");
   }
   return "Browsing outside of project.";
 }
 
 function activeProjectFilesButton(main, scope) {
-  const activeProject = S.servers.find((server) => server.id === S.activeId);
+  const activeProject = S.servers.find((server) => server.id === S.selectedServerId);
   if (!activeProject || scope.project?.id === activeProject.id) return null;
   return el("button", {
     class: "btn ghost small file-active-project-button",
     type: "button",
-    title: `Back to active project: ${activeProject.display_name}`,
+    title: `Back to selected server: ${activeProject.display_name}`,
     onclick: () => {
       S.managedServerId = activeProject.id;
       filePath = "";
@@ -3343,7 +3867,7 @@ function activeProjectFilesButton(main, scope) {
       S.pendingFileOpen = null;
       pageFiles(main, "", "project");
     },
-  }, solarIcon("arrow-left-linear"), "Active");
+  }, solarIcon("arrow-left-linear"), "Selected server");
 }
 
 const FILE_ICON_GROUPS = [
@@ -3463,6 +3987,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     throw err;
   }
   if (!main.isConnected || main.fileDirectoryRequest !== directoryRequest) return;
+  clearScreenCaption(main);
   main.innerHTML = "";
   let selectionMode = false;
   const selectedPaths = new Map();
@@ -3812,6 +4337,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
       ? visible.map((entry, index) => fileRow(entry, index))
       : [el("tr", { class: "file-empty-row" }, el("td", { colspan: "4", class: "muted file-empty-cell" }, (entries || []).length ? "No matching files." : "Empty directory"))];
     if (parentLocation) rows.unshift(parentRow());
+    clearScreenCaption(tbody);
     tbody.replaceChildren(...rows);
     updateSelectionUI();
   };
@@ -3846,8 +4372,8 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     },
   });
   nameHeader = el("th", {}, el("span", { class: "file-name-heading" }, selectAllInput, "Name"));
-  bulkCopyButton.addEventListener("click", () => fileDestinationPicker(main, path, selectedPaths, "copy"));
-  bulkMoveButton.addEventListener("click", () => fileDestinationPicker(main, path, selectedPaths, "move"));
+  bulkCopyButton.addEventListener("click", () => fileDestinationPicker(main, path, selectedPaths.keys(), "copy"));
+  bulkMoveButton.addEventListener("click", () => fileDestinationPicker(main, path, selectedPaths.keys(), "move"));
   bulkDeleteButton.addEventListener("click", () => bulkDeleteEntries(main, path, selectedPaths));
   const createMenu = fileCreateMenu(main, path, directoryRequest.scope.writable);
   const subtitle = fileContextSubtitle(directoryRequest.scope);
@@ -3863,12 +4389,12 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
       tbody));
   surface.append(
     dropHint,
-    pageHeader("Files", subtitle, headerActions, managedPageBackButton()),
+    pageHeader("Files", subtitle, headerActions, managedPageBackButton(), "mobile-header-action-row"),
     locationBar,
     uploadStatus,
     selectionBar,
     fileList);
-  main.append(surface, ...(DEMO_MODE ? [demoServerSections(() => pageFiles(main, path, root))] : []));
+  main.append(surface);
   draw();
 }
 
@@ -3877,22 +4403,30 @@ function fileActions(main, path, entry, writable = true) {
   const download = !entry.is_dir ? "/api" + filePathEndpoint("/files/download", rel).url : "";
   const editItems = () => writable ? [
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => renameEntry(main, path, entry.name) }, solarIcon("pen-new-square-linear"), "Rename"),
+    ...(!entry.is_dir ? [el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+      onclick: () => fileDestinationPicker(main, path, [rel], "copy", entry),
+    }, solarIcon("copy-linear"), "Copy")] : []),
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => fileDestinationPicker(main, path, [rel], "move", entry) }, solarIcon("folder-open-linear"), "Move"),
     el("button", { class: "action-menu-item danger", type: "button", role: "menuitem", onclick: () => deleteEntry(main, path, entry.name) }, solarIcon("trash-bin-trash-linear"), "Delete"),
   ] : [];
-  const desktopEditItems = editItems();
+  const actionsMenu = (items, className = "") => {
+    const menu = overflowActionsMenu(`Actions for ${entry.name}`, items, className);
+    if (menu) attachScreenCaption($(".action-menu-trigger", menu), "More actions");
+    return menu;
+  };
   const desktop = el("div", { class: "row-actions desktop-row-actions" },
-    download ? el("a", {
+    download ? attachScreenCaption(el("a", {
       class: "btn ghost small icon-button file-desktop-download",
-      href: download, title: "Download", "aria-label": `Download ${entry.name}`,
-    }, solarIcon("download-linear")) : "",
-    desktopEditItems.length ? overflowActionsMenu(`Edit ${entry.name}`, desktopEditItems) : "");
+      href: download, "aria-label": `Download ${entry.name}`,
+    }, solarIcon("download-linear")), "Download") : null,
+    actionsMenu(editItems()));
   const mobileItems = download ? [el("a", {
     class: "action-menu-item", role: "menuitem",
     href: download, title: "Download", "aria-label": `Download ${entry.name}`,
   }, solarIcon("download-linear"), "Download"), ...editItems()] : editItems();
   if (!mobileItems.length && !download) return "";
   return el("div", { class: "responsive-row-actions" }, desktop,
-    mobileItems.length ? overflowActionsMenu(`Actions for ${entry.name}`, mobileItems, "mobile-row-actions") : "");
+    actionsMenu(mobileItems, "mobile-row-actions"));
 }
 
 function openFile(main, rel, returnTo = null) {
@@ -3999,6 +4533,11 @@ async function openFileEditor(main, rel, returnTo = null) {
   },
   el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
   el("span", { class: "bot-power-label" }, S.fileEditorWrap ? "On" : "Off"));
+  editor.element.querySelector(".editor-controls").append(
+    el("span", { class: "file-editor-wrap-desktop-group" },
+      el("span", { class: "file-editor-wrap-desktop-label" }, "Wrap text"),
+      desktopWrapButton),
+    mobileWrapButton);
   const finishLeaving = () => {
     if (returnTo?.page === "configuration") {
       fileEscapeAction = null;
@@ -4020,11 +4559,16 @@ async function openFileEditor(main, rel, returnTo = null) {
       el("h1", { class: "mono", style: "font-size:1rem" }, rel),
       fileRequest.scope.writable ? null : el("span", { class: "tag" }, "Read only"),
       el("div", { class: "spacer" }),
-      el("span", { class: "file-editor-wrap-desktop-group" },
-        el("span", { class: "file-editor-wrap-desktop-label" }, "Wrap text"),
-        desktopWrapButton),
-      mobileWrapButton,
-      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: leaveEditor }, solarIcon("folder-open-linear"), "Back"),
+      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: leaveEditor }, solarIcon("arrow-left-linear"), "Back"),
+      DEMO_MODE ? el("button", { class: "btn ghost", type: "button", title: "Download saved file", onclick: () => {
+        const url = URL.createObjectURL(new Blob([baseline], { type: "text/plain;charset=utf-8" }));
+        const link = el("a", { href: url, download: rel.split("/").pop() || "file" });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } }, solarIcon("download-linear"), "Download") : el("a", {
+        class: "btn ghost", href: "/api" + filePathEndpoint("/files/download", rel).url,
+        download: rel.split("/").pop() || "file", title: "Download saved file",
+      }, solarIcon("download-linear"), "Download"),
       fileRequest.scope.writable ? el("button", { class: "btn primary", title: "Save file", onclick: async () => {
         try {
           await api(fileScopeEndpoint("/files/content", fileRequest.scope), { method: "POST", json: { path: fileRequest.scope.path, content: ta.value } });
@@ -4045,11 +4589,11 @@ function fileCreateMenu(main, path, writable) {
       class: "action-menu-item", type: "button", role: "menuitem",
       onclick: () => newFilePrompt(main, path),
     }, solarIcon("document-text-linear"), "New file"),
-  ], "file-create-menu", el("span", { class: "file-create-plus", "aria-hidden": "true" }, "+"));
+  ], "file-create-menu", el("span", { class: "button-plus", "aria-hidden": "true" }, "+"));
   const trigger = menu.querySelector(".action-menu-trigger");
   trigger.classList.remove("ghost");
   trigger.disabled = !writable;
-  trigger.title = writable ? "Create" : "Create is available inside a project";
+  attachScreenCaption(trigger, writable ? "Create" : "Create is available inside a project");
   return menu;
 }
 
@@ -4071,99 +4615,121 @@ function newFilePrompt(main, path) {
   ]);
 }
 
-function fileDestinationPicker(main, path, selectedPaths, operation) {
+function fileDestinationPicker(main, path, selectedPaths, operation, singleEntry = null) {
   const scope = fileRequestScope(path);
-  if (!scope.writable || !scope.project || !selectedPaths.size) return;
+  if (!scope.writable || !scope.project) return;
   const sourceProject = scope.project;
-  const sources = [...selectedPaths.keys()].map((rel) => fileRequestScope(rel).path);
+  const sources = [...selectedPaths].map((rel) => fileRequestScope(rel).path);
+  if (!sources.length) return;
   const sourceServersPath = projectServersPath(sourceProject);
-  let destinationServersPath = sourceServersPath
-    ? [sourceServersPath, scope.path].filter(Boolean).join("/")
-    : "";
-  let destinationProject = sourceServersPath ? sourceProject : null;
-  let destination = sourceServersPath ? scope.path : "";
+  const projectOnly = !sourceServersPath;
+  const initialPath = [sourceServersPath, scope.path].filter(Boolean).join("/");
+  let destinationProject;
+  let destination;
   const destinationLabel = el("span", { class: "mono" });
   const crumbs = el("div", { class: "breadcrumb file-picker-breadcrumb" });
   const folders = el("div", { class: "file-destination-list" });
   let confirmDestinationButton;
   let renderVersion = 0;
-  const renderDestination = async (nextServersPath = "") => {
+  let submitting = false;
+  let browsePath = initialPath;
+  const sourceBrowsePath = [sourceServersPath, sources[0]].filter(Boolean).join("/");
+  const insideSource = (target) => singleEntry?.is_dir && (target === sourceBrowsePath || target.startsWith(sourceBrowsePath + "/"));
+  const renderDestination = async (nextPath = "") => {
     const version = ++renderVersion;
-    destinationServersPath = String(nextServersPath || "").replace(/^\/+|\/+$/g, "");
-    const projectMatch = projectAtServersPath(destinationServersPath);
-    destinationProject = projectMatch?.project || null;
-    destination = projectMatch
-      ? destinationServersPath.slice(projectMatch.directory.length).replace(/^\/+/, "")
-      : "";
+    browsePath = String(nextPath).replace(/^\/+|\/+$/g, "");
+    const projectMatch = projectOnly ? null : projectAtServersPath(browsePath);
+    const browsingProject = projectOnly ? sourceProject : projectMatch?.project;
+    const otherProject = singleEntry && browsingProject && browsingProject.id !== sourceProject.id;
+    destinationProject = otherProject ? null : browsingProject;
+    destination = projectOnly ? browsePath : (projectMatch ? browsePath.slice(projectMatch.directory.length).replace(/^\/+/, "") : "");
     if (confirmDestinationButton) {
       const sameFolder = destinationProject
         && String(destinationProject.id) === String(sourceProject.id)
         && destination === scope.path;
-      confirmDestinationButton.disabled = !destinationProject || sameFolder;
-      confirmDestinationButton.title = !destinationProject
+      confirmDestinationButton.disabled = submitting || !destinationProject || sameFolder || insideSource(browsePath);
+      confirmDestinationButton.title = otherProject ? "Choose a folder in the source server" : !destinationProject
         ? "Open a managed project to choose a destination"
         : (sameFolder ? "Choose a different destination folder" : `${operation === "copy" ? "Copy" : "Move"} here`);
     }
     destinationLabel.textContent = !destinationProject
-      ? (destinationServersPath ? `Servers/${destinationServersPath} (read only)` : "Servers (read only)")
+      ? (browsePath ? `Servers/${browsePath} (read only)` : "Servers (read only)")
       : (destination ? `${destinationProject.display_name}/${destination}` : destinationProject.display_name);
     crumbs.innerHTML = "";
-    crumbs.append(el("span", { onclick: () => renderDestination("") }, "Servers"));
+    crumbs.append(el("span", { onclick: () => renderDestination("") }, projectOnly ? projectFolderName(sourceProject) : "Servers"));
     let acc = "";
-    for (const part of destinationServersPath.split("/").filter(Boolean)) {
+    for (const part of browsePath.split("/").filter(Boolean)) {
       acc += (acc ? "/" : "") + part;
       const target = acc;
       crumbs.append(" / ", el("span", { onclick: () => renderDestination(target) }, part));
     }
-    folders.replaceChildren(el("p", { class: "muted" }, "Loading folders…"));
+    const rows = [];
+    if (browsePath) {
+      const parent = browsePath.split("/").slice(0, -1).join("/");
+      rows.push(el("button", { class: "file-destination-row", type: "button", onclick: () => renderDestination(parent) },
+        solarIcon("folder-linear"), el("span", { class: "mono" }, "..")));
+    }
+    folders.replaceChildren(...rows, el("p", { class: "muted" }, "Loading folders…"));
     try {
-      const destinationScope = destinationProject
-        ? { project: destinationProject, serversRoot: false }
+      const destinationScope = browsingProject
+        ? { project: browsingProject, serversRoot: false }
         : { project: null, serversRoot: true };
-      const endpoint = appendFileQuery(fileScopeEndpoint("/files", destinationScope), "path",
-        destinationProject ? destination : destinationServersPath);
-      const entries = await api(endpoint);
-      if (version !== renderVersion) return;
-      const rows = [];
-      if (destinationServersPath) {
-        const parent = destinationServersPath.split("/").filter(Boolean).slice(0, -1).join("/");
-        rows.push(el("button", { class: "file-destination-row", type: "button", onclick: () => renderDestination(parent) },
-          solarIcon("folder-linear"), el("span", { class: "mono" }, "..")));
+      const endpoint = appendFileQuery(fileScopeEndpoint("/files", destinationScope), "path", browsingProject ? destination : browsePath);
+      // The Servers hierarchy is a virtual view above the server's file root.
+      const prefix = browsePath ? browsePath + "/" : "";
+      let entries;
+      if (singleEntry && !browsingProject) {
+        const child = sourceServersPath.startsWith(prefix) ? sourceServersPath.slice(prefix.length).split("/")[0] : "";
+        entries = child ? [{ name: child, is_dir: true }] : [];
+      } else {
+        entries = otherProject ? [] : await api(endpoint);
       }
+      if (version !== renderVersion) return;
       for (const entry of entries.filter((item) => item.is_dir)) {
-        const target = (destinationServersPath ? destinationServersPath + "/" : "") + entry.name;
+        const target = (browsePath ? browsePath + "/" : "") + entry.name;
+        if (insideSource(target)) continue;
         rows.push(el("button", { class: "file-destination-row", type: "button", onclick: () => renderDestination(target) },
           solarIcon("folder-linear"), el("span", { class: "mono" }, entry.name)));
       }
       folders.replaceChildren(...(rows.length ? rows : [el("p", { class: "muted" }, "No folders here.")]));
     } catch (error) {
       if (version !== renderVersion) return;
-      folders.replaceChildren(el("p", { class: "error" }, error.message));
+      folders.replaceChildren(...rows, el("p", { class: "error" }, error.message));
     }
   };
   const verb = operation === "copy" ? "Copy" : "Move";
-  modal(`${verb} ${sources.length} selected item${sources.length === 1 ? "" : "s"}`, [
+  modal(singleEntry ? `${verb} ${singleEntry.name}` : `${verb} ${sources.length} selected item${sources.length === 1 ? "" : "s"}`, [
     el("p", { class: "muted" }, `${verb} to `, destinationLabel),
     crumbs,
     folders,
   ], [
     ["Cancel", "ghost", (c) => c()],
     [`${verb} here`, "primary", async (c) => {
-      if (!destinationProject) return;
+      if (!destinationProject || submitting || confirmDestinationButton.disabled) return;
+      submitting = true;
+      confirmDestinationButton.disabled = true;
       try {
-        await api(fileScopeEndpoint(`/files/${operation}`, scope), {
-          method: "POST", json: {
-            paths: sources, destination, destination_server_id: destinationProject.id,
-          },
-        });
-        c();
+        if (singleEntry) {
+          const to = [destination, singleEntry.name].filter(Boolean).join("/");
+          const endpoint = operation === "copy" ? "/files/copy-file" : "/files/rename";
+          await api(fileScopeEndpoint(endpoint, scope), { method: "POST", json: { from: sources[0], to } });
+        } else {
+          await api(fileScopeEndpoint(`/files/${operation}`, scope), {
+            method: "POST", json: { paths: sources, destination, destination_server_id: destinationProject.id },
+          });
+        }
+        if (confirmDestinationButton.isConnected) c();
         toast(`${sources.length} item${sources.length === 1 ? "" : "s"} ${operation === "copy" ? "copied" : "moved"}`, "ok");
-        pageFiles(main, path, fileBrowseRoot);
-      } catch (error) { toast(error.message, "err"); }
+        if (main.isConnected) pageFiles(main, path, fileBrowseRoot);
+      } catch (error) {
+        toast(error.message, "err");
+        submitting = false;
+        if (confirmDestinationButton.isConnected) renderDestination(browsePath);
+      }
     }],
   ]);
   confirmDestinationButton = $("#modal-host .modal .actions .btn.primary");
-  renderDestination(destinationServersPath);
+  renderDestination(initialPath);
 }
 
 function bulkDeleteEntries(main, path, selectedPaths) {
@@ -4697,7 +5263,7 @@ async function pageConfiguration(main) {
 
   const notice = eulaNotice(d.eula, inst.id);
   main.append(
-    pageHeader("Configuration", projectContextSubtitle("Editing", inst, inst.id === S.activeId, false), [headerDiscard, headerSave], managedPageBackButton()),
+    pageHeader("Configuration", projectContextSubtitle("Editing", inst, inst.id === S.activeId, false), [headerDiscard, headerSave], managedPageBackButton(), "mobile-header-action-row"),
     ...(notice ? [notice] : []),
     el("div", { class: "grid cols-2" },
       el("div", { class: "card" },
@@ -4717,8 +5283,7 @@ async function pageConfiguration(main) {
     serverPropertiesCard,
     el("h2", {}, "Automation"),
     automationCard,
-    bottomActions,
-    ...(DEMO_MODE ? [demoServerSections(() => pageConfiguration(main))] : []));
+    bottomActions);
 
   updateActions();
   api(configPath() + "&view=discovery").then(({ scripts, java }) => {
@@ -4742,8 +5307,81 @@ async function pageConfiguration(main) {
 }
 
 // ----- backups --------------------------------------------------------------
+function gameTypesForServers(results) {
+  const types = [{ id: "all", name: "All", mark: "All", theme: "other" }, ...SERVER_TYPES];
+  if (DEMO_MODE) types.push({ id: "demo-placeholder", name: "Example game", mark: "E", theme: "other" });
+  for (const { server } of results) {
+    const id = serverGameType(server);
+    if (!types.some((type) => type.id === id)) types.push({ id, name: id.replaceAll("-", " "), mark: id[0].toUpperCase(), theme: "other" });
+  }
+  return types;
+}
+
+function serverGameFilter(types, results, gameType, label, controls, onChange) {
+  const typeStrip = el("div", { class: "server-type-strip", role: "group", "aria-label": label },
+    ...types.map((type) => {
+      const count = type.id === "all" ? results.length : results.filter(({ server }) => serverGameType(server) === type.id).length;
+      return attachScreenCaption(el("button", {
+        type: "button", class: `server-type-card${type.logo ? " has-art" : ""}`, "data-server-type": type.id,
+        "aria-label": `${type.name}, ${count} ${count === 1 ? "server" : "servers"}`,
+        "aria-controls": controls, "aria-pressed": String(type.id === gameType),
+        onclick: () => {
+          for (const card of typeStrip.children) card.setAttribute("aria-pressed", String(card.dataset.serverType === type.id));
+          onChange(type.id);
+        },
+      }, el("span", { class: `server-type-art ${type.theme}`, "aria-hidden": "true" }, type.mark),
+      el("span", { class: "server-type-badges", "aria-hidden": "true" },
+        type.badge ? el("span", { class: "server-type-badge" }, type.badge) : null,
+        el("span", { class: "server-type-badge server-type-count" }, count)),
+      type.logo ? el("img", { class: "server-type-logo", src: type.logo, alt: "", draggable: "false" })
+        : type.id === "all" ? null : el("strong", { class: "server-type-name" }, type.name)), type.name);
+    }));
+  return typeStrip;
+}
+
+function tableScrollSync(container, selector) {
+  let scrollLeft = 0;
+  const syncedScrollPositions = new WeakMap();
+  return () => {
+    const tables = [...container.querySelectorAll(selector)];
+    for (const table of tables) {
+      table.addEventListener("scroll", () => {
+        const expected = syncedScrollPositions.get(table);
+        syncedScrollPositions.delete(table);
+        if (expected !== undefined && Math.abs(table.scrollLeft - expected) < 1) return;
+        scrollLeft = table.scrollLeft;
+        for (const other of tables) {
+          if (other === table) continue;
+          const target = Math.min(scrollLeft, other.scrollWidth - other.clientWidth);
+          if (Math.abs(other.scrollLeft - target) < 1) continue;
+          syncedScrollPositions.set(other, target);
+          other.scrollLeft = target;
+        }
+      }, { passive: true });
+      const target = Math.min(scrollLeft, table.scrollWidth - table.clientWidth);
+      if (target > 0) {
+        syncedScrollPositions.set(table, target);
+        table.scrollLeft = target;
+      }
+    }
+  };
+}
+
 async function pageBackups(main) {
-  const [list, storage] = await Promise.all([api("/backups"), api("/backups/storage")]);
+  await refreshServers();
+  const [results, storage] = await Promise.all([
+    Promise.all(S.servers.map(async (server) => {
+      try { return { server, backups: await api(`/servers/${server.id}/backups`) }; }
+      catch (error) { return { server, error }; }
+    })),
+    api("/backups/storage").catch(() => null),
+  ]);
+  if (!main.isConnected || S.page !== "backups") return;
+  const types = gameTypesForServers(results);
+  const scopedServer = results.find(({ server }) => server.id === S.backupServerId)?.server;
+  if (!scopedServer) S.backupServerId = null;
+  let gameType = scopedServer ? serverGameType(scopedServer) : "all";
+  clearScreenCaption(main);
   main.innerHTML = "";
   const integrityIcon = (status) => {
     if (status !== "verified" && status !== "failed") return null;
@@ -4755,26 +5393,40 @@ async function pageBackups(main) {
       "aria-label": label,
     }, solarIcon(failed ? "danger-triangle-linear" : "check-circle-linear"));
   };
-  const createBackup = async (type, label) => {
-    try { await api("/backups", { method: "POST", json: { type } }); toast(label + " backup started", "ok"); }
+  const createBackup = async (server, type, label) => {
+    try { await api(`/servers/${server.id}/backups`, { method: "POST", json: { type } }); toast(`${label} started for ${server.display_name}`, "ok"); }
     catch (e) { toast(e.message, "err"); }
   };
   const backupConfirmation = {
     world: "Create a backup of the world and player data? Online backups briefly pause world saving while a consistent archive is created.",
     full: "Create a full server backup? This includes the world, player data, configuration, mods, and other server files. Online backups briefly pause world saving.",
   };
-  const mkBtn = (type, label) => el("button", { class: "btn backup-create-button", onclick: () => {
-    const message = backupConfirmation[type];
-    if (!message) return createBackup(type, label);
-    confirmModal(
-      label,
-      message,
-      `Create ${label.toLowerCase()}`,
-      () => createBackup(type, label),
-      false,
-    );
-  } }, label);
-  const backupRow = (b) => el("tr", {},
+  const backupMenu = (server) => {
+    const options = [
+      ["world", "World backup", "World data only.", "mountains-bold"],
+      ["full", "Server backup", "Complete server files.", "server-square-linear"],
+      ["configuration", "Config backup", "Configuration files only.", "tuning-2-linear"],
+    ];
+    const items = options.map(([type, label, description, icon]) => el("button", {
+      class: "action-menu-item backup-create-option", type: "button", role: "menuitem",
+      onclick: () => {
+        closeActionMenus();
+        trigger.focus({ preventScroll: true });
+        const message = backupConfirmation[type];
+        if (!message) return createBackup(server, type, label);
+        confirmModal(label, `${message} Server: ${server.display_name}.`, `Create ${label.toLowerCase()}`,
+          () => createBackup(server, type, label), false);
+      },
+    }, solarIcon(icon), el("span", {}, label, el("small", { class: "muted" }, description))));
+    const menu = overflowActionsMenu(`Create backup for ${server.display_name}`, items, "backup-create-menu", [
+      "Backup", solarIcon("alt-arrow-down-linear"),
+    ]);
+    const trigger = menu.querySelector(".action-menu-trigger");
+    trigger.classList.remove("ghost", "icon-button", "small");
+    trigger.classList.add("primary");
+    return menu;
+  };
+  const backupRow = (b, server) => el("tr", {},
     el("td", { class: "mono" },
       el("span", { class: "backup-id-line" },
         el("span", {}, b.backup_id),
@@ -4784,26 +5436,57 @@ async function pageBackups(main) {
     el("td", { class: "mobile-hide" }, b.consistency_mode + " / " + b.trigger_type),
     el("td", {}, fmtBytes(b.compressed_size)),
     el("td", { class: "mobile-hide" }, fmtTime(b.created_at)),
-    el("td", { class: "table-actions" }, backupActions(b)));
-  const tbody = el("tbody");
+    el("td", { class: "table-actions" }, backupActions(b, server)));
+  const groupsHost = el("div", { id: "backup-server-groups" });
+  const syncTableScroll = tableScrollSync(groupsHost, ".backups-table");
   let filterMode = "newest";
   const byNewest = (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
   const draw = (query = "") => {
-    let visible = (list || []).filter((backup) => recordMatchesSearch(backup, query, fmtBytes(backup.compressed_size), fmtTime(backup.created_at)));
-    if (filterMode === "full") visible = visible.filter((backup) => backup.backup_type === "full_server");
-    if (filterMode === "world") visible = visible.filter((backup) => String(backup.backup_type).includes("world"));
-    if (filterMode === "configuration") visible = visible.filter((backup) => String(backup.backup_type).includes("configuration"));
-    if (filterMode === "protected") visible = visible.filter((backup) => backup.protected);
-    if (filterMode === "unprotected") visible = visible.filter((backup) => !backup.protected);
-    visible.sort((a, b) => {
-      if (filterMode === "oldest") return -byNewest(a, b);
-      if (filterMode === "size-largest") return Number(b.compressed_size || 0) - Number(a.compressed_size || 0) || byNewest(a, b);
-      if (filterMode === "size-smallest") return Number(a.compressed_size || 0) - Number(b.compressed_size || 0) || byNewest(a, b);
-      return byNewest(a, b);
-    });
-    tbody.replaceChildren(...(visible.length
-      ? visible.map(backupRow)
-      : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, (list || []).length ? "No matching backups." : "No backups yet."))]));
+    const visibleResults = results.filter(({ server }) =>
+      (!S.backupServerId || server.id === S.backupServerId) &&
+      (gameType === "all" || serverGameType(server) === gameType));
+    const serverGroup = ({ server, backups, error }) => {
+      let visible = (backups || []).filter((backup) => recordMatchesSearch(backup, query, server.display_name, fmtBytes(backup.compressed_size), fmtTime(backup.created_at)));
+      if (filterMode === "full") visible = visible.filter((backup) => backup.backup_type === "full_server");
+      if (filterMode === "world") visible = visible.filter((backup) => String(backup.backup_type).includes("world"));
+      if (filterMode === "configuration") visible = visible.filter((backup) => String(backup.backup_type).includes("configuration"));
+      if (filterMode === "protected") visible = visible.filter((backup) => backup.protected);
+      if (filterMode === "unprotected") visible = visible.filter((backup) => !backup.protected);
+      visible.sort((a, b) => {
+        if (filterMode === "oldest") return -byNewest(a, b);
+        if (filterMode === "size-largest") return Number(b.compressed_size || 0) - Number(a.compressed_size || 0) || byNewest(a, b);
+        if (filterMode === "size-smallest") return Number(a.compressed_size || 0) - Number(b.compressed_size || 0) || byNewest(a, b);
+        return byNewest(a, b);
+      });
+      const backupCount = backups?.length || 0;
+      return el("section", { class: "server-record-card", "aria-label": `${server.display_name} backups` },
+        el("div", { class: "server-record-heading" },
+          el("div", { class: "server-record-identity" }, serverCardIcon(server),
+            el("div", { class: "server-record-label" },
+              el("h2", { title: server.display_name }, server.display_name),
+              el("p", { class: "muted" }, error ? "Backup count unavailable" : `${backupCount} ${backupCount === 1 ? "backup" : "backups"}`))),
+          can("server.backups.create") ? backupMenu(server) : null),
+        error ? el("p", { class: "muted server-record-message" }, `Could not load backups: ${error.message}`) :
+        !backupCount ? el("p", { class: "muted server-record-message" }, "No backups yet.") :
+        el("div", { class: "table-wrap backups-table" }, el("table", {},
+          el("thead", {}, el("tr", {}, el("th", { "aria-label": "ID" }, el("span", { class: "backup-id-heading" }, "ID")), el("th", {}, "Type"), el("th", { class: "mobile-hide" }, "State"), el("th", {}, "Size"), el("th", { class: "mobile-hide" }, "Created"), el("th", {}, ""))),
+          el("tbody", {}, ...(visible.length ? visible.map((backup) => backupRow(backup, server)) :
+            [el("tr", {}, el("td", { colspan: "6", class: "muted backup-empty-cell" }, el("span", {}, "No matching backups.")))])))));
+    };
+    const gameGroups = S.backupServerId ? visibleResults.map(serverGroup) : types.filter((type) => type.id !== "all" && (gameType === "all" || gameType === type.id))
+      .map((type) => {
+        const servers = visibleResults.filter(({ server }) => serverGameType(server) === type.id);
+        if (!servers.length && gameType === "all") return null;
+        const relativeDir = type.id === "minecraft-java-modded" ? "minecraft-java/modded" : type.id;
+        const backupRoot = (storage?.path || "backups").replace(/\/+$/, "");
+        return el("section", { class: "server-directory-group" },
+          el("div", { class: "server-directory-heading" }, el("div", {},
+            el("h2", {}, type.name), el("span", { class: "muted mono" }, `${backupRoot}/${relativeDir}`))),
+          ...(servers.length ? servers.map(serverGroup) : [el("p", { class: "muted" }, "No backups yet.")]));
+      }).filter(Boolean);
+    clearScreenCaption(groupsHost);
+    groupsHost.replaceChildren(...(gameGroups.length ? gameGroups : [el("p", { class: "muted" }, "No backups yet.")]));
+    syncTableScroll();
   };
   const search = pageSearchInput("backups", draw);
   const filter = pageFilterMenu("Filter backups", [
@@ -4817,86 +5500,118 @@ async function pageBackups(main) {
     ["protected", "Protected only"],
     ["unprotected", "Unprotected only"],
   ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
-  main.append(
-    pageHeader("Backups", "Verified archives, retention decisions, and restore controls. Online backups briefly pause world saving.", [
-      el("div", { class: "page-search-filter-controls" }, search, filter),
-      can("server.backups.create") ? mkBtn("world", "World backup") : null,
-      can("server.backups.create") ? mkBtn("full", "Full backup") : null,
-      can("server.backups.create") ? mkBtn("configuration", "Config backup") : null,
-    ]),
-    el("div", { class: "notice backup-storage-location" },
-      el("strong", {}, storage.external ? "External backup storage" : "Backup storage"),
-      el("span", { class: "mono" }, storage.path),
-      storage.external ? el("span", { class: "muted" }, "Excluded from Bonghos disk size.") : null),
-    el("div", { class: "progress hidden", id: "backup-progress" }, el("div", { style: "width:0%" })),
-    el("div", { class: "table-wrap backups-table" },
-      el("table", {},
-        el("thead", {}, el("tr", {}, el("th", {}, "ID"), el("th", {}, "Type"), el("th", { class: "mobile-hide" }, "Mode"), el("th", {}, "Size"), el("th", { class: "mobile-hide" }, "Created"), el("th", {}, ""))),
-        tbody)),
-    el("div", { class: "backup-action-help", "aria-label": "Backup actions explained" },
+  const typeStrip = serverGameFilter(types, results, gameType, "Filter backups by game", "backup-server-groups", (type) => {
+    gameType = type;
+    S.backupServerId = null;
+    syncHash("backups", true);
+    draw(search.value.trim().toLowerCase());
+  });
+  const backupTips = el("div", { id: "backup-action-tips", class: "backup-action-help hidden", "aria-label": "Backup actions explained" },
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Restore"),
-        el("p", { class: "muted" }, "Replaces the selected server data. The server must be stopped; Bonghos first makes an emergency backup.")),
+        el("p", { class: "muted" }, "Replaces the backup’s server data. The server must be stopped; Bonghos first makes an emergency backup.")),
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Check"),
         el("p", { class: "muted" }, "Check integrity of this backup to ensure it is readable and unchanged.")),
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Protect"),
-        el("p", { class: "muted" }, "Blocks manual deletion and automatic cleanup. Restoring still works.")),
+        el("p", { class: "muted" }, "Blocks manual and automatic deletion. Restoring still works.")),
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Delete"),
-        el("p", { class: "muted" }, "Permanently removes an unprotected backup."))));
+        el("p", { class: "muted" }, "Permanently removes an unprotected backup.")));
+  const tipsToggle = el("button", {
+    class: "btn ghost small", type: "button", "aria-controls": "backup-action-tips", "aria-expanded": "false",
+    onclick: (event) => {
+      const showing = !backupTips.classList.toggle("hidden");
+      event.currentTarget.setAttribute("aria-expanded", String(showing));
+      event.currentTarget.textContent = showing ? "Hide tips" : "Show tips";
+    },
+  }, "Show tips");
+  main.append(
+    pageHeader("Backups", "Online backups briefly pause world saving.", [
+      el("div", { class: "page-search-filter-controls" }, search, filter),
+    ], scopedServer ? el("button", {
+      class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",
+      onclick: () => navigate("servers", { serverTargetId: scopedServer.id }),
+    }, solarIcon("alt-arrow-left-linear")) : null, "mobile-header-action-row"),
+    ...(scopedServer ? [] : [typeStrip]),
+    el("div", { class: "progress hidden", id: "backup-progress" }, el("div", { style: "width:0%" })),
+    groupsHost,
+    el("div", { class: "security-yapping-toggle-row" }, tipsToggle),
+    backupTips);
   draw();
 }
 
 function backupActionIcon(name) {
-  if (name !== "shield-cross-linear" && name !== "file-magnifying-glass") return solarIcon(name);
+  if (name !== "file-magnifying-glass") return solarIcon(name);
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "icon");
-  svg.setAttribute("viewBox", name === "shield-cross-linear" ? "0 0 24 24" : "0 0 256 256");
+  svg.setAttribute("viewBox", "0 0 256 256");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
-  svg.innerHTML = name === "shield-cross-linear"
-    ? `<path d="M0 0h24v24H0z" fill="none"/><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 10.417c0-3.198 0-4.797.378-5.335c.377-.537 1.88-1.052 4.887-2.081l.573-.196C10.405 2.268 11.188 2 12 2s1.595.268 3.162.805l.573.196c3.007 1.029 4.51 1.544 4.887 2.081C21 5.62 21 7.22 21 10.417v1.574c0 5.638-4.239 8.375-6.899 9.536C13.38 21.842 13.02 22 12 22s-1.38-.158-2.101-.473C7.239 20.365 3 17.63 3 11.991z"/><path stroke-linecap="round" d="m14.5 9.5l-5 5m0-5l5 5"/></g>`
-    : `<path d="M0 0h256v256H0z" fill="none"/><path fill="currentColor" d="m213.66 82.34l-56-56A8 8 0 0 0 152 24H56a16 16 0 0 0-16 16v176a16 16 0 0 0 16 16h144a16 16 0 0 0 16-16V88a8 8 0 0 0-2.34-5.66M160 51.31L188.69 80H160ZM200 216H56V40h88v48a8 8 0 0 0 8 8h48zm-45.54-48.85a36.05 36.05 0 1 0-11.31 11.31l11.19 11.2a8 8 0 0 0 11.32-11.32ZM104 148a20 20 0 1 1 20 20a20 20 0 0 1-20-20"/>`;
+  svg.innerHTML = `<path fill="currentColor" fill-rule="evenodd" d="M56 24h96l64 64v128a16 16 0 0 1-16 16H56a16 16 0 0 1-16-16V40a16 16 0 0 1 16-16zm96 8v48h48zm-48 80a36 36 0 1 0 21.3 65l17.1 17.1a8 8 0 0 0 11.3-11.3l-17.1-17.1A36 36 0 0 0 104 112zm0 16a20 20 0 1 1 0 40 20 20 0 0 1 0-40z"/>`;
   return svg;
 }
 
-function backupActions(backup) {
+function backupActions(backup, server) {
+  const backupPath = `/servers/${server.id}/backups/${encodeURIComponent(backup.backup_id)}`;
   const actions = [];
+  if (can("server.files.manage")) {
+    const downloadLabels = {
+      world_and_player_data: "Download world backup",
+      full_server: "Download server backup",
+      configuration_only: "Download config backup",
+    };
+    const sample = DEMO_MODE && backup.backup_type === "world_and_player_data";
+    actions.push({
+      slot: "download", label: downloadLabels[backup.backup_type] || "Download backup", icon: "download-linear",
+      href: DEMO_MODE ? (sample ? "/demo-world.zip" : null) : `/api${backupPath}/download`,
+      filename: sample ? `${server.slug}-world-sample.zip` : null,
+      run: DEMO_MODE ? () => toast("This archive is unavailable in demo mode.", "ok") : null,
+    });
+  }
   if (can("server.backups.restore")) actions.push({
-    slot: "restore", label: "Restore", icon: "archive-down-minimlistic-linear", run: () => restoreBackup(backup),
+    slot: "restore", label: "Restore", icon: "archive-down-minimlistic-linear", run: () => restoreBackup(backup, server),
   });
   if (can("server.backups.create")) actions.push(
     { slot: "check", label: "Check", title: "Check integrity of this backup to ensure it is readable and unchanged", icon: "file-magnifying-glass", run: async () => {
       try {
-        await api(`/backups/${backup.backup_id}/verify`, { method: "POST", json: {} });
+        await api(`${backupPath}/verify`, { method: "POST", json: {} });
         toast("Backup integrity check passed", "ok");
         renderPage();
       } catch (error) { toast(`Backup integrity check failed: ${error.message}`, "err"); }
     } },
-    { slot: "protect", label: backup.protected ? "Unprotect" : "Protect", icon: backup.protected ? "shield-cross-linear" : "shield-check-linear", run: async () => {
-      try { await api(`/backups/${backup.backup_id}/protect`, { method: "POST", json: { protected: !backup.protected } }); renderPage(); }
+    { slot: "protect", label: backup.protected ? "Unprotect" : "Protect", icon: backup.protected ? "shield-cross-bold" : "shield-check-linear", run: async () => {
+      try { await api(`${backupPath}/protect`, { method: "POST", json: { protected: !backup.protected } }); renderPage(); }
       catch (error) { toast(error.message, "err"); }
     } },
     { slot: "delete", label: "Delete", icon: "trash-bin-trash-linear", danger: true, run: () =>
       confirmModal("Delete backup", `Delete backup ${backup.backup_id}?` + (backup.protected ? " It is PROTECTED." : ""), "Delete", async () => {
-        try { await api(`/backups/${backup.backup_id}`, { method: "DELETE" }); renderPage(); }
+        try { await api(backupPath, { method: "DELETE" }); renderPage(); }
         catch (error) { toast(error.message, "err"); }
       }) });
 
   if (!actions.length) return el("span", { class: "muted" }, "View only");
 
+  const actionOrder = ["check", "protect", "restore", "download", "delete"];
+  actions.sort((a, b) => actionOrder.indexOf(a.slot) - actionOrder.indexOf(b.slot));
+
   const desktop = el("div", { class: "desktop-row-actions backup-action-grid" },
-    ...actions.map((action) => el("button", {
-      class: `btn ${action.danger ? "danger" : "ghost"} backup-action-${action.slot}`,
-      title: action.title,
-      onclick: action.run,
-    }, backupActionIcon(action.icon), action.label)));
+    ...actions.map((action) => {
+      const iconOnly = action.slot === "delete" || action.slot === "download";
+      const button = el(action.href ? "a" : "button", {
+        class: `btn ${action.danger ? "danger" : "ghost"} backup-action-${action.slot}`,
+        title: action.title || action.label,
+        "aria-label": iconOnly ? `${action.label} ${backup.backup_id}` : null,
+        ...(action.href ? { href: action.href, download: action.filename || "" } : { type: "button", onclick: action.run }),
+      }, backupActionIcon(action.icon), iconOnly ? "" : action.label);
+      return iconOnly ? attachScreenCaption(button, action.label) : button;
+    }));
   const mobile = overflowActionsMenu(`Actions for backup ${backup.backup_id}`,
-    actions.map((action) => el("button", {
+    actions.map((action) => el(action.href ? "a" : "button", {
       class: "action-menu-item" + (action.danger ? " danger" : ""),
-      type: "button", role: "menuitem", title: action.title, onclick: action.run,
+      role: "menuitem", title: action.title,
+      ...(action.href ? { href: action.href, download: action.filename || "" } : { type: "button", onclick: action.run }),
     }, backupActionIcon(action.icon), action.label)), "mobile-row-actions");
   return el("div", { class: "responsive-row-actions" }, desktop, mobile);
 }
@@ -4910,7 +5625,7 @@ function updateBackupProgress(d) {
   else p.classList.add("indeterminate");
 }
 
-function restoreBackup(b) {
+function restoreBackup(b, server) {
   // Default to the narrowest scope the archive actually supports, so a
   // world-only backup never quietly triggers a full-server restore.
   const defaultScope =
@@ -4923,7 +5638,7 @@ function restoreBackup(b) {
     el("option", { value: "configuration_only", selected: defaultScope === "configuration_only" }, "Configuration only — settings, mod config and scripts"));
 
   modal("Restore backup", [
-    el("p", {}, `Restore ${b.backup_id} (${b.backup_type.replace(/_/g, " ")}) created ${fmtTime(b.created_at)}.`),
+    el("p", {}, `Restore ${b.backup_id} for ${server.display_name} (${b.backup_type.replace(/_/g, " ")}) created ${fmtTime(b.created_at)}.`),
     el("label", { class: "field" }, el("span", {}, "Restore scope"), scopeSel),
     el("p", { class: "muted modal-control-note" },
       "The server must be stopped. Bonghos takes a verified emergency backup of the current state first — that backup is how you undo this, and it appears in the list below. Files in the selected scope are then replaced. If a world-only restore brings back a world under a different name, level-name is repointed at it so the server actually loads it."),
@@ -4933,7 +5648,7 @@ function restoreBackup(b) {
       c();
       toast("Creating emergency pre-restore backup…", "ok");
       try {
-        const r = await api(`/backups/${b.backup_id}/restore`,
+        const r = await api(`/servers/${server.id}/backups/${encodeURIComponent(b.backup_id)}/restore`,
           { method: "POST", json: { scope: scopeSel.value, confirm: true } });
         let msg = "Restore complete (" + (r.scope || scopeSel.value).replace(/_/g, " ") + ")";
         if (r.level_name_updated) {
@@ -4947,21 +5662,33 @@ function restoreBackup(b) {
 
 // ----- schedules ------------------------------------------------------------
 async function pageSchedules(main) {
-  const list = await api("/schedules");
+  await refreshServers();
+  if (!main.isConnected || S.page !== "schedules") return;
+  const scope = S.servers.find((server) => server.id === S.scheduleServerId);
+  const servers = scope ? [scope] : S.servers;
+  const results = await Promise.all(servers.map(async (server) => {
+    try { return { server, list: await api(`/servers/${server.id}/schedules`) || [] }; }
+    catch (error) { return { server, list: [], error }; }
+  }));
+  if (!main.isConnected || S.page !== "schedules") return;
+  const types = gameTypesForServers(results);
+  const groups = el("div", { id: "schedule-server-groups", class: "server-directory-groups" });
+  const syncTableScroll = tableScrollSync(groups, ".schedules-table");
+  let gameType = "all";
+  clearScreenCaption(main);
   main.innerHTML = "";
-  const scheduleRow = (s) => el("tr", {},
+  const scheduleRow = (s, server) => el("tr", {},
     el("td", {}, s.name, s.enabled ? "" : el("span", { class: "tag inline-offset" }, "Disabled")),
     el("td", {}, s.action.replace(/_/g, " ")),
     el("td", { class: "mono" }, s.schedule_type + ": " + s.schedule_expression + " (" + (s.timezone || "UTC") + ")"),
     el("td", {}, fmtTime(s.next_run_at)),
     el("td", { class: "schedule-last-result" }, s.last_result || "—"),
     el("td", { class: "table-actions schedule-actions-cell" },
-      can("server.schedules.manage") ? scheduleActions(s) : ""));
-  const tbody = el("tbody");
+      can("server.schedules.manage") ? scheduleActions(s, server) : ""));
   let filterMode = "next-run";
   const byName = (a, b) => String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" });
-  const draw = (query = "") => {
-    let visible = (list || []).filter((schedule) => recordMatchesSearch(schedule, query, fmtTime(schedule.next_run_at)));
+  const serverGroup = ({ server, list, error }, query) => {
+    let visible = (list || []).filter((schedule) => recordMatchesSearch(schedule, query, server.display_name, fmtTime(schedule.next_run_at)));
     if (filterMode === "enabled") visible = visible.filter((schedule) => schedule.enabled);
     if (filterMode === "disabled") visible = visible.filter((schedule) => !schedule.enabled);
     if (filterMode === "result-success") visible = visible.filter((schedule) => String(schedule.last_result || "").toLowerCase() === "success");
@@ -4980,9 +5707,28 @@ async function pageSchedules(main) {
       if (filterMode === "action-desc") return String(b.action || "").localeCompare(String(a.action || ""), undefined, { sensitivity: "base" }) || byName(a, b);
       return byName(a, b);
     });
-    tbody.replaceChildren(...(visible.length
-      ? visible.map(scheduleRow)
-      : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, (list || []).length ? "No matching schedules." : "No schedules yet."))]));
+    const count = list.length;
+    return el("section", { class: "server-record-card", "aria-label": `${server.display_name} schedules` },
+      el("div", { class: "server-record-heading" },
+        el("div", { class: "server-record-identity" }, serverCardIcon(server),
+          el("div", { class: "server-record-label" },
+            el("h2", { title: server.display_name }, server.display_name),
+            el("p", { class: "muted" }, error ? "Schedule count unavailable" : `${count} ${count === 1 ? "schedule" : "schedules"}`))),
+        can("server.schedules.manage") ? el("button", {
+          class: "btn primary", type: "button", onclick: () => scheduleForm(server),
+        }, solarIcon("add-circle-linear"), "Schedule") : null),
+      error || !visible.length
+        ? el("p", { class: "muted server-record-message" }, error ? `Could not load schedules: ${error.message}` : count ? "No matching schedules." : "No schedules yet.")
+        : el("div", { class: "table-wrap schedules-table" }, el("table", {},
+          el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Action"), el("th", {}, "When"), el("th", {}, "Next run"), el("th", { class: "schedule-last-result" }, "Last result"), el("th", {}, ""))),
+          el("tbody", {}, ...visible.map((schedule) => scheduleRow(schedule, server))))));
+  };
+  const draw = (query = "") => {
+    const cards = results.filter(({ server }) => gameType === "all" || serverGameType(server) === gameType)
+      .map((result) => serverGroup(result, query));
+    clearScreenCaption(groups);
+    groups.replaceChildren(...(cards.length ? cards : [el("p", { class: "muted" }, "No servers for this view.")]));
+    syncTableScroll();
   };
   const search = pageSearchInput("schedules", draw);
   const filter = pageFilterMenu("Filter schedules", [
@@ -4998,37 +5744,44 @@ async function pageSchedules(main) {
     ["result-failed", "Result: Failed only"],
     ["result-skipped", "Result: Skipped only"],
   ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
-  main.append(
-    pageHeader("Schedules", "Persistent Linux-host schedules with next run, last result, and manual run controls.", [
-      el("div", { class: "page-search-filter-controls" }, search, filter),
-      can("server.schedules.manage") ? el("button", { class: "btn primary", onclick: () => scheduleForm(null) }, "New schedule") : null,
-    ]),
-    el("div", { class: "table-wrap schedules-table" },
-      el("table", {},
-        el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Action"), el("th", {}, "When"), el("th", {}, "Next run"), el("th", { class: "schedule-last-result" }, "Last result"), el("th", {}, ""))),
-        tbody)),
-    ...(DEMO_MODE ? [demoServerSections(() => pageSchedules(main))] : []));
+  const typeStrip = scope ? [] : [serverGameFilter(types, results, gameType, "Filter schedules by game", groups.id, (type) => {
+    gameType = type;
+    draw(search.value.trim().toLowerCase());
+  })];
+  const back = scope ? el("button", {
+    class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",
+    onclick: () => navigate("servers", { serverTargetId: scope.id }),
+  }, solarIcon("alt-arrow-left-linear")) : null;
+  main.append(pageHeader("Schedules", "Automate server tasks and review their next run and last result.", [
+    el("div", { class: "page-search-filter-controls" }, search, filter),
+  ], back, "mobile-header-action-row"), ...typeStrip, groups);
   draw();
 }
 
-function scheduleActions(schedule) {
+function scheduleActions(schedule, server) {
+  const schedulePath = `/servers/${server.id}/schedules/${schedule.id}`;
   const actions = [
     { label: "Run now", icon: "play-linear", run: async () => {
-      try { await api(`/schedules/${schedule.id}/run`, { method: "POST", json: {} }); toast("Running now", "ok"); }
+      try { await api(`${schedulePath}/run`, { method: "POST", json: {} }); toast("Running now", "ok"); }
       catch (error) { toast(error.message, "err"); }
     } },
-    { label: "Edit", icon: "pen-new-square-linear", run: () => scheduleForm(schedule) },
-    { label: "Duplicate", icon: "copy-linear", run: () => scheduleForm(schedule, true) },
+    { label: "Duplicate", icon: "copy-linear", run: () => scheduleForm(server, schedule, true) },
+    { label: "Edit", icon: "pen-new-square-linear", run: () => scheduleForm(server, schedule) },
     { label: "Delete", icon: "trash-bin-trash-linear", danger: true, run: () =>
       confirmModal("Delete schedule", `Delete schedule "${schedule.name}"?`, "Delete", async () => {
-        try { await api(`/schedules/${schedule.id}`, { method: "DELETE" }); renderPage(); }
+        try { await api(schedulePath, { method: "DELETE" }); renderPage(); }
         catch (error) { toast(error.message, "err"); }
       }) },
   ];
   const desktop = el("div", { class: "desktop-row-actions schedule-row-actions schedule-action-grid" },
-    ...actions.map((action) => el("button", {
-      class: "btn " + (action.danger ? "danger" : "ghost"), onclick: action.run,
-    }, action.label)));
+    ...actions.map((action) => {
+      const iconOnly = action.danger || action.label === "Edit";
+      const button = el("button", {
+        class: "btn " + (action.danger ? "danger" : "ghost"),
+        "aria-label": iconOnly ? `${action.label} schedule ${schedule.name}` : null, onclick: action.run,
+      }, iconOnly ? solarIcon(action.icon) : action.label);
+      return iconOnly ? attachScreenCaption(button, action.label) : button;
+    }));
   const mobile = overflowActionsMenu(`Actions for ${schedule.name}`,
     actions.map((action) => el("button", {
       class: "action-menu-item" + (action.danger ? " danger" : ""),
@@ -5068,7 +5821,7 @@ function timezoneSelect(selected) {
     ...records.map((record) => el("option", { value: record.zone, selected: record.zone === selected ? "" : null }, record.label)));
 }
 
-function scheduleForm(s, duplicate = false) {
+function scheduleForm(server, s = null, duplicate = false) {
   const editing = !!s && !duplicate;
   const typeAliases = { interval: "fixed_interval", cron: "advanced_cron" };
   const offlineAliases = { skip: "skip_when_offline", start_first: "start_then_execute", run_anyway: "skip_when_offline" };
@@ -5185,6 +5938,7 @@ function scheduleForm(s, duplicate = false) {
   renderActionDetail();
 
   modal(editing ? "Edit schedule" : (duplicate ? "Duplicate schedule" : "New schedule"), [
+    el("p", { class: "muted" }, server.display_name),
     el("h3", {}, "Schedule"),
     el("div", { class: "field-row" }, el("label", {}, "Name", name)),
     el("div", { class: "field-row" }, el("label", {}, "Description", description)),
@@ -5218,8 +5972,9 @@ function scheduleForm(s, duplicate = false) {
         offline_policy: offline.value, missed_run_policy: missed.value, conflict_policy: conflict.value,
       };
       try {
-        if (editing) await api(`/schedules/${s.id}`, { method: "PATCH", json: body });
-        else await api("/schedules", { method: "POST", json: body });
+        const schedulesPath = `/servers/${server.id}/schedules`;
+        if (editing) await api(`${schedulesPath}/${s.id}`, { method: "PATCH", json: body });
+        else await api(schedulesPath, { method: "POST", json: body });
         close(); renderPage();
       } catch (error) { toast(error.message, "err"); }
     }]]);
@@ -5279,7 +6034,7 @@ async function pagePerformance(main) {
     el("section", { class: "performance-domain performance-cpu-domain", "aria-labelledby": "performance-cpu-title" },
       el("div", { class: "performance-section-heading" },
         performanceSectionTitle("performance-cpu-title", "CPU",
-          "Whole-machine load, Java process usage, temperatures, and every logical CPU.", "command-linear")),
+          "Whole-machine load, Java process usage, temperatures, and every logical CPU.", "cpu-bold")),
       el("div", { class: "performance-domain-readouts" },
         performanceReadout("Machine usage", "performance-host-cpu", "Average across all logical CPUs"),
         performanceReadout("Average temperature", "performance-cpu-temp", "Best available Linux CPU sensors"),
@@ -5287,7 +6042,7 @@ async function pagePerformance(main) {
         performanceReadout("Load average", "performance-load", "1 minute")),
       el("div", { class: "grid cols-2 performance-domain-charts" },
         performanceChartPanel("Machine CPU usage", "Average utilization across all logical CPUs", "performance-chart-host-cpu"),
-        performanceChartPanel("CPU temperature", "Average of available CPU sensors", "performance-chart-cpu-temp")),
+        performanceChartPanel("CPU temperature", "Avg of CPU sensors", "performance-chart-cpu-temp")),
       el("div", { class: "performance-core-heading" },
         el("h3", {}, "Logical CPUs"),
         el("span", { class: "metric-note" }, "Temperature is shown only when Linux exposes a matching per-core sensor.")),
@@ -5501,6 +6256,11 @@ function updatePerformanceMeter(id, used, total, detail) {
   setNodeText(id + "-detail", valid ? detail : "Not available");
 }
 
+function formatCPUTemperature(value, fallback = "—") {
+  const temperature = value == null ? NaN : Number(value);
+  return Number.isFinite(temperature) ? temperature.toFixed(1) + " °C" : fallback;
+}
+
 function updateLiveStats(sample) {
   if (S.page === "performance") updatePerformanceView(sample);
   if (S.page === "overview" && sample) {
@@ -5510,12 +6270,11 @@ function updateLiveStats(sample) {
     const hostAvail = Number(sample.host_mem_avail);
     const diskTotal = Number(sample.disk_total);
     const diskFree = Number(sample.disk_free);
-    const load = Number(sample.load1);
     setNodeText("overview-live-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—");
     setNodeText("overview-live-rss", Number.isFinite(rss) ? fmtBytes(rss) : "—");
     setNodeText("overview-live-host-memory", hostTotal > 0 && Number.isFinite(hostAvail) ? fmtBytes(hostTotal - hostAvail) : "—");
     setNodeText("overview-live-disk-free", diskTotal > 0 && Number.isFinite(diskFree) ? fmtBytes(diskFree) : "—");
-    setNodeText("overview-live-load", Number.isFinite(load) ? load.toFixed(2) : "—");
+    setNodeText("overview-live-cpu-temp", formatCPUTemperature(sample.cpu_temp_celsius));
     updateOverviewTrendCharts();
   }
 }
@@ -5527,7 +6286,6 @@ function updatePerformanceView(sample = latestPerformanceSample()) {
   }
   const processCPU = Number(sample.cpu_percent);
   const hostCPU = Number(sample.host_cpu_percent);
-  const cpuTemp = sample.cpu_temp_celsius == null ? NaN : Number(sample.cpu_temp_celsius);
   const rss = Number(sample.rss_bytes);
   const xms = Number(sample.jvm_xms_bytes);
   const xmx = Number(sample.jvm_xmx_bytes);
@@ -5536,7 +6294,7 @@ function updatePerformanceView(sample = latestPerformanceSample()) {
   const hostUsed = hostTotal - hostAvail;
 
   setNodeText("performance-host-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—");
-  setNodeText("performance-cpu-temp", Number.isFinite(cpuTemp) ? cpuTemp.toFixed(1) + " °C" : "Unavailable");
+  setNodeText("performance-cpu-temp", formatCPUTemperature(sample.cpu_temp_celsius, "Unavailable"));
   setNodeText("performance-process-cpu", Number.isFinite(processCPU) ? processCPU.toFixed(1) + "%" : "—");
   setNodeText("performance-load", Number.isFinite(Number(sample.load1)) ? Number(sample.load1).toFixed(2) : "—");
 
@@ -6378,7 +7136,7 @@ function serverCardIcon(server) {
   const type = serverGameType(server);
   if (type === "demo-placeholder" && DEMO_MODE && (!server.demo_icon || server.demo_icon === "server-placeholder.png")) {
     return el("span", { class: "server-card-icon server-icon-example server-type-card", "data-server-type": "demo-placeholder", "aria-hidden": "true" },
-      el("span", { class: "server-type-art other" }, "E"));
+      el("span", { class: "server-type-art other" }, el("span", { class: "server-icon-example-letter" }, "E")));
   }
   const fallback = el("img", {
     class: "server-card-icon server-card-icon-fallback",
@@ -6484,10 +7242,11 @@ function serverProviderLabel(server) {
   return el("span", { class: "server-provider" }, icon, names[key] || raw, version ? " " + version : "");
 }
 
-function serverVersionSummary(server) {
+function serverVersionSummary(server, playerCount = null) {
   const items = [serverProviderLabel(server)];
   const gameVersion = String(server.minecraft_version || "").trim();
   if (gameVersion) items.push(el("span", { class: "server-game-version" }, gameVersionIcon(), gameVersion));
+  if (playerCount) items.push(playerCount);
   const modifiedAt = server.updated_at || server.created_at;
   if (modifiedAt) items.push(el("span", { class: "server-game-version" },
     solarIcon("history-linear"), "Modified " + fmtTimeToMinute(modifiedAt)));
@@ -6523,11 +7282,18 @@ function positionActionMenu(menu, trigger) {
   const triggerRect = trigger.getBoundingClientRect();
   const gap = 4;
   const edge = 8;
+  menu.style.maxHeight = "";
+  menu.style.overflowY = "auto";
   const width = menu.offsetWidth;
   const height = menu.offsetHeight;
   const left = Math.max(edge, Math.min(window.innerWidth - width - edge, triggerRect.right - width));
-  let top = triggerRect.bottom + gap;
-  if (top + height > window.innerHeight - edge) top = Math.max(edge, triggerRect.top - height - gap);
+  const below = Math.max(0, window.innerHeight - edge - triggerRect.bottom - gap);
+  const above = Math.max(0, triggerRect.top - gap - edge);
+  const openAbove = height > below && above > below;
+  const available = openAbove ? above : below;
+  menu.style.maxHeight = `${available}px`;
+  const actualHeight = menu.offsetHeight;
+  const top = openAbove ? triggerRect.top - gap - actualHeight : triggerRect.bottom + gap;
   Object.assign(menu.style, { position: "fixed", left: left + "px", right: "auto", top: top + "px" });
 }
 
@@ -6556,7 +7322,7 @@ function overflowActionsMenu(label, items, className = "", triggerChildren = nul
       menu.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
       positionActionMenu(menu, trigger);
-      menu.querySelector('[role="menuitem"]')?.focus();
+      menu.querySelector('[role="menuitem"]')?.focus({ preventScroll: true });
     },
   }, ...triggerContent);
 
@@ -6599,7 +7365,7 @@ function serverActionsMenu(server) {
       solarIcon("pen-new-square-linear"), "Rename"));
   if (server.server_directory_id && !server.directory_missing && can("server.import.manage")) items.push(
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => changeLinkedGame(server) },
-      gameVersionIcon(), "Change game"));
+      gameVersionIcon(), "Correct game type"));
   if (!server.directory_missing && can("server.files.manage")) items.push(worldDownloadMenuItem(server));
   if (!server.directory_missing && can("server.files.manage")) items.push(DEMO_MODE
     ? el("button", { class: "action-menu-item", type: "button", role: "menuitem",
@@ -6619,7 +7385,9 @@ function serverActionsMenu(server) {
   if (can("server.import.manage")) items.push(
     el("button", { class: "action-menu-item danger", type: "button", role: "menuitem", onclick: () => deleteProject(server) },
       solarIcon("trash-bin-trash-linear"), "Delete"));
-  return overflowActionsMenu(`Actions for ${server.display_name}`, items, "server-actions");
+  const menu = overflowActionsMenu(`Actions for ${server.display_name}`, items, "server-actions");
+  if (menu) attachScreenCaption($(".action-menu-trigger", menu), "More actions");
+  return menu;
 }
 
 function defaultServerStoragePath(serverType) {
@@ -6651,10 +7419,9 @@ function moveDemoServer(server) {
 }
 
 function serverManagementButton(server, page, label, icon) {
-  return el("button", {
+  const button = el("button", {
     class: "btn ghost icon-button server-card-quick-action",
     type: "button",
-    title: label,
     "aria-label": `${label} for ${server.display_name}`,
     onclick: () => {
       if (page === "files") {
@@ -6666,45 +7433,77 @@ function serverManagementButton(server, page, label, icon) {
       navigate(page, { serverId: server.id, fromServers: true });
     },
   }, solarIcon(icon));
+  return attachScreenCaption(button, label);
 }
 
 document.addEventListener("click", () => closeActionMenus());
+document.addEventListener("scroll", (event) => {
+  document.querySelectorAll(".action-menu:not([hidden])").forEach((menu) => {
+    if (event.target === menu || menu.contains(event.target)) return;
+    if (!menu.actionTrigger?.isConnected) closeActionMenu(menu);
+    else positionActionMenu(menu, menu.actionTrigger);
+  });
+}, true);
+window.addEventListener("resize", () => {
+  document.querySelectorAll(".action-menu:not([hidden])").forEach((menu) => {
+    if (menu.actionTrigger?.isConnected) positionActionMenu(menu, menu.actionTrigger);
+    else closeActionMenu(menu);
+  });
+});
 
 function serverDirectoryMenu(dir) {
   const options = dir.linked ? [
-    ["Find server folders", "folder-open-linear", () => discoverDirectoryProjects(dir)],
-    ["Unlink directory", "close-linear", () => unlinkServerDirectory(dir)],
-  ] : [["Relink directory", "folder-open-linear", () => linkServerDirectory(dir)]];
+    ["Rescan", "refresh-linear", () => rescanServerDirectory(dir)],
+    ["Unlink", "unlink-linear", () => unlinkServerDirectory(dir)],
+  ] : [
+    ["Relink", "folder-open-linear", () => linkServerDirectory(dir)],
+    ["Dismiss", "close-linear", () => dismissServerDirectoryNotice(dir)],
+  ];
   return overflowActionsMenu(`Actions for ${dir.path}`, options.map(([label, icon, click]) =>
-    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: click },
+    el("button", { class: `action-menu-item${["Unlink", "Dismiss"].includes(label) ? " danger" : ""}`, type: "button", role: "menuitem", onclick: click },
       solarIcon(icon), label)));
 }
 
-function rerenderServerDirectories() {
-  if (S.page === "servers") renderPage();
-  else refreshServers();
+async function rerenderServerDirectories() {
+  await refreshServers();
+  if (S.page === "servers") await renderPage();
 }
 
-async function discoverDirectoryProjects(dir) {
+function directoryDiscoveryMessage(message, result) {
+  const remaining = result.candidates?.length || 0;
+  if (!remaining) return message;
+  return `${message} ${remaining} server ${remaining === 1 ? "folder needs" : "folders need"} manual linking. Use Create Server → Existing folder on host.`;
+}
+
+async function rescanServerDirectory(dir) {
   try {
     const result = await api(`/server-directories/${dir.id}/discover`, { method: "POST" });
     rerenderServerDirectories();
-    if (result.candidates?.length) browseDirectoryProjects(dir);
-    else toast(result.added ? `Linked ${result.added} server folders` : "No new server folders found", "ok");
+    const added = result.added || 0;
+    const message = added ? `Linked ${added} server ${added === 1 ? "folder" : "folders"}.` : "No new servers found.";
+    toast(directoryDiscoveryMessage(message, result), "ok");
+  } catch (error) { toast(error.message, "err"); }
+}
+
+async function dismissServerDirectoryNotice(dir) {
+  try {
+    await api(`/server-directories/${dir.id}/dismiss`, { method: "POST" });
+    rerenderServerDirectories();
+    toast("Notice dismissed", "ok");
   } catch (error) { toast(error.message, "err"); }
 }
 
 function linkServerDirectory(existing = null, preferredProject = null) {
   const path = el("input", { value: existing?.path || "", placeholder: "/mnt/hdd/servers", autocomplete: "off", readonly: existing ? "" : null });
   let saving = false;
-  modal(existing ? "Relink directory" : "Link directory", [
+  modal(existing ? "Relink" : "Link directory", [
     el("p", { class: "muted" }, existing
       ? "Make this directory’s projects available again."
       : "Link a folder on host machine that contains all your server folders or folders you have previously unlinked"),
     el("div", { class: "field-row" }, el("label", {}, "Directory path", path)),
   ], [
     ["Cancel", "ghost", (close) => close()],
-    [existing ? "Relink directory" : "Link directory", "primary", async (close) => {
+    [existing ? "Relink" : "Link directory", "primary", async (close) => {
       if (saving) return;
       const value = path.value.trim();
       if (!value) return toast("Enter a directory path.", "err");
@@ -6714,8 +7513,13 @@ function linkServerDirectory(existing = null, preferredProject = null) {
         if (!path.isConnected) { rerenderServerDirectories(); return; }
         close();
         rerenderServerDirectories();
-        toast(existing ? "Directory relinked" : "Directory linked", "ok");
-        if (dir.candidates?.length) browseDirectoryProjects(dir, preferredProject);
+        const message = existing ? "Directory relinked." : "Directory linked.";
+        if (preferredProject) {
+          toast(message, "ok");
+          browseDirectoryProjects(dir, preferredProject);
+        } else {
+          toast(directoryDiscoveryMessage(message, dir), "ok");
+        }
       } catch (error) { toast(error.message, "err"); }
       finally { saving = false; }
     }],
@@ -6725,13 +7529,13 @@ function linkServerDirectory(existing = null, preferredProject = null) {
 function unlinkServerDirectory(dir) {
   confirmModal("Unlink directory?",
     `Bonghos will detach the projects in ${dir.path}. Their files, settings, and backup history are kept. Relink the directory to use those projects again.`,
-    "Unlink directory", async () => {
+    "Unlink", async () => {
       try {
         await api(`/server-directories/${dir.id}`, { method: "DELETE" });
         toast("Directory unlinked", "ok");
         rerenderServerDirectories();
       } catch (error) { toast(error.message, "err"); }
-    });
+    }, true, "unlink-linear");
 }
 
 function chooseRelinkDirectory(project) {
@@ -6754,7 +7558,7 @@ function chooseRelinkDirectory(project) {
   ]);
 }
 
-function browseDirectoryProjects(dir, preferredProject = null) {
+function browseDirectoryProjects(dir, preferredProject) {
   const route = `/server-directories/${dir.id}/projects`;
   const status = el("p", { class: "hint", role: "status" }, "Finding server folders…");
   const folder = el("select", { disabled: "" });
@@ -6792,7 +7596,7 @@ function browseDirectoryProjects(dir, preferredProject = null) {
         `Relink ${item.display_name}${suggested.includes(item.id) ? " (matching name)" : ""}`))];
     project.replaceChildren(...options);
     project.disabled = false;
-    const preferred = preferredProject && missing.find((item) => item.id === preferredProject.id);
+    const preferred = missing.find((item) => item.id === preferredProject.id);
     if (preferred) project.value = String(preferred.id);
     else if (suggested.length === 1) project.value = String(suggested[0]);
     else project.value = suggested.length ? "" : "new";
@@ -6826,8 +7630,7 @@ function browseDirectoryProjects(dir, preferredProject = null) {
       folder.value = "";
       folder.disabled = false;
       updateProjectOptions();
-      status.textContent = preferredProject ? "Choose the folder that contains the existing server."
-        : "Choose a game for folders that need review.";
+      status.textContent = "Choose the folder that contains the existing server.";
       fields.classList.remove("hidden");
     } catch (error) { if (content.isConnected) status.textContent = error.message; }
     finally { busy = false; updateLinkButton(); }
@@ -6835,7 +7638,7 @@ function browseDirectoryProjects(dir, preferredProject = null) {
   folder.addEventListener("change", updateProjectOptions);
   game.addEventListener("change", updateLinkButton);
   project.addEventListener("change", () => { updateOldPath(); updateLinkButton(); });
-  modal(preferredProject ? "Find server folders" : "Review server folders", [content], [
+  modal("Find server folders", [content], [
     ["Done", "ghost", (close) => close()],
     ["Link server", "primary", async () => {
       if (busy || !candidates.length) return;
@@ -6870,7 +7673,10 @@ function changeLinkedGame(server) {
   const game = linkedGameSelect();
   game.value = server.server_type;
   let saving = false;
-  modal("Change game", [el("div", { class: "field-row" }, el("label", {}, "Game", game))], [
+  modal("Correct game type", [
+    el("p", { class: "muted" }, "Use this if Bonghos identified this linked server incorrectly. This does not convert the server."),
+    el("div", { class: "field-row" }, el("label", {}, "Game", game)),
+  ], [
     ["Cancel", "ghost", (close) => close()],
     ["Save changes", "primary", async (close) => {
       if (saving || !game.value) return;
@@ -6955,14 +7761,12 @@ function serverGameType(server) {
   return server.server_type || "minecraft-java-modded";
 }
 
-async function pageServers(main) {
+async function pageServers(main, createServerIfEmpty = false) {
   const [, ops] = await Promise.all([
     refreshServers(),
     api("/operations?active=true").catch(() => []),
   ]);
   if (!main.isConnected || S.page !== "servers") return;
-  const target = S.servers.find((server) => server.id === S.serverTargetId);
-  if (target) S.serverType = serverGameType(target);
   const counts = new Map();
   for (const server of S.servers) {
     const type = serverGameType(server);
@@ -6976,6 +7780,7 @@ async function pageServers(main) {
     }
   }
   if (!types.some((type) => type.id === S.serverType)) S.serverType = types[0].id;
+  clearScreenCaption(main);
   main.innerHTML = "";
   const stateFor = (server) => S.serverStates[server.id]?.state || "unknown";
   const playerCounts = new Map();
@@ -6998,15 +7803,19 @@ async function pageServers(main) {
     const title = action === "start" ? "Start server" : "Stop server";
     const button = el("button", {
       class: "btn ghost icon-button server-card-quick-action",
-      type: "button", title, "aria-label": `${capitalizeFirst(action)} ${server.display_name}`,
+      type: "button", "aria-label": `${capitalizeFirst(action)} ${server.display_name}`,
       onclick: async () => {
         if (S.serverCardRequests.has(server.id) || stateFor(server) !== state) return;
         const transition = action === "start" ? "starting" : "stopping";
         S.serverCardRequests.set(server.id, transition);
         S.updateServerCard?.(server.id);
+        if (action === "start") startNotification(server);
+        if (action === "stop") stopNotification(server);
         try {
           await api(`/servers/${server.id}/${action}`, { method: "POST", json: {} });
         } catch (error) {
+          if (action === "start") startNotifications.delete(String(server.id));
+          if (action === "stop") stopNotifications.delete(String(server.id));
           toast(error.message, "err");
         } finally {
           const previous = S.serverStates[server.id];
@@ -7016,25 +7825,39 @@ async function pageServers(main) {
           S.updateServerCard?.(server.id);
         }
       },
-    }, solarIcon(action === "start" ? "power-linear" : "stop-linear"));
+    }, pending || ["starting", "stopping"].includes(state)
+      ? lifecycleLoadingIcon()
+      : solarIcon(action === "start" ? "power-linear" : "stop-linear", `server-card-action-${action}`));
     button.disabled = !!pending || !["running", "stopped", "crashed"].includes(state);
-    return button;
+    return attachScreenCaption(button, title);
   };
-  const serverCard = (server) => el("div", { class: "card server-card", id: `server-card-${server.id}` },
+  const serverCard = (server) => el("div", {
+    class: "card server-card" + (server.id === S.selectedServerId ? " is-selected" : ""), id: `server-card-${server.id}`,
+    onclick: (event) => {
+      if (event.defaultPrevented || event.target.closest("a, button, [role='menu']")) return;
+      openServerOverview(server);
+    },
+  },
     serverCardIcon(server),
     statusPill(server, "mobile"),
     el("div", { class: "server-card-body" },
       el("div", { class: "toolbar compact" },
-        el("strong", {}, server.display_name),
+        el("strong", {}, el("a", {
+          class: "server-card-name", href: "#overview",
+          onclick: (event) => { event.preventDefault(); openServerOverview(server); },
+        }, server.display_name)),
         server.directory_missing ? el("span", { class: "tag warn" }, "Folder unavailable") : "",
         el("div", { class: "spacer" }),
         statusPill(server, "desktop")),
       el("div", { class: "muted mono" }, server.slug),
-      serverVersionSummary(server),
-      el("div", { class: "server-card-player-count server-provider-row muted" }, playerCountNode(server)),
+      el("div", { class: "server-card-summary" }, serverVersionSummary(server, playerCountNode(server))),
       el("div", { class: "row-actions action-row-spaced server-card-actions" },
         el("div", { class: "spacer" }),
         el("span", { class: "server-card-runtime-action" }, quickAction(server)),
+        can("server.backups.view")
+          ? serverManagementButton(server, "backups", "Backups", "archive-linear") : "",
+        can("server.schedules.manage")
+          ? serverManagementButton(server, "schedules", "Schedules", "calendar-linear") : "",
         !server.directory_missing && can("server.files.manage")
           ? serverManagementButton(server, "files", "Files", "folder-with-files-linear") : "",
         !server.directory_missing && can("server.configuration.manage")
@@ -7090,6 +7913,7 @@ async function pageServers(main) {
     if (standalone.length) groups.push(section("Individually linked servers", "", standalone, ""));
     const empty = selected.id === "all" ? (S.servers.length ? "No matching servers." : "No servers yet.")
       : counts.get(selected.id) ? "No matching servers." : `No ${selected.name} servers yet.`;
+    clearScreenCaption(cardsHost);
     cardsHost.replaceChildren(...(groups.length ? groups : [el("p", { class: "muted" }, empty)]));
   };
   const search = pageSearchInput("servers", draw);
@@ -7122,9 +7946,10 @@ async function pageServers(main) {
       card.querySelector(`.server-card-status-${layout}`).replaceWith(statusPill(server, layout));
     }
     const button = quickAction(server);
-    card.querySelector(".server-card-runtime-action").replaceChildren(...(button ? [button] : []));
-    const count = playerCountNode(server);
-    card.querySelector(".server-card-player-count").replaceChildren(...(count ? [count] : []));
+    const runtimeAction = card.querySelector(".server-card-runtime-action");
+    clearScreenCaption(runtimeAction);
+    runtimeAction.replaceChildren(...(button ? [button] : []));
+    card.querySelector(".server-card-summary").replaceChildren(serverVersionSummary(server, playerCountNode(server)));
   };
   const actions = can("server.import.manage") ? [
     el("button", { class: "btn ghost", onclick: () => linkServerDirectory() }, solarIcon("folder-open-linear"), "Link directory"),
@@ -7134,9 +7959,9 @@ async function pageServers(main) {
     ...types.map((type) => {
       const count = type.id === "all" ? S.servers.length : counts.get(type.id) || 0;
       const label = `${type.name}, ${count} ${count === 1 ? "server" : "servers"}`;
-      return el("button", {
+      return attachScreenCaption(el("button", {
         type: "button", class: `server-type-card${type.logo ? " has-art" : ""}`, "data-server-type": type.id,
-        "aria-label": label, title: type.name,
+        "aria-label": label,
         "aria-controls": "server-directory-groups", "aria-pressed": "false",
         onclick: () => {
           if (S.serverType === type.id) return;
@@ -7150,7 +7975,7 @@ async function pageServers(main) {
         type.badge ? el("span", { class: "server-type-badge" }, type.badge) : null,
         el("span", { class: "server-type-badge server-type-count" }, count)),
       type.logo ? el("img", { class: "server-type-logo", src: type.logo, alt: "", draggable: "false" })
-        : type.id === "all" ? null : el("strong", { class: "server-type-name" }, type.name));
+        : type.id === "all" ? null : el("strong", { class: "server-type-name" }, type.name)), type.name);
     }));
   function syncServerTypes() {
     for (const card of typeStrip.children) {
@@ -7161,7 +7986,7 @@ async function pageServers(main) {
     pageHeader("Servers", "Manage your servers and see which ones are online.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
       ...actions,
-    ], overviewBackButton()),
+    ], overviewBackButton(), "mobile-header-action-row"),
     el("div", { id: "ops-host" }, ...(ops || []).map(opCard)),
     typeStrip,
     cardsHost);
@@ -7179,6 +8004,9 @@ async function pageServers(main) {
   const overhang = selectedCard.getBoundingClientRect().right - typeStrip.getBoundingClientRect().right;
   if (overhang > 0) typeStrip.scrollLeft += overhang + 4;
   draw();
+  if (createServerIfEmpty && !S.servers.length && can("server.import.manage")) {
+    createServerWizard(S.serverType, main);
+  }
   const refreshPlayerCounts = async () => {
     if (!cardsHost.isConnected || S.page !== "servers" || !can("server.players.view")) return;
     const running = S.servers.filter((server) => stateFor(server) === "running" &&
@@ -7435,15 +8263,52 @@ function uploadCreateArchive(file, displayName, serverType, settings) {
   xhr.send(fd);
 }
 
-async function createServerWizard(initialType) {
+async function createServerWizard(initialType, sourcePage = $("#main")) {
   const types = await api("/game-types").catch((e) => {toast(e.message,"err");return [];});
-  if (!types.length) return;
+  if (!types.length || !sourcePage?.isConnected || S.page !== "servers" || !can("server.import.manage")) return;
   const game = el("select",{"aria-label":"Game"},...types.map((p)=>el("option",{value:p.id},p.name)));
   const name = el("input", { placeholder: "My Minecraft Server", maxlength: "100" });
-  const serverPath = el("input", { placeholder: "/mnt/hdd/servers", autocomplete: "off" });
+  const linkedPaths = [...new Set((S.serverDirectories || []).filter((dir) => dir.linked && dir.path).map((dir) => dir.path))];
+  const serverPath = el("input", { placeholder: "/mnt/hdd/servers", autocomplete: "off", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "create-server-linked-paths" });
+  const linkedPathSuggestions = el("div", { id: "create-server-linked-paths", class: "path-suggestions", role: "listbox", hidden: "" });
+  let matchingPaths = [];
+  let highlightedPath = -1;
+  const hidePathSuggestions = () => { linkedPathSuggestions.hidden = true; serverPath.setAttribute("aria-expanded", "false"); serverPath.removeAttribute("aria-activedescendant"); highlightedPath = -1; };
+  const choosePath = (path) => { serverPath.value = path; serverPath.dispatchEvent(new Event("input", { bubbles: true })); hidePathSuggestions(); serverPath.focus(); };
+  const drawPathSuggestions = () => {
+    const query = serverPath.value.trim().toLowerCase();
+    matchingPaths = [...new Set([defaultServerPath, ...linkedPaths].filter(Boolean))]
+      .filter((path) => path.toLowerCase().includes(query) || (path === defaultServerPath && "bonghos storage".includes(query)));
+    highlightedPath = -1;
+    serverPath.removeAttribute("aria-activedescendant");
+    linkedPathSuggestions.replaceChildren(...matchingPaths.map((path, index) => el("div", {
+      id: `create-server-path-option-${index}`, class: "path-suggestion", role: "option", "aria-selected": "false",
+      onmousedown: (event) => event.preventDefault(), onclick: () => choosePath(path),
+    }, path === defaultServerPath ? el("span", { class: "path-suggestion-storage" }, el("span", {}, path), el("span", { class: "path-suggestion-storage-label" }, "Bonghos Storage")) : path)));
+    linkedPathSuggestions.hidden = !matchingPaths.length;
+    serverPath.setAttribute("aria-expanded", String(!!matchingPaths.length));
+  };
+  serverPath.addEventListener("focus", drawPathSuggestions);
+  serverPath.addEventListener("input", drawPathSuggestions);
+  serverPath.addEventListener("blur", () => setTimeout(hidePathSuggestions, 150));
+  serverPath.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !linkedPathSuggestions.hidden) { event.preventDefault(); event.stopPropagation(); hidePathSuggestions(); return; }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (linkedPathSuggestions.hidden) drawPathSuggestions();
+      if (!matchingPaths.length) return;
+      event.preventDefault();
+      highlightedPath = event.key === "ArrowDown" ? (highlightedPath + 1) % matchingPaths.length : (highlightedPath <= 0 ? matchingPaths.length - 1 : highlightedPath - 1);
+      [...linkedPathSuggestions.children].forEach((item, index) => item.setAttribute("aria-selected", String(index === highlightedPath)));
+      const active = linkedPathSuggestions.children[highlightedPath];
+      serverPath.setAttribute("aria-activedescendant", active.id);
+      active.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && !linkedPathSuggestions.hidden && highlightedPath >= 0) {
+      event.preventDefault(); choosePath(matchingPaths[highlightedPath]);
+    }
+  });
   let defaultServerPath = "";
   const serverPathRow = el("div", { class: "field-row official-install" },
-    el("label", {}, "Server path", serverPath),
+    el("label", {}, "Server path", el("span", { class: "path-suggestions-wrap" }, serverPath, linkedPathSuggestions)),
     el("span", { class: "hint" }, "The server folder will be created in this parent folder"));
   const slugPrev = el("div", { class: "hint mono" }, "");
   name.addEventListener("input", async () => {
@@ -7719,10 +8584,7 @@ async function createServerWizard(initialType) {
           c(); navigate("servers");
         }
       } catch (e) { toast(e.message, "err"); }
-    }]], () => {
-      const caption = document.getElementById("screen-caption");
-      if (caption && gameStrip.contains(caption._owner)) { caption.hidden = true; caption._owner = null; }
-    });
+    }]], () => clearScreenCaption(gameStrip));
   syncGame();
 }
 
@@ -7884,7 +8746,7 @@ async function pageActivity(main) {
     pageHeader("Activity", "Audit trail of account and server-management actions.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
     ]),
-    el("div", { class: "table-wrap" },
+    el("div", { class: "table-wrap activity-table" },
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "When"), el("th", {}, "User"), el("th", {}, "Action"), el("th", {}, "Target"), el("th", {}, "Detail"))),
         tbody)));
@@ -8180,7 +9042,7 @@ function userActions(user) {
     { label: "Delete", icon: "trash-bin-trash-linear", danger: true, run: deleteUser },
   ];
   const desktop = el("div", { class: "desktop-row-actions user-action-grid" },
-    ...actions.map((action) => el("button", { class: "btn " + (action.danger ? "danger" : "ghost"), onclick: action.run }, action.label)));
+    ...actions.map((action) => el("button", { class: "btn " + (action.danger ? "danger" : "ghost"), title: action.danger ? "Delete" : null, "aria-label": action.danger ? `Delete user ${user.Username}` : null, onclick: action.run }, action.danger ? solarIcon(action.icon) : action.label)));
   const mobile = overflowActionsMenu(`Actions for ${user.Username}`,
     actions.map((action) => el("button", {
       class: "action-menu-item" + (action.danger ? " danger" : ""), type: "button", role: "menuitem", onclick: action.run,
@@ -8218,7 +9080,7 @@ function changeRole(u) {
   const role = el("select", {},
     ...availableRoles
       .map(([v, r]) => el("option", { value: v, selected: v === u.Role ? "" : null }, r)));
-  modal("Change role", [el("div", { class: "field-row" }, el("label", {}, u.Username, role))], [
+  modal("Change role", [el("div", { class: "field-row" }, el("label", {}, "Role", role))], [
     ["Cancel", "ghost", (c) => c()],
     ["Save", "primary", async (c) => {
       c();
@@ -8713,10 +9575,10 @@ async function pageSecurity(main) {
 }
 
 const BOT_EVENT_FIELDS = [
-  ["notify_server_started", "Server started", "After Minecraft is fully ready"],
-  ["notify_server_stopped", "Server stopping", "As soon as shutdown begins"],
-  ["notify_player_joined", "Player joins", "Includes player and server names"],
-  ["notify_player_left", "Player leaves", "Includes player and server names"],
+  ["notify_server_started", "Server started", "When the game server is ready", "Start"],
+  ["notify_server_stopped", "Server stopping", "As soon as shutdown begins", "Stop"],
+  ["notify_player_joined", "Player joins", "Includes player and server names", "Joins"],
+  ["notify_player_left", "Player leaves", "Includes player and server names", "Leaves"],
 ];
 
 function botProviderName(provider) {
@@ -8732,36 +9594,7 @@ function botProviderMark(provider) {
     }));
 }
 
-async function patchBot(bot, patch, control = null) {
-  if (control) control.disabled = true;
-  try {
-    const updated = await api(`/bots/${bot.id}`, { method: "PATCH", json: patch });
-    Object.assign(bot, updated);
-    return updated;
-  } finally {
-    if (control) control.disabled = false;
-  }
-}
-
-function botEventToggle(bot, field, label, note) {
-  const input = el("input", { type: "checkbox", "aria-label": `${label} for ${bot.name}` });
-  input.checked = !!bot[field];
-  input.addEventListener("change", async () => {
-    const previous = !input.checked;
-    try {
-      await patchBot(bot, { [field]: input.checked }, input);
-      toast(`${label} notifications ${input.checked ? "enabled" : "disabled"}`, "ok");
-    } catch (error) {
-      input.checked = previous;
-      toast(error.message, "err");
-    }
-  });
-  return el("label", { class: "bot-event-option check-row" },
-    el("span", { class: "bot-event-copy" }, el("strong", {}, label), el("small", {}, note)),
-    input);
-}
-
-function botPowerButton(bot) {
+function botPowerButton(bot, syncRoutes) {
   const button = el("button", {
     class: "bot-power" + (bot.enabled ? " is-on" : ""),
     type: "button",
@@ -8769,24 +9602,28 @@ function botPowerButton(bot) {
     "aria-label": `${bot.enabled ? "Turn off" : "Turn on"} ${bot.name}`,
     onclick: async () => {
       const next = !bot.enabled;
+      button.disabled = true;
       try {
-        await patchBot(bot, { enabled: next }, button);
+        const updated = await api(`/bots/${bot.id}`, { method: "PATCH", json: { enabled: next } });
+        bot.enabled = updated.enabled;
         button.classList.toggle("is-on", next);
+        syncRoutes?.();
         button.closest(".bot-card")?.classList.toggle("is-disabled", !next);
-        const testButton = button.closest(".bot-card")?.querySelector(".bot-test-button");
-        if (testButton) {
-          testButton.disabled = !next;
-          testButton.title = next ? "Send a test notification" : "Turn on the bot to send a test notification";
-        }
         button.setAttribute("aria-pressed", String(next));
         button.setAttribute("aria-label", `${next ? "Turn off" : "Turn on"} ${bot.name}`);
         button.querySelector(".bot-power-label").textContent = next ? "On" : "Off";
         toast(`${bot.name} turned ${next ? "on" : "off"}`, "ok");
       } catch (error) { toast(error.message, "err"); }
+      finally { button.disabled = false; }
     },
   }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
   el("span", { class: "bot-power-label" }, bot.enabled ? "On" : "Off"));
   return button;
+}
+
+function botDiscoveredContainers(bot) {
+  return (bot.discovered_destinations || []).filter((entry) => entry?.id &&
+    (bot.provider !== "discord" || entry.type === "guild"));
 }
 
 function botDestinations(bot) {
@@ -8796,9 +9633,7 @@ function botDestinations(bot) {
   } else if (bot.destination_id) {
     configured = [{ id: bot.destination_id, name: "", type: "" }];
   }
-  const discovered = Array.isArray(bot?.discovered_destinations)
-    ? bot.discovered_destinations.filter((destination) => destination && destination.id)
-    : [];
+  const discovered = botDiscoveredContainers(bot);
   if (!discovered.length) return configured;
   return configured.map((destination) => {
     const match = bot.provider === "discord"
@@ -8806,36 +9641,6 @@ function botDestinations(bot) {
       : discovered.find((container) => String(container.id) === String(destination.id));
     return match ? { ...match, ...destination, discovered_at: destination.discovered_at || match.discovered_at } : destination;
   });
-}
-
-function botKnownContainers(bot) {
-  const configured = botDestinations(bot);
-  const discovered = Array.isArray(bot?.discovered_destinations)
-    ? bot.discovered_destinations.filter((destination) => destination && destination.id)
-    : [];
-  if (bot?.provider === "telegram") {
-    const byID = new Map(discovered.map((group) => [String(group.id), { ...group, configured: null }]));
-    for (const destination of configured) {
-      const key = String(destination.id);
-      const current = byID.get(key) || {};
-      byID.set(key, { ...current, ...destination, configured: destination });
-    }
-    return [...byID.values()];
-  }
-  const byGuild = new Map();
-  for (const guild of discovered) {
-    const guildID = String(guild.guild_id || guild.id);
-    byGuild.set(guildID, [{ ...guild, guild_id: guildID, configured: null }]);
-  }
-  for (const destination of configured) {
-    const guildID = String(destination.guild_id || "");
-    const existing = byGuild.get(guildID);
-    const base = existing?.[0] || {};
-    const row = { ...base, ...destination, guild_id: guildID, configured: destination };
-    if (existing?.[0]?.configured) existing.push(row);
-    else byGuild.set(guildID, [row]);
-  }
-  return [...byGuild.values()].flat();
 }
 
 function botGroupInitials(destination) {
@@ -8865,7 +9670,8 @@ function botGroupAvatar(destination, bot = null) {
 function discordServerAvatar(destination) {
   const guildID = String(destination?.guild_id || "");
   const icon = String(destination?.guild_icon || "");
-  const source = /^\d{10,25}$/.test(guildID) && /^[A-Za-z0-9_]+$/.test(icon)
+  const source = DEMO_MODE && destination?.photo_url?.startsWith("/") ? destination.photo_url :
+    /^\d{10,25}$/.test(guildID) && /^[A-Za-z0-9_]+$/.test(icon)
     ? `https://cdn.discordapp.com/icons/${guildID}/${icon}.png?size=64`
     : "";
   const avatar = el("span", { class: "bot-group-avatar", "aria-hidden": "true" }, botGroupInitials({ name: destination?.guild_name }));
@@ -8925,54 +9731,322 @@ function botInviteControls(bot, style = "primary") {
     }, solarIcon("copy-linear")));
 }
 
+function botDate(label, timestamp) {
+  return el("span", {}, timestamp
+    ? [`${label} on `, el("time", { datetime: timestamp }, fmtTimeToMinute(timestamp))]
+    : `${label} date unavailable`);
+}
+
+const botTestCooldowns = new Map();
+
+function botRouteManager(bot) {
+  const root = el("section", { class: "bot-route-manager", "aria-label": "Destinations" });
+  const list = el("div", { class: "bot-route-list" }, el("p", { class: "muted" }, "Loading destinations…"));
+  const telegram = bot.provider === "telegram";
+  const routePath = `/bots/${bot.id}/routes`;
+  const routeExpansion = new Map();
+  const expandedDestinations = new Set();
+  const expandedContainers = new Set();
+  let servers = [];
+  let refreshInFlight = false;
+  let pendingChanges = 0;
+  let syncTestButtons = [];
+
+  async function refresh() {
+    if (refreshInFlight || pendingChanges) return;
+    refreshInFlight = true;
+    refreshButton.disabled = true;
+    try {
+      const [bots, options] = await Promise.all([api("/bots"), api("/bots/options")]);
+      const latest = bots.find((entry) => entry.id === bot.id);
+      if (!latest) throw new Error("Notification bot not found");
+      if (pendingChanges) return;
+      Object.assign(bot, latest);
+      servers = options.servers;
+      render();
+    } catch (error) {
+      if (!list.querySelector(".bot-container")) list.replaceChildren(el("p", { class: "muted" }, error.message));
+      toast(error.message, "err");
+    } finally {
+      refreshInFlight = false;
+      refreshButton.disabled = false;
+    }
+  }
+
+  const refreshButton = el("button", { class: "btn ghost small", type: "button", onclick: refresh }, "Refresh");
+  root.append(
+    el("div", { class: "bot-group-heading" }, el("strong", {}, "Destinations"),
+      el("div", { class: "bot-group-heading-actions" }, botInviteControls(bot, "ghost"), refreshButton)),
+    el("p", { class: "hint" }, `Run /bonghos here in the ${telegram ? "group or topic" : "channel"}, then assign a game server. Route changes save immediately.`),
+    list);
+
+  async function change(control, action, onError = null) {
+    pendingChanges++;
+    control.disabled = true;
+    try {
+      await action();
+    } catch (error) {
+      onError?.();
+      toast(error.message, "err");
+    } finally {
+      pendingChanges--;
+      control.disabled = false;
+    }
+  }
+
+  function serverPicker(destination, routes, route = null) {
+    const assigned = new Set(routes.map((entry) => entry.server_id));
+    const available = servers.filter((server) => !assigned.has(server.id));
+    const placeholder = available.length ? "Choose game server" : (servers.length ? "All game servers assigned" : "No game servers available");
+    const select = el("select", { "aria-label": "Game server", disabled: available.length ? null : "" },
+      el("option", { value: "" }, placeholder),
+      available.map((server) => el("option", { value: server.id }, server.name)));
+    const actionLabel = route ? "Assign game server" : "Add game server";
+    const add = attachScreenCaption(el("button", {
+      class: "btn ghost small bot-route-add", type: "button", disabled: "",
+      "aria-label": actionLabel, title: actionLabel,
+    }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), actionLabel);
+    select.addEventListener("change", () => { add.disabled = !select.value; });
+    add.addEventListener("click", () => change(add, async () => {
+      const serverID = Number(select.value);
+      const result = route
+        ? await api(`${routePath}/${route.id}`, { method: "PATCH", json: { server_id: serverID } })
+        : await api(routePath, { method: "POST", json: {
+          destination_id: destination.id, thread_id: destination.thread_id || 0, server_id: serverID,
+        } });
+      bot.routes = route ? bot.routes.map((entry) => entry.id === result.id ? result : entry) : [...bot.routes, result];
+      routeExpansion.set(result.id, !!add.closest("details")?.open);
+      render();
+      list.querySelector(`[data-route-id="${result.id}"] .bot-route-toggle`)?.focus({ preventScroll: true });
+    }));
+    return el("div", { class: "bot-route-picker" }, select, add);
+  }
+
+  function routeRow(destination, route, server, routes, destinationName) {
+    const name = server?.name || (route.server_id ? "Game server unavailable" : "No game server assigned");
+    const row = el("div", { class: "bot-route", "data-route-id": route.id });
+    const eventsSummary = el("span", { class: "muted", "aria-live": "polite" });
+    const eventAvailable = (field) => server?.events.includes(field.slice("notify_".length));
+    const updateSummary = () => {
+      eventsSummary.textContent = !route.enabled ? "Off" : BOT_EVENT_FIELDS
+        .filter(([field]) => route[field] && eventAvailable(field)).map(([, , , label]) => label).join(", ") || "Muted";
+    };
+    updateSummary();
+
+    const open = routeExpansion.get(route.id) ?? false;
+    const body = el("div", { class: "bot-route-body", id: `bot-route-body-${route.id}`, hidden: open ? null : "" });
+    const toggle = el("button", {
+      class: "bot-route-toggle", type: "button", "aria-expanded": String(open), "aria-controls": body.id,
+      onclick: () => {
+        body.hidden = !body.hidden;
+        toggle.setAttribute("aria-expanded", String(!body.hidden));
+        routeExpansion.set(route.id, !body.hidden);
+      },
+    }, el("span", { class: "bot-route-identity" },
+      server ? serverCardIcon(server) : null,
+      el("span", { class: "bot-route-copy" }, el("strong", {}, name),
+        el("span", { class: "bot-route-meta" },
+          server?.created_at ? el("span", { class: "muted" }, botDate("Server added", server.created_at)) : null,
+          eventsSummary))), solarIcon("alt-arrow-down-linear"));
+    const testReason = () => !destination.connected ? "Reconnect the destination to send a test"
+      : !server ? "Assign a game server to send a test" : !bot.enabled || !route.enabled
+        ? "Turn on the bot and route to send a test" : "";
+    let sending = false;
+    const cooldownKey = `${bot.id}:${route.id}`;
+    let cooldownTimer = null;
+    const testButton = el("button", {
+      class: "btn ghost small", type: "button", "aria-label": `Send test for ${name} to ${destinationName}`,
+      onclick: async () => {
+        sending = true;
+        let reload = false;
+        pendingChanges++;
+        syncTest();
+        try {
+          await api(`${routePath}/${route.id}/test`, { method: "POST", json: {} });
+          botTestCooldowns.set(cooldownKey, Date.now() + 5000);
+          toast(`Test sent to ${destinationName}`, "ok");
+        } catch (error) {
+          toast(error.message, "err");
+          reload = error.status === 409;
+        } finally {
+          sending = false;
+          pendingChanges--;
+          syncTest();
+          if (reload) void refresh();
+        }
+      },
+    }, "Send test");
+    function syncTest() {
+      clearTimeout(cooldownTimer);
+      const reason = testReason();
+      const remaining = Math.ceil(((botTestCooldowns.get(cooldownKey) || 0) - Date.now()) / 1000);
+      if (remaining <= 0) botTestCooldowns.delete(cooldownKey);
+      testButton.disabled = sending || !!reason || remaining > 0;
+      testButton.title = reason || "Send a test notification";
+      setButtonLabel(testButton, remaining > 0 ? `Send test (${remaining}s)` : "Send test");
+      if (remaining > 0) cooldownTimer = setTimeout(syncTest, Math.min(1000, (botTestCooldowns.get(cooldownKey) || 0) - Date.now()));
+    }
+    syncTest();
+    syncTestButtons.push(syncTest);
+
+    const patch = async (values) => {
+      Object.assign(route, await api(`${routePath}/${route.id}`, { method: "PATCH", json: values }));
+      updateSummary();
+      syncTest();
+    };
+    if (server) {
+      const options = BOT_EVENT_FIELDS.map(([field, label, note]) => {
+        const supported = eventAvailable(field);
+        const input = el("input", { type: "checkbox", disabled: supported ? null : "", "aria-label": `${label} for ${name}` });
+        input.checked = supported && !!route[field];
+        input.addEventListener("change", () => change(input, () => patch({ [field]: input.checked }),
+          () => { input.checked = !!route[field]; }));
+        return el("label", { class: "bot-event-option check-row" + (supported ? "" : " is-unavailable") },
+          el("span", { class: "bot-event-copy" }, el("strong", {}, label),
+            el("small", {}, supported ? note : "This game doesn’t report this event yet")), input);
+      });
+      body.append(el("div", { class: "bot-events-title" }, "Notify when"),
+        el("div", { class: "bot-event-grid", role: "group", "aria-label": `Notify when for ${name}` }, options));
+    } else if (route.server_id) {
+      body.append(serverPicker(destination, routes, route));
+    }
+    const enabled = el("input", { type: "checkbox" });
+    enabled.checked = route.enabled;
+    enabled.addEventListener("change", () => change(enabled, () => patch({ enabled: enabled.checked }),
+      () => { enabled.checked = route.enabled; }));
+
+    const remove = attachScreenCaption(el("button", {
+      class: "btn danger small bot-route-remove", type: "button",
+      "aria-label": "Remove route", title: "Remove route",
+    }, solarIcon("trash-bin-trash-linear")), "Remove route");
+    remove.addEventListener("click", () => {
+      const host = $("#modal-host");
+      const editor = host.firstElementChild;
+      const editorOnClose = modalOnClose;
+      const editorRestoreFocus = modalRestoreFocus;
+      editor.remove();
+      modal("Remove route", [
+        el("p", {}, `Remove the route for “${name}” to ${destinationName}?`),
+      ], [
+        ["Cancel", "ghost", (close) => close()],
+        ["Remove", "danger", async (close, event) => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            await api(`${routePath}/${route.id}`, { method: "DELETE" });
+            bot.routes = bot.routes.filter((entry) => entry.id !== route.id);
+            routeExpansion.delete(route.id);
+            render();
+            close();
+            refreshButton.focus({ preventScroll: true });
+          } catch (error) {
+            button.disabled = false;
+            toast(error.message, "err");
+          }
+        }],
+      ], () => {
+        host.append(editor);
+        modalOnClose = editorOnClose;
+        modalRestoreFocus = editorRestoreFocus;
+        if (remove.isConnected) remove.focus({ preventScroll: true });
+      });
+    });
+    body.append(el("div", { class: "bot-route-actions" },
+      el("label", { class: "check-row" }, enabled, "Route enabled"),
+      el("div", { class: "bot-route-buttons" }, remove, testButton)));
+    row.append(toggle, body);
+    return row;
+  }
+
+  function render() {
+    syncTestButtons = [];
+    const destinations = botDestinations(bot);
+    const containers = new Map(botDiscoveredContainers(bot).map((entry) =>
+      [String(telegram ? entry.id : entry.guild_id || entry.id), { ...entry, targets: [] }]));
+    for (const destination of destinations) {
+      const key = String(telegram ? destination.id : destination.guild_id || destination.id);
+      if (!containers.has(key)) containers.set(key, { ...destination, targets: [] });
+      containers.get(key).targets.push(destination);
+    }
+    if (!containers.size) {
+      list.replaceChildren(el("p", { class: "muted bot-container-empty" }, "No destinations yet."));
+      return;
+    }
+    const sections = [...containers].map(([containerKey, container]) => {
+      const name = (telegram ? container.name : container.guild_name || (container.type === "guild" ? container.name : "")) ||
+        (telegram ? container.id : "Discord group");
+      const heading = el("summary", { class: "bot-container-heading" },
+        telegram ? botGroupAvatar(container, bot) : discordServerAvatar({ ...container, guild_name: name }),
+        el("span", { class: "bot-container-name" }, el("strong", {}, name),
+          el("span", { class: "muted bot-container-date" },
+            botDate(container.joined_at || !container.discovered_at ? "Group added" : "Group first seen",
+              container.joined_at || container.discovered_at))),
+        solarIcon("alt-arrow-down-linear", "bot-container-chevron"));
+      const targets = container.targets.map((destination) => {
+        const destinationName = telegram ? (destination.thread_id ? destination.thread_name || `Topic ${destination.thread_id}` : "General")
+          : `#${String(destination.name || destination.id).replace(/^#/, "")}`;
+        const routes = bot.routes.filter((route) => route.destination_id === destination.id &&
+          Number(route.thread_id || 0) === Number(destination.thread_id || 0));
+        const key = `${destination.id}:${destination.thread_id || 0}`;
+        return el("details", {
+          class: "bot-destination-panel",
+          open: expandedDestinations.has(key) ? "" : null,
+          ontoggle: ({ currentTarget }) => {
+            if (!currentTarget.isConnected) return;
+            if (currentTarget.open) {
+              expandedDestinations.add(key);
+              return;
+            }
+            expandedDestinations.delete(key);
+            currentTarget.querySelectorAll('.bot-route-toggle[aria-expanded="true"]').forEach((toggle) => toggle.click());
+          },
+        },
+          el("summary", { class: "bot-channel-heading" },
+            el("span", { class: "bot-channel-copy" }, el("strong", {}, destinationName),
+              el("span", { class: "muted bot-destination-meta" },
+                botDate(`${telegram ? (destination.thread_id ? "Topic" : "Destination") : "Channel"} added`, destination.added_at),
+                destination.connected ? null : el("span", { class: "bot-destination-status" }, "Disconnected"))),
+            solarIcon("alt-arrow-down-linear", "bot-channel-chevron")),
+          el("div", { class: "bot-route-items" },
+            routes.length ? null : el("span", { class: "muted" }, "No game server assigned"),
+            destination.connected ? serverPicker(destination, routes, routes.find((route) => !route.server_id)) : null,
+            routes.map((route) => routeRow(destination, route, servers.find((server) => server.id === route.server_id), routes, destinationName)),
+            destination.connected ? null : el("p", { class: "hint" }, "Run /bonghos here again to reconnect.")));
+      });
+      return el("details", {
+        class: "bot-container",
+        open: expandedContainers.has(containerKey) ? "" : null,
+        ontoggle: ({ currentTarget }) => {
+          if (!currentTarget.isConnected) return;
+          if (currentTarget.open) {
+            expandedContainers.add(containerKey);
+            return;
+          }
+          expandedContainers.delete(containerKey);
+          currentTarget.querySelectorAll(".bot-destination-panel[open]").forEach((channel) => { channel.open = false; });
+        },
+      }, heading,
+        targets.length ? el("div", { class: "bot-channel-list" }, targets)
+          : el("p", { class: "muted bot-container-empty" },
+            container.connected === false ? "Disconnected" : "No notification destinations connected."));
+    });
+    list.replaceChildren(el("div", { class: "bot-containers" }, sections));
+  }
+
+  void refresh();
+  return { root, syncPower: () => syncTestButtons.forEach((sync) => sync()) };
+}
+
 function botCard(bot) {
-  const destinations = botDestinations(bot);
-  const destinationLabel = bot.provider === "telegram"
-    ? `${destinations.length} of 3 groups`
-    : `${destinations.length} of 3 channels`;
   return el("article", { class: "card bot-card" + (bot.enabled ? "" : " is-disabled") },
     el("div", { class: "bot-card-head" },
       botProviderMark(bot.provider),
       el("div", { class: "bot-card-identity" },
-        el("strong", {}, bot.name),
+        el("strong", { title: bot.name }, bot.name),
         el("span", { class: "muted" }, botProviderName(bot.provider))),
-      botPowerButton(bot)),
-    el("div", { class: "bot-destination" },
-      el("span", { class: "bot-destination-label" }, destinationLabel),
-      el("div", { class: "bot-destination-values" }, destinations.length ? destinations.map((destination) =>
-        el("span", { class: "bot-destination-value has-avatar" },
-          bot.provider === "telegram" ? botGroupAvatar(destination, bot) : discordServerAvatar(destination),
-          el("span", { class: "bot-destination-copy" },
-            el("span", { class: "bot-destination-name" },
-              bot.provider === "discord"
-                ? el("strong", {}, destination.guild_name || "Discord server")
-                : (destination.name ? el("strong", {}, destination.name) : null),
-              bot.provider === "discord"
-                ? el("small", {}, `#${String(destination.name || destination.id).replace(/^#/, "")}`)
-                : (destination.thread_id ? el("small", {}, destination.thread_name || `Channel ${destination.thread_id}`) : null)),
-            el("span", { class: "bot-destination-added" }, `Added on ${fmtTimeToMinute(destination.discovered_at || bot.created_at)}`)))) :
-        el("span", { class: "muted" }, "Not configured"))),
-    el("div", { class: "bot-events-title" }, "Notify when"),
-    el("div", { class: "bot-event-grid" },
-      ...BOT_EVENT_FIELDS.map(([field, label, note]) => botEventToggle(bot, field, label, note))),
-    el("div", { class: "bot-card-actions" },
-      el("button", { class: "btn ghost small bot-card-primary-action", onclick: () => botEditor(bot) }, "Edit"),
-      el("button", {
-        class: "btn ghost small bot-card-primary-action bot-test-button",
-        disabled: bot.enabled ? null : "",
-        title: bot.enabled ? "Send a test notification" : "Turn on the bot to send a test notification",
-        onclick: async (event) => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        try {
-          await api(`/bots/${bot.id}/test`, { method: "POST", json: {} });
-          toast(`Test sent through ${bot.name}`, "ok");
-        } catch (error) { toast(error.message, "err"); }
-        finally { button.disabled = !bot.enabled; }
-      } }, "Send test"),
-      botInviteControls(bot),
-      el("div", { class: "spacer" }),
-      DEMO_DEBUG_BOTS ? null : el("button", { class: "btn danger small bot-card-primary-action", onclick: () => removeBot(bot) }, "Remove")));
+      el("div", { class: "bot-card-controls" },
+        el("button", { class: "btn ghost small bot-card-primary-action", onclick: () => botEditor(bot) }, "Edit"),
+        botPowerButton(bot))));
 }
 
 function botEditor(existing = null, currentBots = []) {
@@ -9047,99 +10121,11 @@ function botEditor(existing = null, currentBots = []) {
   };
   advancedOpenToggle.addEventListener("click", () => setAdvancedExpanded(true));
   advancedCloseToggle.addEventListener("click", () => setAdvancedExpanded(false));
-  let configuredDestinations = existing ? botDestinations(existing) : [];
-  let knownContainers = existing ? botKnownContainers(existing) : [];
-  const groupList = el("div", { class: "bot-group-list" });
-  const groupHeading = el("span");
-  const groupInstruction = el("p", { class: "hint" });
-  const findGroupsButton = el("button", { class: "btn ghost small", type: "button" }, "Refresh");
-  let refreshTimer = null;
-  let refreshInFlight = false;
-  let submitted = false;
-
-  const renderGroupChoices = () => {
-    const telegram = provider.value === "telegram";
-    groupList.innerHTML = "";
-    groupHeading.textContent = `Destinations (${configuredDestinations.length}/3)`;
-    groupInstruction.textContent = existing
-      ? (telegram
-        ? "Run /bonghos here in the destination topic."
-        : "Run /bonghos here in the destination channel.")
-      : (telegram
-        ? "Save the bot, invite it, then run /bonghos here in the destination topic."
-        : "Save the bot, invite it, then run /bonghos here in the destination channel.");
-    if (!knownContainers.length) {
-      groupList.append(el("div", { class: "bot-group-empty muted" },
-        el("span", { class: "bot-group-empty-copy" }, existing ? `Bot has not joined any ${telegram ? "groups" : "servers"} yet.` : "Destinations are detected after the bot is saved and invited."),
-        existing ? botInviteControls(existing, "ghost") : null));
-      return;
-    }
-    const groups = [...knownContainers].sort((left, right) =>
-      String(telegram ? left.name : left.guild_name).localeCompare(String(telegram ? right.name : right.guild_name), undefined, { sensitivity: "base" }));
-    for (const group of groups) {
-      const configured = group.configured;
-      const topicLabel = !configured
-        ? "Not configured"
-        : (telegram
-          ? (Number(configured.thread_id) > 1 ? (configured.thread_name || "Selected topic") : "General")
-          : `#${String(configured.name || configured.id).replace(/^#/, "")}`);
-      const row = el("div", { class: "bot-group-choice bot-group-connected" + (configured ? " is-selected" : " is-unconfigured") },
-        telegram ? botGroupAvatar(group, existing) : discordServerAvatar(group),
-        el("span", { class: "bot-group-copy" },
-          el("strong", {}, telegram ? (group.name || group.id) : (group.guild_name || "Discord server")),
-          el("small", {}, topicLabel)),
-        el("small", { class: "bot-group-added" }, `Added on ${fmtTimeToMinute(group.discovered_at || existing?.created_at)}`));
-      groupList.append(row);
-    }
-  };
-
-  const refreshDestinations = async (announce = false) => {
-    if (!existing) {
-      if (announce) toast("Save the bot before connecting destinations", "err");
-      return;
-    }
-    if (refreshInFlight) return;
-    refreshInFlight = true;
-    if (announce) findGroupsButton.disabled = true;
-    try {
-      const bots = await api("/bots");
-      const refreshed = (Array.isArray(bots) ? bots : []).find((bot) => Number(bot.id) === Number(existing.id));
-      if (refreshed) {
-        Object.assign(existing, refreshed);
-        configuredDestinations = botDestinations(refreshed);
-        knownContainers = botKnownContainers(refreshed);
-      }
-      renderGroupChoices();
-      if (announce) {
-        const telegram = provider.value === "telegram";
-        toast(knownContainers.length ? `${telegram ? "Groups" : "Servers"} refreshed` : `No ${telegram ? "groups" : "servers"} detected yet`, knownContainers.length ? "ok" : "");
-      }
-    } catch (error) {
-      if (announce) toast(error.message, "err");
-    } finally {
-      refreshInFlight = false;
-      if (announce) findGroupsButton.disabled = false;
-    }
-  };
-  findGroupsButton.addEventListener("click", () => refreshDestinations(true));
-
-  const telegramDestination = el("div", { class: "field-row bot-telegram-destinations" },
-    el("div", { class: "bot-group-heading" },
-      groupHeading,
-      el("div", { class: "bot-group-heading-actions" }, findGroupsButton)),
-    groupInstruction,
-    groupList);
   const enabled = el("input", { type: "checkbox" });
-  enabled.checked = existing ? !!existing.enabled : true;
+  enabled.checked = true;
   const eventInputs = {};
-  const renderDestination = () => {
-    telegramDestination.hidden = false;
-    renderGroupChoices();
-  };
   provider.disabled = !!existing;
-  if (!existing) provider.addEventListener("change", renderDestination);
-  renderGroupChoices();
-  renderDestination();
+  const destinations = existing ? botRouteManager(existing) : null;
 
   const notificationRows = existing ? [] : BOT_EVENT_FIELDS.map(([field, label, note]) => {
     const input = el("input", { type: "checkbox" });
@@ -9154,12 +10140,14 @@ function botEditor(existing = null, currentBots = []) {
     el("div", { class: "field-row" }, el("label", {}, "Provider", provider)),
     existing ? advancedDrawer : tokenField,
     existing ? null : dnsServerField,
-    telegramDestination,
+    existing ? el("div", { class: "bot-editor-status" }, el("span", {}, "Bot status"), botPowerButton(existing, destinations.syncPower)) : null,
+    destinations?.root || el("p", { class: "hint" }, "Save and invite the bot to connect destinations."),
     existing ? null : el("label", { class: "check-row bot-enabled-row" }, enabled, " Bot enabled"),
-    existing ? null : el("h3", { class: "bot-modal-heading" }, "Notifications"),
+    existing ? null : el("h3", { class: "bot-modal-heading" }, "Default notifications"),
     existing ? null : el("div", { class: "bot-modal-events" }, notificationRows),
   ], [
-    ["Cancel", "ghost", (close) => close()],
+    ...(existing && !DEMO_DEBUG_BOTS ? [["Remove bot", "danger", (close) => { close(); removeBot(existing); }]] : []),
+    [existing ? "Close" : "Cancel", "ghost", (close) => close()],
     [existing ? "Save changes" : "Add bot", "primary", async (close) => {
       if (!name.value.trim()) { toast("Bot name is required", "err"); name.focus(); return; }
       if (!token.value.trim() && !existing) {
@@ -9177,20 +10165,12 @@ function botEditor(existing = null, currentBots = []) {
       try {
         if (existing) await api(`/bots/${existing.id}`, { method: "PATCH", json: body });
         else await api("/bots", { method: "POST", json: body });
-        submitted = true;
         close();
         toast(existing ? "Bot updated" : "Bot added. Run /bonghos here to connect a destination.", "ok");
-        await renderPage();
+        if (!existing) await renderPage();
       } catch (error) { toast(error.message, "err"); }
     }],
-  ], () => {
-    if (refreshTimer) clearInterval(refreshTimer);
-    if (existing && !submitted) void renderPage();
-  });
-  if (existing) {
-    void refreshDestinations();
-    refreshTimer = setInterval(() => void refreshDestinations(), 2000);
-  }
+  ], existing ? () => void renderPage() : null, existing ? "bot-edit-modal" : "");
 }
 
 function removeBot(bot) {
@@ -9233,7 +10213,7 @@ function settingsServiceCard(title, unit, description, rawState, systemdAvailabl
       el("div", { class: "settings-service-name" },
         el("strong", {}, title),
         el("span", { class: "mono muted" }, unit)),
-      title === "Minecraft server" && state.label !== "Not managed" && state.label !== "Unknown"
+      state.label !== "Not managed" && state.label !== "Unknown"
         ? serverStatusBadge(state.tone || "stopped", { label: state.label }) : settingsStatusPill(state.label, state.tone)),
     el("p", { class: "muted" }, description));
 }
@@ -9807,11 +10787,22 @@ function turnstileSettingsSection(config) {
             el("button", { class: "btn", type: "button", onclick: openEditor }, "Edit"), enabled)))));
 }
 
-function panelListenAddresses(host) {
+function panelListenAddressList(host) {
   const addresses = [host.bind_address || "0.0.0.0", host.lan_bind_address].filter(Boolean);
   return [...new Set(addresses)]
-    .map((address) => `${address.includes(":") ? `[${address}]` : address}:${host.port}`)
-    .join(", ");
+    .map((address) => `${address.includes(":") ? `[${address}]` : address}:${host.port}`);
+}
+
+function panelListenAddresses(host) {
+  return panelListenAddressList(host).join(", ");
+}
+
+function copyAddressButton(address, label) {
+  return el("button", {
+    class: "copy-value mono", type: "button", title: `Copy ${label}`,
+    "aria-label": `Copy ${label} ${address}`,
+    onclick: () => copyText(address, `${label} copied`),
+  }, el("span", {}, address), solarIcon("copy-linear"));
 }
 
 async function pageSettings(main) {
@@ -9851,7 +10842,9 @@ async function pageSettings(main) {
         el("dl", { class: "kv" },
           el("dt", {}, "Version"), el("dd", { class: "mono" }, version.version),
           host ? el("dt", {}, "Listen address") : null,
-          host ? el("dd", { class: "mono" }, panelListenAddresses(host)) : null,
+          host ? el("dd", {}, ...panelListenAddressList(host).map((address) => copyAddressButton(address, "listen address"))) : null,
+          host ? el("dt", {}, "LAN IP") : null,
+          host ? el("dd", {}, host.lan_ip ? copyAddressButton(`${host.lan_ip}:${host.port}`, "LAN address") : "—") : null,
           host ? el("dt", {}, "Data directory") : null,
           host ? el("dd", { class: "mono" }, host.home) : null)),
       host ? el("div", { class: "settings-row" },
@@ -10197,7 +11190,7 @@ else {
 startConnectivityMonitor();
 
 // All operating pages share the same explicit EULA agreement flow.
-function eulaNotice(accepted, projectId = S.activeId) {
+function eulaNotice(accepted, projectId = S.selectedServerId || S.activeId) {
   if (accepted !== false) return null;
   return el("div", { class: "notice" },
     "The Minecraft EULA has not been accepted for this project. The server will not start until it is. ",
@@ -10221,7 +11214,7 @@ function showEULADialog(projectId = S.activeId) {
 
       try {
         await api("/configuration/eula?server_id=" + encodeURIComponent(projectId), { method: "POST", json: { accept: true } });
-        if (projectId === S.activeId) S.status.eula = true;
+        if (projectId === S.selectedServerId) S.status.eula = true;
         toast("EULA accepted", "ok");
         refreshEULANotice();
         if (S.page === "configuration") renderPage();
