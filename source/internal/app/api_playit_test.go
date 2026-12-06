@@ -726,64 +726,91 @@ func TestPlayitAutomaticSyncCreatesMissingTunnel(t *testing.T) {
 	}
 }
 
-func TestPlayitRelinkDeletesExistingRemoteTunnel(t *testing.T) {
+func TestPlayitLinkedAccountLogoutRestoresGuestTunnels(t *testing.T) {
 	env := newTestEnv(t)
+	alpha := env.newServerProject(t, "guest-alpha")
+	bravo := env.newServerProject(t, "guest-bravo")
 	env.app.PlayitDaemonAvailable = func() bool { return true }
-	daemon := filepath.Join(env.home, "system", "bin", "playitd")
-	if err := os.WriteFile(daemon, []byte("test daemon"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	ownerSecret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
 	owner := env.newClient()
-	owner.mustLogin("owner", "correct horse battery", ownerSecret)
-	if _, err := env.app.Playit.CompleteClaim("old-secret", 0); err != nil {
+	owner.mustLogin("owner", "correct horse battery", secret)
+	store := env.app.Playit
+	if _, err := store.CompleteClaim("guest-secret", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.app.Playit.SaveTunnel("old-tunnel", "old.example", 25565); err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		id              int64
+		tunnel, address string
+		port            int
+	}{
+		{alpha.ID, "guest-alpha", "alpha.example:25565", 25565},
+		{bravo.ID, "guest-bravo", "bravo.example:25576", 25576},
+	} {
+		if err := store.ForServer(row.id).SaveTunnel(row.tunnel, row.address, row.port); err != nil {
+			t.Fatal(err)
+		}
 	}
-	var setupCalls atomic.Int32
-	var deleteBeforeExchange atomic.Bool
+
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/claim/setup":
-			state := "WaitingForUserVisit"
-			if setupCalls.Add(1) > 1 {
-				state = "UserAccepted"
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": state})
-		case "/tunnels/delete":
-			if r.Header.Get("Authorization") != "Agent-Key old-secret" {
-				t.Error("old tunnel was not deleted with its original credential")
-			}
-			deleteBeforeExchange.Store(true)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": nil})
+			_, _ = w.Write([]byte(`{"status":"success","data":"UserAccepted"}`))
 		case "/claim/exchange":
-			if !deleteBeforeExchange.Load() {
-				t.Error("claim was exchanged before the old tunnel was removed")
+			_, _ = w.Write([]byte(`{"status":"success","data":{"secret_key":"linked-secret"}}`))
+		case "/v1/agents/rundata":
+			if r.Header.Get("Authorization") != "Agent-Key linked-secret" {
+				t.Error("new Playit agent was not verified with the claimed credential")
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]string{"secret_key": "new-secret"}})
+			_, _ = w.Write([]byte(`{"status":"success","data":{"agent_id":"linked-agent","permissions":{"account_status":"verified"}}}`))
 		default:
+			t.Errorf("unexpected provider request: %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	}))
 	defer provider.Close()
-	env.app.PlayitAPI = &playit.Client{BaseURL: provider.URL, HTTP: provider.Client(), AgentVersion: "1.0.10"}
-	if status, body := owner.do(http.MethodPost, "/api/playit/claim", map[string]string{"account_mode": "account"}, nil); status != http.StatusOK {
-		t.Fatalf("start relink: %d %s", status, body)
+	env.app.PlayitAPI = &playit.Client{BaseURL: provider.URL, HTTP: provider.Client(), AgentVersion: "2.1.0"}
+	const host = "?scope=host"
+	var pending playit.Config
+	if status, body := owner.do(http.MethodPost, "/api/playit/claim"+host, map[string]string{"account_mode": "account"}, &pending); status != http.StatusOK {
+		t.Fatalf("start claim: %d %s", status, body)
 	}
-	var completed map[string]any
-	if status, body := owner.do(http.MethodPost, "/api/playit/claim/poll", map[string]any{}, &completed); status != http.StatusOK || completed["state"] != "complete" {
-		t.Fatalf("complete relink: %d %s", status, body)
+	if pending.AccountMode != "guest" || pending.ClaimAccountMode != "account" || pending.ClaimServerID != 0 {
+		t.Fatalf("pending login replaced the active guest: %+v", pending)
 	}
-	config, err := env.app.Playit.Config()
-	if err != nil || config.TunnelID != "" {
-		t.Fatalf("relink retained old tunnel: %+v, %v", config, err)
+	assertSecret := func(want string) {
+		t.Helper()
+		if actual, err := store.Secret(); err != nil || actual != want {
+			t.Fatalf("unexpected active Playit credential: %v", err)
+		}
 	}
-	secret, err := env.app.Playit.Secret()
-	if err != nil || secret != "new-secret" {
-		t.Fatalf("relink secret = %q, %v", secret, err)
+	assertSecret("guest-secret")
+	if status, body := owner.do(http.MethodPost, "/api/playit/claim/poll"+host, map[string]any{}, nil); status != http.StatusOK {
+		t.Fatalf("complete claim: %d %s", status, body)
+	}
+	assertSecret("linked-secret")
+
+	var linked playitPayload
+	if status, body := owner.do(http.MethodGet, "/api/playit"+host, nil, &linked); status != http.StatusOK ||
+		linked.AccountMode != "account" || !linked.GuestSaved || len(linked.Connections) != 0 {
+		t.Fatalf("linked account inherited guest tunnel assignments: %d %s", status, body)
+	}
+	if err := store.ForServer(alpha.ID).SaveTunnel("linked-tunnel", "linked.example:25565", 25565); err != nil {
+		t.Fatal(err)
+	}
+
+	var restored playitPayload
+	if status, body := owner.do(http.MethodPost, "/api/playit/account/logout"+host, nil, &restored); status != http.StatusOK ||
+		restored.AccountMode != "guest" || restored.GuestSaved || len(restored.Connections) != 2 {
+		t.Fatalf("logout did not restore Guest: %d %s", status, body)
+	}
+	assertSecret("guest-secret")
+	addresses := map[int64]string{}
+	for _, route := range restored.Connections {
+		addresses[route.ServerID] = route.PublicAddress
+	}
+	if addresses[alpha.ID] != "alpha.example:25565" || addresses[bravo.ID] != "bravo.example:25576" {
+		t.Fatalf("guest addresses were not preserved: %v", addresses)
 	}
 }
 
@@ -847,8 +874,10 @@ func TestPlayitTunnelsRemainScopedWhenActiveProjectChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("", "alpha-tunnel", "alpha.example:25565")
-	if code, body := owner.do(http.MethodPost, "/api/playit/claim"+alphaQuery, map[string]string{"account_mode": "account"}, nil); code != http.StatusConflict {
-		t.Fatalf("shared agent could be relinked with a sibling tunnel: %d %s", code, body)
+	var host playitPayload
+	if code, body := owner.do(http.MethodGet, "/api/playit?scope=host", nil, &host); code != http.StatusOK ||
+		host.ServerID != 0 || len(host.Connections) != 2 {
+		t.Fatalf("host tunnel list was scoped to the active server: %d %s", code, body)
 	}
 	if code, body := owner.do(http.MethodDelete, "/api/playit/tunnel"+alphaQuery, nil, nil); code != http.StatusOK {
 		t.Fatalf("delete Alpha tunnel: %d %s", code, body)
@@ -860,5 +889,335 @@ func TestPlayitTunnelsRemainScopedWhenActiveProjectChanges(t *testing.T) {
 	expect(bravoQuery, "bravo-tunnel", "bravo.example:25576")
 	if code, body := owner.do(http.MethodGet, "/api/playit?server_id=99999", nil, nil); code != http.StatusNotFound {
 		t.Fatalf("unknown server: %d %s", code, body)
+	}
+}
+
+func TestExternalPlayitAddressLeavesManagedHostAndSiblingTunnelsIntact(t *testing.T) {
+	env := newTestEnv(t)
+	managed := env.newServerProject(t, "playit-managed")
+	external := env.newServerProject(t, "playit-external")
+	password := "correct horse battery"
+	secret := env.createUser("owner", password, authorization.RoleOwner)
+	owner := env.newClient()
+	owner.mustLogin("owner", password, secret)
+	store := env.app.Playit
+	if _, err := store.CompleteClaim("guest-secret", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ForServer(managed.ID).SaveTunnel("managed-tunnel", "managed.example:25565", 25565); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetPreference(true, playit.AccountModeGuest, playit.ManagementBonghos, 0); err != nil {
+		t.Fatal(err)
+	}
+	address := map[string]any{"public_address": "external.example:7777", "local_port": 7777}
+	if code, body := owner.do(http.MethodPut, "/api/playit/external", address, nil); code != http.StatusBadRequest {
+		t.Fatalf("external address accepted without server ID: %d %s", code, body)
+	}
+	if code, body := owner.do(http.MethodPut, "/api/playit/external?server_id="+itoa(managed.ID), address, nil); code != http.StatusBadRequest {
+		t.Fatalf("external address replaced managed tunnel: %d %s", code, body)
+	}
+	path := "/api/playit/external?server_id=" + itoa(external.ID)
+	if code, body := owner.do(http.MethodPut, path, address, nil); code != http.StatusNoContent {
+		t.Fatalf("save external address: %d %s", code, body)
+	}
+	if ext, err := store.ForServer(external.ID).Config(); err != nil || !ext.External ||
+		ext.PublicAddress != "external.example:7777" || ext.ManagementMode != playit.ManagementBonghos {
+		t.Fatalf("external route changed shared configuration: %+v %v", ext, err)
+	}
+	if route, err := store.ForServer(managed.ID).Config(); err != nil || route.TunnelID != "managed-tunnel" ||
+		route.PublicAddress != "managed.example:25565" || route.External {
+		t.Fatalf("external route changed sibling: %+v %v", route, err)
+	}
+	if code, body := owner.do(http.MethodDelete, path, nil, nil); code != http.StatusNoContent {
+		t.Fatalf("remove external address: %d %s", code, body)
+	}
+	if ext, err := store.ForServer(external.ID).Config(); err != nil || ext.External || ext.PublicAddress != "" {
+		t.Fatalf("remove external address left an assignment: %+v %v", ext, err)
+	}
+}
+
+func TestPlayitAssignsSelectedDiscoveredTunnel(t *testing.T) {
+	env := newTestEnv(t)
+	alpha := env.newServerProject(t, "playit-assignment-alpha")
+	bravo := env.newServerProject(t, "playit-assignment-bravo")
+	if err := os.WriteFile(filepath.Join(bravo.AbsoluteDir(env.home), "server.properties"), []byte("server-port=25576\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	password := "correct horse battery"
+	ownerSecret := env.createUser("owner", password, authorization.RoleOwner)
+	owner := env.newClient()
+	owner.mustLogin("owner", password, ownerSecret)
+	if _, err := env.app.Playit.CompleteClaim("agent-secret", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.Playit.SetPreference(false, playit.AccountModeAccount, playit.ManagementBonghos, 0); err != nil {
+		t.Fatal(err)
+	}
+	env.app.PlayitStatus = func(context.Context) playit.AgentStatus {
+		return playit.AgentStatus{Phase: "stopped"}
+	}
+	var remotePort atomic.Int32
+	remotePort.Store(25580)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/agents/rundata":
+			unsupported := managedTunnelJSON("other", "other.example:25565", 25565)
+			unsupported["tunnel_type"] = "minecraft-bedrock"
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
+				"agent_id": "agent-id",
+				"tunnels":  []any{managedTunnelJSON("existing", "existing.example:25565", int(remotePort.Load())), unsupported},
+			}})
+		case "/v1/tunnels/config":
+			var update struct {
+				TunnelID string `json:"tunnel_id"`
+				Config   struct {
+					Fields []struct{ Name, Value string }
+				} `json:"new_config"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&update); err != nil || update.TunnelID != "existing" {
+				t.Errorf("unexpected tunnel update: %+v, %v", update, err)
+			}
+			for _, field := range update.Config.Fields {
+				if field.Name == "local_port" && field.Value == "25565" {
+					remotePort.Store(25565)
+				}
+			}
+			_, _ = w.Write([]byte(`{"status":"success","data":null}`))
+		default:
+			t.Errorf("unexpected provider call: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer provider.Close()
+	env.app.PlayitAPI = &playit.Client{BaseURL: provider.URL, HTTP: provider.Client()}
+
+	host := func() playitPayload {
+		t.Helper()
+		var payload playitPayload
+		if status, body := owner.do(http.MethodGet, "/api/playit?scope=host", nil, &payload); status != http.StatusOK {
+			t.Fatalf("read host tunnels: %d %s", status, body)
+		}
+		return payload
+	}
+	assign := func(serverID int64, tunnelID string, want int) {
+		t.Helper()
+		path := "/api/playit/tunnel?server_id=" + itoa(serverID) + "&tunnel_id=" + tunnelID
+		if status, body := owner.do(http.MethodPost, path, nil, nil); status != want {
+			t.Fatalf("assign %s to %d: %d %s", tunnelID, serverID, status, body)
+		}
+	}
+	before := host()
+	if before.Enabled || before.AgentOnline || len(before.Connections) != 0 || len(before.Tunnels) != 2 || !before.Tunnels[0].Assignable || before.Tunnels[1].Assignable {
+		t.Fatalf("unexpected discovery: %+v", before.Tunnels)
+	}
+	assign(alpha.ID, "other", http.StatusConflict)
+	assign(alpha.ID, "existing", http.StatusOK)
+	assign(bravo.ID, "existing", http.StatusConflict)
+	after := host()
+	if after.Enabled || after.AgentOnline || len(after.Tunnels) != 1 || len(after.Connections) != 1 || after.Connections[0].ServerID != alpha.ID ||
+		after.Connections[0].TunnelID != "existing" || after.Connections[0].PublicAddress != "existing.example:25565" {
+		t.Fatalf("unexpected final assignment: %+v, unassigned: %+v", after.Connections, after.Tunnels)
+	}
+}
+
+func TestPlayitAssignsNamedTunnelWhileDisabled(t *testing.T) {
+	env := newTestEnv(t)
+	server := env.newServerProject(t, "playit-named-tunnel")
+	password := "correct horse battery"
+	ownerSecret := env.createUser("owner", password, authorization.RoleOwner)
+	owner := env.newClient()
+	owner.mustLogin("owner", password, ownerSecret)
+	if _, err := env.app.Playit.BeginClaim(playit.AccountModeGuest, "0123456789", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.Playit.CompleteVerifiedClaim("agent-secret", "agent-id", 0); err != nil {
+		t.Fatal(err)
+	}
+	env.app.PlayitStatus = func(context.Context) playit.AgentStatus {
+		return playit.AgentStatus{Phase: "stopped"}
+	}
+	var creates, configured, activated atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/agents/rundata":
+			var tunnels []any
+			if activated.Load() > 0 {
+				tunnel := managedTunnelJSON("remote-id", "203.0.113.42:32001", 25565)
+				tunnel["name"] = "Tunnel 1"
+				tunnels = append(tunnels, tunnel)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
+				"agent_id": "agent-id", "tunnels": tunnels,
+			}})
+		case "/tunnels/create":
+			var request struct {
+				Name    string `json:"name"`
+				Enabled bool   `json:"enabled"`
+				Origin  struct {
+					Data struct {
+						LocalPort *int `json:"local_port"`
+					} `json:"data"`
+				} `json:"origin"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Name != "Tunnel 1" || request.Enabled || request.Origin.Data.LocalPort != nil {
+				t.Errorf("unexpected provider request: %+v, %v", request, err)
+			}
+			creates.Add(1)
+			_, _ = w.Write([]byte(`{"status":"success","data":{"id":"remote-id"}}`))
+		case "/tunnels/list":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"tunnels":[{"id":"remote-id","name":"Tunnel 1","active":false,"alloc":{"status":"allocated","data":{"tunnel_ip":"203.0.113.42","port_start":32001}}}]}}`))
+		case "/v1/tunnels/config":
+			var request struct {
+				TunnelID string `json:"tunnel_id"`
+				Config   struct {
+					Fields []struct{ Name, Value string }
+				} `json:"new_config"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TunnelID != "remote-id" ||
+				len(request.Config.Fields) != 2 || request.Config.Fields[1].Value != "25565" {
+				t.Errorf("unexpected tunnel config request: %+v, %v", request, err)
+			}
+			configured.Add(1)
+			_, _ = w.Write([]byte(`{"status":"success","data":null}`))
+		case "/tunnels/enable":
+			var request struct {
+				TunnelID string `json:"tunnel_id"`
+				Enabled  bool   `json:"enabled"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TunnelID != "remote-id" ||
+				!request.Enabled || configured.Load() != 1 {
+				t.Errorf("unexpected enable request: %+v, %v", request, err)
+			}
+			activated.Add(1)
+			_, _ = w.Write([]byte(`{"status":"success","data":null}`))
+		default:
+			t.Errorf("unexpected provider call: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer provider.Close()
+	env.app.PlayitAPI = &playit.Client{BaseURL: provider.URL, HTTP: provider.Client()}
+
+	var draft playit.NamedTunnel
+	if status, body := owner.do(http.MethodPost, "/api/playit/named-tunnels?scope=host", map[string]string{"name": " Tunnel 1 "}, &draft); status != http.StatusCreated ||
+		draft.Name != "Tunnel 1" || !draft.Reserved || creates.Load() != 1 || activated.Load() != 0 {
+		t.Fatalf("save unassigned tunnel: %d %s", status, body)
+	}
+	var before playitPayload
+	if status, body := owner.do(http.MethodGet, "/api/playit?scope=host", nil, &before); status != http.StatusOK ||
+		len(before.NamedTunnels) != 1 || before.NamedTunnels[0].ID != draft.ID ||
+		before.NamedTunnels[0].PublicAddress != "203.0.113.42:32001" || len(before.Connections) != 0 ||
+		len(before.Servers) != 1 || before.Servers[0].LocalAddress != "127.0.0.1:25565" {
+		t.Fatalf("read unassigned tunnel: %d %s", status, body)
+	}
+	if _, err := env.app.Playit.SetPreference(false, playit.AccountModeGuest, playit.ManagementBonghos, 0); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/playit/tunnel?server_id=" + itoa(server.ID) + "&named_tunnel_id=" + itoa(draft.ID)
+	if status, body := owner.do(http.MethodPost, path, nil, nil); status != http.StatusOK {
+		t.Fatalf("assign named tunnel: %d %s", status, body)
+	}
+	if status, body := owner.do(http.MethodPost, path, nil, nil); status != http.StatusConflict || creates.Load() != 1 || activated.Load() != 1 {
+		t.Fatalf("repeat assignment: %d %s, creates=%d", status, body, creates.Load())
+	}
+	var after playitPayload
+	if status, body := owner.do(http.MethodGet, "/api/playit?scope=host", nil, &after); status != http.StatusOK ||
+		after.Enabled || after.AgentOnline || len(after.NamedTunnels) != 0 || len(after.Connections) != 1 || after.Connections[0].Name != "Tunnel 1" ||
+		after.Connections[0].PublicAddress != "203.0.113.42:32001" {
+		t.Fatalf("read assigned tunnel: %d %s", status, body)
+	}
+}
+
+func TestPlayitChangesServerWithoutReplacingTunnel(t *testing.T) {
+	env := newTestEnv(t)
+	source := env.newServerProject(t, "reassign-source")
+	target := env.newServerProject(t, "reassign-target")
+	occupied := env.newServerProject(t, "reassign-occupied")
+	if err := os.WriteFile(filepath.Join(target.AbsoluteDir(env.home), "server.properties"), []byte("server-port=25576\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	password := "correct horse battery"
+	secret := env.createUser("owner", password, authorization.RoleOwner)
+	owner := env.newClient()
+	owner.mustLogin("owner", password, secret)
+	if _, err := env.app.Playit.CompleteClaim("agent-secret", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.Playit.SetPreference(false, playit.AccountModeGuest, playit.ManagementBonghos, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Playit.ForServer(source.ID).SaveTunnel("keep-this-tunnel", "public.example:32001", 25565); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.app.Playit.ForServer(occupied.ID).SaveTunnel("other-tunnel", "other.example:32002", 25577); err != nil {
+		t.Fatal(err)
+	}
+	env.app.PlayitStatus = func(context.Context) playit.AgentStatus {
+		return playit.AgentStatus{Phase: "stopped"}
+	}
+	var currentPort, writes atomic.Int32
+	var reject atomic.Bool
+	currentPort.Store(25565)
+	reject.Store(true)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/agents/rundata":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
+				"agent_id": "agent-id",
+				"tunnels": []any{
+					managedTunnelJSON("keep-this-tunnel", "public.example:32001", int(currentPort.Load())),
+					managedTunnelJSON("other-tunnel", "other.example:32002", 25577),
+				},
+			}})
+		case "/v1/tunnels/config":
+			var update struct {
+				TunnelID string `json:"tunnel_id"`
+				Config   struct {
+					Fields []struct{ Name, Value string }
+				} `json:"new_config"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&update); err != nil || update.TunnelID != "keep-this-tunnel" ||
+				len(update.Config.Fields) != 2 || update.Config.Fields[1].Value != "25576" {
+				t.Errorf("unexpected provider update: %+v, %v", update, err)
+			}
+			writes.Add(1)
+			if reject.Load() {
+				_, _ = w.Write([]byte(`{"status":"fail","data":"TunnelNotFound"}`))
+				return
+			}
+			currentPort.Store(25576)
+			_, _ = w.Write([]byte(`{"status":"success","data":null}`))
+		default:
+			t.Errorf("unexpected provider operation: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer provider.Close()
+	env.app.PlayitAPI = &playit.Client{BaseURL: provider.URL, HTTP: provider.Client()}
+	move := func(to int64, status int, expectedWrites int32) {
+		t.Helper()
+		request := map[string]any{"source_server_id": source.ID, "tunnel_id": "keep-this-tunnel"}
+		if code, body := owner.do(http.MethodPut, "/api/playit/tunnel/assignment?server_id="+itoa(to), request, nil); code != status || writes.Load() != expectedWrites {
+			t.Fatalf("reassign to %d: %d %s, %d provider writes", to, code, body, writes.Load())
+		}
+	}
+	move(occupied.ID, http.StatusConflict, 0)
+	move(target.ID, http.StatusBadGateway, 1)
+	if old, err := env.app.Playit.ForServer(source.ID).Config(); err != nil || old.TunnelID != "keep-this-tunnel" {
+		t.Fatalf("provider failure changed assignment: %+v, %v", old, err)
+	}
+	if targetConfig, err := env.app.Playit.ForServer(target.ID).Config(); err != nil || targetConfig.TunnelID != "" {
+		t.Fatalf("provider failure created a destination assignment: %+v, %v", targetConfig, err)
+	}
+	reject.Store(false)
+	move(target.ID, http.StatusNoContent, 2)
+	move(target.ID, http.StatusNoContent, 2)
+	if moved, err := env.app.Playit.ForServer(target.ID).Config(); err != nil || moved.TunnelID != "keep-this-tunnel" ||
+		moved.Enabled || moved.LocalPort != 25576 || moved.PublicAddress != "public.example:32001" {
+		t.Fatalf("unexpected final assignment: %+v, %v", moved, err)
+	}
+	if old, err := env.app.Playit.ForServer(source.ID).Config(); err != nil || old.TunnelID != "" {
+		t.Fatalf("old assignment remained after reassignment: %+v, %v", old, err)
 	}
 }

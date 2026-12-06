@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -322,9 +323,21 @@ func (c *Client) RenameAgent(ctx context.Context, secret, agentID, name string) 
 }
 
 func (c *Client) CreateMinecraftTunnel(ctx context.Context, secret, agentID string, localPort int) (string, error) {
+	return c.CreateNamedMinecraftTunnel(ctx, secret, agentID, ManagedTunnelName, localPort)
+}
+
+func (c *Client) CreateNamedMinecraftTunnel(ctx context.Context, secret, agentID, name string, localPort int) (string, error) {
 	if localPort < 1 || localPort > 65535 {
 		return "", errors.New("Minecraft port must be between 1 and 65535")
 	}
+	return c.createMinecraftTunnel(ctx, secret, agentID, name, &localPort, true)
+}
+
+func (c *Client) ReserveMinecraftTunnel(ctx context.Context, secret, agentID, name string) (string, error) {
+	return c.createMinecraftTunnel(ctx, secret, agentID, name, nil, false)
+}
+
+func (c *Client) createMinecraftTunnel(ctx context.Context, secret, agentID, name string, localPort *int, enabled bool) (string, error) {
 	var result struct {
 		ID string `json:"id"`
 	}
@@ -334,7 +347,7 @@ func (c *Client) CreateMinecraftTunnel(ctx context.Context, secret, agentID stri
 	// agents. RunData remains the source of truth for activation and the
 	// eventual public address.
 	request := map[string]any{
-		"name":        ManagedTunnelName,
+		"name":        name,
 		"tunnel_type": "minecraft-java",
 		"port_type":   "tcp",
 		"port_count":  1,
@@ -346,7 +359,7 @@ func (c *Client) CreateMinecraftTunnel(ctx context.Context, secret, agentID stri
 				"local_port": localPort,
 			},
 		},
-		"enabled": true,
+		"enabled": enabled,
 	}
 	if err := c.post(ctx, "/tunnels/create", secret, request, &result); err != nil {
 		return "", err
@@ -355,6 +368,44 @@ func (c *Client) CreateMinecraftTunnel(ctx context.Context, secret, agentID stri
 		return "", errors.New("Playit created a tunnel without an identifier")
 	}
 	return result.ID, nil
+}
+
+type TunnelAllocation struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Active     bool   `json:"active"`
+	Allocation struct {
+		Status string `json:"status"`
+		Data   struct {
+			Hostname string `json:"ip_hostname"`
+			Address  string `json:"tunnel_ip"`
+			Port     int    `json:"port_start"`
+		} `json:"data"`
+	} `json:"alloc"`
+}
+
+func (t TunnelAllocation) PublicAddress() string {
+	allocation := t.Allocation.Data
+	host := allocation.Address
+	if host == "" {
+		host = allocation.Hostname
+	}
+	if t.Allocation.Status != "allocated" || host == "" || allocation.Port < 1 || allocation.Port > 65535 {
+		return ""
+	}
+	return net.JoinHostPort(host, fmt.Sprint(allocation.Port))
+}
+
+func (c *Client) TunnelAllocations(ctx context.Context, secret, agentID string) ([]TunnelAllocation, error) {
+	var result struct {
+		Tunnels []TunnelAllocation `json:"tunnels"`
+	}
+	err := c.post(ctx, "/tunnels/list", secret, map[string]any{"agent_id": agentID, "tunnel_id": nil}, &result)
+	return result.Tunnels, err
+}
+
+func (c *Client) SetTunnelEnabled(ctx context.Context, secret, tunnelID string, enabled bool) error {
+	return c.post(ctx, "/tunnels/enable", secret, map[string]any{"tunnel_id": tunnelID, "enabled": enabled}, nil)
 }
 
 func (c *Client) UpdateTunnelPort(ctx context.Context, secret, tunnelID string, localPort int) error {

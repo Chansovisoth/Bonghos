@@ -66,6 +66,26 @@ func TestStoreEncryptsSecretAndClearsOldTunnelOnRelink(t *testing.T) {
 	}
 }
 
+func TestVerifiedClaimForSameAgentRetainsTunnel(t *testing.T) {
+	store := testStore(t)
+	if _, err := store.CompleteVerifiedClaim("initial", "agent-id", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveTunnel("tunnel-id", "public.example:25566", 25566); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginClaim(AccountModeGuest, "0123456789", 0); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := store.CompleteVerifiedClaim("rotated", "agent-id", 0)
+	if err != nil || settings.TunnelID != "tunnel-id" || settings.PublicAddress != "public.example:25566" || settings.LocalPort != 25566 {
+		t.Fatalf("credential rotation changed the assigned tunnel: %+v %v", settings, err)
+	}
+	if secret, err := store.Secret(); err != nil || secret != "rotated" {
+		t.Fatalf("credential rotation failed: %v", err)
+	}
+}
+
 func TestStoreSavesAcceptedAgentName(t *testing.T) {
 	store := testStore(t)
 	if err := store.SaveAgentName(" Home server "); err != nil {

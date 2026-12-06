@@ -34,6 +34,8 @@ func (a *App) playitRequest(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			id = selected
+		} else if r.URL.Query().Get("scope") == "host" {
+			id = 0
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), playitServerKey{}, id)))
 	}
@@ -49,18 +51,39 @@ func (a *App) playitStore(ctx context.Context) (*playit.Store, int64) {
 
 type playitPayload struct {
 	playit.Config
-	Servers         []integrationServer `json:"servers"`
-	Detections      []playit.Detection  `json:"detections"`
-	AgentOnline     bool                `json:"agent_online"`
-	AgentPhase      string              `json:"agent_phase,omitempty"`
-	AgentVersion    string              `json:"agent_version,omitempty"`
-	AgentError      string              `json:"agent_error,omitempty"`
-	AccountStatus   string              `json:"account_status,omitempty"`
-	TunnelStatus    string              `json:"tunnel_status,omitempty"`
-	Notice          string              `json:"notice,omitempty"`
-	DaemonAvailable bool                `json:"daemon_available"`
-	ManagedState    string              `json:"managed_state,omitempty"`
-	GuestLoginURL   string              `json:"guest_login_url,omitempty"`
+	Servers         []integrationServer  `json:"servers"`
+	Connections     []playitConnection   `json:"connections,omitempty"`
+	Tunnels         []playitTunnel       `json:"tunnels,omitempty"`
+	NamedTunnels    []playit.NamedTunnel `json:"named_tunnels,omitempty"`
+	Detections      []playit.Detection   `json:"detections"`
+	AgentOnline     bool                 `json:"agent_online"`
+	AgentPhase      string               `json:"agent_phase,omitempty"`
+	AgentVersion    string               `json:"agent_version,omitempty"`
+	AgentError      string               `json:"agent_error,omitempty"`
+	AccountStatus   string               `json:"account_status,omitempty"`
+	TunnelStatus    string               `json:"tunnel_status,omitempty"`
+	Notice          string               `json:"notice,omitempty"`
+	DaemonAvailable bool                 `json:"daemon_available"`
+	ManagedState    string               `json:"managed_state,omitempty"`
+}
+
+type playitConnection struct {
+	ServerID      int64  `json:"server_id"`
+	TunnelID      string `json:"tunnel_id,omitempty"`
+	Name          string `json:"name,omitempty"`
+	PublicAddress string `json:"public_address,omitempty"`
+	LocalPort     int    `json:"local_port"`
+	Status        string `json:"status,omitempty"`
+	Pending       bool   `json:"pending,omitempty"`
+	External      bool   `json:"external,omitempty"`
+}
+
+type playitTunnel struct {
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	PublicAddress string `json:"public_address,omitempty"`
+	Status        string `json:"status"`
+	Assignable    bool   `json:"assignable"`
 }
 
 type remotePlayitTunnel struct {
@@ -174,6 +197,10 @@ func playitTunnelDisplay(remote remotePlayitTunnel) (string, string) {
 	return "configured", remote.data.DisplayAddress
 }
 
+func assignablePlayitTunnel(remote remotePlayitTunnel) bool {
+	return !remote.pending && isManagedPlayitTunnel(remote.data, 0, false)
+}
+
 func cachePlayitTunnel(store *playit.Store, payload *playitPayload, remote remotePlayitTunnel, localPort int) error {
 	status, address := playitTunnelDisplay(remote)
 	if !remote.pending && !playitTunnelOriginMatches(remote.data, localPort) {
@@ -200,6 +227,40 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 		return playitPayload{}, err
 	}
 	payload := playitPayload{Config: config, Servers: servers, Detections: playit.DetectExisting(ctx), DaemonAvailable: a.hasPlayitDaemon()}
+	if serverID == 0 {
+		names := make(map[string]string)
+		if config.SecretConfigured && config.AgentID != "" {
+			tunnels, err := a.Playit.NamedTunnels(config.AgentID)
+			if err != nil {
+				return playitPayload{}, err
+			}
+			for _, tunnel := range tunnels {
+				if tunnel.TunnelID == "" {
+					payload.NamedTunnels = append(payload.NamedTunnels, tunnel)
+				} else {
+					names[tunnel.TunnelID] = tunnel.Name
+				}
+			}
+		}
+		for i, server := range servers {
+			row, err := a.Playit.ForServer(server.ID).Config()
+			if err != nil {
+				return playitPayload{}, err
+			}
+			if row.TunnelID != "" || row.PublicAddress != "" {
+				payload.Connections = append(payload.Connections, playitConnection{
+					ServerID: server.ID, TunnelID: row.TunnelID, Name: names[row.TunnelID], PublicAddress: row.PublicAddress, LocalPort: row.LocalPort, External: row.External,
+				})
+			} else if config.SecretConfigured && config.ManagementMode == playit.ManagementBonghos {
+				if port, err := a.playitListenerPort(server.ID); err == nil {
+					payload.Servers[i].LocalAddress = "127.0.0.1:" + strconv.Itoa(port)
+				}
+			}
+		}
+		if refresh {
+			a.loadReservedTunnelAddresses(ctx, &payload)
+		}
+	}
 	if serverID > 0 && config.TunnelID == "" && config.PublicAddress == "" {
 		if port, err := a.playitLocalPort(serverID); err == nil {
 			payload.LocalPort = port
@@ -238,7 +299,9 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 			})
 		}
 	}
-	if !refresh || !config.Enabled || config.ManagementMode != playit.ManagementBonghos || !config.SecretConfigured || !payload.AgentOnline {
+	agentRunning := config.Enabled && payload.AgentOnline
+	canListTunnels := serverID == 0 && len(servers) > 0
+	if !refresh || config.External || config.ManagementMode != playit.ManagementBonghos || !config.SecretConfigured || (!agentRunning && !canListTunnels) {
 		return payload, nil
 	}
 	secret, err := a.Playit.Secret()
@@ -255,6 +318,62 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 	if data.AgentID != "" && data.AgentID != config.AgentID {
 		_ = a.Playit.SaveAgent(data.AgentID)
 		payload.AgentID = data.AgentID
+	}
+	if canListTunnels {
+		excluded, err := a.Playit.ExcludedTunnelIDs(0)
+		if err != nil {
+			return playitPayload{}, err
+		}
+		for _, row := range payload.Connections {
+			excluded[row.TunnelID] = true
+		}
+		addTunnel := func(remote remotePlayitTunnel) {
+			id := remote.data.ID
+			if id == "" || excluded[id] {
+				return
+			}
+			excluded[id] = true
+			status, address := playitTunnelDisplay(remote)
+			payload.Tunnels = append(payload.Tunnels, playitTunnel{
+				ID: id, Name: remote.data.Name, PublicAddress: address, Status: status,
+				Assignable: assignablePlayitTunnel(remote),
+			})
+		}
+		for _, tunnel := range data.Tunnels {
+			addTunnel(remotePlayitTunnel{data: tunnel})
+		}
+		for _, tunnel := range data.Pending {
+			addTunnel(remotePlayitTunnel{data: tunnel, pending: true})
+		}
+		if !agentRunning {
+			return payload, nil
+		}
+		for i := range payload.Connections {
+			row := &payload.Connections[i]
+			if row.External {
+				continue
+			}
+			remote, found := findPlayitTunnel(data, row.TunnelID)
+			status, address := "missing", ""
+			if found {
+				if remote.data.Name != "" {
+					row.Name = remote.data.Name
+				}
+				row.Pending = remote.pending
+				status, address = playitTunnelDisplay(remote)
+				if !remote.pending && !playitTunnelOriginMatches(remote.data, row.LocalPort) {
+					status, address = "Forwarding mismatch", ""
+				}
+			}
+			row.Status = status
+			if row.PublicAddress != address {
+				if err := a.Playit.ForServer(row.ServerID).SaveTunnel(row.TunnelID, address, row.LocalPort); err != nil {
+					return playitPayload{}, err
+				}
+				row.PublicAddress = address
+			}
+		}
+		return payload, nil
 	}
 	if config.TunnelID == "" {
 		port := config.LocalPort
@@ -426,7 +545,13 @@ func (a *App) handlePlayitUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, payload)
 	if config.Enabled && config.ManagementMode == playit.ManagementBonghos && config.SecretConfigured {
 		_, serverID := a.playitStore(r.Context())
-		a.schedulePlayitServerSync(serverID, false)
+		if serverID > 0 {
+			a.schedulePlayitServerSync(serverID, false)
+		} else {
+			for _, row := range payload.Connections {
+				a.schedulePlayitServerSync(row.ServerID, false)
+			}
+		}
 	}
 }
 
@@ -434,11 +559,7 @@ func (a *App) handlePlayitClaimStart(w http.ResponseWriter, r *http.Request) {
 	actor := currentUser(r)
 	a.playitMu.Lock()
 	defer a.playitMu.Unlock()
-	store, serverID := a.playitStore(r.Context())
-	if err := a.checkPlayitRelink(serverID); err != nil {
-		writeErr(w, http.StatusConflict, err)
-		return
-	}
+	store, _ := a.playitStore(r.Context())
 	var req struct {
 		AccountMode string `json:"account_mode"`
 	}
@@ -448,6 +569,19 @@ func (a *App) handlePlayitClaimStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AccountMode != playit.AccountModeAccount && req.AccountMode != playit.AccountModeGuest {
 		writeErr(w, http.StatusBadRequest, errors.New("Playit account mode must be account or guest"))
+		return
+	}
+	current, err := store.Config()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("could not load the Playit account"))
+		return
+	}
+	if current.ClaimPending {
+		writeErr(w, http.StatusConflict, errors.New("finish or cancel the pending Playit setup"))
+		return
+	}
+	if current.SecretConfigured && current.AccountMode == playit.AccountModeAccount && req.AccountMode == playit.AccountModeGuest {
+		writeErr(w, http.StatusConflict, errors.New("log out of the linked Playit account to use Guest"))
 		return
 	}
 	if !a.hasPlayitDaemon() {
@@ -486,10 +620,6 @@ func (a *App) handlePlayitClaimPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
-	if err := a.checkPlayitRelink(serverID); err != nil {
-		writeErr(w, http.StatusConflict, err)
-		return
-	}
 	r = r.WithContext(context.WithValue(r.Context(), playitServerKey{}, serverID))
 	store := a.Playit.ForServer(serverID)
 	if err := a.preparePlayitClaim(); err != nil {
@@ -515,50 +645,59 @@ func (a *App) handlePlayitClaimPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, errors.New("Playit returned an unknown claim state"))
 		return
 	}
-	oldConfig, configErr := store.Config()
-	if configErr == nil && oldConfig.TunnelID != "" && oldConfig.SecretConfigured {
-		oldSecret, secretErr := a.Playit.Secret()
-		if secretErr != nil {
-			writeErr(w, http.StatusConflict, errors.New("could not access the existing Playit tunnel"))
-			return
-		}
-		deleteErr := a.PlayitAPI.DeleteTunnel(r.Context(), oldSecret, oldConfig.TunnelID)
-		if deleteErr != nil && !playit.IsProviderError(deleteErr, "TunnelNotFound") {
-			writeErr(w, http.StatusBadGateway, errors.New("could not remove the existing Playit tunnel before relinking"))
-			return
-		}
-		if err := store.ClearTunnel(); err != nil {
-			writeErr(w, http.StatusInternalServerError, errors.New("could not clear the existing Playit tunnel"))
-			return
-		}
-		a.audit(actor.ID, actor.Username, "playit_tunnel_deleted", oldConfig.TunnelID, "during agent relink", remoteIP(r))
-	}
 	secret, err := a.PlayitAPI.ClaimExchange(r.Context(), code)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	config, err := store.CompleteClaim(secret, actor.ID)
+	var accountStatus, agentID string
+	if serverID == 0 {
+		data, err := a.PlayitAPI.RunData(r.Context(), secret)
+		if err != nil || data.AgentID == "" || data.Permissions.AccountStatus == "" {
+			_ = a.Playit.CancelClaim()
+			writeErr(w, http.StatusBadGateway, errors.New("Playit could not verify the new agent. Start setup again"))
+			return
+		}
+		accountStatus = strings.ToLower(data.Permissions.AccountStatus)
+		agentID = data.AgentID
+		if (accountStatus == "guest") != (accountMode == playit.AccountModeGuest) {
+			_ = a.Playit.CancelClaim()
+			writeErr(w, http.StatusConflict, errors.New("the Playit account used in the browser does not match the setup tab"))
+			return
+		}
+	}
+	oldConfig, err := store.Config()
 	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("could not load the Playit account"))
+		return
+	}
+	if notice := a.stopPlayitForAccountChange(oldConfig); notice != "" {
+		_ = a.Playit.CancelClaim()
+		writeErr(w, http.StatusConflict, errors.New(notice))
+		return
+	}
+	config, err := store.CompleteVerifiedClaim(secret, agentID, actor.ID)
+	if err != nil {
+		a.runPlayitServiceReconcile(oldConfig)
 		writeErr(w, http.StatusInternalServerError, errors.New("could not save the Playit agent"))
 		return
 	}
 	notice := a.runPlayitServiceReconcile(config)
-	guestLoginURL := ""
-	if accountMode == playit.AccountModeGuest {
-		guestLoginURL, _ = a.PlayitAPI.GuestLogin(r.Context(), secret)
-	}
 	a.audit(actor.ID, actor.Username, "playit_claim_completed", "networking", config.AccountMode, remoteIP(r))
 	payload, payloadErr := a.playitPayload(r.Context(), false)
 	if payloadErr == nil {
 		payload.Notice = notice
-		payload.GuestLoginURL = guestLoginURL
+		payload.AccountStatus = accountStatus
 		writeJSON(w, http.StatusOK, map[string]any{"state": "complete", "config": payload})
-		a.schedulePlayitServerSync(serverID, true)
+		if serverID > 0 {
+			a.schedulePlayitServerSync(serverID, true)
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"state": "complete", "config": config})
-	a.schedulePlayitServerSync(serverID, true)
+	if serverID > 0 {
+		a.schedulePlayitServerSync(serverID, true)
+	}
 }
 
 func (a *App) preparePlayitClaim() error {
@@ -574,18 +713,76 @@ func (a *App) preparePlayitClaim() error {
 	return nil
 }
 
-func (a *App) checkPlayitRelink(serverID int64) error {
-	others, err := a.Playit.OtherTunnelIDs(serverID)
+func (a *App) stopPlayitForAccountChange(config playit.Config) string {
+	if config.Enabled && config.ManagementMode == playit.ManagementBonghos && config.SecretConfigured {
+		config.Enabled = false
+		if notice := a.runPlayitServiceReconcile(config); notice != "" {
+			return notice
+		}
+		if a.foregroundPlayitRunning() {
+			return "The previous Playit agent is still stopping. Try again once it has stopped"
+		}
+	}
+	return ""
+}
+
+func (a *App) handlePlayitClaimCancel(w http.ResponseWriter, r *http.Request) {
+	a.playitMu.Lock()
+	defer a.playitMu.Unlock()
+	if err := a.Playit.CancelClaim(); err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("could not cancel Playit setup"))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *App) handlePlayitAccountLogout(w http.ResponseWriter, r *http.Request) {
+	a.playitMu.Lock()
+	defer a.playitMu.Unlock()
+	store, _ := a.playitStore(r.Context())
+	current, err := store.Config()
+	if err != nil || !current.SecretConfigured || current.AccountMode != playit.AccountModeAccount {
+		writeErr(w, http.StatusConflict, errors.New("no Playit account is linked"))
+		return
+	}
+	if notice := a.stopPlayitForAccountChange(current); notice != "" {
+		writeErr(w, http.StatusConflict, errors.New(notice))
+		return
+	}
+	actor := currentUser(r)
+	config, err := store.LogoutAccount(actor.ID)
 	if err != nil {
-		return err
+		a.runPlayitServiceReconcile(current)
+		writeErr(w, http.StatusInternalServerError, errors.New("could not log out of Playit"))
+		return
 	}
-	if len(others) > 0 {
-		return errors.New("remove the other servers' managed tunnels before relinking the shared Playit agent")
+	notice := a.runPlayitServiceReconcile(config)
+	a.audit(actor.ID, actor.Username, "playit_account_logged_out", "networking", "", remoteIP(r))
+	payload, err := a.playitPayload(r.Context(), false)
+	if err != nil {
+		writeJSON(w, http.StatusOK, config)
+		return
 	}
-	return nil
+	payload.Notice = notice
+	if config.Enabled && config.SecretConfigured && config.ManagementMode == playit.ManagementBonghos {
+		for _, row := range payload.Connections {
+			if row.TunnelID != "" {
+				a.schedulePlayitServerSync(row.ServerID, false)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (a *App) playitLocalPort(serverID int64) (int, error) {
+	port, err := a.playitListenerPort(serverID)
+	if err != nil {
+		return 0, err
+	}
+	return port, a.Playit.CheckLocalPort(serverID, port)
+}
+
+func (a *App) playitListenerPort(serverID int64) (int, error) {
 	inst, err := a.Instances.ByID(serverID)
 	if err != nil {
 		return 0, errors.New("select a game server for this Playit tunnel")
@@ -604,8 +801,7 @@ func (a *App) playitLocalPort(serverID int64) (int, error) {
 	if len(endpoints) == 0 || !playitLoopbackTCP(endpoints[0]) {
 		return 0, errors.New("the Java game listener must accept connections on 127.0.0.1 for the managed tunnel")
 	}
-	port := endpoints[0].Port
-	return port, a.Playit.CheckLocalPort(serverID, port)
+	return endpoints[0].Port, nil
 }
 
 func playitLoopbackTCP(endpoint game.Endpoint) bool {
@@ -697,7 +893,7 @@ func playitTunnelIDs(data playit.RunData) map[string]bool {
 	return ids
 }
 
-func (a *App) recoverCreatedPlayitTunnel(ctx context.Context, secret string, before playit.RunData, localPort int) (remotePlayitTunnel, bool) {
+func (a *App) recoverCreatedPlayitTunnel(ctx context.Context, secret string, before playit.RunData, localPort int, name string) (remotePlayitTunnel, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	excluded := playitTunnelIDs(before)
@@ -706,6 +902,13 @@ func (a *App) recoverCreatedPlayitTunnel(ctx context.Context, secret string, bef
 	for {
 		data, err := a.PlayitAPI.RunData(ctx, secret)
 		if err == nil {
+			if name != "" {
+				for _, tunnel := range append(data.Tunnels, data.Pending...) {
+					if tunnel.Name != name {
+						excluded[tunnel.ID] = true
+					}
+				}
+			}
 			if remote, found, ambiguous := discoverManagedPlayitTunnel(data, localPort, excluded); found && !ambiguous {
 				return remote, true
 			}
@@ -737,13 +940,117 @@ func (a *App) waitForConfiguredPlayitTunnel(ctx context.Context, secret, tunnelI
 	}
 }
 
+func (a *App) handlePlayitNamedTunnel(w http.ResponseWriter, r *http.Request) {
+	a.playitMu.Lock()
+	defer a.playitMu.Unlock()
+	config, err := a.Playit.ForServer(0).Config()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("could not load Playit settings"))
+		return
+	}
+	if !config.SecretConfigured || config.AgentID == "" || config.ManagementMode != playit.ManagementBonghos || config.ClaimPending {
+		writeErr(w, http.StatusConflict, errors.New("finish setting up the Playit agent first"))
+		return
+	}
+	secret, err := a.Playit.Secret()
+	if err != nil {
+		writeErr(w, http.StatusConflict, errors.New("could not access the Playit agent credentials"))
+		return
+	}
+	if r.Method == http.MethodDelete {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id < 1 {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid unassigned tunnel"))
+			return
+		}
+		tunnel, err := a.Playit.PendingNamedTunnel(config.AgentID, id)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, errors.New("unassigned tunnel not found"))
+			return
+		}
+		if tunnel.ReservedID != "" {
+			if err := a.PlayitAPI.DeleteTunnel(r.Context(), secret, tunnel.ReservedID); err != nil && !playit.IsProviderError(err, "TunnelNotFound") {
+				writeErr(w, http.StatusBadGateway, err)
+				return
+			}
+		}
+		if err := a.Playit.DeletePendingNamedTunnel(config.AgentID, id); err != nil {
+			writeErr(w, http.StatusInternalServerError, errors.New("could not remove the unassigned tunnel"))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := readJSON(r, &req, 1<<12); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid tunnel name"))
+		return
+	}
+	tunnel, err := a.Playit.AddNamedTunnel(config.AgentID, req.Name)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	remoteID, err := a.PlayitAPI.ReserveMinecraftTunnel(r.Context(), secret, config.AgentID, tunnel.Name)
+	if err != nil {
+		_ = a.Playit.DeletePendingNamedTunnel(config.AgentID, tunnel.ID)
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	if err := a.Playit.ReserveNamedTunnel(config.AgentID, tunnel.ID, remoteID); err != nil {
+		_ = a.PlayitAPI.DeleteTunnel(r.Context(), secret, remoteID)
+		_ = a.Playit.DeletePendingNamedTunnel(config.AgentID, tunnel.ID)
+		writeErr(w, http.StatusInternalServerError, errors.New("could not save the reserved Playit tunnel"))
+		return
+	}
+	tunnel.Reserved = true
+	writeJSON(w, http.StatusCreated, tunnel)
+}
+
+func (a *App) loadReservedTunnelAddresses(ctx context.Context, payload *playitPayload) {
+	hasReservations := false
+	for _, tunnel := range payload.NamedTunnels {
+		hasReservations = hasReservations || tunnel.Reserved
+	}
+	if !hasReservations {
+		return
+	}
+	secret, err := a.Playit.Secret()
+	if err != nil {
+		return
+	}
+	allocations, err := a.PlayitAPI.TunnelAllocations(ctx, secret, payload.AgentID)
+	if err != nil {
+		payload.Notice = "Playit tunnel addresses are temporarily unavailable"
+		return
+	}
+	addresses := make(map[string]string, len(allocations))
+	for _, allocation := range allocations {
+		addresses[allocation.ID] = allocation.PublicAddress()
+	}
+	for i := range payload.NamedTunnels {
+		tunnel := &payload.NamedTunnels[i]
+		tunnel.PublicAddress = addresses[tunnel.ReservedID]
+	}
+}
+
 func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 	actor := currentUser(r)
 	a.playitMu.Lock()
 	defer a.playitMu.Unlock()
 	store, serverID := a.playitStore(r.Context())
+	namedID := r.URL.Query().Get("named_tunnel_id")
+	selectedID := strings.TrimSpace(r.URL.Query().Get("tunnel_id"))
+	explicitAssignment := namedID != "" || selectedID != ""
 	config, err := store.Config()
-	if err != nil || !config.Enabled || config.ManagementMode != playit.ManagementBonghos || !config.SecretConfigured {
+	if err == nil && config.External {
+		writeErr(w, http.StatusConflict, errors.New("remove this server's external address before creating a managed tunnel"))
+		return
+	}
+	if err != nil || config.ClaimPending || config.ManagementMode != playit.ManagementBonghos || !config.SecretConfigured ||
+		(!config.Enabled && !explicitAssignment) {
 		writeErr(w, http.StatusConflict, errors.New("link a Playit agent first"))
 		return
 	}
@@ -752,14 +1059,16 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
-	status := a.waitForPlayitReady(r.Context(), 15*time.Second)
-	if !status.Running {
-		message := status.Error
-		if message == "" {
-			message = "The Playit agent is still starting; wait a moment and try again"
+	if !explicitAssignment {
+		status := a.waitForPlayitReady(r.Context(), 15*time.Second)
+		if !status.Running {
+			message := status.Error
+			if message == "" {
+				message = "The Playit agent is still starting; wait a moment and try again"
+			}
+			writeErr(w, http.StatusConflict, errors.New(message))
+			return
 		}
-		writeErr(w, http.StatusConflict, errors.New(message))
-		return
 	}
 	unlock, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".start.lock")
 	if err != nil {
@@ -795,7 +1104,69 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 	_ = a.Playit.SaveAgent(data.AgentID)
 	tunnelID := config.TunnelID
 	action := "playit_tunnel_updated"
-	if tunnelID == "" {
+	var namedTunnel playit.NamedTunnel
+	var assignedAddress string
+	if namedID != "" {
+		id, idErr := strconv.ParseInt(namedID, 10, 64)
+		if idErr != nil || id < 1 || r.URL.Query().Get("server_id") == "" || serverID == 0 {
+			writeErr(w, http.StatusBadRequest, errors.New("choose an unassigned tunnel and a game server"))
+			return
+		}
+		if tunnelID != "" {
+			writeErr(w, http.StatusConflict, errors.New("choose a game server without a Playit tunnel"))
+			return
+		}
+		namedTunnel, err = a.Playit.PendingNamedTunnel(data.AgentID, id)
+		if err != nil {
+			writeErr(w, http.StatusConflict, errors.New("this named tunnel is no longer available for assignment"))
+			return
+		}
+		if namedTunnel.ReservedID != "" {
+			tunnelID = namedTunnel.ReservedID
+			if err = a.PlayitAPI.UpdateTunnelPort(r.Context(), secret, tunnelID, port); err == nil {
+				// Enable the configured tunnel in Playit. Bonghos still controls whether its local agent runs.
+				err = a.PlayitAPI.SetTunnelEnabled(r.Context(), secret, tunnelID, true)
+			}
+		} else {
+			tunnelID, err = a.PlayitAPI.CreateNamedMinecraftTunnel(r.Context(), secret, data.AgentID, namedTunnel.Name, port)
+			if err != nil {
+				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port, namedTunnel.Name); ok {
+					tunnelID, err = recovered.data.ID, nil
+				}
+			}
+		}
+		action = "playit_tunnel_created"
+		if err == nil && !config.Enabled {
+			allocations, _ := a.PlayitAPI.TunnelAllocations(r.Context(), secret, data.AgentID)
+			for _, allocation := range allocations {
+				if allocation.ID == tunnelID {
+					assignedAddress = allocation.PublicAddress()
+					break
+				}
+			}
+		}
+	} else if selected := selectedID; selected != "" {
+		if r.URL.Query().Get("server_id") == "" || serverID == 0 || (tunnelID != "" && tunnelID != selected) {
+			writeErr(w, http.StatusConflict, errors.New("choose a game server without a Playit tunnel"))
+			return
+		}
+		excluded, lookupErr := a.Playit.ExcludedTunnelIDs(serverID)
+		if lookupErr != nil {
+			writeErr(w, http.StatusInternalServerError, errors.New("could not verify Playit tunnel assignments"))
+			return
+		}
+		remote, found := findPlayitTunnel(data, selected)
+		if !found || excluded[selected] || !assignablePlayitTunnel(remote) {
+			writeErr(w, http.StatusConflict, errors.New("this Playit tunnel is no longer available for assignment"))
+			return
+		}
+		if !playitTunnelOriginMatches(remote.data, port) || playitTunnelConfigPort(remote.data) != port {
+			err = a.PlayitAPI.UpdateTunnelPort(r.Context(), secret, selected, port)
+		}
+		tunnelID = selected
+		_, assignedAddress = playitTunnelDisplay(remote)
+		action = "playit_tunnel_adopted"
+	} else if tunnelID == "" {
 		remote, found, ambiguous := a.discoverPlayitTunnel(data, serverID, port)
 		if ambiguous {
 			writeErr(w, http.StatusConflict, errors.New("multiple Bonghos Playit tunnels already exist; remove duplicates in Playit.gg, then refresh"))
@@ -808,7 +1179,7 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 			tunnelID, err = a.PlayitAPI.CreateMinecraftTunnel(r.Context(), secret, data.AgentID, port)
 			action = "playit_tunnel_created"
 			if err != nil {
-				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port); ok {
+				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port, ""); ok {
 					tunnelID = recovered.data.ID
 					err = nil
 					action = "playit_tunnel_recovered"
@@ -832,7 +1203,7 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 			tunnelID, err = a.PlayitAPI.CreateMinecraftTunnel(r.Context(), secret, data.AgentID, port)
 			action = "playit_tunnel_recreated"
 			if err != nil {
-				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port); ok {
+				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port, ""); ok {
 					tunnelID = recovered.data.ID
 					err = nil
 					action = "playit_tunnel_recovered"
@@ -852,9 +1223,17 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	publicAddress := config.PublicAddress
 	if action == "playit_tunnel_created" || action == "playit_tunnel_recreated" || action == "playit_tunnel_adopted" || action == "playit_tunnel_recovered" {
-		publicAddress = ""
+		publicAddress = assignedAddress
 	}
-	if err := store.SaveTunnel(tunnelID, publicAddress, port); err != nil {
+	if namedTunnel.ID != 0 {
+		err = a.Playit.AssignNamedTunnel(data.AgentID, namedTunnel.ID, serverID, tunnelID, publicAddress, port)
+	} else {
+		err = store.SaveTunnel(tunnelID, publicAddress, port)
+	}
+	if err != nil {
+		if namedTunnel.ReservedID != "" {
+			_ = a.PlayitAPI.SetTunnelEnabled(r.Context(), secret, namedTunnel.ReservedID, false)
+		}
 		writeErr(w, http.StatusInternalServerError, errors.New("could not save the Playit tunnel"))
 		return
 	}
@@ -973,7 +1352,7 @@ func (a *App) syncPlayitServerPort(ctx context.Context, allowCreate bool) (bool,
 	defer a.playitMu.Unlock()
 	store, serverID := a.playitStore(ctx)
 	config, err := store.Config()
-	if err != nil || !config.Enabled || config.ManagementMode != playit.ManagementBonghos || !config.SecretConfigured {
+	if err != nil || !config.Enabled || config.External || config.ManagementMode != playit.ManagementBonghos || !config.SecretConfigured {
 		return false, err
 	}
 	if config.TunnelID == "" && !allowCreate {
@@ -1019,7 +1398,7 @@ func (a *App) syncPlayitServerPort(ctx context.Context, allowCreate bool) (bool,
 
 		tunnelID, createErr := a.PlayitAPI.CreateMinecraftTunnel(ctx, secret, data.AgentID, port)
 		if createErr != nil {
-			if recovered, ok := a.recoverCreatedPlayitTunnel(ctx, secret, data, port); ok {
+			if recovered, ok := a.recoverCreatedPlayitTunnel(ctx, secret, data, port, ""); ok {
 				remote = recovered
 				tunnelID = recovered.data.ID
 				createErr = nil
@@ -1061,7 +1440,7 @@ func (a *App) syncPlayitServerPort(ctx context.Context, allowCreate bool) (bool,
 			}
 			tunnelID, createErr := a.PlayitAPI.CreateMinecraftTunnel(ctx, secret, data.AgentID, port)
 			if createErr != nil {
-				if recovered, ok := a.recoverCreatedPlayitTunnel(ctx, secret, data, port); ok {
+				if recovered, ok := a.recoverCreatedPlayitTunnel(ctx, secret, data, port, ""); ok {
 					tunnelID = recovered.data.ID
 					createErr = nil
 				}
@@ -1098,6 +1477,116 @@ func (a *App) syncPlayitServerPort(ctx context.Context, allowCreate bool) (bool,
 	return true, nil
 }
 
+func (a *App) handlePlayitTunnelAssignment(w http.ResponseWriter, r *http.Request) {
+	actor := currentUser(r)
+	a.playitMu.Lock()
+	defer a.playitMu.Unlock()
+
+	var req struct {
+		SourceID int64  `json:"source_server_id"`
+		TunnelID string `json:"tunnel_id"`
+	}
+	targetStore, targetID := a.playitStore(r.Context())
+	if err := readJSON(r, &req, 1<<12); err != nil || req.SourceID <= 0 || req.SourceID == targetID ||
+		targetID <= 0 || r.URL.Query().Get("server_id") == "" || strings.TrimSpace(req.TunnelID) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("choose a different game server for this tunnel"))
+		return
+	}
+	source, sourceErr := a.Playit.ForServer(req.SourceID).Config()
+	target, targetErr := targetStore.Config()
+	if sourceErr != nil || targetErr != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("could not load the Playit assignments"))
+		return
+	}
+	if target.TunnelID == req.TunnelID && !target.External {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if !source.SecretConfigured || source.ClaimPending || source.ManagementMode != playit.ManagementBonghos ||
+		source.External || source.TunnelID != req.TunnelID {
+		writeErr(w, http.StatusConflict, errors.New("the current Playit tunnel assignment is no longer available"))
+		return
+	}
+	occupied, err := a.Playit.HasManagedTunnel(targetID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("could not verify the destination server"))
+		return
+	}
+	if occupied || target.External {
+		writeErr(w, http.StatusConflict, errors.New("the destination server already has a Playit tunnel"))
+		return
+	}
+	secret, err := a.Playit.Secret()
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	unlock, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".start.lock")
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	defer unlock()
+	port, err := a.playitListenerPort(targetID)
+	if err == nil {
+		err = a.Playit.CheckReassignmentPort(req.SourceID, targetID, port)
+	}
+	if err == nil {
+		err = a.checkPlayitRunningListener(targetID, port)
+	}
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+
+	data, err := a.PlayitAPI.RunData(r.Context(), secret)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	remote, found := findPlayitTunnel(data, req.TunnelID)
+	_, address := playitTunnelDisplay(remote)
+	if !source.Enabled && address == "" {
+		address = source.PublicAddress
+	}
+	if !found || remote.pending || address == "" || !playitTunnelOriginMatches(remote.data, source.LocalPort) {
+		writeErr(w, http.StatusConflict, errors.New("the tunnel must be configured for its current server before it can be moved"))
+		return
+	}
+
+	portChanged := port != source.LocalPort
+	restorePort := func() bool {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		if err := a.PlayitAPI.UpdateTunnelPort(ctx, secret, req.TunnelID, source.LocalPort); err != nil {
+			a.Logf("Playit tunnel reassignment could not restore the original port: %v", err)
+			return false
+		}
+		return true
+	}
+	if portChanged {
+		if err := a.PlayitAPI.UpdateTunnelPort(r.Context(), secret, req.TunnelID, port); err != nil {
+			var providerErr *playit.ProviderError
+			if !errors.As(err, &providerErr) && !restorePort() {
+				err = errors.New("the reassignment could not be confirmed or undone in Playit; refresh the tunnel to check its forwarding")
+			}
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+	}
+	if err := a.Playit.MoveTunnel(req.SourceID, targetID, req.TunnelID, address, port); err != nil {
+		message := "could not save the new tunnel assignment"
+		if portChanged && !restorePort() {
+			message = "the new assignment could not be saved and Playit did not restore the original port; refresh the tunnel to check its forwarding"
+		}
+		writeErr(w, http.StatusInternalServerError, errors.New(message))
+		return
+	}
+	a.auditServer(targetID, actor.ID, actor.Username, "playit_tunnel_reassigned", req.TunnelID,
+		fmt.Sprintf("from server %d to local port %d", req.SourceID, port), remoteIP(r))
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (a *App) handlePlayitTunnelDelete(w http.ResponseWriter, r *http.Request) {
 	actor := currentUser(r)
 	a.playitMu.Lock()
@@ -1125,10 +1614,40 @@ func (a *App) handlePlayitTunnelDelete(w http.ResponseWriter, r *http.Request) {
 	a.audit(actor.ID, actor.Username, "playit_tunnel_deleted", config.TunnelID, "", remoteIP(r))
 	// Return the state committed by this request. Playit's run-data can remain
 	// stale briefly after deletion; refreshing here could immediately re-adopt
-	// the tunnel we just cleared. The normal automatic setup flow will discover
-	// or create the replacement after this response.
+	// the tunnel we just cleared.
 	payload, _ := a.playitPayload(r.Context(), false)
 	writeJSON(w, http.StatusOK, payload)
+}
+
+func (a *App) handlePlayitExternal(w http.ResponseWriter, r *http.Request) {
+	a.playitMu.Lock()
+	defer a.playitMu.Unlock()
+	store, serverID := a.playitStore(r.Context())
+	if r.URL.Query().Get("server_id") == "" || serverID == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("select a game server for this external address"))
+		return
+	}
+	var err error
+	if r.Method == http.MethodDelete {
+		err = store.ClearExternalRoute()
+	} else {
+		var req struct {
+			PublicAddress string `json:"public_address"`
+			LocalPort     int    `json:"local_port"`
+		}
+		if err := readJSON(r, &req, 1<<12); err != nil {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid external Playit address"))
+			return
+		}
+		err = store.SaveExternalRoute(req.PublicAddress, req.LocalPort)
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	actor := currentUser(r)
+	a.auditServer(serverID, actor.ID, actor.Username, "playit_external_updated", "networking", r.Method, remoteIP(r))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *App) handlePlayitGuestLogin(w http.ResponseWriter, r *http.Request) {

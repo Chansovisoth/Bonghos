@@ -13,7 +13,7 @@ window.BonghosEditor = (() => {
     pssc: "powershell", psrc: "powershell", ps1xml: "xml", clixml: "xml",
     vbs: "vbscript", wsf: "xml", awk: "awk",
     yaml: "yaml", yml: "yaml", toml: "ini", ini: "ini", cfg: "ini",
-    properties: "properties", env: "bash", xml: "xml", html: "xml", htm: "xml", svg: "xml",
+    properties: "properties", lang: "properties", env: "bash", xml: "xml", html: "xml", htm: "xml", svg: "xml",
     css: "css", scss: "scss", less: "less", sql: "sql", md: "markdown", markdown: "markdown",
     go: "go", rs: "rust", c: "c", h: "c", cc: "cpp", cpp: "cpp", cxx: "cpp", hpp: "cpp",
     cs: "csharp", rb: "ruby", php: "php", pl: "perl", pm: "perl", lua: "lua", r: "r",

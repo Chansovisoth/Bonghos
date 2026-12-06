@@ -28,7 +28,9 @@ type Config struct {
 	ServerID         int64  `json:"server_id,omitempty"`
 	Enabled          bool   `json:"enabled"`
 	AccountMode      string `json:"account_mode"`
+	GuestSaved       bool   `json:"guest_saved"`
 	ManagementMode   string `json:"management_mode"`
+	External         bool   `json:"external,omitempty"`
 	SecretConfigured bool   `json:"secret_configured"`
 	AgentID          string `json:"agent_id,omitempty"`
 	AgentName        string `json:"agent_name,omitempty"`
@@ -36,6 +38,7 @@ type Config struct {
 	PublicAddress    string `json:"public_address,omitempty"`
 	LocalPort        int    `json:"local_port"`
 	ClaimServerID    int64  `json:"claim_server_id,omitempty"`
+	ClaimAccountMode string `json:"claim_account_mode,omitempty"`
 	ClaimPending     bool   `json:"claim_pending"`
 	ClaimURL         string `json:"claim_url,omitempty"`
 	UpdatedAt        string `json:"updated_at,omitempty"`
@@ -73,10 +76,11 @@ func (s *Store) load(decryptSecret bool) (storedConfig, error) {
 	var encrypted []byte
 	err := s.DB.QueryRow(`SELECT enabled, account_mode, management_mode, agent_secret_enc,
 		agent_id, agent_name, tunnel_id, public_address, local_port, claim_code, claim_started_at,
-		COALESCE(claim_instance_id,0), updated_at
+		COALESCE(claim_instance_id,0), claim_account_mode, updated_at,
+		EXISTS(SELECT 1 FROM playit_saved_guest)
 		FROM playit_settings WHERE id=1`).Scan(&enabled, &out.AccountMode, &out.ManagementMode,
 		&encrypted, &out.AgentID, &out.AgentName, &out.TunnelID, &out.PublicAddress, &out.LocalPort,
-		&out.claimCode, &out.claimStartedAt, &out.ClaimServerID, &out.UpdatedAt)
+		&out.claimCode, &out.claimStartedAt, &out.ClaimServerID, &out.ClaimAccountMode, &out.UpdatedAt, &out.GuestSaved)
 	if err != nil {
 		return storedConfig{}, err
 	}
@@ -123,13 +127,15 @@ func (s *Store) SetPreference(enabled bool, accountMode, managementMode string, 
 		return Config{}, errors.New("choose Bonghos-managed or external Playit")
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := s.DB.Exec(`UPDATE playit_settings SET enabled=?, account_mode=?, management_mode=?,
+	_, err := s.DB.Exec(`UPDATE playit_settings SET enabled=?,
+		account_mode=CASE WHEN COALESCE(length(agent_secret_enc),0)=0 THEN ? ELSE account_mode END, management_mode=?,
 		public_address=CASE WHEN management_mode<>? AND ?='bonghos' THEN '' ELSE public_address END,
 		claim_code=CASE WHEN ?=0 THEN '' ELSE claim_code END,
 		claim_started_at=CASE WHEN ?=0 THEN '' ELSE claim_started_at END,
 		claim_instance_id=CASE WHEN ?=0 THEN NULL ELSE claim_instance_id END,
+		claim_account_mode=CASE WHEN ?=0 THEN '' ELSE claim_account_mode END,
 		updated_at=?, updated_by=? WHERE id=1`, boolInt(enabled), accountMode, managementMode,
-		managementMode, managementMode, boolInt(enabled), boolInt(enabled), boolInt(enabled), now, nullableID(updatedBy))
+		managementMode, managementMode, boolInt(enabled), boolInt(enabled), boolInt(enabled), boolInt(enabled), now, nullableID(updatedBy))
 	if err != nil {
 		return Config{}, err
 	}
@@ -150,7 +156,7 @@ func (s *Store) BeginClaim(accountMode, code string, updatedBy int64) (Config, e
 		return Config{}, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err = s.DB.Exec(`UPDATE playit_settings SET account_mode=?, management_mode='bonghos',
+	_, err = s.DB.Exec(`UPDATE playit_settings SET claim_account_mode=?,
 		claim_code=?, claim_started_at=?, claim_instance_id=?, updated_at=?, updated_by=? WHERE id=1`, accountMode,
 		code, now, nullableID(id), now, nullableID(updatedBy))
 	if err != nil {
@@ -167,16 +173,21 @@ func (s *Store) Claim() (code, accountMode string, serverID int64, err error) {
 	if !stored.ClaimPending || stored.claimCode == "" {
 		return "", "", 0, errors.New("no active Playit claim")
 	}
-	return stored.claimCode, stored.AccountMode, stored.ClaimServerID, nil
+	return stored.claimCode, stored.ClaimAccountMode, stored.ClaimServerID, nil
 }
 
 func (s *Store) CancelClaim() error {
-	_, err := s.DB.Exec(`UPDATE playit_settings SET claim_code='', claim_started_at='', claim_instance_id=NULL, updated_at=? WHERE id=1`,
+	_, err := s.DB.Exec(`UPDATE playit_settings SET claim_code='', claim_started_at='', claim_instance_id=NULL,
+		claim_account_mode='', updated_at=? WHERE id=1`,
 		time.Now().UTC().Format(time.RFC3339))
 	return err
 }
 
 func (s *Store) CompleteClaim(secret string, updatedBy int64) (Config, error) {
+	return s.CompleteVerifiedClaim(secret, "", updatedBy)
+}
+
+func (s *Store) CompleteVerifiedClaim(secret, agentID string, updatedBy int64) (Config, error) {
 	secret = strings.TrimSpace(secret)
 	if secret == "" || len(secret) > 4096 {
 		return Config{}, errors.New("Playit returned an invalid agent secret")
@@ -186,11 +197,38 @@ func (s *Store) CompleteClaim(secret string, updatedBy int64) (Config, error) {
 		return Config{}, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err = s.DB.Exec(`UPDATE playit_settings SET management_mode='bonghos',
-		agent_secret_enc=?, agent_id='', agent_name='', tunnel_id='', public_address='',
-		claim_code='', claim_started_at='', claim_instance_id=NULL, updated_at=?, updated_by=? WHERE id=1`,
-		encrypted, now, nullableID(updatedBy))
+	tx, err := s.DB.Begin()
 	if err != nil {
+		return Config{}, err
+	}
+	defer tx.Rollback()
+	var activeMode, pendingMode, activeAgentID string
+	var linked bool
+	if err := tx.QueryRow(`SELECT account_mode, claim_account_mode, agent_id, COALESCE(length(agent_secret_enc),0)>0
+		FROM playit_settings WHERE id=1`).Scan(&activeMode, &pendingMode, &activeAgentID, &linked); err != nil {
+		return Config{}, err
+	}
+	sameAgent := linked && agentID != "" && activeAgentID == agentID && activeMode == pendingMode
+	if linked && activeMode == AccountModeGuest && pendingMode == AccountModeAccount {
+		if err := saveGuestProfile(tx); err != nil {
+			return Config{}, err
+		}
+	}
+	if !sameAgent {
+		if err := clearManagedAssignments(tx); err != nil {
+			return Config{}, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE playit_settings SET management_mode='bonghos',
+		account_mode=COALESCE(NULLIF(claim_account_mode,''),account_mode),
+		agent_secret_enc=?, agent_id=?, agent_name=CASE WHEN ? THEN agent_name ELSE '' END,
+		tunnel_id=CASE WHEN ? THEN tunnel_id ELSE '' END, public_address=CASE WHEN ? THEN public_address ELSE '' END,
+		local_port=CASE WHEN ? THEN local_port ELSE 25565 END,
+		claim_code='', claim_started_at='', claim_instance_id=NULL, claim_account_mode='', updated_at=?, updated_by=? WHERE id=1`,
+		encrypted, agentID, sameAgent, sameAgent, sameAgent, sameAgent, now, nullableID(updatedBy)); err != nil {
+		return Config{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Config{}, err
 	}
 	return s.Config()
@@ -290,11 +328,8 @@ func (s *Store) SaveExternalAddress(publicAddress string, localPort int, updated
 // conflating configuration with whether Bonghos should advertise it as active.
 func (s *Store) SaveExternalConfig(enabled bool, publicAddress string, localPort int, updatedBy int64) (Config, error) {
 	publicAddress = strings.TrimSpace(publicAddress)
-	if publicAddress == "" || len(publicAddress) > 255 || strings.ContainsAny(publicAddress, "\r\n\t /\\") {
-		return Config{}, errors.New("enter a valid Playit public host and optional port")
-	}
-	if localPort < 1 || localPort > 65535 {
-		return Config{}, errors.New("Minecraft port must be between 1 and 65535")
+	if err := validateExternalConfig(publicAddress, localPort); err != nil {
+		return Config{}, err
 	}
 	id, err := s.server()
 	if err != nil {
@@ -307,18 +342,18 @@ func (s *Store) SaveExternalConfig(enabled bool, publicAddress string, localPort
 	}
 	defer tx.Rollback()
 	if id > 0 {
-		if _, err := tx.Exec(`INSERT INTO server_playit_tunnels(instance_id,external_address,external_port) VALUES(?,?,?)
-			ON CONFLICT(instance_id) DO UPDATE SET external_address=excluded.external_address,external_port=excluded.external_port`,
+		if _, err := tx.Exec(`INSERT INTO server_playit_tunnels(instance_id,external_address,external_port,external_selected) VALUES(?,?,?,1)
+			ON CONFLICT(instance_id) DO UPDATE SET external_address=excluded.external_address,external_port=excluded.external_port,external_selected=1`,
 			id, publicAddress, localPort); err != nil {
 			return Config{}, err
 		}
 		if _, err := tx.Exec(`UPDATE playit_settings SET enabled=?, management_mode='external',
-		    claim_code='', claim_started_at='', claim_instance_id=NULL, updated_at=?, updated_by=? WHERE id=1`,
+		    claim_code='', claim_started_at='', claim_instance_id=NULL, claim_account_mode='', updated_at=?, updated_by=? WHERE id=1`,
 			boolInt(enabled), now, nullableID(updatedBy)); err != nil {
 			return Config{}, err
 		}
 	} else if _, err := tx.Exec(`UPDATE playit_settings SET enabled=?, management_mode='external',
-		public_address=?, local_port=?, claim_code='', claim_started_at='', claim_instance_id=NULL, updated_at=?, updated_by=? WHERE id=1`,
+		public_address=?, local_port=?, claim_code='', claim_started_at='', claim_instance_id=NULL, claim_account_mode='', updated_at=?, updated_by=? WHERE id=1`,
 		boolInt(enabled), publicAddress, localPort, now, nullableID(updatedBy)); err != nil {
 		return Config{}, err
 	}

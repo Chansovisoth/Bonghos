@@ -45,8 +45,9 @@ func (a *App) handleBotList(w http.ResponseWriter, _ *http.Request) {
 }
 
 type integrationServer struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	LocalAddress string `json:"local_address,omitempty"`
 }
 
 func (a *App) integrationServers() ([]integrationServer, error) {

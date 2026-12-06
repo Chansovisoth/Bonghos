@@ -388,20 +388,39 @@ function startConnectivityMonitor() {
   syncConnectivityWarning();
 }
 
-let modalRestoreFocus = null;
-let modalOnClose = null;
+const modalStack = [];
+
+function modalFocusables(overlay) {
+  return [...overlay.querySelectorAll('input, select, textarea, button, a[href], [tabindex], summary')]
+    .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") &&
+      !element.closest("[inert]") && element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible");
+}
 
 function closeActiveModal() {
-  const host = $("#modal-host");
-  if (!host || !host.firstElementChild) return false;
-  host.innerHTML = "";
-  const restoreFocus = modalRestoreFocus;
-  const onClose = modalOnClose;
-  modalRestoreFocus = null;
-  modalOnClose = null;
-  if (restoreFocus && restoreFocus.isConnected) restoreFocus.focus();
-  if (onClose) onClose();
+  const entry = modalStack.pop();
+  if (!entry) return false;
+  clearScreenCaption(entry.overlay);
+  entry.overlay.remove();
+  const previous = modalStack.at(-1);
+  if (previous) {
+    previous.overlay.inert = false;
+    previous.overlay.removeAttribute("aria-hidden");
+    previous.overlay.firstElementChild.setAttribute("aria-modal", "true");
+  } else {
+    for (const view of entry.views) view.inert = false;
+  }
+  if (entry.restoreFocus?.isConnected && (!previous || previous.overlay.contains(entry.restoreFocus))) {
+    entry.restoreFocus.focus({ preventScroll: true });
+  }
+  if (previous && !previous.overlay.contains(document.activeElement)) {
+    (modalFocusables(previous.overlay)[0] || previous.overlay.firstElementChild).focus({ preventScroll: true });
+  }
+  entry.onClose?.();
   return true;
+}
+
+function closeAllModals() {
+  while (closeActiveModal()) { /* Close from the front so each dialog runs its cleanup. */ }
 }
 
 // Shared screen caption for controls that need a label away from the pointer.
@@ -436,16 +455,16 @@ function attachScreenCaption(target, text) {
 
 function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
   const host = $("#modal-host");
-  modalRestoreFocus = document.activeElement;
-  modalOnClose = onClose;
-  host.innerHTML = "";
-  const close = closeActiveModal;
+  const previous = modalStack.at(-1);
+  const restoreFocus = document.activeElement;
+  const views = previous ? [] : [$("#app-view"), $("#login-view")].filter((view) => view && !view.inert);
+  const close = () => modalStack.at(-1) === entry && closeActiveModal();
   const confirmActions = actions.length === 2 && actions.some(([label]) => /^Cancel$/i.test(label));
   const orderedActions = confirmActions
     ? [...actions].sort(([a], [b]) => Number(!/^Cancel$/i.test(a)) - Number(!/^Cancel$/i.test(b)))
     : actions;
   const m = el("div", { class: "overlay", onclick: (e) => { if (e.target === m) close(); } },
-    el("div", { class: `modal${modalClass ? " " + modalClass : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title },
+    el("div", { class: `modal${modalClass ? " " + modalClass : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title, tabindex: "-1" },
       el("div", { class: "modal-heading" },
         el("h2", {}, title),
         el("button", { class: "modal-close", type: "button", "aria-label": "Close dialog", onclick: close },
@@ -459,10 +478,20 @@ function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
             onclick: (event) => fn(close, event),
           }, icon ? solarIcon(icon) : null, label);
         }))));
+  const entry = { overlay: m, restoreFocus, onClose, views };
+  if (previous) {
+    clearScreenCaption(previous.overlay);
+    previous.overlay.inert = true;
+    previous.overlay.firstElementChild.removeAttribute("aria-modal");
+  }
+  for (const view of views) view.inert = true;
+  modalStack.push(entry);
   host.append(m);
   requestAnimationFrame(() => {
-    const firstControl = m.querySelector("input, select, textarea, button:not(.modal-close)");
-    (firstControl || m.querySelector(".modal-close"))?.focus();
+    if (modalStack.at(-1) !== entry) return;
+    const controls = modalFocusables(m);
+    (controls.find((control) => !control.matches(".modal-close")) || controls[0] || m.firstElementChild).focus();
+    previous?.overlay.setAttribute("aria-hidden", "true");
   });
   return close;
 }
@@ -470,7 +499,11 @@ function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
 function confirmModal(title, message, confirmLabel, onConfirm, danger = true, icon = null) {
   modal(title, [el("p", {}, message)], [
     ["Cancel", "ghost", (c) => c()],
-    [confirmLabel, danger ? "danger" : "primary", async (c) => { c(); await onConfirm(); }, icon],
+    [confirmLabel, danger ? "danger" : "primary", async (close) => {
+      close();
+      try { await onConfirm(); }
+      catch (error) { toast(error.message, "err"); }
+    }, icon],
   ]);
 }
 
@@ -600,10 +633,33 @@ const DEMO_SERVERS = [
 const demoServerState = { 1: "running", 2: "running" };
 let demoOverviewServerId = 1;
 const demoFilesByServer = new Map();
+const demoBedrockProperties = {
+  "server-name": "Bedrock Friends", "level-name": "Bedrock level", "level-seed": "",
+  gamemode: "survival", "force-gamemode": "false", difficulty: "normal", "allow-cheats": "false",
+  "max-players": "10", "allow-list": "true", "online-mode": "true",
+  "default-player-permission-level": "member", "server-port": "19132", "server-portv6": "19133",
+  "enable-lan-visibility": "false", "view-distance": "32", "tick-distance": "4",
+  "player-idle-timeout": "30", "max-threads": "8", "texturepack-required": "false",
+};
+const demoBedrockSettings = new Map();
+
+function demoBedrockConfig(serverId) {
+  if (!demoBedrockSettings.has(serverId)) demoBedrockSettings.set(serverId, { ...demoBedrockProperties });
+  return demoBedrockSettings.get(serverId);
+}
 
 function demoProjectFiles(serverId) {
   if (!demoFilesByServer.has(serverId)) {
-    const files = [
+    const bedrock = serverGameType(DEMO_SERVERS.find((server) => server.id === serverId) || {}) === "minecraft-bedrock-vanilla";
+    const entries = bedrock ? [
+      ["behavior_packs", true, 0, 3600],
+      ["resource_packs", true, 0, 3600],
+      ["worlds", true, 0, 3600],
+      ["config", true, 0, 3600],
+      ["server.properties", false, 512, 7200],
+      ["allowlist.json", false, 3, 7200],
+      ["permissions.json", false, 3, 7200],
+    ] : [
       ["world", true, 0, 3600],
       ["mods", true, 0, 4200],
       ["server-icon.png", false, 12175, 4800],
@@ -611,9 +667,11 @@ function demoProjectFiles(serverId) {
       ["user_jvm_args.txt", false, 72, 5400],
       ["eula.txt", false, 9, 8200],
       ["ops.json", false, 328, 9200],
+      ["whitelist.json", false, 2, 9200],
       ["forge-1.20.1-47.3.0.jar", false, 8427356, 10200],
       ["run.sh", false, 124, 11200],
-    ].map(([path, is_dir, size, age]) => ({ path, is_dir, size, mod_time: new Date(Date.now() - age * 1000).toISOString() }));
+    ];
+    const files = entries.map(([path, is_dir, size, age]) => ({ path, is_dir, size, mod_time: new Date(Date.now() - age * 1000).toISOString() }));
     demoFilesByServer.set(serverId, files);
   }
   return demoFilesByServer.get(serverId);
@@ -750,14 +808,37 @@ function demoBotRoute(method, botID, routeID, test, payload) {
 }
 
 let demoBotRouteID = Math.max(...DEMO_BOTS.flatMap((bot) => bot.routes.map((route) => route.id)));
-let DEMO_PLAYIT = {
+const DEMO_PLAYIT = {
   enabled: false, account_mode: "guest", management_mode: "none",
-  secret_configured: false, agent_id: "", agent_name: "", tunnel_id: "", public_address: "",
-  local_port: 25565, claim_pending: false, claim_url: "", agent_online: false,
-  account_status: "", tunnel_status: "",
-  detections: [{ kind: "docker", name: "playit", state: "running", externally_managed: true }],
-  daemon_available: false, managed_state: "inactive", notice: "",
+  secret_configured: false, agent_id: "", agent_name: "", guest_saved: false,
+  claim_pending: false, claim_account_mode: "",
+  detections: [],
+  daemon_available: true, notice: "",
 };
+const demoPlayitManaged = { guest: new Map(), account: new Map() };
+const demoPlayitNamed = { guest: new Map(), account: new Map() };
+let demoPlayitNamedID = 0;
+const demoPlayitExternal = new Map();
+const demoPlayitAccountTunnels = new Map([["demo-community-tunnel", {
+  id: "demo-community-tunnel", name: "Community tunnel", public_address: "community.example.test:25565",
+  status: "configured", assignable: true,
+}]]);
+function demoPlayitConfig() {
+  const connections = [...new Map([...demoPlayitManaged[DEMO_PLAYIT.account_mode], ...demoPlayitExternal]).values()];
+  const assigned = new Set(connections.map((route) => route.tunnel_id));
+  return {
+    ...DEMO_PLAYIT,
+    agent_online: DEMO_PLAYIT.enabled && DEMO_PLAYIT.secret_configured,
+    servers: DEMO_SERVERS.map((server) => ({
+      id: server.id, name: server.display_name,
+      local_address: serverGameType(server).startsWith("minecraft-java-") ? `127.0.0.1:${25564 + server.id}` : "",
+    })),
+    connections,
+    named_tunnels: [...demoPlayitNamed[DEMO_PLAYIT.account_mode].values()],
+    tunnels: DEMO_PLAYIT.secret_configured && DEMO_PLAYIT.account_mode === "account"
+      ? [...demoPlayitAccountTunnels.values()].filter((tunnel) => !assigned.has(tunnel.id)) : [],
+  };
+}
 const DEMO_TELEGRAM_GROUPS = [
   { id: "-1001234567890", name: "Server staff", type: "supergroup", photo_url: "/demo-server-bio1.png", forum: true, topics: [{ id: 23, name: "Server alerts" }, { id: 91, name: "Admin chat" }] },
   { id: "-1009876543210", name: "Players", type: "supergroup", photo_url: "/demo-server-creative-lab.png" },
@@ -963,6 +1044,15 @@ async function demoApi(path, opts = {}) {
     return developmentBotApi(path, opts);
   }
   if (method !== "GET") {
+    if (method === "POST" && clean === "/configuration/property") {
+      const serverId = Number(query.get("server_id")) || demoOverviewServerId;
+      const server = DEMO_SERVERS.find((entry) => entry.id === serverId);
+      if (server && serverGameType(server) === "minecraft-bedrock-vanilla") {
+        const { key, value } = opts.json;
+        demoBedrockConfig(serverId)[key] = value;
+        return { ok: true, restart_required: true };
+      }
+    }
     if (method === "POST" && (clean === "/files/rename" || clean === "/files/copy-file")) {
       const { from, to } = opts.json;
       const files = demoProjectFiles(Number(query.get("server_id")) || demoOverviewServerId);
@@ -1028,50 +1118,104 @@ async function demoApi(path, opts = {}) {
       return { ok: true };
     }
     if (method === "PUT" && clean === "/playit") {
-      DEMO_PLAYIT = { ...DEMO_PLAYIT, ...opts.json };
-      if (DEMO_PLAYIT.management_mode === "external") {
-        DEMO_PLAYIT.claim_pending = false;
-        DEMO_PLAYIT.claim_url = "";
-      }
-      return { ...DEMO_PLAYIT };
+      Object.assign(DEMO_PLAYIT, opts.json);
+      if (!DEMO_PLAYIT.enabled) Object.assign(DEMO_PLAYIT, { claim_pending: false, claim_account_mode: "" });
+      return demoPlayitConfig();
     }
     if (method === "POST" && clean === "/playit/claim") {
-      DEMO_PLAYIT = {
-        ...DEMO_PLAYIT, management_mode: "bonghos",
-        account_mode: opts.json?.account_mode || "account", claim_pending: true,
-        claim_url: "https://playit.gg/claim/b0a605de00",
-      };
-      return { ...DEMO_PLAYIT };
+      Object.assign(DEMO_PLAYIT, { claim_account_mode: opts.json.account_mode, claim_pending: true });
+      return demoPlayitConfig();
+    }
+    if (method === "DELETE" && clean === "/playit/claim") {
+      Object.assign(DEMO_PLAYIT, { claim_pending: false, claim_account_mode: "" });
+      return null;
     }
     if (method === "POST" && clean === "/playit/claim/poll") {
-      DEMO_PLAYIT = {
-        ...DEMO_PLAYIT, claim_pending: false, claim_url: "", secret_configured: true,
-        agent_id: "7c66e87b-demo-agent", agent_online: true, managed_state: "active",
-        account_status: DEMO_PLAYIT.account_mode === "guest" ? "guest" : "verified",
-      };
-      return { state: "complete", config: { ...DEMO_PLAYIT } };
+      const mode = DEMO_PLAYIT.claim_account_mode;
+      Object.assign(DEMO_PLAYIT, {
+        account_mode: mode, claim_pending: false, claim_account_mode: "", secret_configured: true,
+        agent_id: `demo-${mode}-agent`, agent_name: "Bonghos", management_mode: "bonghos",
+        guest_saved: mode === "account" && DEMO_PLAYIT.account_mode === "guest" && DEMO_PLAYIT.secret_configured,
+      });
+      return { state: "complete", config: demoPlayitConfig() };
     }
-    if (method === "POST" && clean === "/playit/tunnel") {
-      DEMO_PLAYIT = {
-        ...DEMO_PLAYIT, tunnel_id: "12d5b7c0-demo-tunnel",
-        public_address: "bonghos-demo.gl.joinmc.link:25565", tunnel_status: "configured",
-      };
-      return { ...DEMO_PLAYIT };
+    if (method === "POST" && clean === "/playit/account/logout") {
+      Object.assign(DEMO_PLAYIT, {
+        account_mode: "guest", secret_configured: DEMO_PLAYIT.guest_saved,
+        agent_id: DEMO_PLAYIT.guest_saved ? "demo-guest-agent" : "", agent_name: "",
+        guest_saved: false, claim_pending: false, claim_account_mode: "",
+      });
+      demoPlayitManaged.account.clear();
+      return demoPlayitConfig();
+    }
+    if (method === "POST" && clean === "/playit/named-tunnels") {
+      const name = String(opts.json?.name || "").trim();
+      if (!name || name.length > 100) throw new Error("Enter a tunnel name between 1 and 100 characters");
+      const drafts = demoPlayitNamed[DEMO_PLAYIT.account_mode];
+      if ([...drafts.values()].some((draft) => draft.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error("An unassigned tunnel already has that name");
+      }
+      const id = ++demoPlayitNamedID;
+      const draft = { id, name, reserved: true, public_address: `203.0.113.42:${32000 + id}` };
+      drafts.set(draft.id, draft);
+      return draft;
+    }
+    if (method === "DELETE" && clean.startsWith("/playit/named-tunnels/")) {
+      demoPlayitNamed[DEMO_PLAYIT.account_mode].delete(Number(clean.split("/").at(-1)));
+      return null;
+    }
+    if (method === "PUT" && clean === "/playit/tunnel/assignment") {
+      const targetID = Number(query.get("server_id"));
+      const { source_server_id: sourceID, tunnel_id: tunnelID } = opts.json;
+      const managed = demoPlayitManaged[DEMO_PLAYIT.account_mode];
+      if (managed.get(targetID)?.tunnel_id === tunnelID) return null;
+      const route = managed.get(sourceID);
+      if (route?.tunnel_id !== tunnelID ||
+          demoPlayitConfig().connections.some((entry) => entry.server_id === targetID)) {
+        throw new Error("The tunnel assignment is no longer available");
+      }
+      managed.delete(sourceID);
+      managed.set(targetID, { ...route, server_id: targetID, local_port: 25564 + targetID });
+      return null;
+    }
+    if (clean === "/playit/tunnel" && ["POST", "DELETE"].includes(method)) {
+      const serverID = Number(query.get("server_id"));
+      const server = DEMO_SERVERS.find((item) => item.id === serverID);
+      if (!server) throw new Error("Select a game server");
+      const mode = DEMO_PLAYIT.account_mode;
+      if (method === "DELETE") {
+        if (mode === "account") demoPlayitAccountTunnels.delete(demoPlayitManaged.account.get(serverID)?.tunnel_id);
+        demoPlayitManaged[mode].delete(serverID);
+      } else {
+        const selected = query.get("tunnel_id");
+        const existing = demoPlayitConfig().tunnels.find((tunnel) => tunnel.id === selected);
+        if (selected && !existing) throw new Error("This Playit tunnel is no longer available for assignment");
+        const namedID = Number(query.get("named_tunnel_id"));
+        const named = demoPlayitNamed[mode].get(namedID);
+        if (namedID && !named) throw new Error("This named tunnel is no longer available for assignment");
+        demoPlayitManaged[mode].set(serverID, {
+          server_id: serverID, tunnel_id: existing?.id || `demo-${mode}-tunnel-${serverID}`, name: existing?.name || named?.name,
+          public_address: existing?.public_address || named?.public_address || `${server.slug}-${mode}.example.test:25565`,
+          local_port: 25564 + serverID, status: "configured",
+        });
+        if (named) demoPlayitNamed[mode].delete(named.id);
+      }
+      return demoPlayitConfig();
+    }
+    if (clean === "/playit/external" && ["PUT", "DELETE"].includes(method)) {
+      const serverID = Number(query.get("server_id"));
+      if (method === "DELETE") demoPlayitExternal.delete(serverID);
+      else demoPlayitExternal.set(serverID, { server_id: serverID, external: true, ...opts.json });
+      return null;
     }
     if (method === "PUT" && clean === "/playit/agent") {
       const name = String(opts.json?.name || "").trim();
       if (!name) throw new Error("Enter a valid Playit agent name");
-      DEMO_PLAYIT = { ...DEMO_PLAYIT, agent_name: name };
-      return { ...DEMO_PLAYIT };
+      DEMO_PLAYIT.agent_name = name;
+      return demoPlayitConfig();
     }
-    if (method === "DELETE" && clean === "/playit/tunnel") {
-      DEMO_PLAYIT = { ...DEMO_PLAYIT, tunnel_id: "", public_address: "", tunnel_status: "" };
-      return { ...DEMO_PLAYIT };
-    }
-    if (method === "POST" && clean === "/playit/guest-login") {
-      return { url: "https://playit.gg/" };
-    }
-    if (method === "POST" && clean === "/playit/refresh") return { ...DEMO_PLAYIT };
+    if (method === "POST" && clean === "/playit/guest-login") return { url: "https://playit.gg/" };
+    if (method === "POST" && clean === "/playit/refresh") return demoPlayitConfig();
     if (method === "POST" && clean === "/metrics/internet/speed-test") {
       await new Promise((resolve) => setTimeout(resolve, 900));
       return {
@@ -1204,7 +1348,7 @@ async function demoApi(path, opts = {}) {
     case `/invitations/${DEMO_INVITE_TOKEN}`: return { role: "admin" };
     case "/bots": return structuredClone(DEMO_BOTS);
     case "/bots/options": return { servers: demoRouteServerOptions() };
-    case "/playit": return { ...DEMO_PLAYIT };
+    case "/playit": return demoPlayitConfig();
     case "/version": return { version: "0.3.0-rc.1-demo" };
     case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
       states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped" }])) };
@@ -1215,7 +1359,7 @@ async function demoApi(path, opts = {}) {
       version: "0.3.0-rc.1-demo",
       instance: [...DEMO_SERVERS, ...DEMO_RECENT_SERVERS].find((server) => server.id === demoOverviewServerId) || DEMO_SERVERS[0],
       motd: "A precise Bonghos local demo",
-      playit_address: DEMO_PLAYIT.enabled ? DEMO_PLAYIT.public_address : "",
+      playit_address: DEMO_PLAYIT.enabled ? demoPlayitConfig().connections.find((row) => row.server_id === demoOverviewServerId)?.public_address : "",
       lan_ip: "192.168.1.42",
       port: "25565",
       max_players: "20",
@@ -1301,15 +1445,35 @@ async function demoApi(path, opts = {}) {
         .map((entry) => ({ ...entry, name: entry.path.slice(prefix.length) }));
     }
     case "/files/upload": throw new Error("File uploads are unavailable in demo mode.");
-    case "/files/content": return { content: "motd=A precise Bonghos local demo\nserver-port=25565\nmax-players=20\n" };
-    case "/configuration": return {
-      eula: true,
-      instance: DEMO_SERVERS.find((server) => server.id === Number(query.get("server_id"))) || DEMO_SERVERS[0],
-      jvm: { xms: "2G", xmx: "6G", source_file: "user_jvm_args.txt", source_kind: "jvm_args_file", editable: true },
-      scripts: [{ path: "run.sh", modloader: "forge", score: 98 }],
-      java: [{ path: "/usr/lib/jvm/java-21-openjdk/bin/java", version: "21" }],
-      properties: { motd: "A precise Bonghos local demo", "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true" },
-    };
+    case "/files/content": {
+      const serverId = Number(query.get("server_id")) || demoOverviewServerId;
+      const server = DEMO_SERVERS.find((entry) => entry.id === serverId);
+      if (server && serverGameType(server) === "minecraft-bedrock-vanilla") {
+        const path = query.get("path");
+        if (path === "allowlist.json") return { content: JSON.stringify([{ name: "DemoPlayer", ignoresPlayerLimit: false }], null, 2) + "\n" };
+        if (path === "permissions.json") return { content: JSON.stringify([{ permission: "member", xuid: "123456789" }], null, 2) + "\n" };
+        if (path === "server.properties") {
+          const lines = Object.entries(demoBedrockConfig(serverId)).map(([key, value]) => `${key}=${value}\n`);
+          return { content: lines.join("") };
+        }
+      }
+      if (["ops.json", "whitelist.json"].includes(query.get("path"))) return { content: "[]\n" };
+      return { content: "motd=A precise Bonghos local demo\nserver-port=25565\nmax-players=20\n" };
+    }
+    case "/configuration": {
+      const instance = DEMO_SERVERS.find((server) => server.id === Number(query.get("server_id"))) || DEMO_SERVERS[0];
+      if (serverGameType(instance) === "minecraft-bedrock-vanilla") {
+        return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id) };
+      }
+      return {
+        eula: true,
+        instance,
+        jvm: { xms: "2G", xmx: "6G", source_file: "user_jvm_args.txt", source_kind: "jvm_args_file", editable: true },
+        scripts: [{ path: "run.sh", modloader: "forge", score: 98 }],
+        java: [{ path: "/usr/lib/jvm/java-21-openjdk/bin/java", version: "21" }],
+        properties: { motd: "A precise Bonghos local demo", "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true" },
+      };
+    }
     case "/backups": return [
       { backup_id: "demo-full-20260803-1900", backup_type: "full_server", consistency_mode: "online", trigger_type: "manual", compressed_size: 4620000000, verification_status: "verified", created_at: new Date(Date.now() - 5 * 3600000).toISOString(), protected: true },
       { backup_id: "demo-world-20260802-0400", backup_type: "world_and_player_data", consistency_mode: "offline", trigger_type: "schedule", compressed_size: 2110000000, verification_status: "verified", created_at: new Date(Date.now() - 29 * 3600000).toISOString(), protected: false },
@@ -1462,7 +1626,7 @@ function syncCurrentUserUI() {
 
 function changeDemoUserRole(role) {
   if (!DEMO_MODE || !DEMO_ROLES.includes(role) || role === S.me?.role) return;
-  closeActiveModal();
+  closeAllModals();
   DEMO_ME.role = role;
   DEMO_ME.permissions = [...DEMO_ROLE_PERMISSIONS[role]];
   S.me = demoUserSnapshot();
@@ -1613,7 +1777,7 @@ function connectWS() {
       S.me = me;
       syncCurrentUserUI();
       if (changed) {
-        closeActiveModal();
+        closeAllModals();
         buildNav();
         if (!pageAllowed(S.page)) {
           navigate(defaultPage(), { replaceHash: true });
@@ -2266,7 +2430,7 @@ function syncHash(page, replace) {
 
 function selectManagedServer(server) {
   if (S.selectedServerId !== (server?.id ?? null)) {
-    closeActiveModal();
+    closeAllModals();
     S.selectedServerId = server?.id ?? null;
     if (DEMO_MODE) demoOverviewServerId = server?.id ?? 1;
     S.status = S.serverStates[server?.id] || {};
@@ -2339,6 +2503,7 @@ function serverScopedPath(path) {
 
 function navigateFromHash() {
   if (!S.me) return;
+  closeAllModals();
   const page = hashPage();
   const route = history.state?.bonghosRoute;
   const restoreRoute = !!page && route?.page === page;
@@ -2355,8 +2520,19 @@ function escapeBack() {
 }
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || event.defaultPrevented) return;
-  if (closeActiveModal() || closeMobileSidebar() || escapeBack()) event.preventDefault();
+  if (event.defaultPrevented) return;
+  if (event.key === "Escape") {
+    if (closeActiveModal() || closeMobileSidebar() || escapeBack()) event.preventDefault();
+  } else if (event.key === "Tab" && modalStack.length) {
+    const { overlay } = modalStack.at(-1);
+    const controls = modalFocusables(overlay);
+    const focused = document.activeElement;
+    const atBoundary = event.shiftKey ? focused === controls[0] : focused === controls.at(-1);
+    if (!controls.includes(focused) || atBoundary) {
+      event.preventDefault();
+      ((event.shiftKey ? controls.at(-1) : controls[0]) || overlay.firstElementChild).focus();
+    }
+  }
 });
 
 const startNotifications = new Map();
@@ -4471,7 +4647,7 @@ function openFileImagePreview(main, rel, returnTo = null) {
   fileEscapeAction = back;
   main.innerHTML = "";
   main.append(
-    el("div", { class: "toolbar" },
+    el("div", { class: "toolbar file-viewer-toolbar" },
       el("h1", { class: "mono", style: "font-size:1rem" }, rel),
       el("div", { class: "spacer" }),
       el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("folder-open-linear"), "Back"),
@@ -4562,7 +4738,7 @@ async function openFileEditor(main, rel, returnTo = null) {
   };
   fileEscapeAction = leaveEditor;
   main.append(
-    el("div", { class: "toolbar" },
+    el("div", { class: "toolbar file-viewer-toolbar" },
       el("h1", { class: "mono", style: "font-size:1rem" }, rel),
       fileRequest.scope.writable ? null : el("span", { class: "tag" }, "Read only"),
       el("div", { class: "spacer" }),
@@ -4735,7 +4911,7 @@ function fileDestinationPicker(main, path, selectedPaths, operation, singleEntry
       }
     }],
   ]);
-  confirmDestinationButton = $("#modal-host .modal .actions .btn.primary");
+  confirmDestinationButton = destinationLabel.closest(".modal").querySelector(".actions .btn.primary");
   renderDestination(initialPath);
 }
 
@@ -4811,7 +4987,7 @@ function jvmSourceNote(jvm) {
     class: "btn ghost small",
     title: "Open this file in the file editor",
     onclick: () => openFileInEditor(jvm.source_file),
-  }, "Open " + jvm.source_file);
+  }, jvm.source_file);
 
   return el("div", { class: "jvm-source" },
     el("p", { class: "muted" },
@@ -5018,6 +5194,8 @@ async function pageConfiguration(main) {
   const d = await api(serverScopedPath("/configuration?view=summary"));
   if (!main.isConnected) return;
   const inst = d.instance;
+  const bedrock = serverGameType(inst) === "minecraft-bedrock-vanilla";
+  const showJava = d.has_java ?? !bedrock;
   const configPath = (suffix = "") => `/configuration${suffix}?server_id=${encodeURIComponent(inst.id)}`;
   main.innerHTML = "";
 
@@ -5038,20 +5216,33 @@ async function pageConfiguration(main) {
   scriptSel.value = startupScript;
 
   const props = d.properties || {};
-  const commonProps = ["motd", "server-port", "max-players", "difficulty", "gamemode", "white-list", "pvp", "view-distance", "simulation-distance", "online-mode"];
+  const commonProps = bedrock ? [
+    "server-name", "level-name", "level-seed", "gamemode", "force-gamemode", "difficulty",
+    "allow-cheats", "max-players", "allow-list", "online-mode", "default-player-permission-level",
+    "server-port", "server-portv6", "enable-lan-visibility", "transport", "server-udp-ports",
+    "view-distance", "tick-distance", "player-idle-timeout", "max-threads", "texturepack-required",
+  ] : ["motd", "server-port", "max-players", "difficulty", "gamemode", "white-list", "pvp", "view-distance", "simulation-distance", "online-mode"];
   const numericPropertyRules = {
     "server-port": { min: "1", max: "65535" },
-    "max-players": { min: "0" },
-    "view-distance": { min: "0" },
+    "server-portv6": { min: "1", max: "65535" },
+    "max-players": { min: bedrock ? "1" : "0" },
+    "view-distance": { min: bedrock ? "5" : "0" },
+    "tick-distance": { min: "4", max: "12" },
+    "player-idle-timeout": { min: "0" },
+    "max-threads": { min: "0" },
     "simulation-distance": { min: "0" },
   };
   const propertyOptions = {
     difficulty: [["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]],
-    gamemode: [["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"], ["spectator", "Spectator"]],
+    gamemode: [["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"], ...(!bedrock ? [["spectator", "Spectator"]] : [])],
+    "default-player-permission-level": [["visitor", "Visitor"], ["member", "Member"], ["operator", "Operator"]],
     "white-list": [["true", "True"], ["false", "False"]],
     pvp: [["true", "True"], ["false", "False"]],
     "online-mode": [["true", "True"], ["false", "False"]],
   };
+  for (const key of ["allow-list", "allow-cheats", "force-gamemode", "enable-lan-visibility", "texturepack-required"]) {
+    propertyOptions[key] = propertyOptions["online-mode"];
+  }
   const propInputs = {};
   const propRows = commonProps.filter((k) => k in props).map((k) => {
     const current = esc(props[k]);
@@ -5248,13 +5439,13 @@ async function pageConfiguration(main) {
     control.addEventListener("change", updateActions);
   });
 
-  const openServerProperties = () => {
-    if (!isDirty()) return openFileInEditor("server.properties");
+  const openConfigurationFile = (path) => {
+    if (!isDirty()) return openFileInEditor(path);
     confirmModal(
-      "Open server.properties",
-      "Open server.properties and discard the unsaved changes on this page?",
+      `Open ${path}`,
+      `Open ${path} and discard the unsaved changes on this page?`,
       "Open file",
-      async () => openFileInEditor("server.properties"),
+      async () => openFileInEditor(path),
       false,
     );
   };
@@ -5262,7 +5453,8 @@ async function pageConfiguration(main) {
   const serverPropertiesCard = el("div", { class: "card server-properties-card" },
     can("server.files.manage")
       ? el("div", { class: "server-properties-card-actions" },
-        el("button", { class: "btn ghost small", onclick: openServerProperties }, "Open server.properties"))
+        ["server.properties", ...(bedrock ? ["allowlist.json", "permissions.json"] : showJava ? ["whitelist.json", "ops.json"] : [])].map((path) =>
+          el("button", { class: "btn ghost small", title: `Open ${path}`, onclick: () => openConfigurationFile(path) }, solarIcon("document-text-linear"), path)))
       : null,
     propRows.length
       ? el("div", { class: "server-properties-fields" }, ...propRows)
@@ -5272,7 +5464,7 @@ async function pageConfiguration(main) {
   main.append(
     pageHeader("Configuration", projectContextSubtitle("Editing", inst, inst.id === S.activeId, false), [headerDiscard, headerSave], managedPageBackButton(), "mobile-header-action-row"),
     ...(notice ? [notice] : []),
-    el("div", { class: "grid cols-2" },
+    ...(showJava ? [el("div", { class: "grid cols-2" },
       el("div", { class: "card" },
         el("h3", {}, "JVM memory"),
         jvmSourceNote(d.jvm),
@@ -5283,7 +5475,7 @@ async function pageConfiguration(main) {
         el("h3", {}, "Startup"),
         el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
         el("div", { class: "field-row flow-section" }, el("label", {}, "Java installation", javaSel)),
-        discoveryStatus)),
+        discoveryStatus))] : []),
     el("h2", {}, "Server icon"),
     iconCard,
     el("h2", {}, "server.properties"),
@@ -5293,6 +5485,7 @@ async function pageConfiguration(main) {
     bottomActions);
 
   updateActions();
+  if (!showJava) return;
   api(configPath() + "&view=discovery").then(({ scripts, java }) => {
     if (!scriptSel.isConnected) return;
     const scriptOptions = (scripts || []).map((script) => el("option", { value: script.path },
@@ -8601,11 +8794,11 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
           c(); navigate("servers");
         } else {
           if (dirMode.value === "link") {
-            c();
             confirmModal("Link external directory",
               "Linked directories stay outside the Bonghos home: they are NOT included in exports or the normal Bonghos migration, and Bonghos will operate on files in place. Continue?",
               "Link it", async () => {
                 await api("/imports/existing-directory", { method: "POST", json: { path: dirPath.value, display_name: name.value, server_type: game.value, mode: "link", confirm_link: true, settings } });
+                c();
                 navigate("servers");
               });
             return;
@@ -8713,11 +8906,11 @@ function importWizard() {
           c(); navigate("servers");
         } else {
           if (dirMode.value === "link") {
-            c();
             confirmModal("Link external directory",
               "Linked directories stay outside Bonghos storage: they are NOT included in exports or the normal Bonghos migration, and Bonghos will operate on files in place. Continue?",
               "Link it", async () => {
                 await api("/imports/existing-directory", { method: "POST", json: { path: dirPath.value, display_name: name.value, mode: "link", confirm_link: true } });
+                c();
                 navigate("servers");
               });
             return;
@@ -9039,7 +9232,7 @@ async function pageUsers(main) {
       el("div", { class: "page-search-filter-controls" }, search, filter),
       can("roles.manage") ? el("button", { class: "btn ghost", onclick: manageRolePermissions }, solarIcon("shield-keyhole-linear"), "Role permissions") : null,
       can("users.manage") ? el("button", { class: "btn primary", onclick: inviteUser }, "Invite user") : null,
-    ]),
+    ], null, "users-header-actions"),
     el("div", { class: "table-wrap users-table" },
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Username"), el("th", {}, "Role"), el("th", {}, "Status"), el("th", {}, ""))),
@@ -9090,7 +9283,7 @@ function inviteUser() {
       el("span", { class: "hint" }, "The invitation link is valid for 72 hours and works once. The new user sets their own password and authenticator during activation.")),
   ], [
     ["Cancel", "ghost", (c) => c()],
-    ["Create invitation", "primary", async (c) => {
+    ["Create invite", "primary", async (c) => {
       try {
         const d = await api("/users/invite", { method: "POST", json: { role: role.value } });
         c();
@@ -9456,10 +9649,14 @@ function passkeyRowActions(passkey, hasLocalPasskey) {
     { label: "Remove", icon: "trash-bin-trash-linear", danger: true, run: () => removePasskey(passkey, hasLocalPasskey) },
   ];
   const desktop = el("div", { class: "row-actions desktop-row-actions" },
-    ...actions.map((action) => el("button", {
-      class: "btn " + (action.danger ? "danger" : "ghost") + " small",
-      type: "button", onclick: action.run,
-    }, action.label)));
+    ...actions.map((action) => {
+      const control = el("button", {
+        class: "btn " + (action.danger ? "danger passkey-remove" : "ghost") + " small",
+        type: "button", "aria-label": action.danger ? `Remove ${passkey.name || "passkey"}` : null,
+        onclick: action.run,
+      }, action.danger ? solarIcon(action.icon) : action.label);
+      return action.danger ? attachScreenCaption(control, "Remove") : control;
+    }));
   const mobile = overflowActionsMenu(`Actions for ${passkey.name || "passkey"}`,
     actions.map((action) => el("button", {
       class: "action-menu-item" + (action.danger ? " danger" : ""),
@@ -9778,9 +9975,9 @@ function botRouteManager(bot) {
 
   const refreshButton = el("button", { class: "btn ghost small", type: "button", onclick: refresh }, "Refresh");
   root.append(
-    el("div", { class: "bot-group-heading" }, el("strong", {}, "Destinations"),
+    el("div", { class: "bot-group-heading" }, el("span", { class: "bot-destinations-label" }, "Destinations"),
       el("div", { class: "bot-group-heading-actions" }, botInviteControls(bot, "ghost"), refreshButton)),
-    el("p", { class: "hint" }, `Run /bonghos here in the ${telegram ? "group or topic" : "channel"}, then assign a game server. Route changes save immediately.`),
+    el("p", { class: "hint" }, "Run ", el("span", { class: "bot-command-hint" }, "/bonghos here"), ` in the ${telegram ? "group or topic" : "channel"}, then assign a game server. Route changes save immediately.`),
     list);
 
   async function change(control, action, onError = null) {
@@ -9923,11 +10120,6 @@ function botRouteManager(bot) {
       "aria-label": "Remove route", title: "Remove route",
     }, solarIcon("trash-bin-trash-linear")), "Remove route");
     remove.addEventListener("click", () => {
-      const host = $("#modal-host");
-      const editor = host.firstElementChild;
-      const editorOnClose = modalOnClose;
-      const editorRestoreFocus = modalRestoreFocus;
-      editor.remove();
       modal("Remove route", [
         el("p", {}, `Remove the route for “${name}” to ${destinationName}?`),
       ], [
@@ -9940,19 +10132,13 @@ function botRouteManager(bot) {
             bot.routes = bot.routes.filter((entry) => entry.id !== route.id);
             routeExpansion.delete(route.id);
             render();
-            close();
-            refreshButton.focus({ preventScroll: true });
+            if (close()) refreshButton.focus({ preventScroll: true });
           } catch (error) {
             button.disabled = false;
             toast(error.message, "err");
           }
         }],
-      ], () => {
-        host.append(editor);
-        modalOnClose = editorOnClose;
-        modalRestoreFocus = editorRestoreFocus;
-        if (remove.isConnected) remove.focus({ preventScroll: true });
-      });
+      ]);
     });
     body.append(el("div", { class: "bot-route-actions" },
       el("label", { class: "check-row" }, enabled, "Route enabled"),
@@ -10048,7 +10234,8 @@ function botCard(bot) {
         el("strong", { title: bot.name }, bot.name),
         el("span", { class: "muted" }, botProviderName(bot.provider))),
       el("div", { class: "bot-card-controls" },
-        el("button", { class: "btn ghost small bot-card-primary-action", onclick: () => botEditor(bot) }, "Edit"),
+        attachScreenCaption(el("button", { class: "btn icon-button bot-card-primary-action", type: "button",
+          "aria-label": `Edit ${bot.name}`, onclick: () => botEditor(bot) }, solarIcon("pen-new-square-linear")), "Edit"),
         botPowerButton(bot))));
 }
 
@@ -10139,18 +10326,18 @@ function botEditor(existing = null, currentBots = []) {
   });
 
   modal(existing ? "Edit bot" : "Add bot", [
+    existing ? el("div", { class: "bot-editor-status" }, el("span", {}, "Bot status"), botPowerButton(existing, destinations.syncPower)) : null,
     el("div", { class: "field-row" }, el("label", {}, "Name", name)),
     el("div", { class: "field-row" }, el("label", {}, "Provider", provider)),
     existing ? advancedDrawer : tokenField,
     existing ? null : dnsServerField,
-    existing ? el("div", { class: "bot-editor-status" }, el("span", {}, "Bot status"), botPowerButton(existing, destinations.syncPower)) : null,
     destinations?.root || el("p", { class: "hint" }, "Save and invite the bot to connect destinations."),
     existing ? null : el("label", { class: "check-row bot-enabled-row" }, enabled, " Bot enabled"),
     existing ? null : el("h3", { class: "bot-modal-heading" }, "Default notifications"),
     existing ? null : el("div", { class: "bot-modal-events" }, notificationRows),
   ], [
-    ...(existing && !DEMO_DEBUG_BOTS ? [["Remove bot", "danger", (close) => { close(); removeBot(existing); }]] : []),
-    [existing ? "Close" : "Cancel", "ghost", (close) => close()],
+    ...(existing && !DEMO_DEBUG_BOTS ? [["Remove bot", "danger", (close) => removeBot(existing, close)]] : []),
+    ["Cancel", "ghost", (close) => close()],
     [existing ? "Save changes" : "Add bot", "primary", async (close) => {
       if (!name.value.trim()) { toast("Bot name is required", "err"); name.focus(); return; }
       if (!token.value.trim() && !existing) {
@@ -10176,15 +10363,21 @@ function botEditor(existing = null, currentBots = []) {
   ], existing ? () => void renderPage() : null, existing ? "bot-edit-modal" : "");
 }
 
-function removeBot(bot) {
-  confirmModal("Remove bot", `Remove “${bot.name}”? Its encrypted token and notification settings will be deleted.`,
-    "Remove", async () => {
+function removeBot(bot, closeEditor) {
+  modal("Remove bot", [el("p", {}, `Remove “${bot.name}”? Its encrypted token and notification settings will be deleted.`)], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Remove", "danger", async (close, event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
       try {
         await api(`/bots/${bot.id}`, { method: "DELETE" });
+        close();
+        closeEditor();
         toast("Bot removed", "ok");
-        await renderPage();
       } catch (error) { toast(error.message, "err"); }
-    });
+      finally { button.disabled = false; }
+    }],
+  ]);
 }
 
 function settingsSectionHeading(id, title, subtitle, action = null) {
@@ -10221,444 +10414,533 @@ function settingsServiceCard(title, unit, description, rawState, systemdAvailabl
     el("p", { class: "muted" }, description));
 }
 
+function playitHostPath(path = "") {
+  return `/playit${path}?scope=host`;
+}
+
 function playitState(config) {
   if (!config.enabled) return "Off";
-  if (config.management_mode === "external") return "External agent";
   if (config.claim_pending) return "Waiting for approval";
-  if (config.agent_online && config.public_address) return "Online";
-  if (config.agent_online && (!config.tunnel_id || config.tunnel_status === "missing")) return "Setting up connection";
-  if (config.agent_online && config.tunnel_id) return "Activating connection";
+  if (config.agent_online) return "Agent online";
   if (config.agent_phase === "unavailable") return "Agent unavailable";
   if (config.agent_error) return "Agent error";
-  if (config.secret_configured && ["starting", "stopping", "stopped"].includes(config.agent_phase)) {
-    return config.agent_phase === "starting" ? "Starting agent" : "Agent stopped";
-  }
-  if (config.secret_configured && config.agent_online) return "Agent ready";
-  if (config.secret_configured) return "Starting agent";
+  if (config.secret_configured && config.management_mode === "bonghos") return "Agent offline";
+  if (config.connections?.some((route) => route.external) || config.management_mode === "external") return "External connections";
   return "Setup required";
 }
 
 function playitSettingsSection(initialConfig) {
-  const config = { account_mode: "guest", management_mode: "none", local_port: 25565, detections: [], ...initialConfig };
-  const section = el("section", { class: "settings-page-section", "aria-labelledby": "playit-settings-title" });
-  let polling = false;
-  let statusPolling = false;
-  let tunnelPolling = false;
-  let connectionEnsuring = false;
-  let automaticEnsureAttempted = false;
-  let claimAccountMode = config.account_mode;
-  let choosingRelinkMode = false;
+  let config = initialConfig;
   let editorRoot = null;
-  let editorManagementMode = config.management_mode;
-  let saveEditorChanges = null;
-  let externalNoticeDismissed = false;
-
-  const replaceConfig = (next = {}, overrides = {}) => {
-    ["agent_id", "agent_name", "tunnel_id", "public_address", "claim_url", "notice", "agent_error",
-      "agent_version", "tunnel_status", "guest_login_url", "account_status", "managed_state"]
-      .forEach((key) => { delete config[key]; });
-    Object.assign(config, next, overrides);
+  let accountTab = config.claim_account_mode || config.account_mode || "guest";
+  const expandedTunnels = new Set();
+  let changingTunnel = null;
+  let advancedOpen = false;
+  let agentNameDraft = null;
+  let tunnelFormOpen = false;
+  let tunnelName = "";
+  let requestPending = false;
+  let pollRequest;
+  let pollTimer;
+  let pollUntil = 0;
+  const section = el("section", { class: "settings-page-section", "aria-labelledby": "playit-settings-title" });
+  const hostRequest = (path = "", method = "GET", json) => api(playitHostPath(path), { method, json });
+  const serverRequest = (server, path, method, json, params) => {
+    const query = new URLSearchParams({ server_id: server.id, ...params });
+    return api(`/playit${path}?${query}`, { method, json });
   };
-
-  const savePreference = async (updates) => {
-    const payload = {
-      enabled: updates.enabled ?? config.enabled,
-      account_mode: updates.account_mode ?? config.account_mode,
-      management_mode: updates.management_mode ?? config.management_mode,
-      public_address: updates.public_address ?? config.public_address ?? "",
-      local_port: Number(updates.local_port ?? config.local_port ?? 25565),
-    };
-    const saved = await api("/playit", { method: "PUT", json: payload });
-    replaceConfig(saved, updates);
+  const update = (next) => {
+    config = next;
     render();
-    return saved;
   };
+  const refresh = async () => update(await hostRequest());
 
-  const pollClaim = async (automatic = false) => {
-    if (polling || !config.claim_pending) return;
-    polling = true;
+  const poll = async () => {
     try {
-      while (config.claim_pending && document.body.contains(section)) {
-        const result = await api("/playit/claim/poll", { method: "POST", json: {} });
+      if (config.claim_pending) {
+        const result = await hostRequest("/claim/poll", "POST", {});
         if (result.state === "complete") {
-          replaceConfig(result.config || {}, { claim_pending: false, claim_url: "" });
-          claimAccountMode = config.account_mode;
-          choosingRelinkMode = false;
-          automaticEnsureAttempted = false;
-          toast("Playit.gg connected", "ok");
-          render();
-          return;
+          accountTab = result.config.account_mode;
+          agentNameDraft = null;
+          pollUntil = Date.now() + 90000;
+          update(result.config);
+          toast(accountTab === "guest" ? "Playit guest connected" : "Playit account linked", "ok");
+        } else if (result.state === "rejected") {
+          await refresh();
+          toast("Playit did not approve the setup", "err");
         }
-        if (result.state === "rejected") {
-          config.claim_pending = false;
-          toast("Playit.gg setup was not approved", "err");
-          render();
-          return;
-        }
-        if (!automatic) {
-          toast("Waiting for approval on Playit.gg", "ok");
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+      } else {
+        await refresh();
       }
     } catch (error) {
-      if (!automatic) toast(error.message, "err");
-    } finally {
-      polling = false;
-    }
-  };
-
-  const beginClaim = async (button) => {
-    if (button) button.disabled = true;
-    try {
-      const started = await api("/playit/claim", { method: "POST", json: { account_mode: claimAccountMode } });
-      replaceConfig(started);
-      automaticEnsureAttempted = false;
-      render();
-      return true;
-    } catch (error) {
-      toast(error.message, "err");
-      if (button) button.disabled = false;
-      return false;
-    }
-  };
-
-  const ensureConnection = async (automatic = false) => {
-    if (connectionEnsuring || !config.enabled || config.management_mode !== "bonghos" || !config.secret_configured) return;
-    connectionEnsuring = true;
-    if (automatic) automaticEnsureAttempted = true;
-    try {
-      const hadAddress = !!config.public_address;
-      replaceConfig(await api("/playit/tunnel", { method: "POST", json: {} }));
-      if (!automatic || (!hadAddress && config.public_address)) toast("Playit.gg connection ready", "ok");
-      render();
-    } catch (error) {
-      if (automatic) {
-        config.notice = error.message || "Playit.gg setup could not finish automatically";
-        render();
-      } else {
+      if (config.claim_pending) {
+        await refresh().catch(() => {});
         toast(error.message, "err");
       }
-    } finally {
-      connectionEnsuring = false;
     }
   };
 
-  const pollAgent = async () => {
-    if (statusPolling || !config.enabled || config.management_mode !== "bonghos" || !config.secret_configured) return;
-    statusPolling = true;
+  function syncPolling() {
+    clearTimeout(pollTimer);
+    if (requestPending || pollRequest || !section.isConnected) return;
+    const pendingTunnel = config.connections?.some((route) => route.tunnel_id && !route.public_address
+      && (!route.status || route.pending || route.status === "Forwarding mismatch"));
+    const pendingAllocation = config.named_tunnels?.some((tunnel) => tunnel.reserved && !tunnel.public_address);
+    if ((editorRoot?.isConnected && (config.claim_pending || (pendingAllocation && Date.now() < pollUntil)))
+      || (Date.now() < pollUntil && config.enabled && config.secret_configured
+      && config.management_mode === "bonghos" && ((!config.agent_online && !config.agent_error) || pendingTunnel))) {
+      pollTimer = setTimeout(() => {
+        if (!section.isConnected || requestPending || (config.claim_pending && !editorRoot?.isConnected)) return;
+        pollRequest = poll().finally(() => { pollRequest = null; syncPolling(); });
+      }, 2000);
+    }
+  }
+
+  const run = async (task, button) => {
+    if (requestPending) return;
+    requestPending = true;
+    if (button) button.disabled = true;
     try {
-      for (let attempt = 0; attempt < 60 && document.body.contains(section); attempt++) {
-        const refreshed = await api("/playit/refresh", { method: "POST", json: {} });
-        replaceConfig(refreshed);
-        render();
-        if (config.agent_online) {
-          if (!config.public_address) await ensureConnection(true);
-          return;
-        }
-        if (config.agent_error || !config.enabled || config.management_mode !== "bonghos") return;
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-      }
-    } catch (_) {
-      // Manual Refresh remains available if a transient status request fails.
-    } finally {
-      statusPolling = false;
+      await pollRequest;
+      await task();
+    }
+    catch (error) { toast(error.message, "err"); }
+    finally {
+      requestPending = false;
+      if (button?.isConnected) button.disabled = false;
+      syncPolling();
+    }
+  };
+  const button = (label, classes, action) => el("button", {
+    class: `btn ${classes}`, type: "button", onclick: (event) => action(event.currentTarget),
+  }, label);
+
+  const savePower = async (enabled, managementMode = config.management_mode === "none" ? "bonghos" : config.management_mode) => {
+    const next = await hostRequest("", "PUT", {
+      enabled, account_mode: config.account_mode, management_mode: managementMode,
+    });
+    if (enabled) pollUntil = Date.now() + 90000;
+    if ((next.secret_configured && (!enabled || next.agent_online)) || next.named_tunnels?.some((tunnel) => tunnel.reserved)) {
+      update(await hostRequest().catch(() => next));
+    } else {
+      update(next);
     }
   };
 
-  const pollTunnel = async () => {
-    if (tunnelPolling || !config.enabled || config.management_mode !== "bonghos"
-      || !config.agent_online || !config.tunnel_id || config.public_address
-      || config.tunnel_status === "missing") return;
-    tunnelPolling = true;
-    try {
-      for (let attempt = 0; attempt < 30 && document.body.contains(section); attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        const refreshed = await api("/playit/refresh", { method: "POST", json: {} });
-        replaceConfig(refreshed);
-        render();
-        if (config.public_address || !config.tunnel_id || config.tunnel_status === "missing"
-          || !config.enabled || config.management_mode !== "bonghos") return;
-      }
-    } catch (_) {
-      // Manual Refresh remains available if the provider is temporarily unavailable.
-    } finally {
-      tunnelPolling = false;
-    }
+  const powerButton = () => el("button", {
+    class: "bot-power connection-power" + (config.enabled ? " is-on" : ""), type: "button",
+    "aria-pressed": String(!!config.enabled),
+    "aria-label": `${config.enabled ? "Turn off" : "Turn on"} Playit.gg`,
+    onclick: (event) => run(() => savePower(!config.enabled), event.currentTarget),
+  }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
+  el("span", { class: "bot-power-label" }, config.enabled ? "On" : "Off"));
+
+  const beginClaim = (mode, control) => run(async () => {
+    const next = await hostRequest("/claim", "POST", { account_mode: mode });
+    accountTab = mode;
+    update({ ...config, ...next });
+  }, control);
+
+  const logout = () => {
+    const note = config.guest_saved
+      ? "Your guest agent and its saved addresses will resume on this host."
+      : "You can set up a guest agent from the Guest tab.";
+    confirmModal("Log out of Playit", `Bonghos will stop using this account’s agent. Your tunnels remain in Playit. ${note}`,
+      "Log out", () => run(async () => {
+        const next = await hostRequest("/account/logout", "POST", {});
+        accountTab = "guest";
+        agentNameDraft = null;
+        pollUntil = Date.now() + 90000;
+        update(next);
+        toast("Logged out of Playit", "ok");
+      }));
   };
 
-  const editorNotice = () => {
-    const externalDetected = Array.isArray(config.detections)
-      ? config.detections.find((item) => item.externally_managed && ["active", "running"].includes(item.state))
-      : null;
-    if (!config.daemon_available && externalDetected && !externalNoticeDismissed) {
-      return el("div", { class: "notice playit-inline-notice playit-dismissible-notice" },
-        el("span", { class: "playit-notice-copy" },
-          `An external Playit${externalDetected.kind === "docker" ? " Docker" : ""} agent is running. Choose External agent to display its public address, or install playitd for Bonghos-managed tunnels. `,
-          el("a", { href: "https://packages.playit.gg/", target: "_blank", rel: "noopener noreferrer" }, "Installation guide")),
-        el("button", { class: "playit-notice-dismiss", type: "button", title: "Dismiss", "aria-label": "Dismiss notice", onclick: (event) => {
-          externalNoticeDismissed = true;
-          event.currentTarget.closest(".playit-dismissible-notice")?.remove();
-        } }, solarIcon("close-linear")));
+  const accountPanel = () => {
+    const tabs = el("div", { class: "segmented-choice playit-choice", role: "group", "aria-label": "Playit account type" },
+      ...[["guest", "Guest"], ["account", "Playit account"]].map(([mode, label]) => el("button", {
+        type: "button", class: `btn${accountTab === mode ? " active" : ""}`, "aria-pressed": String(accountTab === mode),
+        disabled: config.claim_pending ? "disabled" : null,
+        "data-playit-focus": `account-${mode}`,
+        onclick: () => { accountTab = mode; renderEditor(); },
+      }, label)));
+    let content;
+    if (config.claim_pending) {
+      content = el("div", { class: "playit-account-state" },
+        el("p", { class: "muted" }, DEMO_MODE ? "The demo approves setup automatically." : "Approve the agent on Playit.gg using the account type you selected."),
+        el("div", { class: "playit-actions" },
+          DEMO_MODE ? null : el("a", { class: "btn primary", href: config.claim_url, target: "_blank", rel: "noopener noreferrer" }, "Open Playit.gg"),
+          button("Cancel setup", "ghost", (control) => run(async () => {
+            await hostRequest("/claim", "DELETE");
+            await refresh();
+          }, control))));
+    } else if (config.secret_configured && config.account_mode === accountTab) {
+      content = el("div", { class: "playit-account-state" },
+        accountTab === "guest"
+          ? el("p", { class: "muted" }, "Guest is linked on this host.")
+          : el("p", { class: "muted" }, "Your Playit account is linked on this host."),
+        el("div", { class: "playit-actions playit-account-actions" }, config.management_mode === "bonghos" ? button("Relink agent", "", () => confirmModal("Relink Playit agent",
+          "This replaces the current agent and disconnects its assigned addresses in Bonghos. Existing tunnels remain in Playit and can be reassigned from its dashboard.",
+          "Relink agent", () => beginClaim(config.account_mode))) : null, accountTab === "guest"
+          ? button("Manage guest account", "", (control) => run(async () => {
+            const { url } = await hostRequest("/guest-login", "POST", {});
+            if (!control.isConnected) return;
+            modal("Guest account", [el("p", {}, "You will be signed in to your guest account on ",
+              el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, "https://playit.gg"),
+              " outside of Bonghos. No Playit account login is needed. Would you like to continue?")], [
+              ["Cancel", "ghost", (close) => close()],
+              ["Visit", "primary", (close) => { window.open(url, "_blank", "noopener,noreferrer"); close(); }],
+            ]);
+          }, control))
+          : [el("a", { class: "btn", href: "https://playit.gg/account", target: "_blank", rel: "noopener noreferrer" }, "Open Playit.gg"),
+            button("Log out", "danger", logout)]));
+    } else if (accountTab === "guest" && config.secret_configured) {
+      content = el("div", { class: "playit-account-state playit-account-message" }, el("p", { class: "muted" }, config.guest_saved
+        ? "Your guest profile is saved. Log out from the Playit account tab to resume it."
+        : "Log out from the Playit account tab to set up Guest."));
+    } else {
+      const guest = accountTab === "guest";
+      const connect = button(guest ? "Set up guest" : "Link Playit account", "primary", (control) => {
+        if (guest || !config.secret_configured) return beginClaim(accountTab, control);
+        confirmModal("Link Playit account", "Linking switches this host to the account’s agent. Guest addresses are saved and resume when you log out.",
+          "Continue", async () => {
+            accountTab = "account";
+            await beginClaim("account");
+          }, false);
+      });
+      connect.disabled = !config.daemon_available;
+      content = el("div", { class: "playit-account-state" },
+        el("p", { class: "muted" }, guest
+          ? "Use a Playit guest account without creating a permanent login."
+          : "Connect your own Playit account to use its tunnels and plan features."),
+        el("div", { class: "playit-actions" }, connect));
     }
-    if (editorManagementMode === "external") return null;
-    if (!config.daemon_available) {
-      return el("div", { class: "notice playit-inline-notice" },
-        el("span", {}, "Bonghos cannot create this tunnel because playitd is not installed on the host. "),
-        el("a", { href: "https://packages.playit.gg/", target: "_blank", rel: "noopener noreferrer" }, "Installation guide"));
-    }
-    if (config.agent_error) return el("div", { class: "notice playit-inline-notice" }, config.agent_error);
-    if (config.notice) return el("div", { class: "notice playit-inline-notice" }, config.notice);
-    if (config.enabled && config.secret_configured && !config.agent_online) {
-      return el("div", { class: "notice playit-inline-notice" }, "The agent is starting. Tunnel controls will unlock when it is ready.");
-    }
-    return null;
+    return el("section", { class: "playit-account-panel", "aria-labelledby": "playit-account-title" },
+      el("h3", { class: "playit-section-title", id: "playit-account-title" }, "Account"), tabs, content);
   };
 
-  const renderEditor = () => {
-    if (!editorRoot) return;
-    saveEditorChanges = null;
-    editorRoot.innerHTML = "";
-    const notice = editorNotice();
-    if (notice) editorRoot.append(notice);
-    const managedChoice = editorManagementMode !== "external";
-      const runningExternalAgent = Array.isArray(config.detections)
-        ? config.detections.find((item) => item.externally_managed && ["active", "running"].includes(item.state))
-        : null;
-      const methodButtons = el("div", { class: "segmented-choice playit-choice" },
-        el("button", { class: "btn" + (managedChoice ? " active" : ""), type: "button", onclick: async () => {
-          if (config.management_mode === "bonghos") {
-            editorManagementMode = "bonghos";
-            renderEditor();
-            return;
-          }
-          try {
-            await savePreference({ enabled: config.enabled, management_mode: "bonghos" });
-            editorManagementMode = "bonghos";
-            render();
-            toast("Bonghos-managed Playit agent selected", "ok");
-          } catch (error) { toast(error.message, "err"); }
-        } }, "Set up with Bonghos"),
-        el("button", { class: "btn playit-external-agent-tab" + (!managedChoice ? " active" : ""), type: "button", onclick: () => {
-          editorManagementMode = "external";
-          renderEditor();
-        } }, "External agent", runningExternalAgent
-          ? el("span", { class: "playit-external-running", title: "External Playit service running", "aria-label": "External Playit service running" })
-          : null));
-      editorRoot.append(el("div", { class: "settings-row" },
-        el("div", {}, el("h3", {}, "Agent"), el("p", { class: "muted" }, "Choose who runs the Playit agent.")),
-        el("div", { class: "playit-form" }, methodButtons)));
-
-      if (managedChoice) {
-        const accountButtons = el("div", { class: "segmented-choice playit-choice" },
-          el("button", { class: "btn" + (claimAccountMode === "guest" ? " active" : ""), type: "button",
-            ...(config.claim_pending ? { disabled: "disabled" } : {}),
-            onclick: () => { claimAccountMode = "guest"; renderEditor(); } }, "Guest"),
-          el("button", { class: "btn" + (claimAccountMode === "account" ? " active" : ""), type: "button",
-            ...(config.claim_pending ? { disabled: "disabled" } : {}),
-            onclick: () => { claimAccountMode = "account"; renderEditor(); } }, "Playit account"));
-        const controls = el("div", { class: "playit-form" },
-          ...(!config.secret_configured || config.claim_pending || choosingRelinkMode ? [accountButtons] : []));
-        if (config.claim_pending) {
-          controls.append(el("p", { class: "muted" }, "Approve the agent on Playit.gg."),
-            el("div", { class: "playit-actions" },
-              el("a", { class: "btn primary", href: config.claim_url, target: "_blank", rel: "noopener noreferrer" }, "Open Playit.gg"),
-              el("button", { class: "btn", type: "button", onclick: () => pollClaim(false) }, "Check status")));
-          queueMicrotask(() => pollClaim(true));
-        } else if (!config.secret_configured || choosingRelinkMode) {
-          controls.append(el("p", { class: "muted" }, claimAccountMode === "guest"
-            ? "Quick setup without a permanent account."
-            : "Your Playit password never passes through Bonghos."),
-            el("div", { class: "playit-actions" },
-              el("button", {
-                class: "btn primary", type: "button", onclick: (event) => beginClaim(event.currentTarget),
-                ...(config.daemon_available ? {} : { disabled: "disabled", title: "Install playitd first" }),
-              }, choosingRelinkMode
-                ? (claimAccountMode === "guest" ? "Relink as Guest" : "Relink account")
-                : "Set up Playit.gg"),
-              choosingRelinkMode ? el("button", { class: "btn", type: "button", onclick: () => {
-                choosingRelinkMode = false;
-                claimAccountMode = config.account_mode;
-                renderEditor();
-              } }, "Cancel") : null));
-        } else {
-          const agentName = el("input", {
-            value: config.agent_name || "", maxlength: "100", placeholder: "Bonghos", spellcheck: "false",
-          });
-          const details = el("dl", { class: "kv compact" },
-            el("dt", {}, "Account"), el("dd", {}, config.account_status || config.account_mode),
-            el("dt", {}, "Status"), el("dd", {}, String(config.agent_phase || "starting").replaceAll("_", " ")),
-            config.tunnel_id ? [el("dt", {}, "Tunnel"), el("dd", {}, config.tunnel_status || "pending")] : null,
-            config.public_address ? [el("dt", {}, "Playit IP"), el("dd", { class: "mono" }, config.public_address)] : null,
-            el("dt", {}, "Local port"), el("dd", { class: "mono" }, String(config.local_port || 25565)));
-          controls.append(details);
-          if (!config.public_address) {
-            controls.append(el("p", { class: "muted playit-setup-progress" },
-              connectionEnsuring ? "Finishing the public connection…" : "Bonghos will create and maintain the connection automatically."));
-          }
-          if (config.guest_login_url) {
-            controls.append(el("a", { class: "btn", href: config.guest_login_url, target: "_blank", rel: "noopener noreferrer" }, "Manage guest account"));
-          } else if (config.account_mode === "guest") {
-            controls.append(el("button", { class: "btn", type: "button", onclick: async (event) => {
-              const button = event.currentTarget;
-              button.disabled = true;
-              try {
-                const result = await api("/playit/guest-login", { method: "POST", json: {} });
-                config.guest_login_url = result.url;
-                render();
-              } catch (error) { toast(error.message, "err"); button.disabled = false; }
-            } }, "Manage guest account"));
-          }
-          const advanced = el("details", { class: "playit-advanced" },
-            el("summary", {}, "Advanced"),
-            el("div", { class: "playit-advanced-body" },
-              el("dl", { class: "kv compact" },
-                el("dt", {}, "Agent name"), el("dd", {}, config.agent_name || "Managed in Playit"),
-                el("dt", {}, "Agent ID"), el("dd", { class: "mono" }, config.agent_id || "Linked"),
-                config.agent_version ? [el("dt", {}, "Version"), el("dd", { class: "mono" }, config.agent_version)] : null),
-              el("div", { class: "playit-agent-name" },
-                el("label", {}, "Agent name", agentName),
-                el("button", { class: "btn playit-agent-name-save", type: "button", title: "Save agent name", "aria-label": "Save agent name", onclick: async (event) => {
-                  const button = event.currentTarget;
-                  button.disabled = true;
-                  try {
-                    replaceConfig(await api("/playit/agent", { method: "PUT", json: { name: agentName.value.trim() } }));
-                    toast("Playit agent renamed", "ok");
-                    render();
-                  } catch (error) { toast(error.message, "err"); button.disabled = false; }
-                } }, solarIcon("diskette-linear"))),
-              el("div", { class: "playit-actions playit-maintenance-actions" },
-                el("button", { class: "btn primary", type: "button", onclick: async (event) => {
-                  const button = event.currentTarget;
-                  button.disabled = true;
-                  try { automaticEnsureAttempted = true; await ensureConnection(false); }
-                  finally { button.disabled = false; }
-                } }, "Repair connection"),
-                config.enabled && !config.agent_online && config.daemon_available && ["stopped", "error"].includes(config.agent_phase)
-                  ? el("button", { class: "btn", type: "button", onclick: async (event) => {
-                    const button = event.currentTarget;
-                    button.disabled = true;
-                    try {
-                      automaticEnsureAttempted = false;
-                      await savePreference({ enabled: true, management_mode: "bonghos" });
-                      toast("Playit agent restart requested", "ok");
-                    } catch (error) { toast(error.message, "err"); button.disabled = false; }
-                  } }, "Restart agent") : null,
-                el("button", { class: "btn", type: "button", onclick: async (event) => {
-                  const button = event.currentTarget;
-                  button.disabled = true;
-                  try { replaceConfig(await api("/playit/refresh", { method: "POST", json: {} })); render(); }
-                  catch (error) { toast(error.message, "err"); button.disabled = false; }
-                } }, "Refresh"),
-                el("button", { class: "btn", type: "button", onclick: () => {
-                  choosingRelinkMode = true;
-                  claimAccountMode = config.account_mode === "guest" ? "guest" : "account";
-                  renderEditor();
-                } }, "Relink agent"),
-                config.tunnel_id ? el("button", { class: "btn danger", type: "button", onclick: () => {
-                  editorRoot = null;
-                  confirmModal("Delete Playit tunnel",
-                    "This removes the public Playit address. Bonghos will create a new one while Playit.gg remains enabled.",
-                    "Delete tunnel", async () => {
-                      try {
-                        replaceConfig(await api("/playit/tunnel", { method: "DELETE" }));
-                        automaticEnsureAttempted = false;
-                        toast("Playit tunnel deleted", "ok");
-                        render();
-                      } catch (error) { toast(error.message, "err"); }
-                    });
-                } }, "Delete tunnel") : null)));
-          controls.append(advanced);
-        }
-        editorRoot.append(el("div", { class: "settings-row" },
-          el("div", {}, el("h3", {}, config.secret_configured && !config.claim_pending && !choosingRelinkMode ? "Connection" : "Account"),
-            el("p", { class: "muted" }, config.secret_configured && !config.claim_pending && !choosingRelinkMode
-              ? "Bonghos keeps the tunnel connected to the active server."
-              : "Choose Guest or a Playit account.")), controls));
-      } else {
-        const address = el("input", { value: config.public_address || "", placeholder: "example.gl.joinmc.link", spellcheck: "false" });
-        const port = el("input", { type: "number", min: "1", max: "65535", value: String(config.local_port || 25565) });
-        saveEditorChanges = async () => {
-          const publicAddress = address.value.trim();
-          const localPort = Number(port.value);
-          if (config.management_mode === "external" && publicAddress === (config.public_address || "") && localPort === Number(config.local_port || 25565)) return false;
-          await savePreference({ enabled: config.enabled, management_mode: "external", public_address: publicAddress, local_port: localPort });
-          editorManagementMode = "external";
-          return true;
-        };
-        editorRoot.append(el("div", { class: "settings-row playit-external-config" },
-          el("div", {}, el("h3", {}, "External agent"),
-            el("p", { class: "muted" }, "Enter its public IP or address. Bonghos only displays it and cannot directly manage the agent.")),
-          el("div", { class: "playit-form" },
-            el("label", {}, "Public address", address), el("label", {}, "Port", port))));
-        if (Array.isArray(config.detections) && config.detections.length) {
-          editorRoot.append(el("div", { class: "settings-row playit-detected-agents" },
-            el("div", {}, el("h3", {}, "Detected agents"), el("p", { class: "muted" }, "Read-only.")),
-            el("div", { class: "settings-services" }, ...config.detections.map((item) =>
-              settingsServiceCard(item.name, item.kind,
-                item.externally_managed ? "Managed outside Bonghos." : "Managed by Bonghos.", item.state, true)))));
-        }
-      }
-  };
-
-  const openEditor = () => {
-    editorManagementMode = config.management_mode;
-    externalNoticeDismissed = false;
-    editorRoot = el("div", { class: "playit-editor" });
-    renderEditor();
-    modal("Playit.gg", [editorRoot], [["Done", "primary", async (close) => {
-      try {
-        const saved = saveEditorChanges ? await saveEditorChanges() : false;
-        if (saved) toast("External Playit agent saved", "ok");
+  const removeRoute = (server, route) => {
+    const title = route.external ? "Remove external address" : "Delete Playit tunnel";
+    const serverName = server?.name || "this server";
+    const message = route.named ? (route.name ? `Delete “${route.name}”?` : "Delete this tunnel?")
+      : route.external ? `Remove the public address for ${serverName} from Bonghos?`
+        : `Delete the public tunnel for ${serverName}? Players will lose access through this address.`;
+    modal(title, [el("p", {}, message)], [
+      ["Cancel", "ghost", (close) => close()],
+      [route.external ? "Remove address" : "Delete tunnel", "danger", (close, event) => run(async () => {
+        if (route.named) await hostRequest(`/named-tunnels/${route.id}`, "DELETE");
+        else await serverRequest(server, route.external ? "/external" : "/tunnel", "DELETE");
         close();
-      } catch (error) { toast(error.message, "err"); }
-    }]], () => { editorRoot = null; saveEditorChanges = null; }, "playit-editor-modal");
+        await refresh();
+      }, event.currentTarget)],
+    ]);
   };
 
-  const render = () => {
-    section.innerHTML = "";
-    const power = el("button", {
-      class: "bot-power connection-power" + (config.enabled ? " is-on" : ""), type: "button",
-      "aria-pressed": String(!!config.enabled),
-      "aria-label": `${config.enabled ? "Turn off" : "Turn on"} Playit.gg`,
-      onclick: async () => {
-        power.disabled = true;
-        try {
-          automaticEnsureAttempted = false;
-          await savePreference({
-            enabled: !config.enabled,
-            management_mode: config.management_mode === "none" ? "bonghos" : config.management_mode,
-          });
-          toast(config.enabled ? "Playit.gg enabled" : "Playit.gg disabled", "ok");
-        } catch (error) { toast(error.message, "err"); power.disabled = false; }
-      },
-    }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
-    el("span", { class: "bot-power-label" }, config.enabled ? "On" : "Off"));
+  const availableServers = () => (config.servers || []).filter((server) => {
+    if (config.connections?.some((route) => route.server_id === server.id)) return false;
+    const project = S.servers.find((item) => item.id === server.id);
+    return serverGameType(project || server).startsWith("minecraft-java-");
+  });
 
-    section.append(settingsSectionHeading(
+  const canManageTunnels = () => config.enabled && config.agent_online && config.management_mode === "bonghos";
+  const tunnelKey = (route) => route.named ? `named-${route.id}` : route.tunnel_id || route.id || `external-${route.server_id}`;
+
+  function tunnelServerPicker(servers, actionLabel, action, selectedID, key) {
+    const localAddress = el("p", { class: "muted playit-server-preview", "aria-live": "polite", hidden: "" });
+    const select = el("select", { "aria-label": "Game server", disabled: servers.length ? null : "",
+      "data-playit-focus": `server-${key}` },
+      el("option", { value: "" }, servers.length ? "Choose game server" : "No eligible game servers"),
+      servers.map((server) => el("option", { value: server.id }, server.name)));
+    const add = attachScreenCaption(el("button", {
+      class: "btn ghost small bot-route-add", type: "button", disabled: "", "aria-label": actionLabel,
+      onclick: () => {
+        const server = servers.find((item) => String(item.id) === select.value);
+        if (server) action(server, add);
+      },
+    }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), actionLabel);
+    const updateSelection = () => {
+      add.disabled = !select.value;
+      const address = servers.find((server) => String(server.id) === select.value)?.local_address;
+      localAddress.hidden = !address;
+      localAddress.textContent = address ? `Server address ${address}` : "";
+    };
+    select.value = servers.some((server) => String(server.id) === selectedID) ? selectedID : "";
+    select.addEventListener("change", updateSelection);
+    updateSelection();
+    return el("div", { class: "bot-route-picker" }, select, add, localAddress);
+  }
+
+  const saveTunnel = (server, control, params) => run(async () => {
+    const result = await serverRequest(server, "/tunnel", "POST", {}, params);
+    const id = result.tunnel_id || result.connections?.find((route) => route.server_id === server.id)?.tunnel_id;
+    if (id) expandedTunnels.add(id);
+    if (params?.named_tunnel_id) expandedTunnels.delete(`named-${params.named_tunnel_id}`);
+    pollUntil = Date.now() + 90000;
+    await refresh();
+    if (id) {
+      const panel = editorRoot?.querySelector(`[data-tunnel-key="${CSS.escape(id)}"]`);
+      panel?.querySelector("summary")?.focus({ preventScroll: true });
+    }
+  }, control);
+
+  function tunnelRow(route, server) {
+    const key = tunnelKey(route);
+    const project = server && S.servers.find((item) => item.id === server.id);
+    const gameState = server && S.serverStates[server.id]?.state;
+    const localAddress = server && !route.external && route.local_port ? `127.0.0.1:${route.local_port}` : "";
+    const status = route.named ? "No game server assigned" : route.external ? "External address"
+      : route.status === "missing" ? "Tunnel missing"
+      : !config.enabled ? "Playit off"
+      : route.public_address ? (config.agent_online ? "Tunnel ready" : "Agent offline")
+      : !route.status || ["configured", "pending"].includes(route.status) ? "Activating tunnel" : route.status;
+    const title = route.name || route.public_address || (route.external ? "External address" : "Playit tunnel");
+    const removeLabel = route.external ? "Remove address" : "Delete tunnel";
+    const repair = server && !route.external && canManageTunnels()
+      && (route.status === "missing" || route.status === "Forwarding mismatch");
+    const linkedAgent = config.secret_configured && config.management_mode === "bonghos";
+    const assignable = !server && linkedAgent && (route.named || route.assignable);
+    const canChangeServer = server && linkedAgent && route.tunnel_id && !route.external && !route.pending
+      && route.status !== "missing" && route.status !== "Forwarding mismatch" && route.public_address;
+    const changingServer = canChangeServer && changingTunnel === key;
+    const selectedID = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"] select`)?.value;
+    const panel = el("details", {
+      class: "bot-container playit-tunnel-row",
+      "data-tunnel-key": key,
+      open: expandedTunnels.has(key) ? "" : null,
+      ontoggle: ({ currentTarget }) => {
+        if (!currentTarget.isConnected) return;
+        if (currentTarget.open) expandedTunnels.add(key);
+        else {
+          expandedTunnels.delete(key);
+          if (changingTunnel === key) changingTunnel = null;
+        }
+      },
+    });
+    const actions = el("div", { class: "bot-route-buttons playit-server-actions" },
+      repair ? button("Repair tunnel", "ghost small", (control) => saveTunnel(server, control)) : null,
+      canChangeServer ? button(changingServer ? "Cancel" : "Change server", "ghost small", () => {
+        changingTunnel = changingServer ? null : key;
+        renderEditor();
+        const row = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"]`);
+        row?.querySelector(changingServer ? ".playit-server-actions button" : "select")?.focus();
+      }) : null,
+      server || route.named ? attachScreenCaption(el("button", {
+        class: "btn danger small bot-route-remove", type: "button", "aria-label": removeLabel,
+        onclick: () => removeRoute(server, route),
+      }, solarIcon("trash-bin-trash-linear")), removeLabel) : null);
+    panel.append(
+      el("summary", { class: "bot-container-heading", "data-playit-focus": `tunnel-${key}` },
+        el("span", { class: "server-card-icon playit-tunnel-icon" }, solarIcon("cloud-bold")),
+        el("span", { class: "bot-container-name" }, el("strong", { title }, title),
+          el("span", { class: "muted bot-container-date" }, status)),
+        solarIcon("alt-arrow-down-linear", "bot-container-chevron")),
+      el("div", { class: "bot-channel-list playit-tunnel-thread" },
+        route.public_address ? el("div", { class: "playit-tunnel-address" },
+          el("span", { class: "muted" }, "Public address"), copyAddressButton(route.public_address, "Playit address")) : null,
+        route.reserved && !route.public_address ? el("p", { class: "muted", role: "status" }, "Waiting for Playit to allocate an address.") : null,
+        el("div", { class: "playit-tunnel-target" },
+          el("span", { class: "muted" }, "Game server"),
+          server ? el("div", { class: "bot-route-identity playit-assigned-server" }, project ? serverCardIcon(project) : null,
+            el("span", { class: "bot-route-copy" }, el("strong", {}, server.name),
+              gameState || localAddress ? el("span", { class: "bot-route-meta" },
+                gameState ? el("span", { class: "muted" }, `Server ${gameState}`) : null,
+                localAddress ? el("span", { class: "muted mono", title: "Local server address" }, localAddress) : null) : null))
+            : assignable
+              ? tunnelServerPicker(availableServers(), "Assign game server", (selected, control) =>
+                saveTunnel(selected, control, route.named ? { named_tunnel_id: route.id } : { tunnel_id: key }),
+                selectedID, key)
+              : el("p", { class: "muted" }, "This tunnel is unavailable for managed assignment.")),
+        changingServer ? tunnelServerPicker(availableServers(), "Link selected server", (selected, control) => run(async () => {
+          await serverRequest(selected, "/tunnel/assignment", "PUT", {
+            source_server_id: server.id, tunnel_id: route.tunnel_id,
+          });
+          changingTunnel = null;
+          pollUntil = Date.now() + 90000;
+          await refresh();
+          editorRoot?.querySelector(`[data-tunnel-key="${CSS.escape(key)}"] summary`)?.focus({ preventScroll: true });
+          toast("Tunnel server changed", "ok");
+        }, control), selectedID, key) : null,
+        actions));
+    return panel;
+  }
+
+  function tunnelNameForm() {
+    const input = el("input", {
+      id: "playit-tunnel-name", "data-playit-focus": "tunnel-name",
+      maxlength: "100", required: "", value: tunnelName,
+      oninput: (event) => {
+        tunnelName = event.currentTarget.value;
+        add.disabled = !tunnelName.trim();
+      },
+    });
+    const add = attachScreenCaption(el("button", {
+      class: "btn ghost small bot-route-add", type: "submit", "aria-label": "Create tunnel", disabled: tunnelName.trim() ? null : "",
+    }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), "Create tunnel");
+    return el("form", { class: "field-row playit-tunnel-form", id: "playit-tunnel-form", hidden: tunnelFormOpen ? null : "",
+      onsubmit: (event) => {
+      event.preventDefault();
+      const name = tunnelName.trim();
+      if (!name) return;
+      run(async () => {
+        const form = input.form;
+        form.setAttribute("aria-busy", "true");
+        try {
+          const draft = await hostRequest("/named-tunnels", "POST", { name });
+          const key = tunnelKey({ ...draft, named: true });
+          expandedTunnels.add(key);
+          tunnelName = "";
+          tunnelFormOpen = false;
+          pollUntil = Date.now() + 90000;
+          await refresh();
+          editorRoot?.querySelector(`[data-tunnel-key="${CSS.escape(key)}"] summary`)?.focus();
+        } finally {
+          form.removeAttribute("aria-busy");
+        }
+      }, add);
+    } },
+    el("label", { for: input.id }, "Tunnel name"), el("div", { class: "bot-route-picker playit-tunnel-name" }, input, add));
+  }
+
+  function tunnelList() {
+    const servers = config.servers || [];
+    const assigned = (config.connections || []).map((route) => tunnelRow(route, servers.find((server) => server.id === route.server_id)));
+    const discovered = (config.tunnels || []).map((route) => tunnelRow(route));
+    const named = (config.named_tunnels || []).map((route) => tunnelRow({ ...route, named: true }));
+    const feedback = el("p", { class: "muted playit-tunnel-feedback", role: "status" });
+    const refreshButton = button("Refresh", "ghost small", (control) => run(async () => {
+      control.setAttribute("aria-busy", "true");
+      feedback.textContent = "";
+      feedback.classList.remove("error");
+      try {
+        await refresh();
+        if (document.activeElement === document.body) editorRoot?.querySelector('[data-playit-focus="refresh"]')?.focus({ preventScroll: true });
+      } catch (error) {
+        feedback.classList.add("error");
+        feedback.textContent = `Could not refresh tunnels. ${error.message}`;
+      } finally {
+        control.removeAttribute("aria-busy");
+      }
+    }, control));
+    refreshButton.dataset.playitFocus = "refresh";
+    const canAdd = config.management_mode === "bonghos" && !!config.agent_id;
+    const showAdd = button(tunnelFormOpen ? "Cancel" : "Add tunnel", tunnelFormOpen ? "ghost small" : "primary small", () => {
+      tunnelFormOpen = !tunnelFormOpen;
+      renderEditor();
+      editorRoot.querySelector(tunnelFormOpen ? "#playit-tunnel-name" : '[data-playit-focus="add-tunnel"]')?.focus();
+    });
+    showAdd.disabled = !canAdd;
+    showAdd.dataset.playitFocus = "add-tunnel";
+    showAdd.setAttribute("aria-expanded", String(tunnelFormOpen));
+    showAdd.setAttribute("aria-controls", "playit-tunnel-form");
+    return el("section", { class: "playit-server-list bot-route-manager", "aria-labelledby": "playit-tunnels-title" },
+      el("div", { class: "bot-group-heading playit-server-list-heading" },
+        el("h3", { class: "playit-section-title", id: "playit-tunnels-title" }, "Server tunnels"),
+        el("div", { class: "bot-group-heading-actions" }, refreshButton, config.management_mode === "bonghos" ? showAdd : null)),
+      feedback,
+      config.management_mode === "bonghos" && !canAdd
+        ? el("p", { class: "muted playit-tunnel-feedback", role: "status" }, "Waiting for the Playit agent ID. Refresh to check again.") : null,
+      config.management_mode === "bonghos" ? tunnelNameForm() : null,
+      el("div", { class: "bot-containers" },
+        named.length || assigned.length || discovered.length ? [...named, ...discovered, ...assigned]
+          : el("div", { class: "bot-container playit-tunnel-row" },
+            el("p", { class: "muted playit-tunnel-empty" }, "No tunnels yet."))));
+  }
+
+  function renderEditor() {
+    if (!editorRoot) return;
+    const focused = editorRoot.contains(document.activeElement) ? document.activeElement.dataset.playitFocus : null;
+    const managedAgent = config.secret_configured && config.management_mode === "bonghos" && !config.claim_pending;
+    const externalAgents = (config.detections || []).filter((agent) => agent?.externally_managed);
+    const switchToManaged = config.secret_configured && config.management_mode === "external" && !config.claim_pending;
+    const name = el("input", {
+      id: "playit-agent-name", "data-playit-focus": "agent-name",
+      value: agentNameDraft ?? config.agent_name ?? "", maxlength: "100", spellcheck: "false",
+      oninput: (event) => { agentNameDraft = event.currentTarget.value; },
+    });
+    const agentName = managedAgent ? el("form", { class: "field-row playit-agent-name", onsubmit: (event) => {
+      event.preventDefault();
+      const value = name.value.trim();
+      run(async () => {
+        await hostRequest("/agent", "PUT", { name: value });
+        if (agentNameDraft?.trim() === value) agentNameDraft = null;
+        await refresh();
+        toast("Playit agent renamed", "ok");
+      }, event.submitter);
+    } }, el("div", { class: "playit-agent-label-row" }, el("label", { for: name.id, class: "muted" }, "Agent name"),
+      config.agent_id ? el("span", { class: "muted playit-agent-id" }, `Agent ID: ${config.agent_id}`) : null),
+    el("div", { class: "bot-route-picker" }, name, attachScreenCaption(el("button", {
+      class: "btn icon-button playit-agent-name-save", type: "submit",
+      "aria-label": "Save agent name", "data-playit-focus": "save-agent-name",
+    }, solarIcon("diskette-linear")), "Save agent name"))) : null;
+    const showAgentDetails = managedAgent && (config.agent_version || (config.enabled && !config.agent_online));
+    const advanced = showAgentDetails || externalAgents.length || switchToManaged ? el("div", { class: "playit-advanced" },
+      el("div", { class: "playit-advanced-body" },
+        showAgentDetails ? el("div", { class: "playit-agent-details" },
+          el("dl", { class: "playit-agent-meta" },
+            config.agent_version ? [el("dt", { class: "muted" }, "Version"), el("dd", {}, config.agent_version)] : []),
+          el("div", { class: "playit-actions" },
+            config.enabled && !config.agent_online ? button("Restart agent", "ghost small", (control) => run(() => savePower(true), control)) : null)) : null,
+        externalAgents.length ? el("div", { class: "playit-external-detection" },
+          el("h4", {}, "Detected external agents"),
+          externalAgents.map((agent) => el("p", {}, [agent.name, agent.state].filter(Boolean).join(" · ") || "External Playit agent"))) : null,
+        switchToManaged ? el("div", { class: "playit-actions" },
+          button("Use Bonghos-managed agent", "ghost small", (control) => run(() => savePower(config.enabled, "bonghos"), control))) : null)) : null;
+    const status = powerButton();
+    status.dataset.playitFocus = "power";
+    clearScreenCaption(editorRoot);
+    const content = [
+      el("div", { class: "bot-editor-status playit-editor-status" }, el("span", {}, "Playit status"), status),
+      !config.daemon_available ? el("div", { class: "notice playit-inline-notice" },
+        "Install the official Playit agent to create managed tunnels. ",
+        el("a", { href: "https://packages.playit.gg/", target: "_blank", rel: "noopener noreferrer" }, "Installation guide")) : null,
+      config.agent_error || config.notice ? el("p", { class: "notice playit-inline-notice", role: "status" }, config.agent_error || config.notice) : null,
+      externalAgents.length ? el("p", { class: "muted playit-inline-notice" },
+        "External Playit agent detected. Use the Bonghos-managed agent to create and assign tunnels from this panel.") : null,
+      accountPanel(), agentName, advanced,
+      config.secret_configured && !config.claim_pending ? tunnelList() : null,
+    ];
+    editorRoot.replaceChildren(...content.filter(Boolean));
+    if (focused) editorRoot.querySelector(`[data-playit-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  }
+
+  function openEditor() {
+    if (config.named_tunnels?.some((tunnel) => tunnel.reserved && !tunnel.public_address)) {
+      pollUntil = Date.now() + 90000;
+    }
+    const root = el("div", { class: "playit-editor" });
+    editorRoot = root;
+    renderEditor();
+    modal("Playit.gg", [root], [["Done", "primary", (close) => close()]], () => {
+      if (editorRoot !== root) return;
+      editorRoot = null;
+      syncPolling();
+    }, "playit-editor-modal");
+    syncPolling();
+  }
+
+  function render() {
+    section.replaceChildren(settingsSectionHeading(
       "playit-settings-title", "Playit.gg", "Public game-server access without router port forwarding."),
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "settings-row" },
         el("div", {}, el("h3", {}, "Connection"), el("p", { class: "muted" }, playitState(config))),
         el("div", { class: "connection-status-line" },
-          el("div", { class: "connection-actions" },
-            el("button", { class: "btn", type: "button", onclick: openEditor }, "Edit"), power)))));
-
+          el("div", { class: "connection-actions" }, attachScreenCaption(el("button", { class: "btn icon-button", type: "button",
+            "aria-label": "Edit Playit.gg", onclick: () => {
+            expandedTunnels.clear();
+            changingTunnel = null;
+            advancedOpen = false;
+            agentNameDraft = null;
+            tunnelFormOpen = false;
+            tunnelName = "";
+            openEditor();
+          } }, solarIcon("pen-new-square-linear")), "Edit"), powerButton())))));
     if (editorRoot?.isConnected) renderEditor();
-    if (config.enabled && config.management_mode === "bonghos" && config.secret_configured && !config.agent_online && !config.agent_error) {
-      queueMicrotask(pollAgent);
-    }
-    if (config.enabled && config.management_mode === "bonghos" && config.secret_configured && config.agent_online
-      && !config.public_address && !automaticEnsureAttempted) {
-      queueMicrotask(() => ensureConnection(true));
-    }
-    if (config.enabled && config.management_mode === "bonghos" && config.agent_online
-      && config.tunnel_id && !config.public_address && config.tunnel_status !== "missing") {
-      queueMicrotask(pollTunnel);
-    }
-  };
+  }
 
+  if (config.enabled && config.secret_configured && !config.agent_online) pollUntil = Date.now() + 90000;
   render();
+  queueMicrotask(syncPolling);
   return section;
 }
 
@@ -10787,7 +11069,8 @@ function turnstileSettingsSection(config) {
           summaryStatus),
         el("div", { class: "connection-status-line" },
           el("div", { class: "connection-actions" },
-            el("button", { class: "btn", type: "button", onclick: openEditor }, "Edit"), enabled)))));
+            attachScreenCaption(el("button", { class: "btn icon-button", type: "button",
+              "aria-label": "Edit Cloudflare Turnstile", onclick: openEditor }, solarIcon("pen-new-square-linear")), "Edit"), enabled)))));
 }
 
 function panelListenAddressList(host) {
@@ -10828,7 +11111,7 @@ function pageAppearance(main) {
 async function pageSettings(main) {
   const [version, rawPlayit, rawBots, host, turnstile] = await Promise.all([
     api("/version").catch(() => ({ version: "unknown" })),
-    can("playit.manage") ? api("/playit").catch(() => null) : Promise.resolve(null),
+    can("playit.manage") ? api(playitHostPath()).catch(() => null) : Promise.resolve(null),
     can("bots.manage") ? api("/bots") : Promise.resolve([]),
     can("host.view") ? api("/host").catch(() => null) : Promise.resolve(null),
     can("security.manage") ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
@@ -10847,7 +11130,7 @@ async function pageSettings(main) {
         el("div", {},
           el("h3", {}, "Installation"),
           el("p", { class: "muted" }, "Version and local paths for this Bonghos installation.")),
-        el("dl", { class: "kv" },
+        el("dl", { class: "kv installation-details" },
           el("dt", {}, "Version"), el("dd", { class: "mono" }, version.version),
           host ? el("dt", {}, "Listen address") : null,
           host ? el("dd", {}, ...panelListenAddressList(host).map((address) => copyAddressButton(address, "listen address"))) : null,
