@@ -1,9 +1,9 @@
 /* Bonghos SPA — dependency-free vanilla JS */
 "use strict";
 
-// ---------------------------------------------------------------------------
-// tiny helpers
-// ---------------------------------------------------------------------------
+
+
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => root.querySelectorAll(sel);
 
@@ -423,7 +423,7 @@ function closeAllModals() {
   while (closeActiveModal()) { /* Close from the front so each dialog runs its cleanup. */ }
 }
 
-// Shared screen caption for controls that need a label away from the pointer.
+
 function clearScreenCaption(root) {
   const caption = $("#screen-caption");
   if (caption?._owner && root.contains(caption._owner)) {
@@ -440,7 +440,7 @@ function attachScreenCaption(target, text) {
   }
   const show = () => {
     caption.classList.toggle("screen-caption-page", !!target.closest("#app-view") && !target.closest('[role="dialog"]'));
-    caption.textContent = text;
+    caption.textContent = typeof text === "function" ? text() : text;
     caption.hidden = false;
     caption._owner = target;
   };
@@ -507,9 +507,9 @@ function confirmModal(title, message, confirmLabel, onConfirm, danger = true, ic
   ]);
 }
 
-// ---------------------------------------------------------------------------
-// theme
-// ---------------------------------------------------------------------------
+
+
+
 const THEME_KEY = "bonghos.theme";
 const themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -561,9 +561,9 @@ themeQuery.addEventListener("change", () => { if (themeChoice() === "system") ap
 applyTheme();
 initializeThemeToggles();
 
-// ---------------------------------------------------------------------------
-// local demo mode
-// ---------------------------------------------------------------------------
+
+
+
 const DEMO_PARAMS = new URLSearchParams(location.search);
 const DEMO_MODE = DEMO_PARAMS.has("demo");
 const DEMO_VIEW = (DEMO_PARAMS.get("demo") || "app").toLowerCase();
@@ -631,6 +631,12 @@ const DEMO_SERVERS = [
   { id: 8, slug: "linked-survival", display_name: "Linked Survival", server_type: "minecraft-java-modded", modloader: "neoforge", minecraft_version: "1.21.1", external_directory: true, server_directory_id: 1, demo_folder: "linked-survival", server_directory: "/mnt/hdd/servers/linked-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 4 * 86400000).toISOString() },
 ];
 const demoServerState = { 1: "running", 2: "running" };
+const demoMoves = new Map();
+
+function demoMoveOperations(serverID, activeOnly) {
+  return [...demoMoves.values()].filter((op) => (!serverID || op.instance_id === serverID) &&
+    (!activeOnly || op.stage !== "completed")).map((op) => ({ ...op }));
+}
 let demoOverviewServerId = 1;
 const demoFilesByServer = new Map();
 const demoBedrockProperties = {
@@ -642,6 +648,7 @@ const demoBedrockProperties = {
   "player-idle-timeout": "30", "max-threads": "8", "texturepack-required": "false",
 };
 const demoBedrockSettings = new Map();
+const demoHytaleFileContents = new Map();
 
 function demoBedrockConfig(serverId) {
   if (!demoBedrockSettings.has(serverId)) demoBedrockSettings.set(serverId, { ...demoBedrockProperties });
@@ -650,7 +657,8 @@ function demoBedrockConfig(serverId) {
 
 function demoProjectFiles(serverId) {
   if (!demoFilesByServer.has(serverId)) {
-    const bedrock = serverGameType(DEMO_SERVERS.find((server) => server.id === serverId) || {}) === "minecraft-bedrock-vanilla";
+    const gameType = serverGameType(DEMO_SERVERS.find((server) => server.id === serverId) || {});
+    const bedrock = gameType === "minecraft-bedrock-vanilla";
     const entries = bedrock ? [
       ["behavior_packs", true, 0, 3600],
       ["resource_packs", true, 0, 3600],
@@ -659,6 +667,12 @@ function demoProjectFiles(serverId) {
       ["server.properties", false, 512, 7200],
       ["allowlist.json", false, 3, 7200],
       ["permissions.json", false, 3, 7200],
+    ] : gameType === "hytale" ? [
+      ["Server", true, 0, 3600],
+      ["Server/mods", true, 0, 3600],
+      ["Server/universe", true, 0, 3600],
+      ["Server/config.json", false, 128, 7200],
+      ["hytale-network.properties", false, 30, 7200],
     ] : [
       ["world", true, 0, 3600],
       ["mods", true, 0, 4200],
@@ -816,6 +830,7 @@ const DEMO_PLAYIT = {
   daemon_available: true, notice: "",
 };
 const demoPlayitManaged = { guest: new Map(), account: new Map() };
+const demoPlayitPortTargets = { guest: new Map(), account: new Map() };
 const demoPlayitNamed = { guest: new Map(), account: new Map() };
 let demoPlayitNamedID = 0;
 const demoPlayitExternal = new Map();
@@ -824,7 +839,11 @@ const demoPlayitAccountTunnels = new Map([["demo-community-tunnel", {
   status: "configured", assignable: true,
 }]]);
 function demoPlayitConfig() {
-  const connections = [...new Map([...demoPlayitManaged[DEMO_PLAYIT.account_mode], ...demoPlayitExternal]).values()];
+  const mode = DEMO_PLAYIT.account_mode;
+  const connections = [
+    ...new Map([...demoPlayitManaged[mode], ...demoPlayitExternal]).values(),
+    ...demoPlayitPortTargets[mode].values(),
+  ];
   const assigned = new Set(connections.map((route) => route.tunnel_id));
   return {
     ...DEMO_PLAYIT,
@@ -955,6 +974,25 @@ async function demoApi(path, opts = {}) {
     const versions = query.get("server_type") === "minecraft-bedrock-vanilla"
       ? ["1.26.66.1", "1.26.63.1"] : ["1.21.11", "1.21.8", "1.21.1"];
     return { latest: versions[0], recommended: versions[0], versions: versions.map((id) => ({ id, channel: "release" })) };
+  }
+  if (method === "GET" && clean === "/java" && query.get("server_type") === "hytale") {
+    return [{ path: "/usr/lib/jvm/temurin-25-jdk-amd64/bin/java", version: "25" }];
+  }
+  if (method === "POST" && opts.json?.server_type === "hytale" &&
+      ["/imports/local-archive", "/imports/existing-directory", "/imports/url"].includes(clean)) {
+    const data = opts.json;
+    const external = data.mode === "link";
+    const slug = String(data.display_name).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "hytale-server";
+    const server = {
+      id: Math.max(...DEMO_SERVERS.map((entry) => entry.id)) + 1, slug,
+      display_name: data.display_name, server_type: "hytale", external_directory: external,
+      server_directory: external ? data.path : `servers/hytale/${slug}`,
+      java_selection: data.settings?.java_selection || "auto", demo_hytale_port: data.settings?.port || "5520",
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    };
+    DEMO_SERVERS.push(server);
+    S.serverType = "hytale";
+    return { server, operation_id: "demo-hytale-import" };
   }
   if (method === "POST" && clean === "/servers/official") {
     const data = opts.json || {};
@@ -1164,6 +1202,41 @@ async function demoApi(path, opts = {}) {
       demoPlayitNamed[DEMO_PLAYIT.account_mode].delete(Number(clean.split("/").at(-1)));
       return null;
     }
+    if (method === "PUT" && clean === "/playit/tunnel/target") {
+      const mode = DEMO_PLAYIT.account_mode;
+      const drafts = demoPlayitNamed[mode];
+      const servers = demoPlayitManaged[mode];
+      const ports = demoPlayitPortTargets[mode];
+      const { named_tunnel_id: namedID, tunnel_id: existingID, server_id: serverID, local_port: localPort } = opts.json;
+      const current = demoPlayitConfig();
+      const draft = drafts.get(namedID);
+      const existing = current.connections.find((route) => route.tunnel_id === existingID);
+      const discovered = current.tunnels.find((route) => route.id === existingID);
+      const source = draft || existing || discovered;
+      if (!source) throw new Error("This tunnel is unavailable for assignment");
+      const id = existingID || `demo-${mode}-named-${namedID}`;
+      const port = serverID ? 25564 + serverID : localPort;
+      if (current.connections.some((route) => route.tunnel_id !== id &&
+          ((serverID && route.server_id === serverID) || route.local_port === port))) {
+        throw new Error("This local port is reserved by another Playit tunnel");
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Enter a local port from 1 to 65535");
+      if (draft) drafts.delete(namedID);
+      if (existing?.server_id) servers.delete(existing.server_id);
+      ports.delete(id);
+      const paused = !!serverID && S.serverStates[serverID]?.state !== "running";
+      const route = { tunnel_id: id, name: source.name, public_address: source.public_address, local_port: port,
+        server_id: serverID || 0, status: paused ? "paused" : "configured", forwarding_paused: paused };
+      if (serverID) servers.set(serverID, route);
+      else ports.set(id, { ...route, target_mode: "port" });
+      return { tunnel_id: id };
+    }
+    if (method === "DELETE" && clean.startsWith("/playit/tunnel/target/")) {
+      const id = decodeURIComponent(clean.split("/").at(-1));
+      demoPlayitPortTargets[DEMO_PLAYIT.account_mode].delete(id);
+      if (DEMO_PLAYIT.account_mode === "account") demoPlayitAccountTunnels.delete(id);
+      return null;
+    }
     if (method === "PUT" && clean === "/playit/tunnel/assignment") {
       const targetID = Number(query.get("server_id"));
       const { source_server_id: sourceID, tunnel_id: tunnelID } = opts.json;
@@ -1294,6 +1367,13 @@ async function demoApi(path, opts = {}) {
       }
     }
     const updateMatch = clean.match(/^\/servers\/(\d+)$/);
+    if (method === "DELETE" && updateMatch) {
+      const index = DEMO_SERVERS.findIndex((server) => server.id === Number(updateMatch[1]));
+      if (index < 0) throw new Error("Server not found");
+      if (demoServerState[DEMO_SERVERS[index].id] === "running") throw new Error("Stop the server first");
+      DEMO_SERVERS.splice(index, 1);
+      return { ok: true };
+    }
     if (method === "PATCH" && updateMatch) {
       const server = DEMO_SERVERS.find((entry) => entry.id === Number(updateMatch[1]));
       if (!server) throw new Error("Server not found");
@@ -1305,6 +1385,44 @@ async function demoApi(path, opts = {}) {
         server.updated_at = new Date().toISOString();
       }
       return { ...server };
+    }
+    const moveMatch = clean.match(/^\/servers\/(\d+)\/move$/);
+    if (method === "POST" && moveMatch) {
+      const server = DEMO_SERVERS.find((entry) => entry.id === Number(moveMatch[1]));
+      if (!server) throw new Error("Server not found");
+      const directoryID = opts.json?.directory_id;
+      const dir = DEMO_DIRECTORIES.find((entry) => entry.id === directoryID && entry.linked);
+      if (directoryID !== 0 && !dir) throw new Error("Linked directory not found");
+      const path = dir ? `${dir.path}/${server.slug}` : `${defaultServerStoragePath(serverGameType(server))}/${server.slug}`;
+      if (DEMO_SERVERS.some((entry) => entry.server_directory === path)) throw new Error("The server path already exists");
+      if (demoMoveOperations(server.id, true).length) throw new Error("A move is already in progress");
+      const operation = {
+        id: `demo-move-${Date.now()}`, instance_id: server.id, kind: "move-server",
+        display_name: server.display_name, stage: "preparing_move", status_message: "Calculating transfer size",
+        bytes_processed: 0, total_bytes: 0,
+      };
+      demoMoves.set(operation.id, operation);
+      let step = 0;
+      const transfer = setInterval(() => {
+        step++;
+        if (step <= 7) {
+          operation.stage = "copying_move";
+          operation.status_message = "";
+          operation.total_bytes = 850_000_000;
+          operation.bytes_processed = Math.round(operation.total_bytes * step / 7);
+        } else if (step <= 10) {
+          operation.stage = "finalizing_move";
+          operation.status_message = "Saving files and updating the server location";
+        } else {
+          clearInterval(transfer);
+          operation.stage = "completed";
+          operation.status_message = "";
+          server.external_directory = !!dir;
+          server.server_directory_id = dir?.id;
+          server.server_directory = path;
+        }
+      }, 350);
+      return { operation_id: operation.id, operation: { ...operation } };
     }
     const duplicateMatch = clean.match(/^\/servers\/(\d+)\/duplicate$/);
     if (duplicateMatch) {
@@ -1329,6 +1447,8 @@ async function demoApi(path, opts = {}) {
       ? "https://t.me/bonghos_demo_bot?startgroup"
       : "https://discord.com/oauth2/authorize?client_id=1536799744431755275&scope=bot%20applications.commands&permissions=274877910016&integration_type=0" };
   }
+  const scopedOps = clean.match(/^\/servers\/(\d+)\/operations$/);
+  if (scopedOps) return demoMoveOperations(Number(scopedOps[1]), query.get("active") === "true");
   const scopedBackups = clean.match(/^\/servers\/(\d+)\/backups$/);
   if (scopedBackups) return Number(scopedBackups[1]) <= 2 ? demoApi("/backups") : [];
   const scopedStatus = clean.match(/^\/servers\/(\d+)\/status$/);
@@ -1361,7 +1481,10 @@ async function demoApi(path, opts = {}) {
       motd: "A precise Bonghos local demo",
       playit_address: DEMO_PLAYIT.enabled ? demoPlayitConfig().connections.find((row) => row.server_id === demoOverviewServerId)?.public_address : "",
       lan_ip: "192.168.1.42",
-      port: "25565",
+      port: serverGameType(DEMO_SERVERS.find((server) => server.id === demoOverviewServerId) || {}) === "minecraft-bedrock-vanilla"
+        ? demoBedrockConfig(demoOverviewServerId)["server-port"] : "25565",
+      endpoints: serverGameType(DEMO_SERVERS.find((server) => server.id === demoOverviewServerId) || {}) === "terraria-vanilla"
+        ? [{ protocol: "tcp", port: 7777 }] : [],
       max_players: "20",
       last_backup: { created_at: new Date(Date.now() - 5 * 3600000).toISOString() },
       next_schedule_at: new Date(Date.now() + 3 * 3600000).toISOString(),
@@ -1427,16 +1550,7 @@ async function demoApi(path, opts = {}) {
     ] };
     case "/files": {
       if (query.get("root") === "servers") {
-        const path = query.get("path") || "";
-        if (!path) return [{ name: "minecraft-java", is_dir: true, size: 0, mod_time: new Date().toISOString() }];
-        if (path === "minecraft-java") return [
-          { name: "modded", is_dir: true, size: 0, mod_time: new Date().toISOString() },
-          { name: "vanilla", is_dir: true, size: 0, mod_time: new Date().toISOString() },
-        ];
-        if (path === "minecraft-java/modded") return DEMO_SERVERS.map((server) => ({
-          name: server.slug, is_dir: true, size: 0, mod_time: server.updated_at,
-        }));
-        return [];
+        return registeredServerFolders(query.get("path") || "", DEMO_SERVERS);
       }
       const path = query.get("path") || "";
       const prefix = path ? path + "/" : "";
@@ -1457,6 +1571,23 @@ async function demoApi(path, opts = {}) {
           return { content: lines.join("") };
         }
       }
+      if (server && serverGameType(server) === "hytale") {
+        const path = method === "POST" ? opts.json?.path : query.get("path");
+        const key = serverId + "/" + path;
+        if (method === "POST" && ["Server/config.json", "hytale-network.properties"].includes(path)) {
+          demoHytaleFileContents.set(key, opts.json.content);
+          return { ok: true };
+        }
+        if (demoHytaleFileContents.has(key)) return { content: demoHytaleFileContents.get(key) };
+        if (path === "Server/config.json") return { content: JSON.stringify({
+          ServerName: server.display_name, MOTD: "", Password: "", MaxPlayers: 20, MaxViewRadius: 32,
+          RequireJoinPermission: false, Defaults: { World: "default", GameMode: "Adventure", HardcoreMode: "None" },
+        }, null, 2) + "\n" };
+        if (path === "hytale-network.properties") return { content: "port=" + (server.demo_hytale_port || "5520") + "\nbind-address=0.0.0.0\n" };
+      }
+      if (server && serverGameType(server) === "terraria-vanilla" && query.get("path") === "serverconfig.txt") {
+        return { content: "world=world.wld\nautocreate=1\nport=7777\nmaxplayers=8\n" };
+      }
       if (["ops.json", "whitelist.json"].includes(query.get("path"))) return { content: "[]\n" };
       return { content: "motd=A precise Bonghos local demo\nserver-port=25565\nmax-players=20\n" };
     }
@@ -1464,6 +1595,13 @@ async function demoApi(path, opts = {}) {
       const instance = DEMO_SERVERS.find((server) => server.id === Number(query.get("server_id"))) || DEMO_SERVERS[0];
       if (serverGameType(instance) === "minecraft-bedrock-vanilla") {
         return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id) };
+      }
+      if (serverGameType(instance) === "hytale") {
+        return {
+          instance, eula: true, has_java: true,
+          java: [{ path: "/usr/lib/jvm/temurin-25-jdk-amd64/bin/java", version: "25" }],
+          configuration_files: ["Server/config.json", "hytale-network.properties"],
+        };
       }
       return {
         eula: true,
@@ -1483,7 +1621,7 @@ async function demoApi(path, opts = {}) {
       { id: 1, name: "Nightly verified backup", enabled: true, action: "backup", schedule_type: "daily", schedule_expression: "04:00", timezone: "Asia/Phnom_Penh", next_run_at: new Date(Date.now() + 3 * 3600000).toISOString(), last_result: "success" },
       { id: 2, name: "Weekly restart", enabled: false, action: "restart_server", schedule_type: "weekly", schedule_expression: "sun 05:00", timezone: "Asia/Phnom_Penh", next_run_at: null, last_result: "skipped" },
     ];
-    case "/operations": return [];
+    case "/operations": return demoMoveOperations(0, query.get("active") === "true");
     case "/activity": return [
       { at: new Date(Date.now() - 4 * 60000).toISOString(), username: "demo-user", action: "login_success", target: "", detail: "", remote_addr: "192.168.1.24" },
       { at: new Date(Date.now() - 12 * 60000).toISOString(), username: "demo-user", action: "backup_created", target: "bio1", detail: "full_server verified" },
@@ -1520,10 +1658,41 @@ function demoRolePermissionsPayload() {
   };
 }
 
-// ---------------------------------------------------------------------------
-// API
-// ---------------------------------------------------------------------------
-let csrfToken = "";
+
+
+
+let pendingCSRF;
+const isCSRFRejection = (status, data) => status === 403 && data?.error === "CSRF verification failed";
+
+async function requestCSRF(refresh = false) {
+  const cookie = /(?:^|;\s*)bonghos_csrf=([a-f0-9]{64})(?:;|$)/i.exec(document.cookie)?.[1];
+  if (!refresh && cookie) return cookie;
+  pendingCSRF ||= fetch("/api/auth/csrf", { credentials: "same-origin", cache: "no-store" })
+    .then(async (response) => {
+      const result = await response.json().catch(() => null);
+      if (!response.ok || typeof result?.csrf !== "string" || result.csrf.length !== 64) {
+        throw new Error(result?.error || "Could not refresh the request token.");
+      }
+      return result.csrf;
+    })
+    .finally(() => { pendingCSRF = null; });
+  return pendingCSRF;
+}
+
+async function fetchWithCSRF(url, request) {
+  const method = (request.method || "GET").toUpperCase();
+  if (["GET", "HEAD", "OPTIONS"].includes(method)) return fetch(url, request);
+  const headers = new Headers(request.headers);
+  const send = async (refresh) => {
+    headers.set("X-Bonghos-CSRF", await requestCSRF(refresh));
+    return fetch(url, { ...request, headers });
+  };
+  let response = await send(false);
+  if (response.status === 403 && isCSRFRejection(response.status, await response.clone().json().catch(() => null))) {
+    response = await send(true);
+  }
+  return response;
+}
 
 function selectedServerAPIPath(path) {
   const url = new URL(path, location.origin);
@@ -1537,13 +1706,13 @@ function selectedServerAPIPath(path) {
 }
 async function api(path, opts = {}) {
   if (DEMO_MODE) return demoApi(path, opts);
-  const headers = opts.headers || {};
-  if (opts.method && opts.method !== "GET") headers["X-Bonghos-CSRF"] = csrfToken;
+  const headers = new Headers(opts.headers);
+  let body = opts.body;
   if (opts.json !== undefined) {
-    headers["Content-Type"] = "application/json";
-    opts.body = JSON.stringify(opts.json);
+    headers.set("Content-Type", "application/json");
+    body = JSON.stringify(opts.json);
   }
-  const res = await fetch("/api" + selectedServerAPIPath(path), { ...opts, headers, credentials: "same-origin" });
+  const res = await fetchWithCSRF("/api" + selectedServerAPIPath(path), { ...opts, body, headers, credentials: "same-origin" });
   if (res.status === 401 && !path.startsWith("/auth/")) {
     showLogin();
     throw new Error("Session expired — please sign in again.");
@@ -1561,15 +1730,16 @@ async function api(path, opts = {}) {
   return data;
 }
 
-// ---------------------------------------------------------------------------
-// state
-// ---------------------------------------------------------------------------
+
+
+
 const S = {
   me: null,
   servers: [],
   serversLoaded: false,
   serverStates: {},
   serverCardRequests: new Map(),
+  refreshServerPortConflicts: null,
   updateServerCard: null,
   serverType: "all",
   activeId: 0,
@@ -1674,16 +1844,16 @@ function updateUptimeDisplay() {
 
 setInterval(updateUptimeDisplay, 1000);
 
-// ---------------------------------------------------------------------------
-// websocket
-// ---------------------------------------------------------------------------
+
+
+
 let wsRetry = 1000;
-// Topics that stay subscribed for the whole session.
+
 const BASE_TOPICS = ["overview", "overview_performance", "servers", "backups"];
 const OVERVIEW_INTERVAL_SECONDS = 4;
-// Heavier per-page topics, subscribed only while that page is open so Bonghos
-// does not broadcast console lines or metrics to a browser that is not showing
-// them (specification section 28).
+
+
+
 const PAGE_TOPICS = {
   console: "console",
   performance: "performance",
@@ -1740,8 +1910,8 @@ function wsSend(obj) {
   return false;
 }
 
-// syncPageSubscription unsubscribes the previous page topic and subscribes the
-// new one. Base topics are untouched.
+
+
 function syncPageSubscription(page) {
   if (page !== "performance") {
     stopPerformanceInternetPolling();
@@ -1869,9 +2039,9 @@ function trimConsoleLines(lines = S.consoleLines) {
   return trimmed;
 }
 
-// ---------------------------------------------------------------------------
-// auth flow
-// ---------------------------------------------------------------------------
+
+
+
 const mobileNavQuery = window.matchMedia("(max-width: 980px)");
 const sidebarToggle = $("#sidebar-toggle");
 sidebarToggle.append(solarIcon("hamburger-menu-linear"));
@@ -2058,9 +2228,9 @@ function updatePasskeyAvailability() {
   button.title = available ? "Use a passkey, another device, or a security key" : "Passkeys require a supported browser over HTTPS or localhost";
 }
 
-// loginStep switches between the credential step and the authenticator step.
-// Step two is always reached, whatever was typed in step one: the interface
-// must not reveal whether an account exists any more than the API does.
+
+
+
 let loginCodeMode = "totp";
 
 function setLoginCodeMode(mode, focus = true) {
@@ -2128,7 +2298,6 @@ function installOTPControl(input = $("#login-code"), wrap = $(".otp-wrap")) {
 
 async function boot() {
   if (DEMO_MODE) {
-    csrfToken = "demo-csrf-token";
     if (DEMO_VIEW === "login") {
       showLogin();
       $("#login-form > .muted").textContent = "Demo sign-in · use any non-empty credentials and authenticator code.";
@@ -2149,8 +2318,7 @@ async function boot() {
     }, 200);
     return;
   }
-  const c = await api("/auth/csrf");
-  csrfToken = c.csrf;
+  await requestCSRF();
   try {
     S.me = await api("/auth/me");
     enterApp();
@@ -2193,8 +2361,7 @@ $("#login-passkey").addEventListener("click", async () => {
       method: "POST",
       json: passkeyCredentialJSON(credential),
     });
-    const nextCSRF = await api("/auth/csrf");
-    csrfToken = nextCSRF.csrf;
+    await requestCSRF();
     enterApp();
   } catch (error) {
     errorBox.textContent = passkeyError(error, "Passkey sign-in failed.");
@@ -2234,7 +2401,7 @@ $("#login-form").addEventListener("submit", async (e) => {
       code: currentLoginCode(),
       turnstile_token: turnstileToken,
     }});
-    const c = await api("/auth/csrf"); csrfToken = c.csrf;
+    await requestCSRF();
     $("#login-pass").value = ""; $("#login-code").value = ""; $("#login-recovery").value = "";
     enterApp();
   } catch (err) {
@@ -2271,9 +2438,9 @@ function enterApp() {
   refreshServers().then(navigateFromHash);
 }
 
-// ---------------------------------------------------------------------------
-// navigation
-// ---------------------------------------------------------------------------
+
+
+
 const PAGES = [
   { section: "", id: "servers", label: "Servers", icon: "server-square-linear", perm: "server.view" },
   { section: "Manage", id: "overview", label: "Overview", icon: "home-2-linear", perm: "server.view" },
@@ -2417,6 +2584,7 @@ function syncHash(page, replace) {
     fromServers: S.overviewFromServers || S.serverManagementReturn,
     fromConsole: S.consoleReturn,
     performanceTarget: S.performanceTarget,
+    configurationTarget: S.configurationTarget,
     backupServerId: S.backupServerId,
     scheduleServerId: S.scheduleServerId,
   };
@@ -2466,6 +2634,7 @@ function navigate(page, opts = {}) {
   }
   S.page = next;
   S.performanceTarget = next === "performance" ? (opts.performanceTarget || "") : "";
+  S.configurationTarget = next === "configuration" ? (opts.configurationTarget || "") : "";
   S.serverTargetId = next === "servers" ? (opts.serverTargetId ?? null) : null;
   S.managedServerId = next === "files" || next === "configuration" ? (opts.serverId ?? S.selectedServerId) : null;
   S.backupServerId = next === "backups" ? (opts.restoreRoute ? (opts.backupServerId ?? null) : (opts.fromServers ? opts.serverId : null)) : null;
@@ -2535,6 +2704,10 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+const blockedServerStarts = new Set();
+const isPortConflict = (error) => error.status === 409 &&
+  (/^(tcp|udp) port \d+ also belongs to running server /i.test(error.message) ||
+   /^cannot bind (tcp|udp)[46]? \S+:.*address already in use/i.test(error.message));
 const startNotifications = new Map();
 const stopNotifications = new Map();
 
@@ -2550,8 +2723,33 @@ function stopNotification(server) {
 
 function startNotification(server) {
   if (!server?.id) return;
-  startNotifications.set(String(server.id), server.display_name || server.slug || "Server");
-  toast(lifecycleToastMessage("Starting", startNotifications.get(String(server.id))));
+  const name = server.display_name || server.slug || "Server";
+  if (S.serverStates[server.id]?.state === "running" ||
+      (server.id === S.selectedServerId && S.status.state === "running")) {
+    toast(lifecycleToastMessage("Started", name), "ok");
+    return;
+  }
+  startNotifications.set(String(server.id), name);
+  toast(lifecycleToastMessage("Starting", name));
+}
+
+function startupErrorMessage(error) {
+  if (error.status !== 409) return error.message;
+  const managed = /^(tcp|udp) port (\d+) also belongs to running server (.+)$/is.exec(error.message);
+  if (managed) {
+    const [, protocol, port, server] = managed;
+    return [
+      protocol.toUpperCase() + " port " + port + " is in use by " + server + ".",
+      " Stop that server or change this server’s port.",
+    ];
+  }
+  const occupied = /^cannot bind (tcp|udp)[46]? (\S+):.*address already in use/i.exec(error.message);
+  if (occupied) {
+    const [, protocol, address] = occupied;
+    return protocol.toUpperCase() + " address " + address +
+      " is already in use. Free that address or change this server’s port.";
+  }
+  return error.message;
 }
 
 function updateStartNotification(id, state) {
@@ -2573,10 +2771,14 @@ function updateStartNotification(id, state) {
 function applyServerCardStatus(status) {
   if (!status?.server_id || !status.state) return;
   updateStartNotification(status.server_id, status.state);
+  if (["starting", "running", "restarting"].includes(status.state)) blockedServerStarts.delete(status.server_id);
   const previous = S.serverStates[status.server_id]?.state;
   S.serverStates[status.server_id] = status;
   if (previous !== status.state) renderStatusPill();
-  if (S.page === "servers" && previous !== status.state) S.updateServerCard?.(status.server_id);
+  if (S.page === "servers" && previous !== status.state) {
+    S.updateServerCard?.(status.server_id);
+    S.refreshServerPortConflicts?.();
+  }
 }
 
 function applyServerCardSnapshot(states, previous) {
@@ -2590,6 +2792,7 @@ async function refreshServerCardStates() {
   const previous = { ...S.serverStates };
   const data = await api("/servers").catch(() => null);
   applyServerCardSnapshot(data?.states, previous);
+  S.refreshServerPortConflicts?.();
 }
 
 async function refreshServers() {
@@ -2730,6 +2933,7 @@ function serverStatusBadge(state, opts = {}) {
     stopping: "stop-linear", restarting: "refresh-linear", crashed: "danger-triangle-linear" };
   const attrs = { class: `server-status-badge ${status.replace(/[^a-z0-9-]+/g, "-")} ${opts.className || ""}`.trim() };
   if (opts.id) attrs.id = opts.id;
+  if (opts.title) attrs.title = opts.title;
   const icon = ["starting", "stopping"].includes(status)
     ? lifecycleLoadingIcon()
     : solarIcon(icons[status] || "danger-triangle-linear", "server-status-badge-icon");
@@ -2754,9 +2958,9 @@ function renderStatusPill() {
   if (p) p.replaceWith(runningServerCountPill());
 }
 
-// ---------------------------------------------------------------------------
-// pages
-// ---------------------------------------------------------------------------
+
+
+
 async function renderPage({ createServerIfEmpty = false } = {}) {
   const main = $("#main");
   document.body.classList.toggle("security-page-active", S.page === "security");
@@ -2848,7 +3052,7 @@ function projectContextSubtitle(prefix, project, isActive, includeArticle = true
     "”.");
 }
 
-// ----- overview -------------------------------------------------------------
+
 async function pageOverview(main) {
   const request = {};
   const selectedId = S.selectedServerId;
@@ -2913,13 +3117,29 @@ async function pageOverview(main) {
   const initialDisk = showPerformance ? diskCard(s) : null;
   const initialMemory = showPerformance ? hostMemoryCard(s) : null;
   S.overviewMaxPlayers = maxPlayers;
-  const statusCard = serverStatusCard(d.state, inst);
+  const statusCard = serverStatusCard(d.state, inst, d.endpoints || []);
   const uptime = currentUptimeSeconds();
   const uptimeCard = showPerformance
     ? statCard("Uptime", uptime === null ? "—" : fmtDur(uptime), s.java_pid ? "Java PID " + s.java_pid : "not running", "uptime-value")
     : null;
+  const gameType = serverGameType(inst || {});
+  const liveEndpoint = ["running", "stopping", "restarting", "orphaned"].includes(d.state)
+    ? d.supervisor?.endpoints?.[0]
+    : null;
+  const loopback = ["127.0.0.1", "::1", "localhost"].includes(liveEndpoint?.address);
+  const overviewLanIP = d.lan_ip || "";
+  let overviewPort = liveEndpoint?.port || d.endpoints?.[0]?.port || (gameType.startsWith("minecraft-") ? d.port : "");
+  if (!overviewPort && gameType === "hytale" && can("server.files.manage")) {
+    const path = `/files/content?server_id=${encodeURIComponent(inst.id)}&path=hytale-network.properties`;
+    const network = await api(path).catch(() => null);
+    if (!isCurrent()) return;
+    const port = Number(network?.content?.match(/^\s*port\s*[=:]\s*(\d{1,5})\s*$/m)?.[1]);
+    if (port >= 1 && port <= 65535) overviewPort = port;
+  }
   const projectDetails = [
-    el("dt", {}, "MOTD"), el("dd", {}, d.motd || "—"),
+    ...(gameType === "hytale" || gameType === "terraria-vanilla" ? [] : [
+      el("dt", {}, "MOTD"), el("dd", {}, d.motd || "—"),
+    ]),
     ...(d.playit_address ? [
       el("dt", {}, "Playit IP"), el("dd", {}, el("button", {
         class: "copy-value mono", type: "button", title: "Copy Playit IP",
@@ -2928,14 +3148,22 @@ async function pageOverview(main) {
       }, el("span", {}, d.playit_address), solarIcon("copy-linear"))),
     ] : []),
     el("dt", {}, "LAN IP"), el("dd", {},
-      d.lan_ip ? el("button", {
+      overviewLanIP ? el("button", {
         class: "copy-value mono", type: "button", title: "Copy LAN IP",
-        "aria-label": `Copy LAN IP ${d.lan_ip}`,
-        onclick: () => copyText(d.lan_ip, "LAN IP copied"),
-      }, el("span", {}, d.lan_ip), solarIcon("copy-linear")) : "—"),
-    el("dt", {}, "Port"), el("dd", {}, d.port || "25565"),
-    el("dt", {}, "Modloader"), el("dd", {}, inst?.modloader || "unknown"),
-    el("dt", {}, "Startup script"), el("dd", { class: "mono" }, inst?.startup_script || "not selected"),
+        "aria-label": `Copy LAN IP ${overviewLanIP}`,
+        onclick: () => copyText(overviewLanIP, "LAN IP copied"),
+      }, el("span", {}, overviewLanIP), solarIcon("copy-linear")) : "—",
+      loopback ? el("span", { class: "muted overview-loopback-note" }, " Local only") : null),
+    el("dt", {}, "Port"), el("dd", {},
+      overviewPort && inst?.id && can("server.configuration.manage") ? el("button", {
+        class: "copy-value mono", type: "button", title: "Edit port in Configuration",
+        "aria-label": "Edit port " + overviewPort,
+        onclick: () => navigate("configuration", { serverId: inst.id, fromOverview: true, configurationTarget: "port" }),
+      }, el("span", {}, overviewPort), solarIcon("pen-new-square-linear")) : overviewPort || "—"),
+    ...(gameType.startsWith("minecraft-java-") ? [
+      el("dt", {}, "Modloader"), el("dd", {}, inst?.modloader || "unknown"),
+      el("dt", {}, "Startup script"), el("dd", { class: "mono" }, inst?.startup_script || "not selected"),
+    ] : []),
     el("dt", {}, "Restart policy"), el("dd", {}, inst?.restart_policy || "never"),
     el("dt", {}, "Autostart"), el("dd", {}, inst?.autostart_enabled ? "enabled" : "disabled"),
   ];
@@ -3053,7 +3281,7 @@ async function copyText(value, successMessage) {
   toast(successMessage, "ok", "copy-linear");
 }
 
-// eventRow renders one timeline entry, coloured by severity.
+
 function eventRow(e) {
   const message = e.detail && e.detail.diagnostic
     ? el("details", { class: "timeline-msg" }, el("summary", {}, e.message), diagnosticDetails(e))
@@ -3112,7 +3340,7 @@ async function refreshDiagnostics() {
   }
 }
 
-// trendCard draws a compact interactive sparkline plus the latest value.
+
 function trendCard(title, samples, pick, fmt, id = "", chartOptions = {}) {
   const { headerControl = null, ...sparklineOptions } = chartOptions;
   const points = (samples || []).map((sample) => ({
@@ -3272,8 +3500,32 @@ function playerSummaryCard(players, onlineCount, maxPlayers) {
   el("div", { class: "metric-note" }, ""));
 }
 
-function serverStatusCard(state, server) {
-  const normalized = String(state || "stopped").toLowerCase();
+function overlappingServerPort(serverId, endpoints) {
+  for (const [id, status] of Object.entries(S.serverStates)) {
+    if (Number(id) === serverId || status.state !== "running") continue;
+    const server = S.servers.find((entry) => entry.id === Number(id));
+    if (!server) continue;
+    for (const active of status.detail?.endpoints || []) {
+      for (const endpoint of endpoints) {
+        const port = Math.max(endpoint.port, active.port);
+        if (endpoint.protocol !== active.protocol ||
+            !(port <= Math.min(endpoint.end_port || endpoint.port, active.end_port || active.port))) continue;
+        const address = endpoint.address || "";
+        const bound = active.address || "";
+        if (address && bound && address.includes(":") !== bound.includes(":")) continue;
+        if (address === bound || ["", "0.0.0.0", "::"].includes(address) || ["", "0.0.0.0", "::"].includes(bound)) {
+          return endpoint.protocol.toUpperCase() + " port " + port + " is in use by " + server.display_name + ".";
+        }
+      }
+    }
+  }
+  return "";
+}
+
+function serverStatusCard(state, server, endpoints = []) {
+  const conflict = state === "crashed" && server ? overlappingServerPort(server.id, endpoints) : "";
+  const blocked = ["stopped", "crashed"].includes(state) && (blockedServerStarts.has(server?.id) || conflict);
+  const normalized = blocked ? "blocked" : String(state || "stopped").toLowerCase();
   const label = capitalizeFirst(normalized);
   const name = server?.display_name || "No active project";
   const icons = server ? [
@@ -3294,7 +3546,7 @@ function serverStatusCard(state, server) {
     el("div", { class: "server-status-name-row" },
       el("div", { class: "server-name", title: name }, serverNameTrack(name)),
       solarIcon("alt-arrow-right-linear", "player-summary-arrow")),
-    el("div", { class: "metric-note server-status-state" }, serverStatusBadge(normalized)));
+    el("div", { class: "metric-note server-status-state" }, serverStatusBadge(normalized, { title: conflict })));
 }
 
 function lifecycleButtons(includeServers = false, managementSource = "overview") {
@@ -3316,23 +3568,24 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
   };
   const act = async (path, label, action = "", target = "", button = null) => {
     const server = S.servers.find((item) => item.id === S.selectedServerId);
-    if (action === "start") startNotification(server);
     if (action === "stop") stopNotification(server);
     if (action && target) S.lifecyclePending = { action, target, departed: action !== "restart", settled: false, completionTimer: null };
     if (button) showLoading(button);
     try {
       await api(path, { method: "POST", json: {} });
-      if (action !== "start" && action !== "stop") toast(label + " requested", "ok");
+      if (action === "start" && server) blockedServerStarts.delete(server.id);
+      if (action === "start") startNotification(server);
+      else if (action !== "stop") toast(label + " requested", "ok");
       else if (DEMO_MODE && server) updateStartNotification(server.id, S.status.state);
       if (target) markLifecyclePendingSettled(S.status.state);
     } catch (e) {
-      if (action === "start" && server) startNotifications.delete(String(server.id));
       if (action === "stop" && server) stopNotifications.delete(String(server.id));
       if (action && S.lifecyclePending?.action === action) {
         if (S.lifecyclePending.completionTimer) clearTimeout(S.lifecyclePending.completionTimer);
         S.lifecyclePending = null;
       }
-      toast(e.message, "err");
+      if (server && action === "start" && isPortConflict(e)) blockedServerStarts.add(server.id);
+      toast(action === "start" || action === "restart" ? startupErrorMessage(e) : e.message, "err");
       if (S.page === "overview" || S.page === "console") renderPage();
     }
   };
@@ -3419,7 +3672,7 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
   return wrap;
 }
 
-// ----- console --------------------------------------------------------------
+
 async function pageConsole(main) {
   clearScreenCaption(main);
   main.innerHTML = "";
@@ -3629,7 +3882,7 @@ function appendConsoleLine(line) {
   updateConsoleJump(box);
 }
 
-// ----- players --------------------------------------------------------------
+
 async function pagePlayers(main) {
   const serverId = S.selectedServerId;
   const d = await api("/players");
@@ -3954,7 +4207,7 @@ function playerActions(p, onUpdated) {
   return el("div", { class: "responsive-row-actions" }, desktop, mobile);
 }
 
-// ----- files ----------------------------------------------------------------
+
 let filePath = "";
 let fileEscapeAction = null;
 let fileBrowseRoot = "project";
@@ -3966,10 +4219,25 @@ function currentFileProject() {
 }
 
 function projectServersPath(project) {
-  if (!project || project.external_directory) return "";
-  const fallback = project.slug ? `servers/minecraft-java/modded/${project.slug}` : "";
+  if (!project || project.directory_missing) return "";
+  const fallback = project.slug ? defaultServerStoragePath(serverGameType(project)) + "/" + project.slug : "";
   const directory = String(project.server_directory || fallback).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (project.external_directory) return directory ? "Linked servers/" + directory : "";
   return directory.startsWith("servers/") ? directory.slice("servers/".length) : "";
+}
+
+function registeredServerFolders(path, servers = S.servers) {
+  const prefix = path ? path + "/" : "";
+  const entries = new Map();
+  for (const server of servers) {
+    const directory = projectServersPath(server);
+    if (!directory.startsWith(prefix)) continue;
+    const name = directory.slice(prefix.length).split("/")[0];
+    if (name && !entries.has(name)) {
+      entries.set(name, { name, is_dir: true, mod_time: server.updated_at });
+    }
+  }
+  return Array.from(entries.values());
 }
 
 function projectFolderName(project) {
@@ -3989,8 +4257,8 @@ function appendFileQuery(path, key, value) {
   return `${path}${path.includes("?") ? "&" : "?"}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 }
 
-function fileRequestScope(path = filePath) {
-  if (fileBrowseRoot === "servers") {
+function fileRequestScope(path = filePath, root = fileBrowseRoot, project = currentFileProject()) {
+  if (root === "servers") {
     const match = projectAtServersPath(path);
     if (match) {
       const relative = path.slice(match.directory.length).replace(/^\/+/, "");
@@ -3998,7 +4266,7 @@ function fileRequestScope(path = filePath) {
     }
     return { path, project: null, serversRoot: true, writable: false };
   }
-  return { path, project: currentFileProject(), serversRoot: false, writable: true };
+  return { path, project, serversRoot: false, writable: true };
 }
 
 function fileScopeEndpoint(endpoint, scope) {
@@ -4007,8 +4275,7 @@ function fileScopeEndpoint(endpoint, scope) {
   return serverScopedPath(endpoint);
 }
 
-function filePathEndpoint(endpoint, path) {
-  const scope = fileRequestScope(path);
+function filePathEndpoint(endpoint, path, scope = fileRequestScope(path)) {
   const pathWithQuery = appendFileQuery(fileScopeEndpoint(endpoint, scope), "path", scope.path);
   return { scope, url: DEMO_MODE ? pathWithQuery : selectedServerAPIPath(pathWithQuery) };
 }
@@ -4144,32 +4411,42 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     S.pendingFileOpen = null;
     return openFile(main, pending.path, pending.returnTo);
   }
+  let project = currentFileProject();
   if (root === "servers") {
     const projectMatch = projectAtServersPath(path);
     if (projectMatch) {
-      S.managedServerId = projectMatch.project.id;
+      project = projectMatch.project;
       path = path.slice(projectMatch.directory.length).replace(/^\/+/, "");
       root = "project";
     }
   }
-  filePath = path;
-  fileBrowseRoot = root;
-  const parentLocation = parentFileLocation(path);
-  fileEscapeAction = parentLocation
-    ? () => pageFiles(main, parentLocation.path, parentLocation.root)
-    : null;
-  const directoryRequest = filePathEndpoint("/files", path);
+  const scope = fileRequestScope(path, root, project);
+  const directoryRequest = filePathEndpoint("/files", path, scope);
   main.fileOpenRequest = null;
   const previousDirectoryRequest = main.fileDirectoryRequest;
   main.fileDirectoryRequest = directoryRequest;
   let entries;
-  try { entries = await api(directoryRequest.url); }
-  catch (err) {
-    if (main.fileDirectoryRequest !== directoryRequest) return;
+  try {
+    // The folders above projects come from the server list. Only ask the
+    // Files API for paths inside a registered server's own directory.
+    entries = scope.serversRoot ? registeredServerFolders(path) : await api(directoryRequest.url);
+  } catch (err) {
+    if (!main.isConnected || main.fileDirectoryRequest !== directoryRequest) return;
     main.fileDirectoryRequest = previousDirectoryRequest;
+    if (previousDirectoryRequest) {
+      toast(err.message, "err");
+      return;
+    }
     throw err;
   }
   if (!main.isConnected || main.fileDirectoryRequest !== directoryRequest) return;
+  filePath = path;
+  fileBrowseRoot = root;
+  if (scope.project) S.managedServerId = scope.project.id;
+  const parentLocation = parentFileLocation(path);
+  fileEscapeAction = parentLocation
+    ? () => pageFiles(main, parentLocation.path, parentLocation.root)
+    : null;
   clearScreenCaption(main);
   main.innerHTML = "";
   let selectionMode = false;
@@ -4854,18 +5131,14 @@ function fileDestinationPicker(main, path, selectedPaths, operation, singleEntry
     }
     folders.replaceChildren(...rows, el("p", { class: "muted" }, "Loading folders…"));
     try {
-      const destinationScope = browsingProject
-        ? { project: browsingProject, serversRoot: false }
-        : { project: null, serversRoot: true };
-      const endpoint = appendFileQuery(fileScopeEndpoint("/files", destinationScope), "path", browsingProject ? destination : browsePath);
-      // The Servers hierarchy is a virtual view above the server's file root.
-      const prefix = browsePath ? browsePath + "/" : "";
       let entries;
-      if (singleEntry && !browsingProject) {
-        const child = sourceServersPath.startsWith(prefix) ? sourceServersPath.slice(prefix.length).split("/")[0] : "";
-        entries = child ? [{ name: child, is_dir: true }] : [];
+      if (!browsingProject) {
+        entries = registeredServerFolders(browsePath, singleEntry ? [sourceProject] : S.servers);
+      } else if (otherProject) {
+        entries = [];
       } else {
-        entries = otherProject ? [] : await api(endpoint);
+        const endpoint = fileScopeEndpoint("/files", { project: browsingProject });
+        entries = await api(appendFileQuery(endpoint, "path", destination));
       }
       if (version !== renderVersion) return;
       for (const entry of entries.filter((item) => item.is_dir)) {
@@ -4897,9 +5170,10 @@ function fileDestinationPicker(main, path, selectedPaths, operation, singleEntry
           const endpoint = operation === "copy" ? "/files/copy-file" : "/files/rename";
           await api(fileScopeEndpoint(endpoint, scope), { method: "POST", json: { from: sources[0], to } });
         } else {
-          await api(fileScopeEndpoint(`/files/${operation}`, scope), {
+          const result = await api(fileScopeEndpoint(`/files/${operation}`, scope), {
             method: "POST", json: { paths: sources, destination, destination_server_id: destinationProject.id },
           });
+          if (!result?.ok) throw new Error(`Bulk ${operation} is unavailable on this Bonghos build.`);
         }
         if (confirmDestinationButton.isConnected) c();
         toast(`${sources.length} item${sources.length === 1 ? "" : "s"} ${operation === "copy" ? "copied" : "moved"}`, "ok");
@@ -4970,11 +5244,11 @@ function deleteEntry(main, path, name) {
   });
 }
 
-// ----- configuration --------------------------------------------------------
-// jvmSourceNote explains which file actually controls the memory settings and
-// offers a direct route to it. Some packs regenerate their argument file at
-// launch, so saying "detected in user_jvm_args.txt" without that context leads
-// people to edit a file whose contents are discarded on the next restart.
+
+
+
+
+
 function jvmSourceNote(jvm) {
   if (!jvm || !jvm.source_file) {
     return el("p", { class: "muted" }, "No JVM configuration detected.");
@@ -4997,8 +5271,8 @@ function jvmSourceNote(jvm) {
     can("server.files.manage") ? openBtn : null);
 }
 
-// openFileInEditor jumps to the Files page with the given path already open,
-// so the authoritative file is one click away from where it is named.
+
+
 function openFileInEditor(path) {
   if (!can("server.files.manage")) {
     return toast("You do not have permission to edit files", "err");
@@ -5182,7 +5456,7 @@ function serverIconConfigurationCard(server, onChange) {
   const card = el("div", { class: "card configuration-server-icon-card" },
     preview,
     el("div", { class: "configuration-server-icon-copy" },
-      el("strong", {}, "Minecraft server icon"),
+      el("strong", {}, serverGameType(server) === "hytale" ? "Server icon" : "Minecraft server icon"),
       el("p", { class: "muted" }, "Upload a PNG, JPEG, or WebP image. This will be converted to a 64×64 PNG."),
       can("server.icon.manage") ? el("div", { class: "actions" }, changeButton, input) :
         el("p", { class: "hint" }, "You do not have permission to change this icon.")));
@@ -5190,16 +5464,139 @@ function serverIconConfigurationCard(server, onChange) {
   return card;
 }
 
+const hytaleGameSettings = [
+  { key: "ServerName", label: "Server name", kind: "text" },
+  { key: "MOTD", label: "Message of the day", kind: "text" },
+  { key: "Password", label: "Server password", kind: "password" },
+  { key: "MaxPlayers", label: "Maximum players", kind: "number", fallback: 100 },
+  { key: "MaxViewRadius", label: "Maximum view radius", kind: "number", fallback: 32 },
+  { key: "World", group: "Defaults", label: "Default world", kind: "text", fallback: "default" },
+  { key: "GameMode", group: "Defaults", label: "Default game mode", options: ["Adventure", "Creative"] },
+  { key: "HardcoreMode", group: "Defaults", label: "Hardcore mode", options: ["None", "PerPlayer", "Global"] },
+  { key: "RequireJoinPermission", label: "Require join permission", kind: "checkbox" },
+];
+
+const hytaleNetworkSettings = [
+  { key: "port", label: "Port (UDP)", kind: "number", fallback: 5520, max: 65535 },
+  { key: "bind-address", label: "Bind address", kind: "text" },
+];
+
+function hytaleSettingsDocument(content, network) {
+  if (network) {
+    return Object.fromEntries(content.split(/\r?\n/).flatMap((line) => {
+      const property = /^\s*([^#=]+?)\s*=\s*(.*?)\s*$/.exec(line);
+      return property ? [property.slice(1)] : [];
+    }));
+  }
+  const config = JSON.parse(content);
+  if (!config || typeof config !== "object" || Array.isArray(config) ||
+      (config.Defaults != null && (typeof config.Defaults !== "object" || Array.isArray(config.Defaults)))) {
+    throw new Error("Hytale configuration must contain a JSON object.");
+  }
+  return config;
+}
+
+function hytaleSettingValue(document, field) {
+  const data = field.group ? document[field.group] : document;
+  return data?.[field.key] ?? field.fallback ?? field.options?.[0] ?? (field.kind === "checkbox" ? false : "");
+}
+
+function setHytaleNetworkProperties(content, changes) {
+  const newline = content.includes("\r\n") ? "\r\n" : "\n";
+  const lines = content.split(/\r?\n/);
+  for (const [key, value] of Object.entries(changes)) {
+    const position = lines.findLastIndex((line) => line.includes("=") && line.split("=")[0].trim() === key);
+    if (position >= 0) lines[position] = lines[position].slice(0, lines[position].indexOf("=") + 1) + value;
+    else {
+      if (lines.at(-1) === "") lines.pop();
+      lines.push(key + "=" + value, "");
+    }
+  }
+  return lines.join(newline);
+}
+
+function validHytaleBindAddress(value) {
+  if (!value) return true;
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) {
+    return value.split(".").every((part) => Number(part) <= 255 && String(Number(part)) === part);
+  }
+  if (!/^[\da-f:.]+$/i.test(value) || !value.includes(":")) return false;
+  try { return new URL("http://[" + value + "]").hostname.startsWith("["); }
+  catch { return false; }
+}
+
 async function pageConfiguration(main) {
   const d = await api(serverScopedPath("/configuration?view=summary"));
   if (!main.isConnected) return;
   const inst = d.instance;
   const bedrock = serverGameType(inst) === "minecraft-bedrock-vanilla";
-  const showJava = d.has_java ?? !bedrock;
+  const hytale = serverGameType(inst) === "hytale";
+  const terraria = serverGameType(inst) === "terraria-vanilla";
+  const hytaleFiles = Array.isArray(d.configuration_files) ? [...d.configuration_files] : [];
+  const hasHytaleConfig = hytaleFiles.some((path) => path.split("/").pop() === "config.json");
+  const hasHytaleNetwork = hytaleFiles.includes("hytale-network.properties");
+  if (hytale && can("server.files.manage") && (!hasHytaleConfig || !hasHytaleNetwork)) {
+    const listFiles = async (path) => {
+      const entries = await api("/files?server_id=" + encodeURIComponent(inst.id) + "&path=" + encodeURIComponent(path)).catch(() => []);
+      return Array.isArray(entries) ? entries : [];
+    };
+    const rootFiles = await listFiles("");
+    const hasFile = (files, name) => files.some((entry) => !entry.is_dir && entry.name === name);
+    if (!hasHytaleConfig) {
+      if (hasFile(rootFiles, "config.json")) {
+        hytaleFiles.unshift("config.json");
+      } else if (rootFiles.some((entry) => entry.is_dir && entry.name === "Server") &&
+                 hasFile(await listFiles("Server"), "config.json")) {
+        hytaleFiles.unshift("Server/config.json");
+      }
+    }
+    if (!hasHytaleNetwork && hasFile(rootFiles, "hytale-network.properties")) hytaleFiles.push("hytale-network.properties");
+    if (!main.isConnected) return;
+  }
+  const hytaleDocuments = [];
+  if (hytale && can("server.files.manage")) {
+    for (const path of hytaleFiles) {
+      const network = path === "hytale-network.properties";
+      if (!network && path.split("/").pop() !== "config.json") continue;
+      const url = "/files/content?server_id=" + encodeURIComponent(inst.id) + "&path=" + encodeURIComponent(path);
+      let data;
+      try {
+        const result = await api(url);
+        if (typeof result?.content !== "string") throw new Error("Could not load file.");
+        data = hytaleSettingsDocument(result.content, network);
+      } catch {
+        hytaleDocuments.push({ path, error: "Could not read " + path + ". The file editor is available below." });
+        continue;
+      }
+      hytaleDocuments.push({ path, url, network, data, fields: (network ? hytaleNetworkSettings : hytaleGameSettings).map((field) => {
+        const value = hytaleSettingValue(data, field);
+        let input;
+        if (field.options) {
+          const options = field.options.includes(value) ? field.options : [String(value), ...field.options];
+          input = el("select", { "aria-label": field.label }, options.map((option) => el("option", { value: option }, option === "PerPlayer" ? "Per player" : option)));
+          input.value = value;
+        } else {
+          input = el("input", {
+            type: field.kind,
+            "aria-label": field.label,
+            autocomplete: field.kind === "password" ? "new-password" : null,
+            value: field.kind === "checkbox" ? null : value,
+            min: field.kind === "number" ? 1 : null, max: field.max,
+            step: field.kind === "number" ? 1 : null, required: field.kind === "number" ? "" : null,
+          });
+          if (field.kind === "checkbox") input.checked = value === true;
+        }
+        return { ...field, input };
+      }) });
+    }
+    if (!main.isConnected) return;
+  }
+  const hytaleControls = hytaleDocuments.flatMap((document) => document.fields || []);
+  const showJava = d.has_java ?? !(bedrock || terraria);
   const configPath = (suffix = "") => `/configuration${suffix}?server_id=${encodeURIComponent(inst.id)}`;
   main.innerHTML = "";
 
-  const jvmEditable = !!(d.jvm && d.jvm.editable);
+  const jvmEditable = hytale || !!(d.jvm && d.jvm.editable);
   const memoryInputAttrs = {
     disabled: jvmEditable ? null : "disabled",
     title: jvmEditable ? "" : "Open the detected JVM source to change this value",
@@ -5212,11 +5609,11 @@ async function pageConfiguration(main) {
     el("option", { value: startupScript, disabled: startupScript ? null : "" }, startupScript || "No script selected"));
   const javaSel = el("select", { disabled: "" },
     el("option", { value: javaSelection }, javaSelection === "auto" ? "Automatic" : javaSelection));
-  const discoveryStatus = el("p", { class: "hint", role: "status" }, "Finding startup scripts and Java installations…");
+  const discoveryStatus = el("p", { class: "hint", role: "status" }, hytale ? "Finding Java 25 installations…" : "Finding startup scripts and Java installations…");
   scriptSel.value = startupScript;
 
   const props = d.properties || {};
-  const commonProps = bedrock ? [
+  const commonProps = hytale || terraria ? [] : bedrock ? [
     "server-name", "level-name", "level-seed", "gamemode", "force-gamemode", "difficulty",
     "allow-cheats", "max-players", "allow-list", "online-mode", "default-player-permission-level",
     "server-port", "server-portv6", "enable-lan-visibility", "transport", "server-udp-ports",
@@ -5306,6 +5703,8 @@ async function pageConfiguration(main) {
   const currentState = () => ({
     xms: xms.value,
     xmx: xmx.value,
+    hytaleSettings: Object.fromEntries(hytaleControls.map(({ key, kind, input }) =>
+      [key, kind === "checkbox" ? input.checked : input.value])),
     startupScript: scriptSel.value,
     javaSelection: javaSel.value,
     properties: Object.fromEntries(Object.entries(propInputs).map(([key, input]) => [key, input.value])),
@@ -5342,6 +5741,10 @@ async function pageConfiguration(main) {
     scriptSel.value = baseline.startupScript;
     javaSel.value = baseline.javaSelection;
     Object.entries(propInputs).forEach(([key, input]) => { input.value = baseline.properties[key]; });
+    for (const { key, kind, input } of hytaleControls) {
+      if (kind === "checkbox") input.checked = baseline.hytaleSettings[key];
+      else input.value = baseline.hytaleSettings[key];
+    }
     auto.checked = baseline.autostartEnabled;
     recover.checked = baseline.recoverAfterUncleanShutdown;
     delay.value = baseline.bootDelaySeconds;
@@ -5354,7 +5757,9 @@ async function pageConfiguration(main) {
 
   async function saveChanges() {
     if (saving || !isDirty()) return;
-    const invalidProperty = Object.values(propInputs).find((input) => !input.checkValidity());
+    const bindInput = hytaleControls.find(({ key }) => key === "bind-address")?.input;
+    bindInput?.setCustomValidity(validHytaleBindAddress(bindInput?.value.trim()) ? "" : "Enter an IPv4 or IPv6 address.");
+    const invalidProperty = [...Object.values(propInputs), ...hytaleControls.map(({ input }) => input)].find((input) => !input.checkValidity());
     if (invalidProperty) {
       invalidProperty.reportValidity();
       invalidProperty.focus();
@@ -5365,6 +5770,52 @@ async function pageConfiguration(main) {
     updateActions();
     try {
       let restartRequired = false;
+      const hytaleEdits = hytaleDocuments.filter(({ fields }) => fields?.some(
+        ({ key }) => next.hytaleSettings[key] !== baseline.hytaleSettings[key]));
+      if (hytaleEdits.some(({ network }) => !network) && !DEMO_MODE) {
+        const status = await api("/servers/" + inst.id + "/status");
+        if (!["stopped", "crashed"].includes(status?.state)) {
+          throw new Error("Stop this Hytale server before saving changes to config.json.");
+        }
+      }
+      const hytaleWrites = await Promise.all(hytaleEdits.map(async (document) => {
+        const current = await api(document.url);
+        if (typeof current?.content !== "string") throw new Error("Could not reload " + document.path + ".");
+        const data = hytaleSettingsDocument(current.content, document.network);
+        const changes = {};
+        for (const field of document.fields) {
+          const { key, kind, group } = field;
+          const value = next.hytaleSettings[key];
+          if (value === baseline.hytaleSettings[key]) continue;
+          if (hytaleSettingValue(data, field) !== hytaleSettingValue(document.data, field)) {
+            throw new Error(document.path + " changed since it was opened. Reload Configuration before saving.");
+          }
+          changes[key] = kind === "number" ? Number(value) : key === "bind-address" ? value.trim() : value;
+          if (!document.network) {
+            const target = group ? (data[group] ??= {}) : data;
+            target[key] = changes[key];
+          }
+        }
+        if (!document.network) {
+          const numbers = current.content.matchAll(/"(?:[^"\\]|\\.)*"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g);
+          if (Array.from(numbers).some(([, literal]) => {
+            const value = Number(literal);
+            return literal && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)));
+          })) {
+            throw new Error("Use the file editor for " + document.path + " to preserve numbers outside the form’s supported range.");
+          }
+        }
+        const content = document.network ? setHytaleNetworkProperties(current.content, changes)
+          : JSON.stringify(data, null, 2) + "\n";
+        return { document, changes, content, data: hytaleSettingsDocument(content, document.network) };
+      }));
+      for (const { document, changes, content, data } of hytaleWrites) {
+        const result = await api(document.url.split("&path=")[0], { method: "POST", json: { path: document.path, content } });
+        if (!result?.ok) throw new Error("Could not save " + document.path + ".");
+        document.data = data;
+        for (const key of Object.keys(changes)) baseline.hytaleSettings[key] = next.hytaleSettings[key];
+        restartRequired = true;
+      }
       if (next.xms !== baseline.xms || next.xmx !== baseline.xmx) {
         await api(configPath("/jvm"), { method: "POST", json: { xms: next.xms, xmx: next.xmx } });
         restartRequired = true;
@@ -5411,7 +5862,7 @@ async function pageConfiguration(main) {
         iconCard.resetPreview();
       }
 
-      baseline = currentState();
+      baseline = next;
       toast("Configuration saved" + (restartRequired ? " - restart required to apply some changes" : ""), "ok");
     } catch (e) {
       toast(e.message, "err");
@@ -5433,9 +5884,10 @@ async function pageConfiguration(main) {
   const bottomSave = actionButton("Save changes", "primary", saveChanges, saveButtons);
   bottomActions.append(bottomDiscard, bottomSave);
 
-  const controls = [xms, xmx, scriptSel, javaSel, auto, recover, delay, policy, ...Object.values(propInputs)];
+  const controls = [xms, xmx, scriptSel, javaSel, auto, recover, delay, policy, ...Object.values(propInputs),
+    ...hytaleControls.map(({ input }) => input)];
   controls.forEach((control) => {
-    control.addEventListener("input", updateActions);
+    control.addEventListener("input", () => { control.setCustomValidity(""); updateActions(); });
     control.addEventListener("change", updateActions);
   });
 
@@ -5450,13 +5902,34 @@ async function pageConfiguration(main) {
     );
   };
 
+  const configurationFiles = hytale ? hytaleFiles
+    : terraria ? ["serverconfig.txt"]
+    : ["server.properties", ...(bedrock ? ["allowlist.json", "permissions.json"] : showJava ? ["whitelist.json", "ops.json"] : [])];
+  const portFile = hytale ? "hytale-network.properties" : terraria ? "serverconfig.txt" : "server.properties";
+  let portShortcut;
   const serverPropertiesCard = el("div", { class: "card server-properties-card" },
-    can("server.files.manage")
+    can("server.files.manage") && configurationFiles.length
       ? el("div", { class: "server-properties-card-actions" },
-        ["server.properties", ...(bedrock ? ["allowlist.json", "permissions.json"] : showJava ? ["whitelist.json", "ops.json"] : [])].map((path) =>
-          el("button", { class: "btn ghost small", title: `Open ${path}`, onclick: () => openConfigurationFile(path) }, solarIcon("document-text-linear"), path)))
+        configurationFiles.map((path) => {
+          const button = el("button", { class: "btn ghost small", title: "Open " + path,
+            onclick: () => openConfigurationFile(path) }, solarIcon("document-text-linear"), path.split("/").pop());
+          if (path === portFile) portShortcut = button;
+          return button;
+        }))
       : null,
-    propRows.length
+    hytale ? [
+      ...hytaleDocuments.map(({ path, network, fields, error }) => el("section", { class: "flow-section hytale-configuration-file" },
+        el("h3", {}, network ? "Network" : "Game settings"), el("p", { class: "muted mono" }, path),
+        error ? el("p", { class: "notice" }, error) : [
+          el("p", { class: "hint" }, network ? "Network changes apply on the next start." : "Stop the server before saving game settings."),
+          el("div", { class: "server-properties-fields" }, fields.map(({ label, kind, input }) =>
+            el("div", { class: "field-row" }, kind === "checkbox"
+              ? el("label", { class: "check-row" }, input, label)
+              : el("label", {}, label, input)))),
+        ])),
+      can("server.files.manage") && !hytaleDocuments.some(({ network }) => network === false)
+        ? el("p", { class: "muted" }, "Hytale creates its game settings on first start.") : null,
+    ] : terraria ? null : propRows.length
       ? el("div", { class: "server-properties-fields" }, ...propRows)
       : el("p", { class: "muted" }, "No server.properties found yet (it is created on first start)."));
 
@@ -5467,32 +5940,38 @@ async function pageConfiguration(main) {
     ...(showJava ? [el("div", { class: "grid cols-2" },
       el("div", { class: "card" },
         el("h3", {}, "JVM memory"),
-        jvmSourceNote(d.jvm),
+        hytale ? null : jvmSourceNote(d.jvm),
         el("div", { class: "configuration-memory-fields" },
           el("div", { class: "field-row" }, el("label", {}, "Minimum (-Xms)", xms)),
           el("div", { class: "field-row" }, el("label", {}, "Maximum (-Xmx)", xmx)))),
       el("div", { class: "card" },
         el("h3", {}, "Startup"),
-        el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
+        hytale ? null : el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
         el("div", { class: "field-row flow-section" }, el("label", {}, "Java installation", javaSel)),
         discoveryStatus))] : []),
     el("h2", {}, "Server icon"),
     iconCard,
-    el("h2", {}, "server.properties"),
+    el("h2", {}, hytale ? "Configuration files" : terraria ? "serverconfig.txt" : "server.properties"),
     serverPropertiesCard,
     el("h2", {}, "Automation"),
     automationCard,
     bottomActions);
 
   updateActions();
+  if (S.configurationTarget === "port") {
+    S.configurationTarget = "";
+    const control = hytaleControls.find(({ key }) => key === "port")?.input || propInputs["server-port"] || portShortcut;
+    control?.focus({ preventScroll: true });
+    (control?.closest(".field-row") || control || serverPropertiesCard).scrollIntoView({ block: "center" });
+  }
   if (!showJava) return;
   api(configPath() + "&view=discovery").then(({ scripts, java }) => {
-    if (!scriptSel.isConnected) return;
+    if (!javaSel.isConnected) return;
     const scriptOptions = (scripts || []).map((script) => el("option", { value: script.path },
       `${script.path} (${script.modloader || "unknown"}, score ${script.score})`));
     if (!scriptOptions.some((option) => option.value === startupScript)) scriptOptions.unshift(scriptSel.options[0]);
-    const javaOptions = [el("option", { value: "auto" }, "Automatic"),
-      ...(java || []).map((install) => el("option", { value: install.path }, `${install.version} — ${install.path}`))];
+    const javaOptions = [el("option", { value: "auto" }, hytale ? "Automatic (Java 25)" : "Automatic"),
+      ...(java || []).filter((install) => !hytale || install.version === "25").map((install) => el("option", { value: install.path }, `${install.version} — ${install.path}`))];
     if (!javaOptions.some((option) => option.value === javaSelection)) javaOptions.push(javaSel.options[0]);
     scriptSel.replaceChildren(...scriptOptions);
     javaSel.replaceChildren(...javaOptions);
@@ -5502,11 +5981,11 @@ async function pageConfiguration(main) {
     javaSel.disabled = false;
     discoveryStatus.remove();
   }).catch(() => {
-    if (discoveryStatus.isConnected) discoveryStatus.textContent = "Startup scripts and Java installations could not be loaded.";
+    if (discoveryStatus.isConnected) discoveryStatus.textContent = hytale ? "Java installations could not be loaded." : "Startup scripts and Java installations could not be loaded.";
   });
 }
 
-// ----- backups --------------------------------------------------------------
+
 function gameTypesForServers(results) {
   const types = [{ id: "all", name: "All", mark: "All", theme: "other" }, ...SERVER_TYPES];
   if (DEMO_MODE) types.push({ id: "demo-placeholder", name: "Example game", mark: "E", theme: "other" });
@@ -5869,7 +6348,7 @@ function restoreBackup(b, server) {
     }]]);
 }
 
-// ----- schedules ------------------------------------------------------------
+
 function scheduleGamePath(type, servers) {
   const folders = servers.map(({ server }) => {
     const path = (server.server_directory || "").replace(/\/+$/, "");
@@ -6203,7 +6682,7 @@ function scheduleForm(server, s = null, duplicate = false) {
     }]]);
 }
 
-// ----- performance ----------------------------------------------------------
+
 async function pagePerformance(main) {
   const [history, overview] = await Promise.all([
     api("/metrics?hours=1"),
@@ -7254,8 +7733,8 @@ function syncDemoPerformanceStream() {
 
 setInterval(updatePerformanceFreshness, 1000);
 
-// overviewSparklineNode keeps Overview graphs visually light while exposing
-// exact samples through pointer and keyboard interaction.
+
+
 function overviewSparklineNode(title, points, fmt, options = {}) {
   const W = 320, H = 56, pad = 2;
   const values = points.map((point) => point.value);
@@ -7347,8 +7826,8 @@ function overviewSparklineNode(title, points, fmt, options = {}) {
   return wrapper;
 }
 
-// ----- servers (projects + import) ------------------------------------------
-function serverCardIcon(server) {
+
+function serverCardIcon(server, { fallbackOnly = false } = {}) {
   const gameArt = {
     "minecraft-java-modded": "/minecraft-java-modded-placeholder.webp",
     "minecraft-java-vanilla": "/minecraft-java-placeholder.webp",
@@ -7371,7 +7850,7 @@ function serverCardIcon(server) {
     loading: "lazy",
     decoding: "async",
   });
-  if (DEMO_MODE && (!server.demo_icon || server.demo_icon === "server-placeholder.png")) return fallback;
+  if (fallbackOnly || (DEMO_MODE && (!server.demo_icon || server.demo_icon === "server-placeholder.png"))) return fallback;
   const revision = encodeURIComponent(server.icon_revision || 0);
   const icon = el("img", {
     class: "server-card-icon",
@@ -7451,7 +7930,8 @@ function serverProviderLabel(server) {
   } else if (sourceHint.includes("quiltmc")) {
     inferredProvider = "quilt";
   }
-  const raw = String(server.modloader || (server.minecraft_version ? "vanilla" : "") || server.provider || inferredProvider || "unknown").trim();
+  const fallback = ["hytale", "terraria-vanilla"].includes(serverGameType(server)) ? "vanilla" : "unknown";
+  const raw = String(server.modloader || (server.minecraft_version ? "vanilla" : "") || server.provider || inferredProvider || fallback).trim();
   const key = normalizedProviderKey(raw);
   const favicon = PROVIDER_FAVICONS[key];
   const icon = favicon
@@ -7470,9 +7950,8 @@ function serverVersionSummary(server, playerCount = null) {
   const gameVersion = String(server.minecraft_version || "").trim();
   if (gameVersion) items.push(el("span", { class: "server-game-version" }, gameVersionIcon(), gameVersion));
   if (playerCount) items.push(playerCount);
-  const modifiedAt = server.updated_at || server.created_at;
-  if (modifiedAt) items.push(el("span", { class: "server-game-version" },
-    solarIcon("history-linear"), "Modified " + fmtTimeToMinute(modifiedAt)));
+  if (server.created_at) items.push(el("span", { class: "server-game-version" },
+    solarIcon("history-linear"), "Created " + fmtTimeToMinute(server.created_at)));
   const children = [];
   items.forEach((item, index) => {
     if (index) children.push(el("span", { "aria-hidden": "true" }, "·"));
@@ -7586,23 +8065,23 @@ function serverActionsMenu(server) {
   if (can("server.configuration.manage")) items.push(
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => renameProject(server) },
       solarIcon("pen-new-square-linear"), "Rename"));
-  if (server.server_directory_id && !server.directory_missing && can("server.import.manage")) items.push(
-    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => changeLinkedGame(server) },
-      gameVersionIcon(), "Correct game type"));
-  if (!server.directory_missing && can("server.files.manage")) items.push(worldDownloadMenuItem(server));
+  if (!server.directory_missing && can("server.import.manage")) items.push(
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => moveProject(server) },
+      solarIcon("folder-open-linear"), "Move"),
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => duplicateProject(server) },
+      solarIcon("copy-linear"), "Duplicate"));
+  const javaWorld = serverGameType(server).startsWith("minecraft-java-");
+  if (javaWorld && !server.directory_missing && can("server.files.manage")) items.push(worldDownloadMenuItem(server));
   if (!server.directory_missing && can("server.files.manage")) items.push(DEMO_MODE
     ? el("button", { class: "action-menu-item", type: "button", role: "menuitem",
       onclick: () => toast("Server downloads are unavailable in demo mode.", "ok") }, solarIcon("download-linear"), "Download server")
     : el("a", { class: "action-menu-item", role: "menuitem",
       href: `/api/servers/${server.id}/download`, download: `${server.slug}-server.zip` },
       solarIcon("download-linear"), "Download server"));
-  if (!server.directory_missing && can("server.import.manage")) items.push(
-    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => duplicateProject(server) },
-      solarIcon("copy-linear"), "Duplicate"));
-  if (DEMO_MODE && !server.directory_missing && can("server.import.manage")) items.push(
-    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => moveDemoServer(server) },
-      solarIcon("folder-open-linear"), "Move"));
-  if (!server.directory_missing && can("server.configuration.manage")) items.push(
+  if (server.server_directory_id && !server.directory_missing && can("server.import.manage")) items.push(
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => changeLinkedGame(server) },
+      gameVersionIcon(), "Correct game type"));
+  if (javaWorld && !server.directory_missing && can("server.configuration.manage")) items.push(
     el("button", { class: "action-menu-item danger", type: "button", role: "menuitem", onclick: () => resetWorld(server) },
       solarIcon("refresh-linear"), "Reset world"));
   if (can("server.import.manage")) items.push(
@@ -7619,24 +8098,132 @@ function defaultServerStoragePath(serverType) {
     ? "servers/minecraft-java/modded" : `servers/${serverType}`;
 }
 
-function moveDemoServer(server) {
-  const storagePath = defaultServerStoragePath(serverGameType(server));
-  const choices = el("select", {}, el("option", { value: "builtin" }, `Bonghos storage · ${storagePath}`),
-    el("option", { value: "custom" }, "Custom"));
-  const customPath = el("input", { placeholder: "/mnt/hdd/servers", autocomplete: "off" });
-  const customRow = el("div", { class: "field-row hidden" }, el("label", {}, "Destination path", customPath));
-  choices.addEventListener("change", () => customRow.classList.toggle("hidden", choices.value !== "custom"));
-  modal("Move server", [el("div", { class: "field-row" }, el("label", {}, "Destination", choices)), customRow], [
+function moveProject(server) {
+  const managedPath = `${defaultServerStoragePath(serverGameType(server))}/${server.slug}`;
+  const directories = S.serverDirectories.filter((dir) => dir.linked && dir.id !== server.server_directory_id);
+  const targets = [
+    ...(server.external_directory || server.server_directory !== managedPath
+      ? [{ id: 0, name: "Bonghos storage", path: managedPath }] : []),
+    ...directories.map((dir) => ({ id: dir.id, name: dir.path, path: `${dir.path}/${server.slug}` })),
+  ];
+  const choices = el("select", { id: "move-server-directory", required: "" },
+    el("option", { value: "" }, "Choose destination"),
+    targets.map((target) => el("option", { value: target.id }, target.name)));
+  const preview = el("p", { class: "muted mono server-directory-path", role: "status", hidden: "" });
+  const running = ["running", "starting", "stopping", "restarting", "orphaned"].includes(S.serverStates[server.id]?.state);
+  const description = running ? "Stop the server before moving it."
+    : `Move “${server.display_name}” to another storage location.`;
+  let submitting = false;
+  const destination = targets.length
+    ? el("div", { class: "field-row" }, el("label", { for: choices.id }, "Destination"), choices, preview)
+    : el("p", { class: "muted" }, "Link another directory on the Servers page to choose a destination.");
+  modal("Move server", [el("p", { class: "muted" }, description), destination], [
     ["Cancel", "ghost", (close) => close()],
-    ["Move", "primary", (close) => {
-      const path = customPath.value.trim().replace(/\/+$/, "");
-      if (choices.value === "custom" && !path.startsWith("/")) { toast("Enter an absolute destination path.", "err"); return; }
-      let dir = choices.value === "custom" ? DEMO_DIRECTORIES.find((entry) => entry.path === path && entry.linked) : null;
-      if (choices.value === "custom" && !dir) { dir = { id: Date.now(), path, linked: true }; DEMO_DIRECTORIES.push(dir); }
-      server.external_directory = !!dir;
-      server.server_directory_id = dir?.id || null;
-      server.server_directory = dir ? `${dir.path}/${server.demo_folder || server.slug}` : `${storagePath}/${server.slug}`;
-      close(); rerenderServerDirectories(); toast("Server moved in demo", "ok");
+    ["Move", "primary", async (close, event) => {
+      if (submitting || !choices.value) return;
+      const submit = event.currentTarget;
+      submitting = true;
+      submit.disabled = true;
+      try {
+        const result = await api(`/servers/${server.id}/move`, {
+          method: "POST", json: { directory_id: Number(choices.value) },
+        });
+        close();
+        watchServerMove(result.operation || {
+          id: result.operation_id, instance_id: server.id, kind: "move-server",
+          display_name: server.display_name, stage: "preparing_move",
+        }, true);
+      } catch (error) {
+        toast(error.message, "err");
+        submit.disabled = false;
+      } finally {
+        submitting = false;
+      }
+    }],
+  ]);
+  const submit = destination.closest(".modal").querySelector(".actions .btn.primary");
+  const update = () => {
+    const selected = targets.find((target) => String(target.id) === choices.value);
+    preview.textContent = selected?.path || "";
+    preview.hidden = !selected;
+    submit.disabled = submitting || running || !selected;
+  };
+  choices.addEventListener("change", update);
+  update();
+}
+
+function moveSelectedServers(servers) {
+  if (!servers.length) return;
+  const choices = el("select", { id: "bulk-server-destination", required: "" },
+    el("option", { value: "" }, "Choose destination"),
+    el("option", { value: "0" }, "Bonghos storage"),
+    (S.serverDirectories || []).filter((dir) => dir.linked).map((dir) => el("option", { value: dir.id }, dir.path)));
+  const field = el("div", { class: "field-row" }, el("label", { for: choices.id }, "Destination"), choices);
+  modal("Move servers", [
+    el("p", { class: "muted" }, `Move ${servers.length} selected ${servers.length === 1 ? "server" : "servers"}. Servers already in the destination are skipped.`),
+    field,
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Move", "primary", async (close, event) => {
+      if (!choices.value) return;
+      const button = event.currentTarget;
+      button.disabled = true;
+      const destinationID = Number(choices.value);
+      const errors = [];
+      let moved = 0;
+      for (const server of servers) {
+        if ((destinationID && server.server_directory_id === destinationID) ||
+            (!destinationID && !server.external_directory &&
+             server.server_directory === `${defaultServerStoragePath(serverGameType(server))}/${server.slug}`)) continue;
+        try {
+          const response = await api(`/servers/${server.id}/move`, { method: "POST", json: { directory_id: destinationID } });
+          watchServerMove(response.operation || { id: response.operation_id, instance_id: server.id, kind: "move-server",
+            display_name: server.display_name, stage: "preparing_move" });
+          let operation;
+          do {
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            const list = await api(`/servers/${server.id}/operations`);
+            operation = list.find((item) => item.id === response.operation_id);
+            if (!operation) throw new Error("Could not find the move operation");
+          } while (!operationDone(operation.stage));
+          if (operation.stage !== "completed") throw new Error(operation.error || "Move failed");
+          moved++;
+        } catch (error) { errors.push(`${server.display_name}: ${error.message}`); }
+      }
+      close();
+      if (errors.length) modal("Some servers could not be moved", errors.map((error) => el("p", {}, error)), [["Close", "ghost", (done) => done()]]);
+      else toast(moved ? `Moved ${moved} ${moved === 1 ? "server" : "servers"}` : "Servers are already in that destination", "ok");
+      await rerenderServerDirectories();
+    }],
+  ]);
+  const button = field.closest(".modal").querySelector(".actions .btn.primary");
+  button.disabled = true;
+  choices.addEventListener("change", () => { button.disabled = !choices.value; });
+}
+
+function deleteSelectedServers(servers, afterDelete) {
+  if (!servers.length) return;
+  const deleteFiles = el("input", { type: "checkbox" });
+  modal("Delete servers", [
+    el("p", {}, `Delete ${servers.length} selected ${servers.length === 1 ? "server" : "servers"}? Backups are kept unless removed separately.`),
+    el("label", { class: "check-row" }, deleteFiles, " Also delete the server files on disk"),
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Delete", "danger", async (close, event) => {
+      event.currentTarget.disabled = true;
+      const errors = [];
+      let deleted = 0;
+      for (const server of servers) {
+        try {
+          await api(`/servers/${server.id}?delete_files=${deleteFiles.checked}`, { method: "DELETE" });
+          deleted++;
+        } catch (error) { errors.push(`${server.display_name}: ${error.message}`); }
+      }
+      close();
+      afterDelete();
+      await rerenderServerDirectories();
+      if (errors.length) modal("Some servers could not be deleted", errors.map((error) => el("p", {}, error)), [["Close", "ghost", (done) => done()]]);
+      else toast(`Deleted ${deleted} ${deleted === 1 ? "server" : "servers"}`, "ok");
     }],
   ]);
 }
@@ -8014,9 +8601,13 @@ async function pageServers(main, createServerIfEmpty = false) {
       ? `${count.online} of ${count.max ?? "unknown"} players online` : "Player count unavailable" },
       solarIcon("users-group-rounded-linear"), count ? `${count.online}/${count.max ?? "—"}` : "—/—");
   };
+  let portConflicts = new Map();
   const statusPill = (server, layout) => {
-    const state = S.serverCardRequests.get(server.id) || stateFor(server);
-    return serverStatusBadge(state, { className: `server-card-status-${layout}` });
+    const actualState = stateFor(server);
+    const conflict = actualState === "crashed" ? portConflicts.get(server.id) : "";
+    const blocked = ["stopped", "crashed"].includes(actualState) && (blockedServerStarts.has(server.id) || conflict);
+    const state = S.serverCardRequests.get(server.id) || (blocked ? "blocked" : actualState);
+    return serverStatusBadge(state, { title: state === "blocked" ? conflict : "", className: `server-card-status-${layout}` });
   };
   const quickAction = (server) => {
     const state = stateFor(server);
@@ -8032,14 +8623,14 @@ async function pageServers(main, createServerIfEmpty = false) {
         const transition = action === "start" ? "starting" : "stopping";
         S.serverCardRequests.set(server.id, transition);
         S.updateServerCard?.(server.id);
-        if (action === "start") startNotification(server);
         if (action === "stop") stopNotification(server);
         try {
           await api(`/servers/${server.id}/${action}`, { method: "POST", json: {} });
+          if (action === "start") { blockedServerStarts.delete(server.id); startNotification(server); }
         } catch (error) {
-          if (action === "start") startNotifications.delete(String(server.id));
+          if (action === "start" && isPortConflict(error)) blockedServerStarts.add(server.id);
           if (action === "stop") stopNotifications.delete(String(server.id));
-          toast(error.message, "err");
+          toast(action === "start" ? startupErrorMessage(error) : error.message, "err");
         } finally {
           const previous = S.serverStates[server.id];
           const status = await api(`/servers/${server.id}/status`).catch(() => null);
@@ -8054,24 +8645,58 @@ async function pageServers(main, createServerIfEmpty = false) {
     button.disabled = !!pending || !["running", "stopped", "crashed"].includes(state);
     return attachScreenCaption(button, title);
   };
+  let selectingServers = false;
+  let selectionBar;
+  const selectedServers = new Set();
+  let visibleServers = [];
+  const updateSelection = () => {
+    if (!selectionBar) return;
+    selectionBar.hidden = !selectingServers;
+    selectionBar.querySelector("strong").textContent = `Selected ${selectedServers.size}`;
+    selectionBar.querySelectorAll(".server-bulk-action").forEach((button) => { button.disabled = !selectedServers.size; });
+  };
+  const setSelectingServers = (enabled) => {
+    selectingServers = enabled;
+    if (!enabled) selectedServers.clear();
+    updateSelection();
+    draw(search.value.trim().toLowerCase());
+  };
+  const syncSelectedServer = (server, checked) => {
+    if (checked) selectedServers.add(server.id);
+    else selectedServers.delete(server.id);
+    cardsHost.querySelectorAll(`[data-selection-id="${server.id}"]`).forEach((input) => { input.checked = checked; });
+    updateSelection();
+  };
+  const selectionInput = (server) => selectingServers ? el("input", {
+    class: "server-selection-input", type: "checkbox", checked: selectedServers.has(server.id) ? "" : null,
+    "data-selection-id": server.id, "aria-label": `Select ${server.display_name}`,
+    onchange: (event) => syncSelectedServer(server, event.currentTarget.checked),
+  }) : null;
   const serverCard = (server) => el("div", {
     class: "card server-card" + (server.id === S.selectedServerId ? " is-selected" : ""), id: `server-card-${server.id}`,
     onclick: (event) => {
-      if (event.defaultPrevented || event.target.closest("a, button, [role='menu']")) return;
-      openServerOverview(server);
+      if (event.defaultPrevented || event.target.closest("a, button, input, [role='menu']")) return;
+      if (selectingServers) {
+        syncSelectedServer(server, !selectedServers.has(server.id));
+      } else openServerOverview(server);
     },
   },
     serverCardIcon(server),
-    statusPill(server, "mobile"),
+    el("span", { class: "server-card-mobile-status-group" }, statusPill(server, "mobile"), selectionInput(server)),
     el("div", { class: "server-card-body" },
       el("div", { class: "toolbar compact" },
         el("strong", {}, el("a", {
           class: "server-card-name", href: "#overview",
-          onclick: (event) => { event.preventDefault(); openServerOverview(server); },
+          onclick: (event) => {
+            event.preventDefault();
+            if (selectingServers) {
+              syncSelectedServer(server, !selectedServers.has(server.id));
+            } else openServerOverview(server);
+          },
         }, server.display_name)),
         server.directory_missing ? el("span", { class: "tag warn" }, "Folder unavailable") : "",
         el("div", { class: "spacer" }),
-        statusPill(server, "desktop")),
+        el("span", { class: "server-card-desktop-status-group" }, statusPill(server, "desktop"), selectionInput(server))),
       el("div", { class: "muted mono" }, server.slug),
       el("div", { class: "server-card-summary" }, serverVersionSummary(server, playerCountNode(server))),
       el("div", { class: "row-actions action-row-spaced server-card-actions" },
@@ -8088,7 +8713,7 @@ async function pageServers(main, createServerIfEmpty = false) {
         serverActionsMenu(server))));
   const cardsHost = el("div", { class: "server-directory-groups", id: "server-directory-groups" });
   const directories = S.serverDirectories || [];
-  let filterMode = "name-asc";
+  let filterMode = "running-first";
   const byName = (a, b) => String(a.display_name || "").localeCompare(String(b.display_name || ""), undefined, { sensitivity: "base", numeric: true });
   const draw = (query = "") => {
     const selected = types.find((type) => type.id === S.serverType) || types[0];
@@ -8100,52 +8725,73 @@ async function pageServers(main, createServerIfEmpty = false) {
     visible.sort((a, b) => {
       if (filterMode === "name-desc") return -byName(a, b);
       if (filterMode === "running-first") return Number(stateFor(b) === "running") - Number(stateFor(a) === "running") || byName(a, b);
-      if (filterMode === "modified-newest") return (Date.parse(b.updated_at || b.created_at) || 0) - (Date.parse(a.updated_at || a.created_at) || 0) || byName(a, b);
-      if (filterMode === "modified-oldest") return (Date.parse(a.updated_at || a.created_at) || 0) - (Date.parse(b.updated_at || b.created_at) || 0) || byName(a, b);
+      if (filterMode === "created-newest") return (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0) || byName(a, b);
+      if (filterMode === "created-oldest") return (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0) || byName(a, b);
       if (filterMode === "game-version") return String(a.minecraft_version || "").localeCompare(String(b.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
       if (filterMode === "game-version-desc") return String(b.minecraft_version || "").localeCompare(String(a.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
       if (filterMode === "modloader") return String(a.modloader || "").localeCompare(String(b.modloader || ""), undefined, { sensitivity: "base" }) || String(a.modloader_version || "").localeCompare(String(b.modloader_version || ""), undefined, { numeric: true }) || byName(a, b);
       if (filterMode === "modloader-desc") return String(b.modloader || "").localeCompare(String(a.modloader || ""), undefined, { sensitivity: "base" }) || String(b.modloader_version || "").localeCompare(String(a.modloader_version || ""), undefined, { numeric: true }) || byName(a, b);
       return byName(a, b);
     });
+    visibleServers = visible;
     const groups = [];
     const builtIn = visible.filter((server) => !server.external_directory);
     const standalone = visible.filter((server) => server.external_directory && !server.server_directory_id);
-    const section = (title, subtitle, servers, empty, actions = null) => el("section", { class: "server-directory-group" },
-      el("div", { class: "server-directory-heading" },
-        el("div", {}, el("h2", {}, title), subtitle ? el("span", { class: "muted mono" }, subtitle) : null),
-        actions),
-      servers.length ? el("div", { class: "grid cols-2" }, ...servers.map(serverCard)) : el("p", { class: "muted" }, empty));
+    const section = (title, subtitle, servers, empty, actions = null, members = servers) => {
+      const identity = [el("h2", {}, title), subtitle ? el("span", { class: "muted mono" }, subtitle) : null];
+      const selectGroup = () => {
+        const select = members.some((server) => !selectedServers.has(server.id));
+        for (const server of members) {
+          if (select) selectedServers.add(server.id);
+          else selectedServers.delete(server.id);
+        }
+        draw(search.value.trim().toLowerCase());
+      };
+      return el("section", { class: "server-directory-group" },
+        el("div", { class: "server-directory-heading" },
+          selectingServers && members.length
+            ? el("button", { class: "server-directory-select", type: "button",
+              "aria-label": `Toggle selection for ${title}${subtitle ? " " + subtitle : ""}`,
+              "aria-pressed": String(members.every((server) => selectedServers.has(server.id))), onclick: selectGroup }, identity)
+            : el("div", {}, identity),
+          actions),
+        servers.length ? el("div", { class: "grid cols-2" }, ...servers.map(serverCard)) : el("p", { class: "muted" }, empty));
+    };
     const filtered = !!query || filterMode.endsWith("-only");
     const showStorage = selected.id === "minecraft-java-modded" || selected.id === "all";
     if (selected.id === "all") {
       for (const type of types.filter((item) => item.id !== "all")) {
         const servers = builtIn.filter((server) => serverGameType(server) === type.id);
-        if (servers.length) groups.push(section(type.name, defaultServerStoragePath(type.id), servers, ""));
+        if (servers.length) groups.push(section(type.name, defaultServerStoragePath(type.id), servers, "", null,
+          S.servers.filter((server) => !server.external_directory && serverGameType(server) === type.id)));
       }
       if (!groups.length && !filtered && !visible.length) groups.push(section("Servers", "", [], "No servers yet."));
     } else if (builtIn.length || !filtered) groups.push(section(selected.name, defaultServerStoragePath(selected.id), builtIn,
-      filtered ? "No matching servers." : `No ${selected.name} servers yet.`));
+      filtered ? "No matching servers." : `No ${selected.name} servers yet.`, null,
+      S.servers.filter((server) => !server.external_directory && serverGameType(server) === selected.id)));
     for (const dir of directories) {
       const servers = visible.filter((server) => server.server_directory_id === dir.id);
       if (!servers.length && (!showStorage || (filtered && !(query && dir.path.toLowerCase().includes(query))))) continue;
       groups.push(section(dir.linked ? "Linked" : "Unlinked", dir.path, servers,
         dir.linked ? (filtered ? "No matching servers." : "No servers linked here yet.") : "Relink this directory to restore its projects. This notice remains visible for 24 hours after unlinking.",
-        can("server.import.manage") ? serverDirectoryMenu(dir) : null));
+        can("server.import.manage") ? serverDirectoryMenu(dir) : null,
+        S.servers.filter((server) => server.server_directory_id === dir.id)));
     }
-    if (standalone.length) groups.push(section("Individually linked servers", "", standalone, ""));
+    if (standalone.length) groups.push(section("Individually linked servers", "", standalone, "", null,
+      S.servers.filter((server) => server.external_directory && !server.server_directory_id)));
     const empty = selected.id === "all" ? (S.servers.length ? "No matching servers." : "No servers yet.")
       : counts.get(selected.id) ? "No matching servers." : `No ${selected.name} servers yet.`;
     clearScreenCaption(cardsHost);
     cardsHost.replaceChildren(...(groups.length ? groups : [el("p", { class: "muted" }, empty)]));
+    updateSelection();
   };
   const search = pageSearchInput("servers", draw);
   const filter = pageFilterMenu("Filter servers", [
     ["name-asc", "Name: A-Z"],
     ["name-desc", "Name: Z-A"],
     ["running-first", "Running servers first"],
-    ["modified-newest", "Modified: Newest"],
-    ["modified-oldest", "Modified: Oldest"],
+    ["created-newest", "Created: Newest"],
+    ["created-oldest", "Created: Oldest"],
     ["game-version", "Game version: Ascending"],
     ["game-version-desc", "Game version: Descending"],
     ["modloader", "Modloader: A-Z"],
@@ -8174,10 +8820,27 @@ async function pageServers(main, createServerIfEmpty = false) {
     runtimeAction.replaceChildren(...(button ? [button] : []));
     card.querySelector(".server-card-summary").replaceChildren(serverVersionSummary(server, playerCountNode(server)));
   };
-  const actions = can("server.import.manage") ? [
-    el("button", { class: "btn ghost", onclick: () => linkServerDirectory() }, solarIcon("folder-open-linear"), "Link directory"),
-    el("button", { class: "btn primary", onclick: () => createServerWizard(S.serverType) }, "Create Server"),
-  ] : [];
+  const selectedList = () => S.servers.filter((server) => selectedServers.has(server.id));
+  const bulkMove = () => moveSelectedServers(selectedList());
+  const bulkDelete = () => deleteSelectedServers(selectedList(), () => setSelectingServers(false));
+  selectionBar = el("div", { class: "file-selection-bar server-selection-bar", hidden: "" },
+    el("strong", { class: "file-selection-count" }, "Selected 0"),
+    can("server.import.manage") ? el("button", { class: "btn ghost small server-bulk-action", type: "button", disabled: "", onclick: bulkMove },
+      solarIcon("folder-open-linear"), "Move") : null,
+    can("server.import.manage") ? el("button", { class: "btn danger small server-bulk-action", type: "button", disabled: "", onclick: bulkDelete },
+      solarIcon("trash-bin-trash-linear"), "Delete") : null,
+    el("button", { class: "file-selection-close", type: "button", "aria-label": "Exit selection mode",
+      onclick: () => setSelectingServers(false) }, solarIcon("close-linear")));
+  const menu = overflowActionsMenu("Server page actions", [
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+      onclick: () => setSelectingServers(!selectingServers) }, solarIcon("check-circle-linear"), "Select"),
+    ...(can("server.import.manage") ? [el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+      onclick: () => linkServerDirectory() }, solarIcon("folder-open-linear"), "Link directory")] : []),
+  ], "server-page-menu");
+  attachScreenCaption($(".action-menu-trigger", menu), "More actions");
+  const actions = [el("div", { class: "row-actions server-page-actions" },
+    can("server.import.manage") ? el("button", { class: "btn primary", onclick: () => createServerWizard(S.serverType) }, "Create Server") : null,
+    menu)];
   const typeStrip = el("div", { class: "server-type-strip", role: "group", "aria-label": "Server types" },
     ...types.map((type) => {
       const count = type.id === "all" ? S.servers.length : counts.get(type.id) || 0;
@@ -8212,7 +8875,11 @@ async function pageServers(main, createServerIfEmpty = false) {
     ], overviewBackButton(), "mobile-header-action-row"),
     el("div", { id: "ops-host" }, ...(ops || []).map(opCard)),
     typeStrip,
+    selectionBar,
     cardsHost);
+  for (const op of ops || []) {
+    if (op.kind === "move-server") watchServerMove(op);
+  }
   const nextExpiry = directories.filter((dir) => !dir.linked && dir.unlinked_at)
     .map((dir) => Date.parse(dir.unlinked_at) + 24 * 60 * 60 * 1000)
     .filter((expiry) => Number.isFinite(expiry))
@@ -8250,6 +8917,25 @@ async function pageServers(main, createServerIfEmpty = false) {
     if (cardsHost.isConnected && S.page === "servers") setTimeout(refreshPlayerCounts, 15000);
   };
   void refreshPlayerCounts();
+  let portCheckVersion = 0;
+  S.refreshServerPortConflicts = async () => {
+    if (!cardsHost.isConnected || S.page !== "servers") return;
+    const version = ++portCheckVersion;
+    const crashed = S.servers.filter((server) => stateFor(server) === "crashed" && !server.directory_missing);
+    const hasRunningPorts = Object.values(S.serverStates).some(
+      (status) => status.state === "running" && status.detail?.endpoints?.length);
+    const results = hasRunningPorts ? await Promise.all(crashed.map(async (server) => {
+      const overview = await api("/servers/" + server.id + "/overview").catch(() => null);
+      return [server.id, overview?.state === "crashed" ? overview.endpoints || [] : []];
+    })) : [];
+    if (!cardsHost.isConnected || S.page !== "servers" || version !== portCheckVersion) return;
+    const previous = portConflicts;
+    portConflicts = new Map(results.map(([id, endpoints]) => [id, overlappingServerPort(id, endpoints)]));
+    for (const id of new Set([...previous.keys(), ...portConflicts.keys()])) {
+      if ((previous.get(id) || "") !== (portConflicts.get(id) || "")) S.updateServerCard?.(id);
+    }
+  };
+  void S.refreshServerPortConflicts();
   activatePendingServerTarget();
 }
 
@@ -8262,21 +8948,181 @@ function activatePendingServerTarget() {
   return true;
 }
 
+const operationCardUpdates = new WeakMap();
+const watchedServerMoves = new Set();
+const operationDone = (stage) => ["completed", "failed", "cancelled"].includes(stage);
+
+function watchServerMove(op, reveal = false) {
+  if (!op?.id || !S.me || S.page !== "servers" || operationDone(op.stage)) return;
+  const host = $("#ops-host");
+  let card = host?.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
+  if (!card && host) {
+    card = opCard(op);
+    host.prepend(card);
+  }
+  if (reveal && card) card.scrollIntoView({ block: "nearest" });
+  if (watchedServerMoves.has(op.id)) return;
+  watchedServerMoves.add(op.id);
+
+  const poll = async () => {
+    if (!S.me || S.page !== "servers") {
+      watchedServerMoves.delete(op.id);
+      return;
+    }
+    const snapshots = await api(`/servers/${op.instance_id}/operations`).catch(() => []);
+    const next = snapshots?.find((snapshot) => snapshot.id === op.id);
+    if (next && operationDone(next.stage)) {
+      if (next.stage === "completed") await rerenderServerDirectories();
+      watchedServerMoves.delete(op.id);
+      if (S.me) updateOperation(next, "move_snapshot");
+      return;
+    }
+    if (next) updateOperation(next, "move_snapshot");
+    setTimeout(poll, 900);
+  };
+  setTimeout(poll, 250);
+}
+
 function opCard(op) {
-  const pct = op.total_bytes > 0 ? Math.min(100, (op.bytes_processed / op.total_bytes) * 100) : null;
-  return el("div", { class: "card list-card", "data-op": op.id },
-    el("div", { class: "toolbar compact" },
-      el("strong", {}, op.kind), el("span", { class: "tag" }, op.stage.replace(/_/g, " ")),
-      el("div", { class: "spacer" }),
-      ["completed", "failed", "cancelled"].includes(op.stage) ? "" :
-        el("button", { class: "btn ghost", onclick: async () => {
-          try { await api(`/operations/${op.id}/cancel`, { method: "POST", json: {} }); } catch (e) { toast(e.message, "err"); }
-        } }, "Cancel")),
-    el("div", { class: "progress" + (pct === null ? " indeterminate" : "") },
-      el("div", { style: `width:${pct === null ? 35 : pct}%` })),
-    el("div", { class: "muted detail-note" },
-      op.status_message || op.message || "", pct !== null ? ` ${fmtBytes(op.bytes_processed)} / ${fmtBytes(op.total_bytes)}` : ` ${fmtBytes(op.bytes_processed || 0)}`),
-    op.error ? el("div", { class: "error" }, op.error) : "");
+  const name = el("strong", { class: "operation-name" });
+  const stage = el("span", { class: "operation-stage", role: "status" });
+  const percent = el("span", { class: "muted", "aria-hidden": "true" });
+  const artwork = el("div", { class: "operation-artwork", "aria-hidden": "true" });
+  const fill = el("div");
+  const bar = el("div", { class: "progress", role: "progressbar",
+    "aria-label": op.kind === "move-server" ? "Server transfer progress" : "Operation progress" }, fill);
+  const sizes = el("span", { class: "muted" });
+  const metricLabel = el("span");
+  const moving = op.kind === "move-server";
+  const transferMetric = el("div", { class: "operation-byte-count" },
+    solarIcon(moving ? "folder-open-linear" : "download-linear"), metricLabel, sizes);
+  const speed = el("span", { class: "muted" });
+  const status = el("div", { class: "muted detail-note" });
+  const error = el("div", { class: "error" });
+  let current = op;
+  let pending = false;
+  let iconSource;
+  const action = async (button, path, options) => {
+    if (pending) return;
+    pending = true;
+    button.setAttribute("aria-busy", "true");
+    clearScreenCaption(button);
+    try {
+      const result = await api(`/operations/${encodeURIComponent(op.id)}/${path}`, options);
+      if (result?.id) apply(result);
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      pending = false;
+      button.removeAttribute("aria-busy");
+    }
+  };
+  const pause = el("button", { class: "btn ghost icon-button", type: "button",
+    onclick: () => action(pause, "download", { method: "PUT", json: { paused: !current.download_paused } }) });
+  attachScreenCaption(pause, () => pause.getAttribute("aria-label"));
+  const cancel = attachScreenCaption(el("button", { class: "btn ghost icon-button", type: "button", "aria-label": "Cancel download",
+    onclick: () => action(cancel, "cancel", { method: "POST", json: {} }) }, solarIcon("close-linear")),
+    () => cancel.getAttribute("aria-label"));
+  const metrics = el("div", { class: "operation-metrics" }, transferMetric, speed);
+  const card = el("div", { class: "card list-card operation-card" + (moving ? " operation-move" : ""), "data-op": op.id },
+    artwork, el("div", { class: "operation-body" },
+      name,
+      el("div", { class: "operation-progress-row" }, bar, pause, cancel),
+      el("div", { class: "operation-state" }, stage, percent),
+      metrics, status, error));
+
+  if (moving) {
+    const state = card.querySelector(".operation-state");
+    const row = card.querySelector(".operation-progress-row");
+    const spinner = el("span", { class: "operation-spinner", "aria-hidden": "true", hidden: "" });
+    state.prepend(spinner);
+    state.tabIndex = 0;
+    row.append(sizes);
+    card.querySelector(".operation-body").insertBefore(state, row);
+  }
+
+  function apply(next) {
+    current = next;
+    const downloading = next.stage === "downloading";
+    if (moving || downloading || ["install-vanilla-java", "install-bedrock", "import-url"].includes(next.kind)) {
+      card.classList.add("transfer-pixels");
+    }
+    const paused = downloading && next.download_paused;
+    const finished = operationDone(next.stage);
+    const total = Number(next.total_bytes) || 0;
+    const done = Number(next.bytes_processed) || 0;
+    const knownTotal = total > 0;
+    const pct = knownTotal ? Math.max(0, Math.min(100, done / total * 100)) : 0;
+    const serverID = next.instance_id || op.instance_id;
+    const server = serverID ? S.servers.find((entry) => entry.id === serverID) : null;
+    const kinds = { "install-vanilla-java": "Minecraft Java", "install-bedrock": "Minecraft Bedrock", "import-url": "Server archive" };
+    const gameTypes = { "install-vanilla-java": "minecraft-java-vanilla", "install-bedrock": "minecraft-bedrock-vanilla" };
+    const fallbackType = next.detail?.server_type || op.detail?.server_type || gameTypes[next.kind] || "other";
+    const nextIconSource = server
+      ? `${server.id}:${server.icon_revision}:${server.demo_icon}:${serverGameType(server)}`
+      : fallbackType;
+    if (iconSource !== nextIconSource) {
+      artwork.replaceChildren(serverCardIcon(server || { server_type: fallbackType }, { fallbackOnly: !server }));
+      iconSource = nextIconSource;
+    }
+    const titles = { receiving_upload: "Receiving files", verifying_download: "Verifying download",
+      validating_installation: "Validating installation", moving_to_destination: moving ? "Moving" : "Installing",
+      preparing_move: "Preparing", copying_move: "Copying", finalizing_move: "Finalizing" };
+    name.textContent = next.display_name || server?.display_name || next.detail?.display_name ||
+      op.display_name || kinds[next.kind] || (next.kind || "Operation").replace(/[-_]/g, " ");
+    name.title = name.textContent;
+    const stageLabel = paused ? "Paused" : titles[next.stage] || next.stage.replace(/_/g, " ").replace(/^./, char => char.toUpperCase());
+    if (stage.textContent !== stageLabel) stage.textContent = stageLabel;
+    bar.classList.toggle("indeterminate", !knownTotal && !paused && !finished);
+    bar.classList.toggle("is-paused", !!paused);
+    fill.style.width = knownTotal ? `${pct}%` : paused ? "35%" : next.stage === "completed" ? "100%" : "0%";
+    const reportedPct = knownTotal ? (moving ? Math.floor(pct) : Math.round(pct)) : next.stage === "completed" ? 100 : null;
+    percent.textContent = reportedPct === null ? "" : `${reportedPct}%`;
+    const finalizing = moving && next.stage === "finalizing_move";
+    percent.hidden = reportedPct === null || finalizing;
+    if (moving) {
+      card.querySelector(".operation-spinner").hidden = !finalizing;
+      const state = card.querySelector(".operation-state");
+      const description = next.status_message || next.message || "";
+      state.title = description;
+      state.setAttribute("aria-label", [stageLabel, description].filter(Boolean).join(". "));
+      if (finalizing) {
+        bar.classList.remove("indeterminate");
+        fill.style.width = "100%";
+        bar.setAttribute("aria-valuenow", "100");
+      }
+    }
+    if (finalizing) bar.setAttribute("aria-valuenow", "100");
+    else if (reportedPct === null) bar.removeAttribute("aria-valuenow");
+    else bar.setAttribute("aria-valuenow", String(reportedPct));
+    const canManage = can("server.import.manage");
+    pause.hidden = !canManage || !next.can_pause_download;
+    cancel.hidden = !canManage || !next.cancellable;
+    const pauseLabel = paused ? "Resume download" : "Pause download";
+    if (pause.getAttribute("aria-label") !== pauseLabel) {
+      pause.setAttribute("aria-label", pauseLabel);
+      pause.replaceChildren(solarIcon(paused ? "play-linear" : "pause-linear"));
+    }
+    cancel.setAttribute("aria-label", downloading ? "Cancel download" : "Cancel operation");
+    metricLabel.textContent = moving ? "Transferred" : downloading ? "Downloaded" : "Processed";
+    if (downloading) {
+      const mb = bytes => `${(bytes / 1_000_000).toFixed(1)} MB`;
+      sizes.textContent = knownTotal ? `${mb(done)} / ${mb(total)}` : mb(done);
+      speed.textContent = `${((Number(next.current_speed_bytes_per_second) || 0) / 1_000_000).toFixed(1)} MB/s`;
+    } else {
+      sizes.textContent = knownTotal ? `${fmtBytes(done)} / ${fmtBytes(total)}` : done ? fmtBytes(done) : "";
+      speed.textContent = "";
+    }
+    metrics.hidden = moving || !sizes.textContent;
+    speed.hidden = !downloading;
+    status.textContent = next.status_message || next.message || "";
+    status.hidden = moving || downloading || !status.textContent;
+    error.textContent = next.error || "";
+    error.hidden = !error.textContent;
+  }
+  operationCardUpdates.set(card, apply);
+  apply(op);
+  return card;
 }
 
 function updateOperation(op, type) {
@@ -8286,12 +9132,24 @@ function updateOperation(op, type) {
     return;
   }
   if (type === "installed") { toast("Server installed: " + (op.display_name || op.slug), "ok"); refreshServers().then(() => { if (S.page === "servers") renderPage(); }); return; }
+  if (op.kind === "move-server" && type === "operation") {
+    watchServerMove(op);
+    return;
+  }
+  if (op.kind === "move-server" && can("server.import.manage")) {
+    if (op.stage === "completed") toast(DEMO_MODE ? "Server moved in demo" : "Server moved", "ok");
+    if (op.stage === "failed") toast(op.error || "Could not move the server.", "err");
+  }
   const host = $("#ops-host");
   if (!host) return;
   const existing = host.querySelector(`[data-op="${op.id}"]`);
-  const fresh = opCard(op);
-  if (existing) existing.replaceWith(fresh); else host.prepend(fresh);
-  if (["completed", "failed", "cancelled"].includes(op.stage)) setTimeout(() => fresh.remove(), 8000);
+  const card = existing || opCard(op);
+  if (existing) operationCardUpdates.get(existing)?.(op);
+  else host.prepend(card);
+  if (["completed", "failed", "cancelled"].includes(op.stage)) setTimeout(() => {
+    clearScreenCaption(card);
+    card.remove();
+  }, 8000);
 }
 
 function deleteProject(s2) {
@@ -8310,7 +9168,9 @@ function deleteProject(s2) {
     }]]);
 }
 
-function uploadArchiveChunk(operationID, offset, chunk, onProgress, onXHR) {
+async function uploadArchiveChunk(operationID, offset, chunk, onProgress, onXHR, isCancelled, retry = false) {
+  const token = await requestCSRF(retry);
+  if (isCancelled()) throw new Error("Upload cancelled");
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     onXHR(xhr);
@@ -8318,24 +9178,29 @@ function uploadArchiveChunk(operationID, offset, chunk, onProgress, onXHR) {
     xhr.addEventListener("load", () => {
       let data = {};
       try { data = JSON.parse(xhr.responseText); } catch {}
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new Error(data.error || `Upload chunk failed (HTTP ${xhr.status})`));
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+      } else if (!retry && isCSRFRejection(xhr.status, data)) {
+        resolve(uploadArchiveChunk(operationID, offset, chunk, onProgress, onXHR, isCancelled, true));
+      } else {
+        reject(new Error(data.error || "Upload chunk failed (HTTP " + xhr.status + ")"));
+      }
     });
     xhr.addEventListener("error", () => reject(new Error("Upload failed: connection lost")));
     xhr.addEventListener("abort", () => reject(new Error("Upload cancelled")));
     xhr.open("PUT", `/api/imports/upload/${encodeURIComponent(operationID)}/chunk`);
     xhr.withCredentials = true;
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    xhr.setRequestHeader("X-Bonghos-CSRF", csrfToken);
+    xhr.setRequestHeader("X-Bonghos-CSRF", token);
     xhr.setRequestHeader("X-Bonghos-Upload-Offset", String(offset));
     xhr.send(chunk);
   });
 }
 
-// Archives are uploaded as small, ordered requests. Besides making retries
-// cheaper, this stays below reverse-proxy request limits (Cloudflare rejects a
-// single request above the plan's upload cap) without loading the file into
-// browser or server memory.
+
+
+
+
 function uploadArchive(file, displayName) {
   const host = $("#ops-host");
   const started = Date.now();
@@ -8402,6 +9267,7 @@ function uploadArchive(file, displayName) {
           file.slice(offset, end),
           (chunkLoaded) => updateProgress(baseOffset + chunkLoaded),
           (xhr) => { currentXHR = xhr; },
+          () => cancelled,
         );
         currentXHR = null;
         offset = Number(result.offset);
@@ -8433,7 +9299,14 @@ function uploadCreateArchive(file, displayName, serverType, settings) {
   const bar = el("div", { style: "width:0%" });
   const line = el("div", { class: "muted", style: "margin-top:6px" }, "Preparing upload…");
   const xhr = new XMLHttpRequest();
-  const cancelBtn = el("button", { class: "btn ghost", onclick: () => xhr.abort() }, "Cancel");
+  let cancelled = false;
+  let retried = false;
+  const cancelBtn = el("button", { class: "btn ghost", onclick: () => {
+    cancelled = true;
+    xhr.abort();
+    card.remove();
+    toast("Upload cancelled", "ok");
+  } }, "Cancel");
   const card = el("div", { class: "card", style: "margin-bottom:14px" },
     el("div", { class: "toolbar", style: "margin-bottom:8px" },
       el("strong", {}, "Uploading " + file.name),
@@ -8465,6 +9338,11 @@ function uploadCreateArchive(file, displayName, serverType, settings) {
 
   xhr.addEventListener("load", () => {
     let d = {}; try { d = JSON.parse(xhr.responseText); } catch {}
+    if (!retried && isCSRFRejection(xhr.status, d)) {
+      retried = true;
+      void sendUpload();
+      return;
+    }
     card.remove();
     if (xhr.status >= 200 && xhr.status < 300) {
       toast("Upload complete — the host is now extracting and installing it", "ok");
@@ -8473,17 +9351,27 @@ function uploadCreateArchive(file, displayName, serverType, settings) {
     }
   });
   xhr.addEventListener("error", () => { card.remove(); toast("Upload failed: connection lost", "err"); });
-  xhr.addEventListener("abort", () => { card.remove(); toast("Upload cancelled", "ok"); });
 
   const fd = new FormData();
   fd.append("display_name", displayName);
   fd.append("server_type", serverType);
   if (settings) fd.append("settings", JSON.stringify(settings));
   fd.append("archive", file);
-  xhr.open("POST", "/api/imports/upload");
-  xhr.withCredentials = true;
-  xhr.setRequestHeader("X-Bonghos-CSRF", csrfToken);
-  xhr.send(fd);
+  async function sendUpload() {
+    try {
+      const token = await requestCSRF(retried);
+      if (cancelled) return;
+      xhr.open("POST", "/api/imports/upload");
+      xhr.withCredentials = true;
+      xhr.setRequestHeader("X-Bonghos-CSRF", token);
+      xhr.send(fd);
+    } catch (error) {
+      if (cancelled) return;
+      card.remove();
+      toast(error.message, "err");
+    }
+  }
+  void sendUpload();
 }
 
 async function createServerWizard(initialType, sourcePage = $("#main")) {
@@ -8603,6 +9491,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       el("label", {}, "Game port", moddedPort), el("label", {}, "Max players", moddedPlayers)));
   const javaID = "minecraft-java-vanilla";
   const bedrockID = "minecraft-bedrock-vanilla";
+  const hytaleID = "hytale";
   const officialChoice = method.querySelector('[value="official"]');
   const version = el("select");
   const bedrockZip = method.querySelector('[value="bedrock-zip"]');
@@ -8637,6 +9526,46 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     el("label", { class: "inline-option check-row" }, license, el("span", {},
       "I accept the ", el("a", { href: "https://www.minecraft.net/eula", target: "_blank", rel: "noopener noreferrer" }, "Minecraft EULA"),
       " and have read the ", el("a", { href: "https://privacy.microsoft.com/privacystatement", target: "_blank", rel: "noopener noreferrer" }, "Microsoft Privacy Statement"), ".")));
+
+  const hytaleJava = el("select", {}, el("option", { value: "auto" }, "Automatic (Java 25)"));
+  const hytaleJavaStatus = el("span", { class: "hint", role: "status" });
+  const hytalePort = el("input", { type: "number", min: "1", max: "65535", placeholder: "5520" });
+  const hytalePortRow = el("label", {}, "Game port (UDP)", hytalePort);
+  const hytaleSourceHint = el("p", { class: "hint" });
+  const hytaleSetup = el("div", { class: "field-row official-install hidden" },
+    el("div", { class: "grid cols-2" },
+      el("label", {}, "Java installation", hytaleJava, hytaleJavaStatus), hytalePortRow),
+    el("span", { class: "hint" }, "If Hytale asks you to sign in on first start, run ", el("code", {}, "/auth login device"), " in Console."));
+
+  let hytaleJavaRequested = false;
+  async function loadHytaleJava() {
+    if (hytaleJavaRequested || !can("server.configuration.manage")) return;
+    hytaleJavaRequested = true;
+    try {
+      const installs = await api("/java?server_type=hytale");
+      for (const install of installs) {
+        hytaleJava.append(el("option", { value: install.path }, `Java 25 · ${install.path}`));
+      }
+      if (!installs.length) hytaleJavaStatus.textContent = "Install Java 25 on the host before starting the server.";
+    } catch {
+      hytaleJavaRequested = false;
+      hytaleJavaStatus.textContent = "Couldn’t look up installed Java runtimes.";
+    }
+  }
+  const syncHytaleSource = () => {
+    const hytale = game.value === hytaleID;
+    hytaleSourceHint.hidden = !hytale;
+    hytaleSetup.classList.toggle("hidden", !hytale);
+    if (!hytale) return;
+    const folder = method.value === "dir";
+    hytalePortRow.hidden = folder && dirMode.value === "link";
+    hytaleSourceHint.replaceChildren(...(folder
+      ? ["Choose the folder containing ", el("code", {}, "Assets.zip"), " and ", el("code", {}, "Server/HytaleServer.jar"), ". Flat layouts also work."]
+      : ["Use the server archive produced by the ",
+        el("a", { href: "https://support.hytale.com/hc/en-us/articles/45326769420827-Hytale-Server-Manual", target: "_blank", rel: "noopener noreferrer" }, "official Hytale Downloader guide"),
+        ". The archive needs the server JAR and ", el("code", {}, "Assets.zip"), "."]));
+  };
+  dirMode.addEventListener("change", syncHytaleSource);
 
   let catalogRequest = 0;
   const catalogs = new Map();
@@ -8682,12 +9611,18 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     if (useDefaultPath) serverPath.value = defaultServerPath;
     const java = game.value === javaID;
     const bedrock = game.value === bedrockID;
+    const hytale = game.value === hytaleID;
     const hasOfficialDownload = java || bedrock;
     officialChoice.hidden = !hasOfficialDownload;
     officialChoice.disabled = !hasOfficialDownload;
     bedrockZip.hidden = !bedrock;
     bedrockZip.disabled = !bedrock;
-    method.value = hasOfficialDownload ? "official" : "url";
+    name.placeholder = hytale ? "My Hytale Server" : "My Minecraft Server";
+    method.querySelector('[value="local"]').textContent = "Existing archive on host";
+    localPath.placeholder = hytale ? "/path/to/game.zip" : "/home/user/Downloads/pack.tar.gz";
+    dirPath.placeholder = hytale ? "/path/to/hytale-server" : "/home/user/existing-server";
+    method.value = hasOfficialDownload?"official":hytale?"upload":"url";
+    if (hytale) loadHytaleJava();
     port.value = bedrock ? "19132" : "25565";
     players.value = bedrock ? "10" : "20";
     ipv6Row.hidden = !bedrock;
@@ -8699,7 +9634,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   method.addEventListener("change", () => {
     const official = method.value === "official";
     const local = method.value === "bedrock-zip";
-    serverPathRow.classList.toggle("hidden", !DEMO_MODE && !official && !local);
+    serverPathRow.classList.toggle("hidden", game.value === hytaleID || (!DEMO_MODE && !official && !local));
     rowVersion.classList.toggle("hidden", !official && !local);
     moddedSettings.classList.toggle("hidden", game.value !== "minecraft-java-modded");
     versionRow.hidden = local;
@@ -8710,6 +9645,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     rowURL.classList.toggle("hidden", method.value !== "url");
     rowLocal.classList.toggle("hidden", method.value !== "local");
     rowDir.classList.toggle("hidden", method.value !== "dir");
+    syncHytaleSource();
     if (official) loadVersions();
     else catalogRequest++;
   });
@@ -8744,16 +9680,25 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     el("div", { class: "field-row" }, el("span", {}, "Game"), gameStrip),
     el("div", { class: "field-row create-server-name" }, el("label", {}, "Server folder name", name), slugPrev),
     serverPathRow,
-    el("div", { class: "field-row" }, el("label", {}, "Method", method)),
-    rowVersion, rowUpload, rowURL, rowLocal, rowDir, moddedSettings,
+    el("div", { class: "field-row" }, el("label", {}, "Method", method), hytaleSourceHint),
+    rowVersion, rowUpload, rowURL, rowLocal, rowDir, moddedSettings, hytaleSetup,
   ], [
     ["Cancel", "ghost", (c) => c()],
     ["Create Server", "primary", async (c, event) => {
       try {
-        const settings = game.value === "minecraft-java-modded" ? {
+        const modded = game.value === "minecraft-java-modded";
+        const hytale = game.value === hytaleID;
+        const link = method.value === "dir" && dirMode.value === "link";
+        if (hytale) {
+          if (!name.value.trim()) throw new Error("Enter a server folder name.");
+          if (method.value === "local" && !localPath.value.trim().startsWith("/")) throw new Error("Enter the absolute path of the Hytale archive.");
+          if (method.value === "dir" && !dirPath.value.trim().startsWith("/")) throw new Error("Enter the absolute path of the Hytale folder.");
+          if (!link && !hytalePort.checkValidity()) throw new Error("Enter a valid Hytale UDP port.");
+        }
+        const settings = modded ? {
           motd: moddedMotd.value, port: moddedPort.value, max_players: moddedPlayers.value,
-        } : undefined;
-        if (settings && ![moddedPort, moddedPlayers].every((input) => input.checkValidity())) {
+        } : hytale ? { port: link ? "" : hytalePort.value, java_selection: hytaleJava.value } : undefined;
+        if (modded && ![moddedPort, moddedPlayers].every((input) => input.checkValidity())) {
           throw new Error("Enter a valid game port and player limit.");
         }
         if (["official", "bedrock-zip"].includes(method.value)) {
@@ -8790,20 +9735,20 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
           c(); navigate("servers");
           toast("Download started on the host — you can close this page", "ok");
         } else if (method.value === "local") {
-          await api("/imports/local-archive", { method: "POST", json: { path: localPath.value, display_name: name.value, server_type: game.value, settings } });
+          await api("/imports/local-archive", { method: "POST", json: { path: hytale ? localPath.value.trim() : localPath.value, display_name: name.value, server_type: game.value, settings } });
           c(); navigate("servers");
         } else {
           if (dirMode.value === "link") {
             confirmModal("Link external directory",
               "Linked directories stay outside the Bonghos home: they are NOT included in exports or the normal Bonghos migration, and Bonghos will operate on files in place. Continue?",
               "Link it", async () => {
-                await api("/imports/existing-directory", { method: "POST", json: { path: dirPath.value, display_name: name.value, server_type: game.value, mode: "link", confirm_link: true, settings } });
+                await api("/imports/existing-directory", { method: "POST", json: { path: hytale ? dirPath.value.trim() : dirPath.value, display_name: name.value, server_type: game.value, mode: "link", confirm_link: true, settings } });
                 c();
                 navigate("servers");
               });
             return;
           }
-          await api("/imports/existing-directory", { method: "POST", json: { path: dirPath.value, display_name: name.value, server_type: game.value, mode: dirMode.value, settings } });
+          await api("/imports/existing-directory", { method: "POST", json: { path: hytale ? dirPath.value.trim() : dirPath.value, display_name: name.value, server_type: game.value, mode: dirMode.value, settings } });
           c(); navigate("servers");
         }
       } catch (e) { toast(e.message, "err"); }
@@ -8922,7 +9867,7 @@ function importWizard() {
     }]]);
 }
 
-// ----- activity --------------------------------------------------------------
+
 const SECURITY_ACTIVITY_ACTION = /^(login_|passkey_|invitation_|role_|account_|sessions_|user_|turnstile_)/;
 const isSecurityActivity = (event) => SECURITY_ACTIVITY_ACTION.test(String(event?.action || ""));
 
@@ -8976,7 +9921,7 @@ async function pageActivity(main) {
   draw();
 }
 
-// ----- users -----------------------------------------------------------------
+
 function groupedPermissionCatalog(catalog) {
   const groups = new Map();
   for (const definition of catalog || []) {
@@ -10484,7 +11429,7 @@ function playitSettingsSection(initialConfig) {
     clearTimeout(pollTimer);
     if (requestPending || pollRequest || !section.isConnected) return;
     const pendingTunnel = config.connections?.some((route) => route.tunnel_id && !route.public_address
-      && (!route.status || route.pending || route.status === "Forwarding mismatch"));
+      && (!route.status || route.pending || ["Forwarding mismatch", "paused", "configured"].includes(route.status)));
     const pendingAllocation = config.named_tunnels?.some((tunnel) => tunnel.reserved && !tunnel.public_address);
     if ((editorRoot?.isConnected && (config.claim_pending || (pendingAllocation && Date.now() < pollUntil)))
       || (Date.now() < pollUntil && config.enabled && config.secret_configured
@@ -10622,13 +11567,14 @@ function playitSettingsSection(initialConfig) {
   const removeRoute = (server, route) => {
     const title = route.external ? "Remove external address" : "Delete Playit tunnel";
     const serverName = server?.name || "this server";
-    const message = route.named ? (route.name ? `Delete “${route.name}”?` : "Delete this tunnel?")
+    const message = route.named || route.target_mode === "port" ? (route.name ? `Delete “${route.name}”?` : "Delete this tunnel?")
       : route.external ? `Remove the public address for ${serverName} from Bonghos?`
         : `Delete the public tunnel for ${serverName}? Players will lose access through this address.`;
     modal(title, [el("p", {}, message)], [
       ["Cancel", "ghost", (close) => close()],
       [route.external ? "Remove address" : "Delete tunnel", "danger", (close, event) => run(async () => {
         if (route.named) await hostRequest(`/named-tunnels/${route.id}`, "DELETE");
+        else if (route.target_mode === "port") await hostRequest(`/tunnel/target/${encodeURIComponent(route.tunnel_id)}`, "DELETE");
         else await serverRequest(server, route.external ? "/external" : "/tunnel", "DELETE");
         close();
         await refresh();
@@ -10636,8 +11582,8 @@ function playitSettingsSection(initialConfig) {
     ]);
   };
 
-  const availableServers = () => (config.servers || []).filter((server) => {
-    if (config.connections?.some((route) => route.server_id === server.id)) return false;
+  const availableServers = (currentServerID) => (config.servers || []).filter((server) => {
+    if (server.id !== currentServerID && config.connections?.some((route) => route.server_id === server.id)) return false;
     const project = S.servers.find((item) => item.id === server.id);
     return serverGameType(project || server).startsWith("minecraft-java-");
   });
@@ -10683,14 +11629,81 @@ function playitSettingsSection(initialConfig) {
     }
   }, control);
 
+  function tunnelTargetPicker(route, server, key, prior) {
+    const assigned = !!server || route.target_mode === "port";
+    let mode = prior?.querySelector("[data-target-mode][aria-pressed=true]")?.dataset.targetMode
+      || (route.target_mode === "port" ? "port" : "server");
+    let selectedID = prior?.querySelector("select")?.value || String(server?.id || "");
+    let portValue = prior?.querySelector("input")?.value ?? String(route.local_port || "");
+    const form = el("div", { class: "playit-tunnel-target", "data-tunnel-target-picker": "" });
+    const save = (target, control) => run(async () => {
+      const source = route.named ? { named_tunnel_id: route.id } : { tunnel_id: key };
+      const result = await hostRequest("/tunnel/target", "PUT", { ...source, ...target });
+      changingTunnel = null;
+      if (key !== result.tunnel_id) expandedTunnels.delete(key);
+      expandedTunnels.add(result.tunnel_id);
+      pollUntil = Date.now() + 90000;
+      await refresh();
+      editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(result.tunnel_id)}"] summary`)?.focus({ preventScroll: true });
+      toast(result.notice || "Tunnel target saved", result.notice ? "err" : "ok");
+    }, control);
+    const renderTarget = (focus) => {
+      const choices = el("div", { class: "segmented-choice playit-choice", role: "group", "aria-label": "Tunnel target type" },
+        [["server", "Game server"], ["port", "Local port"]].map(([value, label]) => el("button", {
+          type: "button", class: `btn${mode === value ? " active" : ""}`,
+          "data-target-mode": value, "data-playit-focus": `target-${key}-${value}`,
+          "aria-pressed": String(mode === value),
+          onclick: () => {
+            if (value === mode) return;
+            selectedID = form.querySelector("select")?.value ?? selectedID;
+            portValue = form.querySelector("input")?.value ?? portValue;
+            mode = value;
+            renderTarget(true);
+          },
+        }, label)));
+      if (mode === "server") {
+        const match = availableServers(server?.id).map((entry) => entry.id === server?.id && !entry.local_address && route.local_port
+          ? { ...entry, local_address: `127.0.0.1:${route.local_port}` } : entry);
+        const picker = tunnelServerPicker(match, assigned ? "Save game server target" : "Assign game server",
+          (selected, control) => save({ server_id: selected.id }, control), selectedID, key);
+        form.replaceChildren(choices, picker,
+          el("p", { class: "muted" }, "Forwarding pauses when the assigned server stops."));
+      } else {
+        const port = el("input", {
+          type: "number", inputmode: "numeric", min: 1, max: 65535, step: 1, required: "",
+          placeholder: "Local port", "aria-label": "Local port", "data-playit-focus": `port-${key}`, value: portValue,
+          oninput: () => { add.disabled = !port.validity.valid; },
+        });
+        const label = assigned ? "Save local port target" : "Assign local port";
+        const add = attachScreenCaption(el("button", {
+          class: "btn ghost small bot-route-add", type: "submit", "aria-label": label,
+          disabled: port.validity.valid ? null : "",
+        }, assigned ? solarIcon("diskette-linear") : el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), label);
+        form.replaceChildren(choices, el("form", {
+          class: "bot-route-picker playit-port-picker",
+          onsubmit: (event) => {
+            event.preventDefault();
+            save({ local_port: port.valueAsNumber }, add);
+          },
+        }, port, add), el("p", { class: "muted" }, "Forwards TCP traffic to whichever service listens on this port at 127.0.0.1."));
+      }
+      if (focus) choices.querySelector("[aria-pressed=true]").focus({ preventScroll: true });
+    };
+    renderTarget(false);
+    return form;
+  }
+
   function tunnelRow(route, server) {
     const key = tunnelKey(route);
     const project = server && S.servers.find((item) => item.id === server.id);
     const gameState = server && S.serverStates[server.id]?.state;
     const localAddress = server && !route.external && route.local_port ? `127.0.0.1:${route.local_port}` : "";
-    const status = route.named ? "No game server assigned" : route.external ? "External address"
+    const portTarget = route.target_mode === "port";
+    const status = route.named ? "No target assigned" : route.external ? "External address"
       : route.status === "missing" ? "Tunnel missing"
       : !config.enabled ? "Playit off"
+      : route.forwarding_paused || route.status === "paused" ? "Forwarding paused"
+      : route.status === "Forwarding mismatch" ? route.status
       : route.public_address ? (config.agent_online ? "Tunnel ready" : "Agent offline")
       : !route.status || ["configured", "pending"].includes(route.status) ? "Activating tunnel" : route.status;
     const title = route.name || route.public_address || (route.external ? "External address" : "Playit tunnel");
@@ -10698,11 +11711,12 @@ function playitSettingsSection(initialConfig) {
     const repair = server && !route.external && canManageTunnels()
       && (route.status === "missing" || route.status === "Forwarding mismatch");
     const linkedAgent = config.secret_configured && config.management_mode === "bonghos";
-    const assignable = !server && linkedAgent && (route.named || route.assignable);
-    const canChangeServer = server && linkedAgent && route.tunnel_id && !route.external && !route.pending
-      && route.status !== "missing" && route.status !== "Forwarding mismatch" && route.public_address;
-    const changingServer = canChangeServer && changingTunnel === key;
-    const selectedID = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"] select`)?.value;
+    const hasTarget = !!server || portTarget;
+    const assignable = !hasTarget && linkedAgent && (route.named || route.assignable);
+    const canChangeTarget = hasTarget && linkedAgent && route.tunnel_id && !route.external && !route.pending
+      && route.status !== "missing";
+    const changingTarget = canChangeTarget && changingTunnel === key;
+    const prior = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"] [data-tunnel-target-picker]`);
     const panel = el("details", {
       class: "bot-container playit-tunnel-row",
       "data-tunnel-key": key,
@@ -10718,13 +11732,13 @@ function playitSettingsSection(initialConfig) {
     });
     const actions = el("div", { class: "bot-route-buttons playit-server-actions" },
       repair ? button("Repair tunnel", "ghost small", (control) => saveTunnel(server, control)) : null,
-      canChangeServer ? button(changingServer ? "Cancel" : "Change server", "ghost small", () => {
-        changingTunnel = changingServer ? null : key;
+      canChangeTarget ? button(changingTarget ? "Cancel" : "Change target", "ghost small", () => {
+        changingTunnel = changingTarget ? null : key;
         renderEditor();
         const row = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"]`);
-        row?.querySelector(changingServer ? ".playit-server-actions button" : "select")?.focus();
+        row?.querySelector(changingTarget ? ".playit-server-actions button" : "[data-target-mode][aria-pressed=true]")?.focus();
       }) : null,
-      server || route.named ? attachScreenCaption(el("button", {
+      hasTarget || route.named ? attachScreenCaption(el("button", {
         class: "btn danger small bot-route-remove", type: "button", "aria-label": removeLabel,
         onclick: () => removeRoute(server, route),
       }, solarIcon("trash-bin-trash-linear")), removeLabel) : null);
@@ -10738,28 +11752,17 @@ function playitSettingsSection(initialConfig) {
         route.public_address ? el("div", { class: "playit-tunnel-address" },
           el("span", { class: "muted" }, "Public address"), copyAddressButton(route.public_address, "Playit address")) : null,
         route.reserved && !route.public_address ? el("p", { class: "muted", role: "status" }, "Waiting for Playit to allocate an address.") : null,
-        el("div", { class: "playit-tunnel-target" },
-          el("span", { class: "muted" }, "Game server"),
-          server ? el("div", { class: "bot-route-identity playit-assigned-server" }, project ? serverCardIcon(project) : null,
-            el("span", { class: "bot-route-copy" }, el("strong", {}, server.name),
-              gameState || localAddress ? el("span", { class: "bot-route-meta" },
-                gameState ? el("span", { class: "muted" }, `Server ${gameState}`) : null,
-                localAddress ? el("span", { class: "muted mono", title: "Local server address" }, localAddress) : null) : null))
-            : assignable
-              ? tunnelServerPicker(availableServers(), "Assign game server", (selected, control) =>
-                saveTunnel(selected, control, route.named ? { named_tunnel_id: route.id } : { tunnel_id: key }),
-                selectedID, key)
-              : el("p", { class: "muted" }, "This tunnel is unavailable for managed assignment.")),
-        changingServer ? tunnelServerPicker(availableServers(), "Link selected server", (selected, control) => run(async () => {
-          await serverRequest(selected, "/tunnel/assignment", "PUT", {
-            source_server_id: server.id, tunnel_id: route.tunnel_id,
-          });
-          changingTunnel = null;
-          pollUntil = Date.now() + 90000;
-          await refresh();
-          editorRoot?.querySelector(`[data-tunnel-key="${CSS.escape(key)}"] summary`)?.focus({ preventScroll: true });
-          toast("Tunnel server changed", "ok");
-        }, control), selectedID, key) : null,
+        hasTarget ? el("div", { class: "playit-tunnel-target" },
+          el("span", { class: "muted" }, portTarget ? "Local port" : "Game server"),
+          portTarget ? el("span", { class: "mono" }, `127.0.0.1:${route.local_port}`)
+            : el("div", { class: "bot-route-identity playit-assigned-server" }, project ? serverCardIcon(project) : null,
+              el("span", { class: "bot-route-copy" }, el("strong", {}, server.name),
+                gameState || localAddress ? el("span", { class: "bot-route-meta" },
+                  gameState ? el("span", { class: "muted" }, `Server ${gameState}`) : null,
+                  localAddress ? el("span", { class: "muted mono", title: "Local server address" }, localAddress) : null) : null)))
+          : null,
+        assignable || changingTarget ? tunnelTargetPicker(route, server, key, prior)
+          : !hasTarget ? el("p", { class: "muted" }, "This tunnel is unavailable for managed assignment.") : null,
         actions));
     return panel;
   }
@@ -11177,9 +12180,9 @@ async function pageSettings(main) {
         }, "Source"))));
 }
 
-// ---------------------------------------------------------------------------
-// activation page (invited users land on /activate/<token>)
-// ---------------------------------------------------------------------------
+
+
+
 function authBrandLogo() {
   const symbol = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   symbol.setAttribute("class", "brand-symbol");
@@ -11200,19 +12203,13 @@ async function invitationApi(path, opts = {}) {
   if (DEMO_MODE) return demoApi(path, opts);
   const method = opts.method || "GET";
   const headers = { ...(opts.headers || {}) };
-  if (method !== "GET") {
-    const csrfResponse = await fetch("/api/auth/csrf", { credentials: "same-origin" });
-    const csrf = await csrfResponse.json();
-    if (!csrfResponse.ok) throw new Error(csrf.error || "Could not start the invitation request.");
-    headers["X-Bonghos-CSRF"] = csrf.csrf;
-  }
   const request = { ...opts, method, headers, credentials: "same-origin" };
   if (opts.json !== undefined) {
     headers["Content-Type"] = "application/json";
     request.body = JSON.stringify(opts.json);
     delete request.json;
   }
-  const response = await fetch("/api" + path, request);
+  const response = await fetchWithCSRF("/api" + path, request);
   let data = null;
   try { data = await response.json(); } catch { /* empty response */ }
   if (!response.ok) throw new Error(data?.error || response.statusText || "Invitation request failed.");
@@ -11470,7 +12467,7 @@ async function activationFlow(token) {
   }
 }
 
-// ---------------------------------------------------------------------------
+
 const activateMatch = location.pathname.match(/^\/activate\/([A-Za-z0-9_-]+)/);
 if (DEMO_MODE && (DEMO_VIEW === "invite" || activateMatch)) activationFlow(DEMO_INVITE_TOKEN);
 else if (activateMatch) activationFlow(activateMatch[1]);
@@ -11480,7 +12477,7 @@ else {
 }
 startConnectivityMonitor();
 
-// All operating pages share the same explicit EULA agreement flow.
+
 function eulaNotice(accepted, projectId = S.selectedServerId || S.activeId) {
   if (accepted !== false) return null;
   return el("div", { class: "notice" },
