@@ -373,7 +373,7 @@ func (c *Client) createMinecraftTunnel(ctx context.Context, secret, agentID, nam
 type TunnelAllocation struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
-	Active     bool   `json:"active"`
+	Active     *bool  `json:"active"`
 	Allocation struct {
 		Status string `json:"status"`
 		Data   struct {

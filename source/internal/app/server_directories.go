@@ -249,8 +249,13 @@ func (a *App) scanLinkedDirectory(dir linkedDirectory, auto bool) (directoryDisc
 	if err != nil {
 		return result, err
 	}
+	pending := make(map[string]bool)
+	for _, move := range a.pendingServerMoves() {
+		pending[move.Source] = true
+		pending[move.Destination] = true
+	}
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if pending[filepath.Join(dir.Path, entry.Name())] || !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		path, info, err := a.directoryChild(dir, entry.Name())

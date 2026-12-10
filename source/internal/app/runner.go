@@ -20,6 +20,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
+	"github.com/Chansovisoth/Bonghos/internal/playit"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
@@ -126,7 +127,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	return r.startNoLock(ctx)
 }
 
-func (r *Runner) validateStartable(inst *instance.Instance) error {
+func (r *Runner) validateStartable(ctx context.Context, inst *instance.Instance) error {
 	if err := r.app.checkStorage(inst); err != nil {
 		return err
 	}
@@ -152,10 +153,13 @@ func (r *Runner) validateStartable(inst *instance.Instance) error {
 			}
 		}
 	}
-	if err := r.app.checkPorts(inst, profile); err != nil {
+	if err := r.app.checkPorts(inst, profile); !errors.Is(err, playit.ErrReservedPort) {
 		return err
 	}
-	return nil
+	if err := r.app.releaseStoppedPlayitPorts(ctx, inst, profile); err != nil {
+		return err
+	}
+	return r.app.checkPorts(inst, profile)
 }
 
 func containsEulaTrue(s string) bool {
@@ -264,7 +268,7 @@ func (r *Runner) startNoLock(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := r.validateStartable(inst); err != nil {
+	if err := r.validateStartable(ctx, inst); err != nil {
 		return err
 	}
 	previousStart := ""

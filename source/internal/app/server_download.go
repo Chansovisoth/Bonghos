@@ -68,6 +68,10 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeServerZip(r *http.Request, dest *os.File, root string) error {
+	return writeProjectZip(r, dest, root, "")
+}
+
+func writeProjectZip(r *http.Request, dest *os.File, root, prefix string) error {
 	archive := zip.NewWriter(dest)
 	err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
@@ -90,7 +94,7 @@ func writeServerZip(r *http.Request, dest *os.File, root string) error {
 		if err != nil {
 			return err
 		}
-		header.Name = filepath.ToSlash(rel)
+		header.Name = filepath.ToSlash(filepath.Join(prefix, rel))
 		if info.IsDir() {
 			header.Name += "/"
 		} else {

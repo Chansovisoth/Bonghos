@@ -15,7 +15,7 @@ func TestModdedImportSettingsPreservePackValues(t *testing.T) {
 	if err := os.WriteFile(path, []byte("# pack\nmotd=Pack MOTD\nserver-port=25565\nmax-players=12\nlevel-name=custom\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	settings := moddedImportSettings{Port: "25570"}
+	settings := importSettings{Port: "25570"}
 	if err := settings.validate(game.ModdedJava); err != nil {
 		t.Fatal(err)
 	}
@@ -31,10 +31,10 @@ func TestModdedImportSettingsPreservePackValues(t *testing.T) {
 			t.Errorf("missing %q in %s", expected, data)
 		}
 	}
-	if err := (moddedImportSettings{Port: "65536"}).validate(game.ModdedJava); err == nil {
+	if err := (importSettings{Port: "65536"}).validate(game.ModdedJava); err == nil {
 		t.Fatal("accepted out-of-range port")
 	}
-	if err := (moddedImportSettings{MOTD: "bad\nserver-port=1"}).validate(game.ModdedJava); err == nil {
+	if err := (importSettings{MOTD: "bad\nserver-port=1"}).validate(game.ModdedJava); err == nil {
 		t.Fatal("accepted multiline MOTD")
 	}
 }

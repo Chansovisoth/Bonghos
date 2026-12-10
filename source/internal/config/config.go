@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -135,6 +136,8 @@ func InitHome(home string) error {
 // Config models system/config/bonghos.toml. A deliberately small hand-rolled
 // TOML subset (key = value, [section]) keeps runtime dependencies at zero.
 type Config struct {
+	LANBindAddress       string
+	LANTrustedSubnet     netip.Prefix
 	BindAddress          string
 	Port                 int
 	AllowInsecureHTTPURL bool
@@ -192,6 +195,17 @@ func Load(home string) (*Config, error) {
 		switch k {
 		case "bind_address":
 			c.BindAddress = v
+		case "lan_bind_address":
+			c.LANBindAddress = v
+		case "lan_trusted_subnet":
+			c.LANTrustedSubnet = netip.Prefix{}
+			if v != "" {
+				prefix, err := netip.ParsePrefix(v)
+				if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() {
+					return nil, errors.New("lan_trusted_subnet must be an IPv4 network in CIDR notation")
+				}
+				c.LANTrustedSubnet = prefix
+			}
 		case "port":
 			c.Port = atoi(v, c.Port)
 		case "allow_insecure_http_url":
@@ -224,6 +238,25 @@ func Load(home string) (*Config, error) {
 			c.LogLevel = v
 		}
 	}
+	lanIP, _ := netip.ParseAddr(c.LANBindAddress)
+	if c.LANBindAddress != "" {
+		if !lanIP.Is4() || !lanIP.IsPrivate() {
+			return nil, errors.New("lan_bind_address must be a private IPv4 address")
+		}
+	}
+	if subnet := c.LANTrustedSubnet; subnet.IsValid() {
+		private := false
+		for _, block := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
+			network := netip.MustParsePrefix(block)
+			if network.Bits() <= subnet.Bits() && network.Contains(subnet.Addr()) {
+				private = true
+				break
+			}
+		}
+		if !private || !subnet.Contains(lanIP) {
+			return nil, errors.New("lan_trusted_subnet must be private and contain lan_bind_address")
+		}
+	}
 	return c, nil
 }
 
@@ -232,6 +265,12 @@ func Save(home string, c *Config) error {
 	var b strings.Builder
 	b.WriteString("# Bonghos configuration\n\n[web]\n")
 	fmt.Fprintf(&b, "bind_address = %q\n", c.BindAddress)
+	if c.LANBindAddress != "" {
+		fmt.Fprintf(&b, "lan_bind_address = %q\n", c.LANBindAddress)
+	}
+	if c.LANTrustedSubnet.IsValid() {
+		fmt.Fprintf(&b, "lan_trusted_subnet = %q\n", c.LANTrustedSubnet)
+	}
 	fmt.Fprintf(&b, "port = %d\n", c.Port)
 	fmt.Fprintf(&b, "session_hours = %d\n\n", c.SessionHours)
 	b.WriteString("[downloads]\n")

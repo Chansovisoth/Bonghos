@@ -206,6 +206,11 @@ func (a *App) serverRoute(mux *http.ServeMux, method, legacy, endpoint string,
 				return
 			}
 			defer release()
+			inst, err = a.Instances.ByID(inst.ID)
+			if err != nil {
+				writeErr(w, http.StatusNotFound, err)
+				return
+			}
 			if err := a.checkStorage(inst); err != nil {
 				writeErr(w, 409, err)
 				return

@@ -579,6 +579,22 @@ func javaVersionOf(bin string) string {
 	return "unknown"
 }
 
+// JavaInstallAt reads the version of a configured JDK without running it.
+func JavaInstallAt(path string) (JavaInstall, bool) {
+	if !filepath.IsAbs(path) || filepath.Base(path) != "java" {
+		return JavaInstall{}, false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return JavaInstall{}, false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return JavaInstall{}, false
+	}
+	return JavaInstall{Path: resolved, Version: javaVersionOf(resolved)}, true
+}
+
 // ResolveJava maps a java_selection (auto | java | java-17 | /path) to an
 // executable path, or an error listing the discovered options.
 func ResolveJava(selection string) (string, error) {

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/download"
 	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
@@ -628,7 +629,7 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 }
 
 func (a *App) downloadOfficial(ctx context.Context, opID string, artifact officialArtifact, filename string) error {
-	a.Operations.SetStage(opID, "downloading", "Downloading Minecraft "+artifact.Version)
+	a.Operations.SetStage(opID, operations.StageConnecting, "Connecting to Minecraft")
 	response, err := fetchMojang(ctx, artifact.URL)
 	if err != nil {
 		return fmt.Errorf("could not download Minecraft %s: %w", artifact.Version, err)
@@ -653,9 +654,14 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 		return err
 	}
 	defer file.Close()
+	endDownload := a.Operations.BeginDownload(opID, "Downloading Minecraft "+artifact.Version)
+	defer endDownload()
+	a.Operations.Progress(opID, 0, total)
 	hash := sha1.New() // Minecraft supplies SHA-1 for the official Java archive.
 	writer := io.MultiWriter(file, hash)
-	reader := io.LimitReader(response.Body, limit+1)
+	reader := download.ControlledReader(ctx, io.LimitReader(response.Body, limit+1), func(ctx context.Context) error {
+		return a.Operations.WaitForDownload(ctx, opID)
+	})
 	buffer := make([]byte, 1<<20)
 	last := time.Now()
 	var received int64

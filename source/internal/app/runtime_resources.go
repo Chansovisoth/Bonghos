@@ -235,6 +235,8 @@ func (a *App) recordMount(inst *instance.Instance) error {
 	return config.AtomicWrite(config.ServerRuntimePath(a.Home, inst.ID, ".mount"), []byte(value), 0o600)
 }
 
+var mountPathDecoder = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, "\\")
+
 // mountFor identifies the mount covering dir, including bind mounts. A late
 // mount leaves the directory on a different mount even if the path exists.
 func mountFor(dir string) (string, error) {
@@ -247,7 +249,6 @@ func mountFor(dir string) (string, error) {
 		return "", err
 	}
 	var best, identity string
-	decode := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	for _, row := range strings.Split(string(data), "\n") {
 		before, after, ok := strings.Cut(row, " - ")
 		if !ok {
@@ -257,10 +258,10 @@ func mountFor(dir string) (string, error) {
 		if len(fields) < 6 || len(fs) < 2 {
 			continue
 		}
-		mount := decode.Replace(fields[4])
+		mount := mountPathDecoder.Replace(fields[4])
 		if len(mount) >= len(best) && security.WithinRoot(mount, dir) {
 			best = mount
-			identity = strings.Join([]string{mount, decode.Replace(fields[3]), fs[0], decode.Replace(fs[1])}, "\n")
+			identity = strings.Join([]string{mount, mountPathDecoder.Replace(fields[3]), fs[0], mountPathDecoder.Replace(fs[1])}, "\n")
 		}
 	}
 	if best == "" {
@@ -377,7 +378,7 @@ func (a *App) checkPorts(inst *instance.Instance, p game.Profile) error {
 			if i == 0 && p.MinecraftJava {
 				owner = inst.ID
 			}
-			if err := tunnels.CheckLocalRange(owner, e.Port, e.LastPort()); err != nil {
+			if err := tunnels.CheckForwardingRange(owner, e.Port, e.LastPort()); err != nil {
 				return fmt.Errorf("TCP port %d: %w", e.Port, err)
 			}
 		}

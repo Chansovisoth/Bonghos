@@ -37,6 +37,7 @@ type Config struct {
 	TunnelID         string `json:"tunnel_id,omitempty"`
 	PublicAddress    string `json:"public_address,omitempty"`
 	LocalPort        int    `json:"local_port"`
+	ForwardingPaused bool   `json:"forwarding_paused,omitempty"`
 	ClaimServerID    int64  `json:"claim_server_id,omitempty"`
 	ClaimAccountMode string `json:"claim_account_mode,omitempty"`
 	ClaimPending     bool   `json:"claim_pending"`
@@ -298,7 +299,7 @@ func (s *Store) ClearTunnel() error {
 		return err
 	}
 	selectTunnel := `SELECT tunnel_id FROM server_playit_tunnels WHERE instance_id=?`
-	clearTunnel := `UPDATE server_playit_tunnels SET tunnel_id='',public_address='' WHERE instance_id=?`
+	clearTunnel := `UPDATE server_playit_tunnels SET tunnel_id='',public_address='',forwarding_paused=0 WHERE instance_id=?`
 	if id == 0 {
 		selectTunnel = `SELECT tunnel_id FROM playit_settings WHERE id=?`
 		clearTunnel = `UPDATE playit_settings SET tunnel_id='',public_address='' WHERE id=?`

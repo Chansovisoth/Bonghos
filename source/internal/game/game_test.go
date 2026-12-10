@@ -95,6 +95,12 @@ func TestHytaleLaunchKeepsOfficialAndExistingStateLayouts(t *testing.T) {
 	if path := p.ConfigurationPath(dir); path != "Server/config.json" {
 		t.Fatalf("official configuration path: %q", path)
 	}
+	if err := p.Prepare(dir); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(server, "mods")); err != nil || !info.IsDir() {
+		t.Fatalf("mods folder missing from the active runtime directory: %v", err)
+	}
 	if err := os.Mkdir(filepath.Join(dir, "universe"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +119,7 @@ func TestHytaleAuthorizationLinesAreOperatorOnly(t *testing.T) {
 	for _, line := range []string{
 		"[Hytale] Enter code: TEST-FIXTURE",
 		"[Hytale] Or visit: https://accounts.hytale.com/device?user_code=TEST-FIXTURE",
+		"[Hytale] Or visit: https://oauth.accounts.hytale.com/oauth2/device/verify?user_code=TEST-FIXTURE",
 	} {
 		if !hytale.OperatorConsoleLine(line) || java.OperatorConsoleLine(line) {
 			t.Fatalf("incorrect authorization classification: %q", line)

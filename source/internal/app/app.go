@@ -77,6 +77,12 @@ type App struct {
 	playitDone        chan struct{}
 	playitRunID       uint64
 
+	passkeyMu       sync.Mutex
+	passkeyFlows    map[string]passkeyFlow
+	accountMu       sync.Mutex
+	accountActions  map[string]accountAction
+	totpEnrollments map[string]totpEnrollment
+
 	WebFS fs.FS // embedded frontend (dist), may be nil in dev
 
 	Logf func(format string, args ...any)
@@ -115,11 +121,14 @@ func New(home string, webFS fs.FS) (*App, error) {
 	logger := log.New(logFile, "", log.LstdFlags|log.LUTC)
 
 	a := &App{
-		Home:      home,
-		Cfg:       cfg,
-		DB:        db,
-		SecretKey: key,
-		WebFS:     webFS,
+		Home:            home,
+		Cfg:             cfg,
+		DB:              db,
+		SecretKey:       key,
+		WebFS:           webFS,
+		passkeyFlows:    make(map[string]passkeyFlow),
+		accountActions:  make(map[string]accountAction),
+		totpEnrollments: make(map[string]totpEnrollment),
 		Logf: func(format string, args ...any) {
 			logger.Printf(format, args...)
 		},
@@ -178,6 +187,7 @@ func (a *App) Serve(ctx context.Context) error {
 	defer listener.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	a.recoverServerMoves()
 	a.Operations.CleanStale()
 	a.playitRuntimeMu.Lock()
 	a.playitParent = ctx
@@ -199,6 +209,10 @@ func (a *App) Serve(ctx context.Context) error {
 		Handler:           a.routes(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
+	defer srv.Close()
+	if lan := a.Cfg.LANBindAddress; lan != "" && lan != a.Cfg.BindAddress {
+		go a.serveLAN(ctx, srv, net.JoinHostPort(lan, fmt.Sprint(a.Cfg.Port)))
+	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(listener) }()
 	a.Logf("bonghos %s serving on http://%s", Version, addr)
@@ -212,6 +226,34 @@ func (a *App) Serve(ctx context.Context) error {
 		return nil
 	case err := <-errCh:
 		return err
+	}
+}
+
+// The LAN address can arrive after the panel starts during boot.
+func (a *App) serveLAN(ctx context.Context, srv *http.Server, addr string) {
+	retry := time.NewTicker(10 * time.Second)
+	defer retry.Stop()
+	loggedFailure := false
+	for ctx.Err() == nil {
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", addr)
+		if err == nil {
+			loggedFailure = false
+			a.Logf("bonghos %s serving on LAN at http://%s", Version, addr)
+			fmt.Printf("Bonghos %s — LAN Web UI: http://%s\n", Version, addr)
+			err = srv.Serve(listener)
+			if errors.Is(err, http.ErrServerClosed) {
+				return
+			}
+		}
+		if !loggedFailure && ctx.Err() == nil {
+			a.Logf("LAN listener %s unavailable; retrying: %v", addr, err)
+			loggedFailure = true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-retry.C:
+		}
 	}
 }
 
@@ -372,7 +414,7 @@ func (a *App) watchRuntimes(ctx context.Context) {
 			}
 			if seen[inst.ID] != key {
 				a.observeBotLifecycle(inst.ID, state)
-				if state == "running" {
+				if state == "running" || state == "stopped" || state == "crashed" {
 					a.schedulePlayitServerSync(inst.ID, false)
 				}
 				if state == "stopped" || state == "crashed" {

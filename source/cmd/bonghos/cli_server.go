@@ -12,6 +12,7 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/app"
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 )
@@ -174,7 +175,7 @@ func serverImport(a *app.App, args []string) error {
 	fmt.Printf("Imported %s into %s\n", inst.DisplayName, inst.AbsoluteDir(a.Home))
 	if inst.StartupScript != "" {
 		fmt.Println("Detected startup script:", inst.StartupScript)
-	} else {
+	} else if inst.ServerType == game.ModdedJava {
 		fmt.Println("No startup script detected — select one in the Web UI before starting.")
 	}
 	return nil

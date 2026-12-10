@@ -72,8 +72,12 @@ func (p Profile) OperatorConsoleLine(line string) bool {
 		return false
 	}
 	line = strings.ToLower(line)
-	return strings.Contains(line, "enter code:") ||
-		(strings.Contains(line, "accounts.hytale.com/device") && strings.Contains(line, "user_code="))
+	if strings.Contains(line, "enter code:") {
+		return true
+	}
+	return strings.Contains(line, "user_code=") &&
+		(strings.Contains(line, "accounts.hytale.com/device") ||
+			strings.Contains(line, "oauth.accounts.hytale.com/oauth2/device/verify"))
 }
 
 func (p Profile) Root(staging string) string {
@@ -414,6 +418,9 @@ func (p Profile) Prepare(dir string) error {
 	case Bedrock:
 		executable, err = regular(dir, "bedrock_server")
 	case Hytale:
+		if err := os.MkdirAll(filepath.Join(p.RuntimeDirectory(dir), "mods"), 0o750); err != nil {
+			return fmt.Errorf("create Hytale mods directory: %w", err)
+		}
 		path := filepath.Join(dir, "hytale-network.properties")
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
 		if errors.Is(err, os.ErrExist) {

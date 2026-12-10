@@ -27,18 +27,31 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
-// moddedImportSettings contains optional overrides for an imported modpack.
-type moddedImportSettings struct {
-	MOTD       string `json:"motd"`
-	Port       string `json:"port"`
-	MaxPlayers string `json:"max_players"`
+// importSettings contains optional game settings for a server import.
+type importSettings struct {
+	MOTD          string `json:"motd"`
+	Port          string `json:"port"`
+	MaxPlayers    string `json:"max_players"`
+	JavaSelection string `json:"java_selection"`
 }
 
-func (s moddedImportSettings) validate(serverType string) error {
-	if s == (moddedImportSettings{}) {
+func (s importSettings) validate(serverType string) error {
+	if s == (importSettings{}) {
 		return nil
 	}
-	if serverType != "" && serverType != game.ModdedJava {
+	if serverType == game.Hytale {
+		if s.MOTD != "" || s.MaxPlayers != "" {
+			return errors.New("these settings are not supported for Hytale imports")
+		}
+		if s.Port != "" {
+			port, err := strconv.Atoi(s.Port)
+			if err != nil || port < 1 || port > 65535 {
+				return errors.New("enter a valid Hytale UDP port")
+			}
+		}
+		return nil
+	}
+	if s.JavaSelection != "" || (serverType != "" && serverType != game.ModdedJava) {
 		return errors.New("settings require a modded Java server")
 	}
 	if len(s.MOTD) > 160 || strings.ContainsAny(s.MOTD, "\r\n\x00") {
@@ -61,8 +74,23 @@ func (s moddedImportSettings) validate(serverType string) error {
 	return nil
 }
 
-func (s moddedImportSettings) apply(dir string) error {
-	if s == (moddedImportSettings{}) {
+func (a *App) validateImportSettings(settings importSettings, serverType string) error {
+	if err := settings.validate(serverType); err != nil {
+		return err
+	}
+	if settings.JavaSelection == "" || settings.JavaSelection == "auto" {
+		return nil
+	}
+	for _, java := range a.hytaleJavaInstallations() {
+		if java.Path == settings.JavaSelection {
+			return nil
+		}
+	}
+	return errors.New("choose an installed Java 25 runtime for Hytale")
+}
+
+func (s importSettings) apply(dir string) error {
+	if s == (importSettings{}) {
 		return nil
 	}
 	name := filepath.Join(dir, "server.properties")
@@ -131,7 +159,7 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var displayName, slug, filename, serverType string
-	var settings moddedImportSettings
+	var settings importSettings
 	slot, err := a.workSlot(r.Context())
 	if err != nil {
 		writeErr(w, 409, err)
@@ -174,7 +202,7 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "archive":
-			if err := settings.validate(serverType); err != nil {
+			if err := a.validateImportSettings(settings, serverType); err != nil {
 				writeErr(w, 400, err)
 				return
 			}
@@ -264,7 +292,7 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("no archive received"))
 		return
 	}
-	if err := settings.validate(serverType); err != nil {
+	if err := a.validateImportSettings(settings, serverType); err != nil {
 		a.Operations.Finish(op.ID, "failed", err.Error())
 		_ = os.RemoveAll(uploadDir)
 		writeErr(w, 400, err)
@@ -292,17 +320,17 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
-		URL         string               `json:"url"`
-		DisplayName string               `json:"display_name"`
-		Slug        string               `json:"slug"`
-		ServerType  string               `json:"server_type"`
-		Settings    moddedImportSettings `json:"settings"`
+		URL         string         `json:"url"`
+		DisplayName string         `json:"display_name"`
+		Slug        string         `json:"slug"`
+		ServerType  string         `json:"server_type"`
+		Settings    importSettings `json:"settings"`
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if err := req.Settings.validate(req.ServerType); err != nil {
+	if err := a.validateImportSettings(req.Settings, req.ServerType); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -344,13 +372,22 @@ func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 		}
 		a.Operations.SetStage(op.ID, "connecting", "Connecting to "+host)
 		lastProg := time.Now()
+		var endDownload func()
+		opts.WaitForTransfer = func(ctx context.Context) error {
+			return a.Operations.WaitForDownload(ctx, op.ID)
+		}
 		res, err := download.Fetch(ctx, req.URL, uploadDir, opts, func(done, tot int64) {
-			if time.Since(lastProg) > 500*time.Millisecond {
-				a.Operations.SetStage(op.ID, "downloading", "")
+			if endDownload == nil {
+				endDownload = a.Operations.BeginDownload(op.ID, "")
+				a.Operations.Progress(op.ID, done, tot)
+			} else if time.Since(lastProg) > 500*time.Millisecond || (tot > 0 && done == tot) {
 				a.Operations.Progress(op.ID, done, tot)
 				lastProg = time.Now()
 			}
 		})
+		if endDownload != nil {
+			endDownload()
+		}
 		if err != nil {
 			a.finishArchiveError(ctx, op.ID, errors.New("Download failed. Check the URL and the host’s connection."))
 			return
@@ -365,17 +402,17 @@ func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
-		Path        string               `json:"path"`
-		DisplayName string               `json:"display_name"`
-		Slug        string               `json:"slug"`
-		ServerType  string               `json:"server_type"`
-		Settings    moddedImportSettings `json:"settings"`
+		Path        string         `json:"path"`
+		DisplayName string         `json:"display_name"`
+		Slug        string         `json:"slug"`
+		ServerType  string         `json:"server_type"`
+		Settings    importSettings `json:"settings"`
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if err := req.Settings.validate(req.ServerType); err != nil {
+	if err := a.validateImportSettings(req.Settings, req.ServerType); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -437,19 +474,19 @@ func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
-		Path        string               `json:"path"`
-		DisplayName string               `json:"display_name"`
-		Slug        string               `json:"slug"`
-		ServerType  string               `json:"server_type"`
-		Settings    moddedImportSettings `json:"settings"`
-		Mode        string               `json:"mode"`         // copy | move | link
-		ConfirmLink bool                 `json:"confirm_link"` // explicit confirmation for external link
+		Path        string         `json:"path"`
+		DisplayName string         `json:"display_name"`
+		Slug        string         `json:"slug"`
+		ServerType  string         `json:"server_type"`
+		Settings    importSettings `json:"settings"`
+		Mode        string         `json:"mode"`         // copy | move | link
+		ConfirmLink bool           `json:"confirm_link"` // explicit confirmation for external link
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if err := req.Settings.validate(req.ServerType); err != nil {
+	if err := a.validateImportSettings(req.Settings, req.ServerType); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -471,6 +508,10 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	mode := req.Mode
 	if mode == "" {
 		mode = "copy"
+	}
+	if mode == "link" && req.ServerType == game.Hytale && req.Settings.Port != "" {
+		writeErr(w, 400, errors.New("linked Hytale servers use the port configured in their existing folder"))
+		return
 	}
 	if mode == "link" && !req.ConfirmLink {
 		writeErr(w, 400, errors.New("linking an external directory requires explicit confirmation"))
@@ -610,7 +651,7 @@ func (a *App) finishArchiveError(ctx context.Context, id string, err error) {
 }
 
 // installArchive validates, extracts and installs an archive into the project.
-func (a *App) installArchive(ctx context.Context, opID string, inst *instance.Instance, archivePath string, settings moddedImportSettings) {
+func (a *App) installArchive(ctx context.Context, opID string, inst *instance.Instance, archivePath string, settings importSettings) {
 	release, err := operations.ServerLock(a.Home, inst.ID)
 	if err != nil {
 		a.Operations.Finish(opID, "failed", err.Error())
@@ -713,10 +754,15 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 	a.finishInstall(opID, inst, settings)
 }
 
-func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...moddedImportSettings) {
+func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...importSettings) {
 	dir := inst.AbsoluteDir(a.Home)
+	p, _ := game.Lookup(inst.ServerType)
+	var settings importSettings
 	if len(overrides) > 0 {
-		if err := overrides[0].apply(dir); err != nil {
+		settings = overrides[0]
+	}
+	if p.ID == game.ModdedJava {
+		if err := settings.apply(dir); err != nil {
 			a.Operations.Finish(opID, "failed", "could not apply server settings: "+err.Error())
 			return
 		}
@@ -731,11 +777,27 @@ func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...m
 	if inst.ServerType == game.ModdedJava {
 		a.fillModpackVersions(inst)
 	}
-	p, _ := game.Lookup(inst.ServerType)
 	if p.ID != game.ModdedJava {
 		if err := p.Prepare(dir); err != nil {
 			a.Operations.Finish(opID, "failed", err.Error())
 			return
+		}
+	}
+	if p.ID == game.Hytale {
+		if settings.Port != "" {
+			if err := minecraft.WritePropertyFile(dir, "hytale-network.properties", "port", settings.Port); err != nil {
+				a.Operations.Finish(opID, "failed", "could not save the Hytale UDP port: "+err.Error())
+				return
+			}
+		}
+		if settings.JavaSelection != "" && settings.JavaSelection != "auto" {
+			inst.JavaSelection = settings.JavaSelection
+		} else if inst.JavaSelection == "auto" || inst.JavaSelection == "" {
+			if _, err := minecraft.ResolveJava("java-25"); err != nil {
+				if java := a.hytaleJavaInstallations(); len(java) > 0 {
+					inst.JavaSelection = java[0].Path
+				}
+			}
 		}
 	}
 	if err := a.Instances.Update(inst); err != nil {
@@ -864,6 +926,32 @@ func (a *App) handleOperationCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(u.ID, u.Username, "import_cancelled", id, "", remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) handleOperationDownload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	op, err := a.Operations.Get(id)
+	if err != nil || (r.PathValue("serverID") != "" && op.InstanceID != a.requestServerID(r)) {
+		writeErr(w, http.StatusNotFound, errors.New("operation not found"))
+		return
+	}
+	var req struct {
+		Paused *bool `json:"paused"`
+	}
+	if err := readJSON(r, &req, 1<<12); err != nil || req.Paused == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("specify whether the download should be paused"))
+		return
+	}
+	if err := a.Operations.SetDownloadPaused(id, *req.Paused); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	op, err = a.Operations.Get(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, errors.New("operation not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, op.ForViewer(true))
 }
 
 // ---------------------------------------------------------------------------

@@ -234,8 +234,13 @@ func ReadProperties(serverDir string) (map[string]string, error) {
 // WriteProperty updates one key in server.properties preserving order,
 // comments and unrelated formatting; writes atomically.
 func WriteProperty(serverDir, key, value string) error {
-	path := filepath.Join(serverDir, "server.properties")
-	data, err := security.ReadRegular(serverDir, "server.properties", 2<<20)
+	return WritePropertyFile(serverDir, "server.properties", key, value)
+}
+
+// WritePropertyFile updates a property in a file at the server root.
+func WritePropertyFile(serverDir, filename, key, value string) error {
+	path := filepath.Join(serverDir, filename)
+	data, err := security.ReadRegular(serverDir, filename, 2<<20)
 	if err != nil {
 		return err
 	}

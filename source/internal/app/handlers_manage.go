@@ -273,10 +273,23 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	if p.Java {
 		java = minecraft.DiscoverJava()
 	}
+	configurationPath := p.ConfigurationPath(dir)
+	var configurationFiles []string
+	if p.ID == game.Hytale {
+		for _, name := range []string{"config.json", "whitelist.json", "permissions.json", "bans.json"} {
+			path := filepath.Join(filepath.Dir(configurationPath), name)
+			if stat, err := os.Lstat(filepath.Join(dir, path)); err == nil && stat.Mode().IsRegular() {
+				configurationFiles = append(configurationFiles, filepath.ToSlash(path))
+			}
+		}
+		if stat, err := os.Lstat(filepath.Join(dir, "hytale-network.properties")); err == nil && stat.Mode().IsRegular() {
+			configurationFiles = append(configurationFiles, "hytale-network.properties")
+		}
+	}
 	writeJSON(w, 200, map[string]any{
 		"instance": inst, "properties": props, "jvm": jvm, "scripts": scripts,
 		"java": java, "has_java": p.Java, "has_eula": p.MinecraftJava, "eula": a.eulaAccepted(inst),
-		"game": p.Name, "configuration_path": p.ConfigurationPath(dir),
+		"game": p.Name, "configuration_path": configurationPath, "configuration_files": configurationFiles,
 		"list_command": p.List, "save_command": p.Save,
 	})
 }
@@ -408,7 +421,37 @@ func (a *App) handleConfigEULA(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleJavaList(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("server_type") == game.Hytale {
+		writeJSON(w, 200, a.hytaleJavaInstallations())
+		return
+	}
 	writeJSON(w, 200, minecraft.DiscoverJava())
+}
+
+func (a *App) hytaleJavaInstallations() []minecraft.JavaInstall {
+	installs := make([]minecraft.JavaInstall, 0)
+	seen := make(map[string]bool)
+	add := func(java minecraft.JavaInstall) {
+		if java.Version == "25" && !seen[java.Path] {
+			installs = append(installs, java)
+			seen[java.Path] = true
+		}
+	}
+	for _, java := range minecraft.DiscoverJava() {
+		add(java)
+	}
+	projects, err := a.Instances.List()
+	if err != nil {
+		return installs
+	}
+	for _, project := range projects {
+		if project.ServerType == game.Hytale {
+			if java, ok := minecraft.JavaInstallAt(project.JavaSelection); ok {
+				add(java)
+			}
+		}
+	}
+	return installs
 }
 
 // ---------------------------------------------------------------------------
@@ -437,6 +480,28 @@ func (a *App) runBackup(ctx context.Context, inst *instance.Instance, t backup.T
 	}
 	defer release()
 	return a.runBackupLocked(ctx, inst, t, trigger, by, false)
+}
+
+func (a *App) pauseJavaSaves(runner *Runner) (func(), error) {
+	const saveOn = "save-on"
+	marker := config.ServerRuntimePath(a.Home, runner.id, ".resume-save")
+	if err := config.AtomicWrite(marker, []byte(saveOn), 0o600); err != nil {
+		return nil, err
+	}
+	resume := func() {
+		if err := runner.request("command", saveOn, "Automatic saving is now enabled", 47*time.Second); err == nil {
+			_ = os.Remove(marker)
+		}
+	}
+	if err := runner.request("command", "save-off", "Automatic saving is now disabled", 47*time.Second); err != nil {
+		resume()
+		return nil, err
+	}
+	if err := runner.request("command", "save-all flush", "Saved the game", 47*time.Second); err != nil {
+		resume()
+		return nil, err
+	}
+	return resume, nil
 }
 
 // runBackupLocked performs a backup assuming the caller already holds the
@@ -475,22 +540,11 @@ func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t ba
 		if !p.MinecraftJava {
 			return nil, errors.New("stop this game server before making a consistent backup")
 		}
-		const resume = "save-on"
-		marker := config.ServerRuntimePath(a.Home, inst.ID, ".resume-save")
-		if err := config.AtomicWrite(marker, []byte(resume), 0o600); err != nil {
+		resume, err := a.pauseJavaSaves(runner)
+		if err != nil {
 			return nil, err
 		}
-		defer func() {
-			if err := runner.request("command", resume, "Automatic saving is now enabled", 47*time.Second); err == nil {
-				_ = os.Remove(marker)
-			}
-		}()
-		if err := runner.request("command", "save-off", "Automatic saving is now disabled", 47*time.Second); err != nil {
-			return nil, err
-		}
-		if err := runner.request("command", "save-all flush", "Saved the game", 47*time.Second); err != nil {
-			return nil, err
-		}
+		defer resume()
 		mode = "online"
 	}
 	rec, err := a.Backups.CreateChecked(ctx, inst, t, mode, trigger, by, nil, nil,
@@ -514,7 +568,7 @@ func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t ba
 		return nil, err
 	}
 	a.broadcastServer(inst.ID, "backups", "created", rec)
-	if trigger != "emergency-pre-restore" {
+	if trigger != "emergency-pre-restore" && trigger != "emergency-pre-world-reset" {
 		a.pruneBackups(inst.ID)
 	}
 	return rec, nil

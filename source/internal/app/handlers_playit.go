@@ -19,6 +19,7 @@ import (
 )
 
 type playitServerKey struct{}
+type playitHostKey struct{}
 
 func (a *App) playitRequest(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +37,7 @@ func (a *App) playitRequest(next http.HandlerFunc) http.HandlerFunc {
 			id = selected
 		} else if r.URL.Query().Get("scope") == "host" {
 			id = 0
+			r = r.WithContext(context.WithValue(r.Context(), playitHostKey{}, true))
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), playitServerKey{}, id)))
 	}
@@ -68,14 +70,16 @@ type playitPayload struct {
 }
 
 type playitConnection struct {
-	ServerID      int64  `json:"server_id"`
-	TunnelID      string `json:"tunnel_id,omitempty"`
-	Name          string `json:"name,omitempty"`
-	PublicAddress string `json:"public_address,omitempty"`
-	LocalPort     int    `json:"local_port"`
-	Status        string `json:"status,omitempty"`
-	Pending       bool   `json:"pending,omitempty"`
-	External      bool   `json:"external,omitempty"`
+	TargetMode       string `json:"target_mode,omitempty"`
+	ForwardingPaused bool   `json:"forwarding_paused,omitempty"`
+	ServerID         int64  `json:"server_id"`
+	TunnelID         string `json:"tunnel_id,omitempty"`
+	Name             string `json:"name,omitempty"`
+	PublicAddress    string `json:"public_address,omitempty"`
+	LocalPort        int    `json:"local_port"`
+	Status           string `json:"status,omitempty"`
+	Pending          bool   `json:"pending,omitempty"`
+	External         bool   `json:"external,omitempty"`
 }
 
 type playitTunnel struct {
@@ -202,6 +206,10 @@ func assignablePlayitTunnel(remote remotePlayitTunnel) bool {
 }
 
 func cachePlayitTunnel(store *playit.Store, payload *playitPayload, remote remotePlayitTunnel, localPort int) error {
+	if payload.ForwardingPaused {
+		payload.TunnelStatus = "paused"
+		return nil
+	}
 	status, address := playitTunnelDisplay(remote)
 	if !remote.pending && !playitTunnelOriginMatches(remote.data, localPort) {
 		status = "Forwarding mismatch"
@@ -234,6 +242,16 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 			if err != nil {
 				return playitPayload{}, err
 			}
+			portTargets, err := a.Playit.PortTargets(config.AgentID)
+			if err != nil {
+				return playitPayload{}, err
+			}
+			for _, target := range portTargets {
+				payload.Connections = append(payload.Connections, playitConnection{
+					TunnelID: target.TunnelID, Name: target.Name, PublicAddress: target.PublicAddress,
+					LocalPort: target.Port, TargetMode: "port", Status: "configured",
+				})
+			}
 			for _, tunnel := range tunnels {
 				if tunnel.TunnelID == "" {
 					payload.NamedTunnels = append(payload.NamedTunnels, tunnel)
@@ -249,16 +267,14 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 			}
 			if row.TunnelID != "" || row.PublicAddress != "" {
 				payload.Connections = append(payload.Connections, playitConnection{
-					ServerID: server.ID, TunnelID: row.TunnelID, Name: names[row.TunnelID], PublicAddress: row.PublicAddress, LocalPort: row.LocalPort, External: row.External,
+					ServerID: server.ID, TunnelID: row.TunnelID, Name: names[row.TunnelID], PublicAddress: row.PublicAddress,
+					LocalPort: row.LocalPort, External: row.External, ForwardingPaused: row.ForwardingPaused,
 				})
 			} else if config.SecretConfigured && config.ManagementMode == playit.ManagementBonghos {
 				if port, err := a.playitListenerPort(server.ID); err == nil {
 					payload.Servers[i].LocalAddress = "127.0.0.1:" + strconv.Itoa(port)
 				}
 			}
-		}
-		if refresh {
-			a.loadReservedTunnelAddresses(ctx, &payload)
 		}
 	}
 	if serverID > 0 && config.TunnelID == "" && config.PublicAddress == "" {
@@ -300,7 +316,8 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 		}
 	}
 	agentRunning := config.Enabled && payload.AgentOnline
-	canListTunnels := serverID == 0 && len(servers) > 0
+	explicitHost, _ := ctx.Value(playitHostKey{}).(bool)
+	canListTunnels := serverID == 0 && (len(servers) > 0 || explicitHost)
 	if !refresh || config.External || config.ManagementMode != playit.ManagementBonghos || !config.SecretConfigured || (!agentRunning && !canListTunnels) {
 		return payload, nil
 	}
@@ -320,6 +337,7 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 		payload.AgentID = data.AgentID
 	}
 	if canListTunnels {
+		allocations := a.loadPlayitAllocations(ctx, &payload, secret)
 		excluded, err := a.Playit.ExcludedTunnelIDs(0)
 		if err != nil {
 			return playitPayload{}, err
@@ -345,14 +363,12 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 		for _, tunnel := range data.Pending {
 			addTunnel(remotePlayitTunnel{data: tunnel, pending: true})
 		}
-		if !agentRunning {
-			return payload, nil
-		}
 		for i := range payload.Connections {
 			row := &payload.Connections[i]
 			if row.External {
 				continue
 			}
+			allocation, allocated := allocations[row.TunnelID]
 			remote, found := findPlayitTunnel(data, row.TunnelID)
 			status, address := "missing", ""
 			if found {
@@ -365,9 +381,24 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 					status, address = "Forwarding mismatch", ""
 				}
 			}
+			if row.ForwardingPaused || row.TargetMode == "port" {
+				if row.ForwardingPaused || (allocated && allocation.Active != nil && !*allocation.Active) {
+					status = "paused"
+				} else if !found && (allocated || allocations == nil) {
+					status = "configured"
+				}
+				if address == "" {
+					address = row.PublicAddress
+				}
+				if address == "" && allocated {
+					address = allocation.PublicAddress()
+				}
+			} else if !agentRunning {
+				continue
+			}
 			row.Status = status
-			if row.PublicAddress != address {
-				if err := a.Playit.ForServer(row.ServerID).SaveTunnel(row.TunnelID, address, row.LocalPort); err != nil {
+			if address != row.PublicAddress {
+				if err := a.Playit.CacheTargetAddress(payload.AgentID, row.TunnelID, row.ServerID, row.LocalPort, address); err != nil {
 					return playitPayload{}, err
 				}
 				row.PublicAddress = address
@@ -414,6 +445,8 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 		if err := cachePlayitTunnel(store, &payload, remote, config.LocalPort); err != nil {
 			return playitPayload{}, err
 		}
+	} else if config.ForwardingPaused {
+		payload.TunnelStatus = "paused"
 	} else {
 		payload.TunnelStatus = "missing"
 		payload.PublicAddress = ""
@@ -1009,31 +1042,31 @@ func (a *App) handlePlayitNamedTunnel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, tunnel)
 }
 
-func (a *App) loadReservedTunnelAddresses(ctx context.Context, payload *playitPayload) {
-	hasReservations := false
+func (a *App) loadPlayitAllocations(ctx context.Context, payload *playitPayload, secret string) map[string]playit.TunnelAllocation {
+	needed := false
 	for _, tunnel := range payload.NamedTunnels {
-		hasReservations = hasReservations || tunnel.Reserved
+		needed = needed || tunnel.Reserved
 	}
-	if !hasReservations {
-		return
+	for _, row := range payload.Connections {
+		needed = needed || row.TargetMode == "port" || (row.ForwardingPaused && row.PublicAddress == "")
 	}
-	secret, err := a.Playit.Secret()
-	if err != nil {
-		return
+	if !needed || payload.AgentID == "" {
+		return nil
 	}
 	allocations, err := a.PlayitAPI.TunnelAllocations(ctx, secret, payload.AgentID)
 	if err != nil {
 		payload.Notice = "Playit tunnel addresses are temporarily unavailable"
-		return
+		return nil
 	}
-	addresses := make(map[string]string, len(allocations))
+	byID := make(map[string]playit.TunnelAllocation, len(allocations))
 	for _, allocation := range allocations {
-		addresses[allocation.ID] = allocation.PublicAddress()
+		byID[allocation.ID] = allocation
 	}
 	for i := range payload.NamedTunnels {
 		tunnel := &payload.NamedTunnels[i]
-		tunnel.PublicAddress = addresses[tunnel.ReservedID]
+		tunnel.PublicAddress = byID[tunnel.ReservedID].PublicAddress()
 	}
+	return byID
 }
 
 func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
@@ -1339,6 +1372,9 @@ func (a *App) syncPlayitTunnelPort(ctx context.Context) (bool, error) {
 }
 
 func (a *App) syncPlayitServerPort(ctx context.Context, allowCreate bool) (bool, error) {
+	if _, serverID := a.playitStore(ctx); !allowCreate && serverID > 0 {
+		return a.syncPlayitTarget(ctx, serverID)
+	}
 	if status := a.waitForPlayitReady(ctx, 30*time.Second); !status.Running {
 		if ctx.Err() != nil {
 			return false, ctx.Err()

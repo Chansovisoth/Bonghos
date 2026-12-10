@@ -306,6 +306,11 @@ func MoveTree(src, dst string) error {
 // CopyTree copies a directory tree preserving modes; symlinks are copied as
 // links (already validated during extraction).
 func CopyTree(src, dst string) error {
+	return CopyTreeWithProgress(src, dst, nil)
+}
+
+// CopyTreeWithProgress reports bytes written to regular files as they are copied.
+func CopyTreeWithProgress(src, dst string, onWrite func(int64)) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -326,13 +331,13 @@ func CopyTree(src, dst string) error {
 			os.Remove(out)
 			return os.Symlink(target, out)
 		case info.Mode().IsRegular():
-			return copyFile(p, out, info.Mode().Perm())
+			return copyFile(p, out, info.Mode().Perm(), onWrite)
 		}
 		return nil
 	})
 }
 
-func copyFile(src, dst string, mode os.FileMode) error {
+func copyFile(src, dst string, mode os.FileMode, onWrite func(int64)) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -345,11 +350,26 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	var writer io.Writer = out
+	if onWrite != nil {
+		writer = progressWriter{destination: out, onWrite: onWrite}
+	}
+	if _, err := io.Copy(writer, in); err != nil {
 		out.Close()
 		return err
 	}
 	return out.Close()
+}
+
+type progressWriter struct {
+	destination io.Writer
+	onWrite     func(int64)
+}
+
+func (w progressWriter) Write(data []byte) (int, error) {
+	n, err := w.destination.Write(data)
+	w.onWrite(int64(n))
+	return n, err
 }
 
 func atomicWrite(path string, data []byte, mode os.FileMode) error {

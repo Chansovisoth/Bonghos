@@ -36,6 +36,9 @@ const (
 	StageDetectingJVM      = "detecting_jvm_configuration"
 	StageValidating        = "validating_installation"
 	StageMoving            = "moving_to_destination"
+	StagePreparingMove     = "preparing_move"
+	StageCopyingMove       = "copying_move"
+	StageFinalizingMove    = "finalizing_move"
 	StageCompleted         = "completed"
 	StageFailed            = "failed"
 	StageCancelled         = "cancelled"
@@ -49,8 +52,12 @@ func Terminal(stage string) bool {
 type Operation struct {
 	ID              string          `json:"id"`
 	Kind            string          `json:"kind"`
+	DisplayName     string          `json:"display_name,omitempty"`
 	InstanceID      int64           `json:"instance_id,omitempty"`
 	Stage           string          `json:"stage"`
+	Cancellable     bool            `json:"cancellable,omitempty"`
+	CanPause        bool            `json:"can_pause_download,omitempty"`
+	DownloadPaused  bool            `json:"download_paused,omitempty"`
 	StatusMessage   string          `json:"status_message"`
 	BytesProcessed  int64           `json:"bytes_processed"`
 	TotalBytes      int64           `json:"total_bytes"`
@@ -75,6 +82,9 @@ func (op Operation) ForViewer(canManage bool) Operation {
 		op.StatusMessage = ""
 		if op.Error != "" {
 			op.Error = "Import failed. Review the source and try again."
+			if op.Kind == "move-server" {
+				op.Error = "Could not move the server. Check the source and destination directories."
+			}
 		}
 	}
 	if !canManage {
@@ -86,14 +96,21 @@ func (op Operation) ForViewer(canManage bool) Operation {
 type Store struct {
 	DB *sql.DB
 
-	mu       sync.Mutex
-	cancels  map[string]func()
-	speedLog map[string][2]any // opID -> [lastTime, lastBytes]
-	notify   func(op *Operation)
+	mu        sync.Mutex
+	cancels   map[string]func()
+	downloads map[string]*downloadTransfer
+	notify    func(op *Operation)
+}
+
+type downloadTransfer struct {
+	resume chan struct{}
+	at     time.Time
+	bytes  int64
+	rate   float64
 }
 
 func NewStore(db *sql.DB) *Store {
-	return &Store{DB: db, cancels: map[string]func(){}, speedLog: map[string][2]any{}}
+	return &Store{DB: db, cancels: map[string]func(){}, downloads: map[string]*downloadTransfer{}}
 }
 
 // OnUpdate registers a broadcast callback (WebSocket hub).
@@ -143,6 +160,65 @@ func (s *Store) Cancel(id string) error {
 	return nil
 }
 
+// BeginDownload registers a live transfer until its download phase ends.
+func (s *Store) BeginDownload(id, message string) func() {
+	s.mu.Lock()
+	s.downloads[id] = &downloadTransfer{at: time.Now()}
+	s.mu.Unlock()
+	s.SetStage(id, StageDownloading, message)
+	return func() {
+		s.mu.Lock()
+		if transfer := s.downloads[id]; transfer != nil && transfer.resume != nil {
+			close(transfer.resume)
+		}
+		delete(s.downloads, id)
+		s.mu.Unlock()
+	}
+}
+
+func (s *Store) SetDownloadPaused(id string, paused bool) error {
+	s.mu.Lock()
+	transfer := s.downloads[id]
+	if transfer == nil {
+		s.mu.Unlock()
+		return errors.New("the download is no longer active")
+	}
+	if paused && transfer.resume == nil {
+		transfer.resume = make(chan struct{})
+	} else if !paused && transfer.resume != nil {
+		close(transfer.resume)
+		transfer.resume = nil
+	} else {
+		s.mu.Unlock()
+		return nil
+	}
+	transfer.at = time.Now()
+	transfer.rate = 0
+	s.mu.Unlock()
+	s.broadcast(id)
+	return nil
+}
+
+// WaitForDownload blocks data transfer while paused and wakes on cancel.
+func (s *Store) WaitForDownload(ctx context.Context, id string) error {
+	for {
+		s.mu.Lock()
+		var resume chan struct{}
+		if transfer := s.downloads[id]; transfer != nil {
+			resume = transfer.resume
+		}
+		s.mu.Unlock()
+		if resume == nil {
+			return ctx.Err()
+		}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 func (s *Store) SetStage(id, stage, msg string) {
 	started := ""
 	if stage != StageQueued {
@@ -157,6 +233,18 @@ func (s *Store) SetStage(id, stage, msg string) {
 func (s *Store) Progress(id string, bytesProcessed, totalBytes int64) {
 	s.DB.Exec(`UPDATE operations SET bytes_processed=?, total_bytes=?, last_progress_at=? WHERE id=?`,
 		bytesProcessed, totalBytes, now(), id)
+	s.mu.Lock()
+	if transfer := s.downloads[id]; transfer != nil {
+		at := time.Now()
+		if elapsed := at.Sub(transfer.at).Seconds(); transfer.resume == nil && elapsed >= 0.1 && bytesProcessed >= transfer.bytes {
+			transfer.rate = float64(bytesProcessed-transfer.bytes) / elapsed
+			transfer.at = at
+			transfer.bytes = bytesProcessed
+		} else if transfer.resume != nil {
+			transfer.bytes = bytesProcessed
+		}
+	}
+	s.mu.Unlock()
 	s.broadcast(id)
 }
 
@@ -165,7 +253,6 @@ func (s *Store) Finish(id string, stage string, errMsg string) {
 		stage, errMsg, now(), id)
 	s.mu.Lock()
 	delete(s.cancels, id)
-	delete(s.speedLog, id)
 	s.mu.Unlock()
 	s.broadcast(id)
 }
@@ -184,7 +271,11 @@ func (s *Store) Get(id string) (*Operation, error) {
 		bytes_processed, total_bytes, COALESCE(created_by,0), created_at,
 		COALESCE(started_at,''), COALESCE(last_progress_at,''), COALESCE(finished_at,''),
 		error, detail_json FROM operations WHERE id=?`, id)
-	return scanOp(row)
+	op, err := scanOp(row)
+	if err == nil {
+		s.addLiveProgress(op)
+	}
+	return op, err
 }
 
 func (s *Store) List(activeOnly bool) ([]*Operation, error) {
@@ -220,9 +311,28 @@ func (s *Store) ListFor(id int64, activeOnly bool) ([]*Operation, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.addLiveProgress(op)
 		out = append(out, op)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) addLiveProgress(op *Operation) {
+	if Terminal(op.Stage) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, op.Cancellable = s.cancels[op.ID]
+	if transfer := s.downloads[op.ID]; transfer != nil && op.Stage == StageDownloading {
+		op.CanPause = true
+		op.DownloadPaused = transfer.resume != nil
+		op.CurrentSpeedBps = transfer.rate
+		op.ETASeconds = 0
+		if transfer.rate > 0 && op.TotalBytes > op.BytesProcessed {
+			op.ETASeconds = int64(float64(op.TotalBytes-op.BytesProcessed) / transfer.rate)
+		}
+	}
 }
 
 // CleanStale marks non-terminal operations from before process start as failed
@@ -243,6 +353,12 @@ func scanOp(row interface{ Scan(...any) error }) (*Operation, error) {
 		return nil, err
 	}
 	op.Detail = json.RawMessage(detail)
+	var display struct {
+		Name string `json:"display_name"`
+	}
+	if json.Unmarshal(op.Detail, &display) == nil {
+		op.DisplayName = display.Name
+	}
 	if op.TotalBytes > 0 {
 		op.Percentage = float64(op.BytesProcessed) / float64(op.TotalBytes) * 100
 	}

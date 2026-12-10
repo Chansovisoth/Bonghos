@@ -307,10 +307,14 @@ func TestHytaleConfigurationUsesServerScopedActiveLayout(t *testing.T) {
 	other := createScopedFixture(t, env.app, "other")
 	addr := fmt.Sprintf("/api/servers/%d", inst.ID)
 	configPath := struct {
-		Path string `json:"configuration_path"`
+		Path  string   `json:"configuration_path"`
+		Files []string `json:"configuration_files"`
 	}{}
 	if code, body := client.do(http.MethodGet, addr+"/configuration", nil, &configPath); code != 200 || configPath.Path != "Server/config.json" {
 		t.Fatalf("configuration route: %d %s", code, body)
+	}
+	if len(configPath.Files) != 1 || configPath.Files[0] != "Server/config.json" {
+		t.Fatalf("configuration shortcuts must point to existing server files: %v", configPath.Files)
 	}
 	if code, body := client.do(http.MethodGet, addr+"/files/content?path="+configPath.Path, nil, nil); code != 200 || !strings.Contains(body, "nested hytale config") {
 		t.Fatalf("config editor read: %d %s", code, body)

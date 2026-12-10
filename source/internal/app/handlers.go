@@ -34,12 +34,27 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/security/turnstile", a.requirePerm(authorization.PermSecurityManage, a.handleTurnstileSettings))
 	mux.HandleFunc("PUT /api/security/turnstile", a.requirePerm(authorization.PermSecurityManage, a.handleTurnstileSettingsUpdate))
 	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
+	mux.HandleFunc("POST /api/auth/passkey/begin", a.handleTurnstilePasskeyLoginBegin)
+	mux.HandleFunc("POST /api/auth/passkey/finish", a.handlePasskeyLoginFinish)
 	mux.HandleFunc("POST /api/auth/logout", a.requireAuth(a.handleLogout))
 	mux.HandleFunc("GET /api/auth/me", a.requireAuth(a.handleMe))
 	mux.HandleFunc("GET /api/auth/csrf", a.handleCSRF)
 	mux.HandleFunc("GET /api/invitations/{token}", a.handleInvitationCheck)
 	mux.HandleFunc("POST /api/invitations/{token}/activate", a.handleInvitationActivate)
 	mux.HandleFunc("POST /api/invitations/{token}/totp", a.handleInvitationTOTP)
+	mux.HandleFunc("GET /api/passkeys", a.requireAuth(a.handlePasskeyList))
+	mux.HandleFunc("POST /api/passkeys/register/begin", a.requireAuth(a.handlePasskeyRegisterBegin))
+	mux.HandleFunc("POST /api/passkeys/register/finish", a.requireAuth(a.handlePasskeyRegisterFinish))
+	mux.HandleFunc("PATCH /api/passkeys/{id}", a.requireAuth(a.handlePasskeyUpdate))
+	mux.HandleFunc("DELETE /api/passkeys/{id}", a.requireAuth(a.handlePasskeyDelete))
+	mux.HandleFunc("POST /api/account/reauth/password", a.requireAuth(a.handleAccountPasswordReauth))
+	mux.HandleFunc("POST /api/account/reauth/passkey/begin", a.requireAuth(a.handleAccountPasskeyReauthBegin))
+	mux.HandleFunc("POST /api/account/reauth/passkey/finish", a.requireAuth(a.handleAccountPasskeyReauthFinish))
+	mux.HandleFunc("POST /api/account/password", a.requireAuth(a.handleAccountPasswordChange))
+	mux.HandleFunc("POST /api/account/totp/begin", a.requireAuth(a.handleAccountTOTPBegin))
+	mux.HandleFunc("POST /api/account/totp/finish", a.requireAuth(a.handleAccountTOTPFinish))
+	mux.HandleFunc("GET /api/account/recovery-codes", a.requireAuth(a.handleRecoveryCodeList))
+	mux.HandleFunc("POST /api/account/recovery-codes/regenerate", a.requireAuth(a.handleRecoveryCodeRegenerate))
 
 	// --- users --------------------------------------------------------------
 	mux.HandleFunc("GET /api/users", a.requirePerm(authorization.PermUsersManage, a.handleUserList))
@@ -61,6 +76,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/playit/claim/poll", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitClaimPoll)))
 	mux.HandleFunc("POST /api/playit/account/logout", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitAccountLogout)))
 	mux.HandleFunc("POST /api/playit/tunnel", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitTunnel)))
+	mux.HandleFunc("PUT /api/playit/tunnel/target", a.requirePerm(authorization.PermPlayitManage, a.handlePlayitTunnelTarget))
+	mux.HandleFunc("DELETE /api/playit/tunnel/target/{id}", a.requirePerm(authorization.PermPlayitManage, a.handlePlayitPortTargetDelete))
 	mux.HandleFunc("PUT /api/playit/tunnel/assignment", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitTunnelAssignment)))
 	mux.HandleFunc("POST /api/playit/named-tunnels", a.requirePerm(authorization.PermPlayitManage, a.handlePlayitNamedTunnel))
 	mux.HandleFunc("DELETE /api/playit/named-tunnels/{id}", a.requirePerm(authorization.PermPlayitManage, a.handlePlayitNamedTunnel))
@@ -99,6 +116,10 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/servers", a.requirePerm(authorization.PermImportManage, a.handleServerCreate))
 	mux.HandleFunc("GET /api/servers/{id}", a.requirePerm(authorization.PermServerView, a.handleServerGet))
 	mux.HandleFunc("GET /api/servers/{id}/download", a.requirePerm(authorization.PermFilesManage, a.handleServerDownload))
+	mux.HandleFunc("POST /api/servers/{id}/move", a.requirePerm(authorization.PermImportManage, a.handleServerMove))
+	mux.HandleFunc("POST /api/servers/{id}/duplicate", a.requirePerm(authorization.PermImportManage, a.handleServerDuplicate))
+	mux.HandleFunc("GET /api/servers/{id}/world.zip", a.requirePerm(authorization.PermFilesManage, a.handleWorldDownload))
+	mux.HandleFunc("POST /api/servers/{id}/world/reset", a.requirePerm(authorization.PermConfigManage, a.handleWorldReset))
 	mux.HandleFunc("PATCH /api/servers/{id}", a.requirePerm(authorization.PermConfigManage, a.handleServerUpdate))
 	mux.HandleFunc("DELETE /api/servers/{id}", a.requirePerm(authorization.PermImportManage, a.handleServerDelete))
 	mux.HandleFunc("POST /api/servers/{id}/select", a.requirePerm(authorization.PermConfigManage, a.handleServerSelect))
@@ -115,6 +136,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/imports/existing-directory", a.requirePerm(authorization.PermImportManage, a.handleImportExisting))
 	a.serverRoute(mux, "GET", "/api/operations", "operations", authorization.PermServerView, a.handleOperationList)
 	a.serverRoute(mux, "POST", "/api/operations/{id}/cancel", "operations/{id}/cancel", authorization.PermImportManage, a.handleOperationCancel)
+	a.serverRoute(mux, "PUT", "/api/operations/{id}/download", "operations/{id}/download", authorization.PermImportManage, a.handleOperationDownload)
 
 	// --- lifecycle ----------------------------------------------------------
 	a.serverRoute(mux, "POST", "/api/server/start", "start", authorization.PermServerStart, a.handleStart)
@@ -197,7 +219,7 @@ func (a *App) routes() http.Handler {
 	// --- frontend -----------------------------------------------------------
 	mux.Handle("/", a.spaHandler())
 
-	return a.secureHeaders(a.csrfProtect(mux))
+	return a.secureHeaders(a.restrictTrustedLAN(a.csrfProtect(mux)))
 }
 
 // ---------------------------------------------------------------------------

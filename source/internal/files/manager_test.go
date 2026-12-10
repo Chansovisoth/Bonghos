@@ -35,3 +35,22 @@ func TestCopyFileKeepsSourceAndRefusesOverwrite(t *testing.T) {
 		t.Fatal("copy escaped the project root")
 	}
 }
+
+func TestCopyTreeReportsProgressWithinLargeFile(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	const size = 2 << 20
+	if err := os.WriteFile(filepath.Join(src, "world.dat"), make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var copied int64
+	var sawPartial bool
+	if err := CopyTreeWithProgress(src, dst, func(written int64) {
+		copied += written
+		sawPartial = sawPartial || (copied > 0 && copied < size)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if copied != size || !sawPartial {
+		t.Fatalf("reported %d bytes with partial update %t", copied, sawPartial)
+	}
+}

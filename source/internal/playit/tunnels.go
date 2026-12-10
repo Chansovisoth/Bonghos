@@ -36,9 +36,9 @@ func (s *Store) serverConfig(config Config) (Config, error) {
 	config.TunnelID, config.PublicAddress, config.LocalPort = "", "", 25565
 	var external string
 	var externalPort int
-	err = s.DB.QueryRow(`SELECT tunnel_id, public_address, local_port, external_address, external_port, external_selected
+	err = s.DB.QueryRow(`SELECT tunnel_id, public_address, local_port, external_address, external_port, external_selected, forwarding_paused
 		FROM server_playit_tunnels WHERE instance_id=?`, id).Scan(
-		&config.TunnelID, &config.PublicAddress, &config.LocalPort, &external, &externalPort, &config.External)
+		&config.TunnelID, &config.PublicAddress, &config.LocalPort, &external, &externalPort, &config.External, &config.ForwardingPaused)
 	if errors.Is(err, sql.ErrNoRows) {
 		return config, nil
 	}
@@ -116,7 +116,8 @@ func (s *Store) ExcludedTunnelIDs(serverID int64) (map[string]bool, error) {
 		return nil, err
 	}
 	rows, err := s.DB.Query(`SELECT tunnel_id FROM deleted_playit_tunnels WHERE removed_at >= datetime('now','-1 day')
-		UNION SELECT reserved_tunnel_id FROM playit_named_tunnels WHERE reserved_tunnel_id<>''`)
+		UNION SELECT reserved_tunnel_id FROM playit_named_tunnels WHERE reserved_tunnel_id<>''
+		UNION SELECT tunnel_id FROM playit_port_tunnels WHERE agent_id=(SELECT agent_id FROM playit_settings WHERE id=1)`)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +141,8 @@ func saveServerTunnel(db interface {
 }, id int64, tunnelID, publicAddress string, localPort int) error {
 	_, err := db.Exec(`INSERT INTO server_playit_tunnels(instance_id,tunnel_id,public_address,local_port) VALUES(?,?,?,?)
 		ON CONFLICT(instance_id) DO UPDATE SET tunnel_id=excluded.tunnel_id, public_address=excluded.public_address,
-		local_port=excluded.local_port`, id, strings.TrimSpace(tunnelID), strings.TrimSpace(publicAddress), localPort)
+		local_port=excluded.local_port,
+		forwarding_paused=CASE WHEN server_playit_tunnels.tunnel_id=excluded.tunnel_id THEN server_playit_tunnels.forwarding_paused ELSE 0 END`, id, strings.TrimSpace(tunnelID), strings.TrimSpace(publicAddress), localPort)
 	return err
 }
 
@@ -163,9 +165,11 @@ func (s *Store) checkLocalRange(serverID, sourceID int64, first, last int) error
 	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM server_playit_tunnels
 		WHERE instance_id NOT IN (?,?) AND tunnel_id<>'' AND local_port BETWEEN ? AND ?
 		UNION ALL SELECT 1 FROM playit_saved_guest_tunnels
-		WHERE instance_id<>? AND local_port BETWEEN ? AND ?)`, serverID, sourceID, first, last, serverID, first, last).Scan(&used)
+		WHERE instance_id<>? AND local_port BETWEEN ? AND ?
+		UNION ALL SELECT 1 FROM playit_port_tunnels WHERE agent_id=(SELECT agent_id FROM playit_settings WHERE id=1)
+		AND local_port BETWEEN ? AND ?)`, serverID, sourceID, first, last, serverID, first, last, first, last).Scan(&used)
 	if err == nil && used {
-		return errors.New("this local port is reserved by a managed Playit tunnel")
+		return ErrReservedPort
 	}
 	return err
 }
@@ -186,7 +190,7 @@ func (s *Store) MoveTunnel(sourceID, targetID int64, tunnelID, address string, p
 	if occupied {
 		return errors.New("the destination server already has a Playit tunnel")
 	}
-	result, err := tx.Exec(`UPDATE server_playit_tunnels SET tunnel_id='', public_address='', local_port=25565
+	result, err := tx.Exec(`UPDATE server_playit_tunnels SET tunnel_id='', public_address='', local_port=25565, forwarding_paused=0
 		WHERE instance_id=? AND tunnel_id=? AND external_selected=0`, sourceID, tunnelID)
 	if err != nil {
 		return err
@@ -212,7 +216,7 @@ func (s *Store) HasManagedTunnel(serverID int64) (bool, error) {
 }
 
 func (s *Store) ManagedPorts() (map[int64]int, error) {
-	rows, err := s.DB.Query(`SELECT instance_id,local_port FROM server_playit_tunnels WHERE tunnel_id<>''`)
+	rows, err := s.DB.Query(`SELECT instance_id,local_port FROM server_playit_tunnels WHERE tunnel_id<>'' AND forwarding_paused=0`)
 	if err != nil {
 		return nil, err
 	}
