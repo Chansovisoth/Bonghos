@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/playit"
 	"github.com/Chansovisoth/Bonghos/internal/security"
+	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
 var errStorageUnavailable = errors.New("server storage unavailable")
@@ -312,46 +314,81 @@ func endpointConflict(a, b game.Endpoint) bool {
 	return wildcard(a.Address) || wildcard(b.Address) || a.Address == b.Address
 }
 
-// LockSupervisorLaunch serializes binding checks and process launch across
-// servers, including restarts initiated by systemd or by the supervisor.
-func LockSupervisorLaunch(ctx context.Context, home string, db *sql.DB, inst *instance.Instance, profile game.Profile) (func(), error) {
-	if _, err := os.Lstat(config.ServerRuntimePath(home, inst.ID, config.ServerUpdateJournal)); !errors.Is(err, os.ErrNotExist) {
-		return nil, errors.New("the server has an interrupted update awaiting recovery")
+// PrepareSupervisorLaunch resolves the saved launch settings for each attempt
+// and serializes the binding checks and actual launch across servers.
+func PrepareSupervisorLaunch(ctx context.Context, home string, db *sql.DB, original *instance.Instance, profile game.Profile) (game.Launch, func(), error) {
+	if _, err := os.Lstat(config.ServerRuntimePath(home, original.ID, config.ServerUpdateJournal)); !errors.Is(err, os.ErrNotExist) {
+		return game.Launch{}, nil, errors.New("the server has an interrupted update awaiting recovery")
 	}
 	release, err := operations.WaitRuntimeLock(ctx, home, 0, ".start.lock")
 	if err != nil {
-		return nil, err
+		return game.Launch{}, nil, err
 	}
+	prepared := false
+	defer func() {
+		if !prepared {
+			release()
+		}
+	}()
 	a := &App{Home: home, Instances: &instance.Store{DB: db}, runners: make(map[int64]*Runner)}
+	inst, err := a.Instances.ByID(original.ID)
+	if err != nil {
+		return game.Launch{}, nil, err
+	}
+	if inst.ServerType != original.ServerType || inst.AbsoluteDir(home) != original.AbsoluteDir(home) {
+		return game.Launch{}, nil, errors.New("server type or directory changed; start the server again")
+	}
 	rec := backup.Manager{Home: home}
 	for _, check := range []func() error{
 		func() error { return CheckStorage(home, inst) },
 		func() error { return rec.RecoverRestore(inst) },
 		func() error { return a.checkDirectoryOwnership(inst) },
-		func() error { return a.checkPorts(inst, profile) },
 	} {
 		if err := check(); err != nil {
-			release()
-			return nil, err
+			return game.Launch{}, nil, err
 		}
 	}
-	return release, nil
+	if profile.MinecraftJava && !a.eulaAccepted(inst) {
+		return game.Launch{}, nil, errors.New("the Minecraft EULA has not been accepted (eula.txt must contain eula=true)")
+	}
+	launch, err := profile.Launch(inst.AbsoluteDir(home), inst.StartupScript, inst.JavaSelection, inst.JVMXms, inst.JVMXmx)
+	if err != nil {
+		return game.Launch{}, nil, err
+	}
+	if launch.Endpoints == nil {
+		launch.Endpoints, err = profile.Endpoints(inst.AbsoluteDir(home))
+		if err != nil {
+			return game.Launch{}, nil, err
+		}
+	}
+	if err := a.checkLaunchEndpoints(inst, profile, launch.Endpoints, nil); err != nil {
+		return game.Launch{}, nil, err
+	}
+	prepared = true
+	return launch, release, nil
 }
 
-func (a *App) checkPorts(inst *instance.Instance, p game.Profile) error {
+func (a *App) checkPorts(inst *instance.Instance, p game.Profile, current *supervisor.PersistedState) error {
 	endpoints, err := p.Endpoints(inst.AbsoluteDir(a.Home))
 	if err != nil {
 		return err
 	}
+	return a.checkLaunchEndpoints(inst, p, endpoints, current)
+}
+
+func (a *App) checkLaunchEndpoints(inst *instance.Instance, p game.Profile, endpoints []game.Endpoint, current *supervisor.PersistedState) error {
 	all, err := a.Instances.List()
 	if err != nil {
 		return err
 	}
 	for _, other := range all {
-		if other.ID == inst.ID || !a.RunnerFor(other.ID).Online() {
+		if other.ID == inst.ID {
 			continue
 		}
-		_, report := a.RunnerFor(other.ID).State()
+		state, report := a.RunnerFor(other.ID).State()
+		if !runtimeOnline(state) || (state == "restarting" && report != nil && report.ScriptPID == 0 && report.JavaPID == 0) {
+			continue
+		}
 		var active []game.Endpoint
 		if report != nil {
 			active = report.Endpoints
@@ -398,6 +435,14 @@ func (a *App) checkPorts(inst *instance.Instance, p game.Profile) error {
 			ports = append(ports, occupiedInRange(e.Protocol, e.Port+1, e.LastPort())...)
 		}
 		for _, port := range ports {
+			probe := game.Endpoint{Protocol: e.Protocol, Address: e.Address, Port: port}
+			// A running server can keep its own ports at restart. Probe
+			// those sockets after it has stopped, under the launch lock.
+			if current != nil && (len(current.Endpoints) == 0 || slices.ContainsFunc(current.Endpoints, func(bound game.Endpoint) bool {
+				return endpointConflict(probe, bound)
+			})) {
+				continue
+			}
 			addr := net.JoinHostPort(e.Address, strconv.Itoa(port))
 			if e.Protocol == "udp" {
 				conn, err := net.ListenPacket(network, addr)

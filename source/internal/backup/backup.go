@@ -189,6 +189,61 @@ func (m *Manager) AvailableTypes(inst *instance.Instance) []Type {
 	return types
 }
 
+func (m *Manager) Preview(inst *instance.Instance, kind Type) (files.ArchivePreview, error) {
+	preview := files.ArchivePreview{Root: inst.ServerDirectory}
+	root := inst.AbsoluteDir(m.Home)
+	profile, err := game.Lookup(inst.ServerType)
+	if err != nil {
+		return preview, err
+	}
+	paths, err := selectPaths(root, kind, nil, nil, profile)
+	if err != nil {
+		return preview, err
+	}
+	for _, path := range paths {
+		info, err := os.Lstat(filepath.Join(root, path))
+		if err != nil {
+			return preview, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if files.ValidateLink(root, path) != nil {
+				continue
+			}
+		} else if !info.IsDir() && !info.Mode().IsRegular() {
+			continue
+		}
+		isDir := info.IsDir()
+		preview.Entries = append(preview.Entries, files.ArchiveEntry{Path: filepath.ToSlash(path), IsDir: &isDir})
+	}
+	if len(preview.Entries) == 0 {
+		return preview, errors.New("nothing to back up for this type")
+	}
+	return preview, nil
+}
+
+// StoredPreview uses the archive's own metadata, even if the source was moved
+// or changed. Older backups recorded paths without the entry types.
+func (m *Manager) StoredPreview(rec *Record) (files.ArchivePreview, error) {
+	preview := files.ArchivePreview{Root: rec.BackupID}
+	var manifest string
+	if err := m.DB.QueryRow("SELECT included_paths FROM backups WHERE backup_id=?", rec.BackupID).Scan(&manifest); err != nil {
+		return preview, err
+	}
+	var entries []files.ArchiveEntry
+	if err := json.Unmarshal([]byte(manifest), &entries); err == nil {
+		preview.Entries = entries
+		return preview, nil
+	}
+	var paths []string
+	if err := json.Unmarshal([]byte(manifest), &paths); err != nil {
+		return preview, err
+	}
+	for _, path := range paths {
+		preview.Entries = append(preview.Entries, files.ArchiveEntry{Path: path})
+	}
+	return preview, nil
+}
+
 // Create builds a verified backup for inst. It stages the archive under
 // system/temp/staging, verifies it, then moves it into final storage
 // atomically. Pruning runs only after success.
@@ -269,7 +324,8 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 		}
 		progress("archiving", 0, total)
 	}
-	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, progress)
+	var entries []files.ArchiveEntry
+	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, &entries, progress)
 	if err != nil {
 		m.DB.Exec(`UPDATE backups SET verification_status='failed' WHERE backup_id=?`, backupID)
 		return nil, err
@@ -327,9 +383,10 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 	rec.Checksum = sum
 	rec.VerificationStatus = "verified"
 	rec.CompletedAt = now()
+	manifest, _ := json.Marshal(entries)
 	if _, err := m.DB.Exec(`UPDATE backups SET compressed_size=?, uncompressed_size=?, file_count=?,
-		checksum=?, verification_status='verified', completed_at=? WHERE backup_id=?`,
-		csize, uncompressed, count, sum, rec.CompletedAt, backupID); err != nil {
+		checksum=?, verification_status='verified', completed_at=?, included_paths=? WHERE backup_id=?`,
+		csize, uncompressed, count, sum, rec.CompletedAt, string(manifest), backupID); err != nil {
 		_ = os.Remove(finalPath)
 		return nil, err
 	}
@@ -360,7 +417,7 @@ func (r cancelReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, total int64,
+func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, total int64, included *[]files.ArchiveEntry,
 	progress func(string, int64, int64)) (uncompressed int64, count int64, err error) {
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -387,6 +444,7 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, tota
 		}
 	}
 	for _, p := range paths {
+		p = filepath.Clean(p)
 		full := filepath.Join(baseDir, p)
 		err := filepath.Walk(full, func(fp string, info os.FileInfo, werr error) error {
 			if werr != nil {
@@ -422,6 +480,10 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, tota
 			}
 			if err := tw.WriteHeader(hdr); err != nil {
 				return err
+			}
+			if rel == p {
+				isDir := info.IsDir()
+				*included = append(*included, files.ArchiveEntry{Path: filepath.ToSlash(rel), IsDir: &isDir})
 			}
 			if info.Mode().IsRegular() {
 				in, err := security.OpenRegular(baseDir, rel)

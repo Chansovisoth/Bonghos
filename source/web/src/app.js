@@ -702,6 +702,19 @@ function demoProjectFiles(serverId) {
   return demoFilesByServer.get(serverId);
 }
 
+function demoArchivePreview(server, kind, root = server.server_directory, directWorld = false) {
+  const game = serverGameType(server);
+  const entries = demoProjectFiles(server.id);
+  const world = game === "hytale" ? "Server/universe" : game === "minecraft-bedrock-vanilla" ? "worlds" : "world";
+  const configs = game === "hytale"
+    ? ["Server/config.json", "Server/mods", "hytale-network.properties"]
+    : ["server.properties", "ops.json", "whitelist.json", "allowlist.json", "permissions.json", "user_jvm_args.txt", "config", "eula.txt", "run.sh"];
+  const paths = kind === "world"
+    ? [world, ...(!directWorld && game.startsWith("minecraft-java-") ? ["server.properties", "ops.json", "whitelist.json"] : [])]
+    : configs;
+  return { root, entries: entries.filter((entry) => kind === "full" ? !entry.path.includes("/") : paths.includes(entry.path)) };
+}
+
 const DEMO_RECENT_SERVERS = [
   { id: "recent-1", display_name: "Weekend Adventure", demo_icon: "server-placeholder.png", last_online: "2 hours ago" },
   { id: "recent-2", display_name: "Skyblock World", demo_icon: "demo-server-bio1.png", last_online: "Yesterday" },
@@ -1607,6 +1620,16 @@ async function demoApi(path, opts = {}) {
   }
   const scopedOps = clean.match(/^\/servers\/(\d+)\/operations$/);
   if (scopedOps) return demoMoveOperations(Number(scopedOps[1]), query.get("active") === "true");
+  const previewRoute = clean.match(/^\/servers\/(\d+)\/(world\.zip|download|backups\/preview|backups\/([^/]+)\/download)$/);
+  if (previewRoute && (query.get("preview") === "true" || previewRoute[2] === "backups/preview")) {
+    const server = DEMO_SERVERS.find(({ id }) => id === Number(previewRoute[1]));
+    if (!server) throw new Error("Server not found.");
+    const directWorld = previewRoute[2] === "world.zip";
+    const backupID = previewRoute[3];
+    const worldSample = backupID?.includes("-world-");
+    const kind = query.get("type") || (directWorld || worldSample ? "world" : "full");
+    return demoArchivePreview(server, kind, backupID || server.server_directory, directWorld || worldSample);
+  }
   const scopedBackups = clean.match(/^\/servers\/(\d+)\/backups$/);
   if (scopedBackups) {
     const id = Number(scopedBackups[1]);
@@ -3772,6 +3795,7 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
     const server = S.servers.find((item) => item.id === S.selectedServerId);
     if (action === "stop") stopNotification(server);
     if (action && target) S.lifecyclePending = { action, target, departed: action !== "restart", settled: false, completionTimer: null };
+    const request = S.lifecyclePending;
     if (button) showLoading(button);
     try {
       await api(path, { method: "POST", json: {} });
@@ -3779,6 +3803,7 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
       if (action === "start") startNotification(server);
       else if (action !== "stop") toast(label + " requested", "ok");
       else if (DEMO_MODE && server) updateStartNotification(server.id, S.status.state);
+      if (action === "restart" && request && S.lifecyclePending === request) request.departed = true;
       if (target) markLifecyclePendingSettled(S.status.state);
     } catch (e) {
       if (action === "stop" && server) stopNotifications.delete(String(server.id));
@@ -4592,9 +4617,9 @@ function fileIconName(entry) {
   return "document-text-linear";
 }
 
-function fileIdentity(entry, modified = "") {
+function fileIdentity(entry, modified = "", icon = fileIconName(entry)) {
   return el("span", { class: "file-identity" },
-    el("span", { class: "file-type-icon", "aria-hidden": "true" }, solarIcon(fileIconName(entry))),
+    el("span", { class: "file-type-icon", "aria-hidden": "true" }, solarIcon(icon)),
     el("span", { class: "file-identity-copy" },
       el("span", { class: "file-name" }, entry.name),
       modified ? el("small", { class: "file-modified-mobile mobile-only" }, modified) : null));
@@ -6433,6 +6458,78 @@ function tableScrollSync(container, selector) {
   };
 }
 
+function archivePreviewGroups(root, entries) {
+  const groups = new Map();
+  for (const entry of entries || []) {
+    const parts = entry.path.split("/");
+    const name = parts.pop();
+    const parent = parts.join("/");
+    if (!groups.has(parent)) groups.set(parent, []);
+    groups.get(parent).push({ ...entry, name });
+  }
+  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([parent, rows]) => {
+    const location = [root, parent].filter(Boolean).join("/");
+    const parts = location.split("/").filter(Boolean);
+    const crumbs = el("div", { class: "breadcrumb", "aria-label": "Archive path" },
+      location.startsWith("/") ? "/" : null,
+      parts.flatMap((name, index) => [index ? " / " : null, el("span", {}, name)]));
+    rows.sort((a, b) => Number(!!b.is_dir) - Number(!!a.is_dir) || a.name.localeCompare(b.name));
+    return el("section", {}, crumbs, el("ul", {},
+      rows.map((entry) => el("li", { class: "archive-preview-row mono" },
+        fileIdentity(entry, "", entry.is_dir == null ? "archive-linear" : undefined)))));
+  });
+}
+
+function confirmArchive({ title, previewPath, label, icon, message, run }) {
+  const trigger = $(".action-menu:not([hidden])")?.actionTrigger;
+  closeActionMenus();
+  trigger?.focus({ preventScroll: true });
+  const request = new AbortController();
+  const preview = el("div", { class: "archive-preview", role: "region", "aria-label": "Files in this archive" });
+  const status = el("p", { class: "muted", role: "status" }, "Loading files…");
+  modal(title, [
+    message ? el("p", { class: "muted" }, message) : null,
+    status, preview,
+  ], [
+    ["Cancel", "ghost", (dismiss) => dismiss(), "close-circle-linear"],
+    [label, "primary", (dismiss) => {
+      dismiss();
+      run();
+    }, icon],
+  ], () => request.abort(), "archive-preview-modal");
+  const button = preview.nextElementSibling.querySelector(".primary");
+  button.disabled = true;
+  api(previewPath, { signal: request.signal, cache: "no-store" }).then(({ root, entries }) => {
+    if (!preview.isConnected) return;
+    const groups = archivePreviewGroups(root, entries);
+    if (groups.length) {
+      preview.replaceChildren(...groups);
+      preview.tabIndex = 0;
+    }
+    status.textContent = groups.length ? "" : "No files are listed for this archive.";
+    button.disabled = false;
+  }).catch((error) => {
+    if (!preview.isConnected) return;
+    status.textContent = error.message;
+    status.className = "error";
+  });
+}
+
+function confirmArchiveDownload(title, path, href, filename = "") {
+  confirmArchive({
+    title, previewPath: `${path}?preview=true`, label: "Download", icon: "download-linear", run: () => {
+      if (!href) {
+        toast("This archive is unavailable in demo mode.", "ok");
+        return;
+      }
+      const link = el("a", { href, download: filename, hidden: "" });
+      document.body.append(link);
+      link.click();
+      link.remove();
+    },
+  });
+}
+
 async function pageBackups(main) {
   await refreshServers();
   const [results, storage] = await Promise.all([
@@ -6463,10 +6560,6 @@ async function pageBackups(main) {
     try { await api(`/servers/${server.id}/backups`, { method: "POST", json: { type } }); toast(`${label} started for ${server.display_name}`, "ok"); }
     catch (e) { toast(e.message, "err"); }
   };
-  const backupConfirmation = {
-    world: "Create a backup of world and player data",
-    full: "Create a full backup of server files",
-  };
   const backupMenu = (server, availableTypes) => {
     const game = serverGameType(server);
     const java = game.startsWith("minecraft-java-");
@@ -6487,11 +6580,12 @@ async function pageBackups(main) {
           toast("Stop the server before creating a backup.", "err");
           return;
         }
-        const message = backupConfirmation[type];
-        if (!message) return createBackup(server, type, label);
-        const consistency = java ? " Online backups briefly pause world saving." : "";
-        confirmModal(label, `${message} for ${server.display_name}?${consistency}`, `Create ${label.toLowerCase()}`,
-          () => createBackup(server, type, label), false);
+        confirmArchive({
+          title: label, previewPath: `/servers/${server.id}/backups/preview?type=${type}`,
+          label: "Create", icon: "archive-linear",
+          message: java ? "Online backups briefly pause world saving." : "",
+          run: () => createBackup(server, type, label),
+        });
       },
     }, solarIcon(icon), el("span", {}, label, el("small", { class: "muted" }, description))));
     const menu = overflowActionsMenu(`Create backup for ${server.display_name}`, items, "backup-create-menu", [
@@ -6638,11 +6732,12 @@ function backupActions(backup, server) {
   const actions = [];
   if (can("server.files.manage")) {
     const sample = DEMO_MODE && backup.backup_type === "world_and_player_data";
+    const label = `Download ${backupTypeLabel(backup.backup_type).toLowerCase()}`;
     actions.push({
-      slot: "download", label: `Download ${backupTypeLabel(backup.backup_type).toLowerCase()}`, icon: "download-linear",
-      href: DEMO_MODE ? (sample ? "/demo-world.zip" : null) : `/api${backupPath}/download`,
-      filename: sample ? `${server.slug}-world-sample.zip` : null,
-      run: DEMO_MODE ? () => toast("This archive is unavailable in demo mode.", "ok") : null,
+      slot: "download", label, icon: "download-linear",
+      run: () => confirmArchiveDownload(label, `${backupPath}/download`,
+        DEMO_MODE ? (sample ? "/demo-world.zip" : null) : `/api${backupPath}/download`,
+        sample ? `${server.slug}-world-sample.zip` : ""),
     });
   }
   if (can("server.backups.restore")) actions.push({
@@ -6674,19 +6769,19 @@ function backupActions(backup, server) {
   const desktop = el("div", { class: "desktop-row-actions backup-action-grid" },
     ...actions.map((action) => {
       const iconOnly = action.slot === "delete" || action.slot === "download";
-      const button = el(action.href ? "a" : "button", {
+      const button = el("button", {
         class: `btn ${action.danger ? "danger" : "ghost"} backup-action-${action.slot}`,
         title: action.title || action.label,
         "aria-label": iconOnly ? `${action.label} ${backup.backup_id}` : null,
-        ...(action.href ? { href: action.href, download: action.filename || "" } : { type: "button", onclick: action.run }),
+        type: "button", onclick: action.run,
       }, backupActionIcon(action.icon), iconOnly ? "" : action.label);
       return iconOnly ? attachScreenCaption(button, action.label) : button;
     }));
   const mobile = overflowActionsMenu(`Actions for backup ${backup.backup_id}`,
-    actions.map((action) => el(action.href ? "a" : "button", {
+    actions.map((action) => el("button", {
       class: "action-menu-item" + (action.danger ? " danger" : ""),
       role: "menuitem", title: action.title,
-      ...(action.href ? { href: action.href, download: action.filename || "" } : { type: "button", onclick: action.run }),
+      type: "button", onclick: action.run,
     }, backupActionIcon(action.icon), action.label)), "mobile-row-actions");
   return el("div", { class: "responsive-row-actions" }, desktop, mobile);
 }
@@ -8359,18 +8454,15 @@ function serverIsOnline(server) {
 
 function worldDownloadMenuItem(server) {
   const hytale = serverGameType(server) === "hytale";
-  const attrs = { class: "action-menu-item", role: "menuitem" };
-  const children = [solarIcon("download-linear"), "Download world"];
-  if (hytale && DEMO_MODE) {
-    return el("button", { ...attrs, type: "button", onclick: () => toast("This archive is unavailable in demo mode.", "ok") }, ...children);
-  }
-  const href = DEMO_MODE ? "demo-world.zip" : `/api/servers/${server.id}/world.zip`;
-  return el("a", { ...attrs, href, download: `${server.slug}-world.zip`, onclick: (event) => {
+  const path = `/servers/${server.id}/world.zip`;
+  return el("button", { class: "action-menu-item", role: "menuitem", type: "button", onclick: () => {
     if (hytale && serverIsOnline(server)) {
-      event.preventDefault();
       toast("Stop the server before downloading its world.", "err");
+      return;
     }
-  } }, ...children);
+    const href = DEMO_MODE ? (!hytale ? "/demo-world.zip" : null) : `/api${path}`;
+    confirmArchiveDownload("Download world", path, href, `${server.slug}-world.zip`);
+  } }, solarIcon("download-linear"), "Download world");
 }
 
 function closeActionMenus(except = null) {
@@ -8488,17 +8580,14 @@ function serverBackupMenuItem(server) {
 
 function serverDownloadMenuItem(server) {
   if (server.directory_missing || !can("server.files.manage")) return null;
-  const attrs = { class: "action-menu-item", role: "menuitem" };
-  const children = [solarIcon("download-linear"), "Download server"];
-  return DEMO_MODE
-    ? el("button", { ...attrs, type: "button", onclick: () => toast("Server downloads are unavailable in demo mode.", "ok") }, ...children)
-    : el("a", { ...attrs, href: `/api/servers/${server.id}/download`, download: `${server.slug}-server.zip`,
-      onclick: (event) => {
-        if (serverIsOnline(server)) {
-          event.preventDefault();
-          toast("Stop the server before downloading it.", "err");
-        }
-      } }, ...children);
+  const path = `/servers/${server.id}/download`;
+  return el("button", { class: "action-menu-item", role: "menuitem", type: "button", onclick: () => {
+    if (serverIsOnline(server)) {
+      toast("Stop the server before downloading it.", "err");
+      return;
+    }
+    confirmArchiveDownload("Download server", path, DEMO_MODE ? null : `/api${path}`, `${server.slug}-server.zip`);
+  } }, solarIcon("download-linear"), "Download server");
 }
 
 function serverActionsMenu(server) {

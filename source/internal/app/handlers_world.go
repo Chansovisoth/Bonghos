@@ -10,6 +10,7 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
@@ -104,6 +105,28 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	if r.URL.Query().Get("preview") == "true" {
+		world, err := a.worldDownloadDirectory(inst)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		root, err := filepath.EvalSymlinks(inst.AbsoluteDir(a.Home))
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		path, err := filepath.Rel(root, world)
+		if err != nil || !security.WithinRoot(root, world) {
+			writeErr(w, http.StatusConflict, errors.New("world path must be inside the server directory"))
+			return
+		}
+		isDir := true
+		writeJSON(w, http.StatusOK, files.ArchivePreview{
+			Root: inst.ServerDirectory, Entries: []files.ArchiveEntry{{Path: filepath.ToSlash(path), IsDir: &isDir}},
+		})
+		return
+	}
 	archive, err := a.createWorldZIP(r, inst)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
@@ -118,6 +141,16 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, filename, time.Time{}, archive)
+}
+
+func (a *App) worldDownloadDirectory(inst *instance.Instance) (string, error) {
+	if inst.ServerType != game.Hytale {
+		return a.javaWorld(inst)
+	}
+	if err := a.checkStorage(inst); err != nil {
+		return "", err
+	}
+	return game.HytaleUniverseDirectory(inst.AbsoluteDir(a.Home))
 }
 
 func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File, error) {
@@ -137,15 +170,7 @@ func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File
 	if inst.ServerType == game.Hytale && runtimeOnline(state) {
 		return nil, errors.New("stop the Hytale server before downloading its world")
 	}
-	var world string
-	if inst.ServerType == game.Hytale {
-		if err := a.checkStorage(inst); err != nil {
-			return nil, err
-		}
-		world, err = game.HytaleUniverseDirectory(inst.AbsoluteDir(a.Home))
-	} else {
-		world, err = a.javaWorld(inst)
-	}
+	world, err := a.worldDownloadDirectory(inst)
 	if err != nil {
 		return nil, err
 	}

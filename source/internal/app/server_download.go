@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
@@ -18,6 +19,24 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 	inst, err := a.pathInstance(r)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if r.URL.Query().Get("preview") == "true" {
+		if err := a.checkStorage(inst); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		entries, err := os.ReadDir(inst.AbsoluteDir(a.Home))
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		preview := files.ArchivePreview{Root: inst.ServerDirectory, Entries: make([]files.ArchiveEntry, 0, len(entries))}
+		for _, entry := range entries {
+			isDir := entry.IsDir()
+			preview.Entries = append(preview.Entries, files.ArchiveEntry{Path: entry.Name(), IsDir: &isDir})
+		}
+		writeJSON(w, http.StatusOK, preview)
 		return
 	}
 	release, err := operations.ServerLock(a.Home, inst.ID)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/backup"
+	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 )
@@ -46,8 +47,16 @@ func TestHytaleWorldDownloadAndBackupOptions(t *testing.T) {
 		"universe/worlds/default/chunk.bin": "saved world",
 		"universe/players/player.json":      "saved inventory",
 	}
-	checkDownload := func() {
+	checkDownload := func(worldPath string) {
 		t.Helper()
+		var preview files.ArchivePreview
+		if status, body := client.do(http.MethodGet, prefix+"/world.zip?preview=true", nil, &preview); status != http.StatusOK {
+			t.Fatalf("world download preview: %d %s", status, body)
+		}
+		if len(preview.Entries) != 1 || preview.Entries[0].Path != worldPath ||
+			preview.Entries[0].IsDir == nil || !*preview.Entries[0].IsDir {
+			t.Fatalf("unexpected world export preview: %+v", preview)
+		}
 		status, body := client.do(http.MethodGet, prefix+"/world.zip", nil, nil)
 		if status != http.StatusOK {
 			t.Fatalf("world download: %d %s", status, body)
@@ -84,14 +93,19 @@ func TestHytaleWorldDownloadAndBackupOptions(t *testing.T) {
 		writeUpdateFixture(t, root, map[string]string{filepath.Join("Server", path): data})
 	}
 	checkTypes(true)
-	checkDownload()
+	checkDownload("Server/universe")
+	var configPreview files.ArchivePreview
+	status, body := client.do(http.MethodGet, prefix+"/backups/preview?type=configuration", nil, &configPreview)
+	if status != http.StatusOK || len(configPreview.Entries) != 1 || configPreview.Entries[0].Path != "Server/config.json" {
+		t.Fatalf("configuration backup preview: %d %s", status, body)
+	}
 	for _, name := range []string{"universe", "config.json"} {
 		if err := os.Rename(filepath.Join(root, "Server", name), filepath.Join(root, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	checkTypes(true)
-	checkDownload()
+	checkDownload("universe")
 }
 
 func TestServerWorldActionsUseRequestedServer(t *testing.T) {

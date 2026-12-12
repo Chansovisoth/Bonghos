@@ -15,6 +15,7 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/backup"
+	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/scheduler"
@@ -227,9 +228,30 @@ func TestBackupDownloadServesStoredArchiveForOwningServer(t *testing.T) {
 		if status, body := client.do(http.MethodGet, path, nil, nil); status != 200 || body != string(want) {
 			t.Fatalf("%s download: status %d, received %d bytes, want %d", kind, status, len(body), len(want))
 		}
+		var preview files.ArchivePreview
+		status, body := client.do(http.MethodGet, path+"?preview=true", nil, &preview)
+		if status != http.StatusOK || preview.Root != record.BackupID || len(preview.Entries) == 0 {
+			t.Fatalf("%s preview: %d %s", kind, status, body)
+		}
+		for _, entry := range preview.Entries {
+			if entry.IsDir == nil || *entry.IsDir {
+				t.Fatalf("%s preview entry %q must be a file", kind, entry.Path)
+			}
+		}
 		otherPath := fmt.Sprintf("/api/servers/%d/backups/%s/download", sibling.ID, record.BackupID)
 		if status, _ := client.do(http.MethodGet, otherPath, nil, nil); status != http.StatusNotFound {
 			t.Fatalf("%s wrong-server download: status %d", kind, status)
+		}
+		if status, _ := client.do(http.MethodGet, otherPath+"?preview=true", nil, nil); status != http.StatusNotFound {
+			t.Fatalf("%s wrong-server preview: status %d", kind, status)
+		}
+		if _, err := env.app.DB.Exec("UPDATE backups SET included_paths=? WHERE backup_id=?", `["server.properties"]`, record.BackupID); err != nil {
+			t.Fatal(err)
+		}
+		var legacy files.ArchivePreview
+		status, body = client.do(http.MethodGet, path+"?preview=true", nil, &legacy)
+		if status != http.StatusOK || len(legacy.Entries) != 1 || legacy.Entries[0].Path != "server.properties" || legacy.Entries[0].IsDir != nil {
+			t.Fatalf("%s legacy preview: %d %s", kind, status, body)
 		}
 	}
 }

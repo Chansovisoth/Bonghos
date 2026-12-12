@@ -518,6 +518,41 @@ func (a *App) handleBackupList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, list)
 }
 
+func parseBackupType(value string) (backup.Type, error) {
+	switch value {
+	case "world", string(backup.TypeWorld):
+		return backup.TypeWorld, nil
+	case "full", string(backup.TypeFull):
+		return backup.TypeFull, nil
+	case "configuration", string(backup.TypeConfig):
+		return backup.TypeConfig, nil
+	default:
+		return "", errors.New("type must be world, full or configuration")
+	}
+}
+
+func (a *App) handleBackupPreview(w http.ResponseWriter, r *http.Request) {
+	kind, err := parseBackupType(r.URL.Query().Get("type"))
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	inst, err := a.requestInstance(r)
+	if err == nil {
+		err = a.checkStorage(inst)
+	}
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	preview, err := a.Backups.Preview(inst, kind)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	writeJSON(w, 200, preview)
+}
+
 // runBackup executes the online/offline backup workflow.
 func (a *App) runBackup(ctx context.Context, inst *instance.Instance, t backup.Type, mode, trigger string, by int64) (*backup.Record, error) {
 	release, err := operations.ServerLock(a.Home, inst.ID)
@@ -641,16 +676,9 @@ func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	var t backup.Type
-	switch req.Type {
-	case "world", string(backup.TypeWorld):
-		t = backup.TypeWorld
-	case "full", string(backup.TypeFull):
-		t = backup.TypeFull
-	case "configuration", string(backup.TypeConfig):
-		t = backup.TypeConfig
-	default:
-		writeErr(w, 400, errors.New("type must be world, full or configuration"))
+	t, err := parseBackupType(req.Type)
+	if err != nil {
+		writeErr(w, 400, err)
 		return
 	}
 	mode := "offline"

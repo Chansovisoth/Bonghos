@@ -195,6 +195,7 @@ func (a *App) routes() http.Handler {
 
 	// --- backups ------------------------------------------------------------
 	a.serverRoute(mux, "GET", "/api/backups", "backups", authorization.PermBackupsView, a.handleBackupList)
+	a.serverRoute(mux, "GET", "/api/backups/preview", "backups/preview", authorization.PermBackupsCreate, a.handleBackupPreview)
 	a.serverRoute(mux, "POST", "/api/backups", "backups", authorization.PermBackupsCreate, a.handleBackupCreate)
 	a.serverRoute(mux, "POST", "/api/backups/{id}/verify", "backups/{id}/verify", authorization.PermBackupsCreate, a.handleBackupVerify)
 	mux.HandleFunc("GET /api/servers/{serverID}/backups/{id}/download", a.requirePerm(authorization.PermBackupsView,

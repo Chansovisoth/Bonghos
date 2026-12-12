@@ -159,7 +159,7 @@ func (r *Runner) startAtBoot(ctx context.Context, queued *instance.Instance, pre
 	return true, nil
 }
 
-func (r *Runner) validateStartable(ctx context.Context, inst *instance.Instance) error {
+func (r *Runner) validateStartable(ctx context.Context, inst *instance.Instance, current *supervisor.PersistedState) error {
 	if err := r.app.checkStorage(inst); err != nil {
 		return err
 	}
@@ -185,13 +185,13 @@ func (r *Runner) validateStartable(ctx context.Context, inst *instance.Instance)
 			}
 		}
 	}
-	if err := r.app.checkPorts(inst, profile); !errors.Is(err, playit.ErrReservedPort) {
+	if err := r.app.checkPorts(inst, profile, current); !errors.Is(err, playit.ErrReservedPort) {
 		return err
 	}
 	if err := r.app.releaseStoppedPlayitPorts(ctx, inst, profile); err != nil {
 		return err
 	}
-	return r.app.checkPorts(inst, profile)
+	return r.app.checkPorts(inst, profile, current)
 }
 
 func containsEulaTrue(s string) bool {
@@ -277,7 +277,7 @@ func (r *Runner) stopLocked(ctx context.Context) error {
 	return errors.New("graceful stop timed out; use Force Stop if required")
 }
 
-// Restart asks the supervisor to restart in place.
+// Restart gracefully replaces the running game process using the saved settings.
 func (r *Runner) Restart(ctx context.Context) error {
 	return r.restart(ctx, true)
 }
@@ -289,17 +289,39 @@ func (r *Runner) restart(ctx context.Context, allowStart bool) error {
 	}
 	defer release()
 
-	if !r.Online() {
+	state, current := r.State()
+	if !runtimeOnline(state) {
 		if !allowStart {
 			return scheduler.ErrServerOffline
 		}
 		return r.startNoLock(ctx)
 	}
+	if state != "running" && state != "starting" {
+		return errors.New("wait until the server is running before restarting it")
+	}
+	inst, err := r.server()
+	if err != nil {
+		return err
+	}
+	if err := r.validateStartable(ctx, inst, current); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A supervisor launched before configuration reload support still has
+	// its original command line. Replace that supervisor on this restart.
+	if !current.ReloadsLaunch {
+		if err := r.stopLocked(ctx); err != nil {
+			return err
+		}
+		return r.startInstanceLocked(ctx, inst)
+	}
 	if err := r.request("control", "restart", "", time.Duration(r.app.Cfg.GracefulStopSeconds+20)*time.Second); err != nil {
 		return err
 	}
 	r.app.broadcastStatus(r.id)
-	return nil
+	return r.waitForStart(ctx, current.StartedAt)
 }
 
 func (r *Runner) startNoLock(ctx context.Context) error {
@@ -314,7 +336,7 @@ func (r *Runner) startInstanceLocked(ctx context.Context, inst *instance.Instanc
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := r.validateStartable(ctx, inst); err != nil {
+	if err := r.validateStartable(ctx, inst, nil); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -340,6 +362,10 @@ func (r *Runner) startInstanceLocked(ctx context.Context, inst *instance.Instanc
 	r.app.recordEvent(inst.ID, CatLifecycle, "starting", SevInfo,
 		"Starting "+inst.DisplayName, nil)
 	r.app.broadcastStatus(r.id)
+	return r.waitForStart(ctx, previousStart)
+}
+
+func (r *Runner) waitForStart(ctx context.Context, previousStart string) error {
 	deadline := time.NewTimer(20 * time.Second)
 	defer deadline.Stop()
 	poll := time.NewTicker(200 * time.Millisecond)

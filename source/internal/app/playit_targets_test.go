@@ -117,21 +117,21 @@ func TestPlayitTunnelTargetsAndSharedPortHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.app.checkPorts(second, profile); !errors.Is(err, playit.ErrReservedPort) {
+	if err := env.app.checkPorts(second, profile, nil); !errors.Is(err, playit.ErrReservedPort) {
 		t.Fatalf("active server route did not reserve the port: %v", err)
 	}
 	failPause.Store(true)
 	if err := env.app.releaseStoppedPlayitPorts(context.Background(), second, profile); err == nil {
 		t.Fatal("handed off port after provider failure")
 	}
-	if err := env.app.checkPorts(second, profile); !errors.Is(err, playit.ErrReservedPort) {
+	if err := env.app.checkPorts(second, profile, nil); !errors.Is(err, playit.ErrReservedPort) {
 		t.Fatalf("failed pause removed the reservation: %v", err)
 	}
 	failPause.Store(false)
 	if err := env.app.releaseStoppedPlayitPorts(context.Background(), second, profile); err != nil || active.Load() {
 		t.Fatalf("could not pause the stopped owner's tunnel: %v", err)
 	}
-	if err := env.app.checkPorts(second, profile); err != nil {
+	if err := env.app.checkPorts(second, profile, nil); err != nil {
 		t.Fatalf("paused route blocked the next server: %v", err)
 	}
 
@@ -145,7 +145,7 @@ func TestPlayitTunnelTargetsAndSharedPortHandoff(t *testing.T) {
 		host.Connections[0].TunnelID != tunnelID || host.Connections[0].PublicAddress != public {
 		t.Fatalf("local port assignment did not retain allocation: %d %s", status, body)
 	}
-	if err := env.app.checkPorts(second, profile); err != nil {
+	if err := env.app.checkPorts(second, profile, nil); err != nil {
 		t.Fatalf("port target blocked the next server: %v", err)
 	}
 	if status, body := owner.do(http.MethodPut, path, map[string]any{"tunnel_id": tunnelID, "server_id": first.ID}, nil); status != http.StatusOK || active.Load() {

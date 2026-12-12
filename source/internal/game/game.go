@@ -236,9 +236,10 @@ func terrariaExecutable(dir string) (string, error) {
 }
 
 type Launch struct {
-	Dir  string
-	Args []string
-	Env  []string
+	Dir       string
+	Args      []string
+	Env       []string
+	Endpoints []Endpoint
 }
 
 func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
@@ -291,17 +292,19 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 			args = append(args, "-Xmx"+max)
 		}
 		args = append(args, "-jar", jar)
+		var endpoints []Endpoint
 		if p.ID == VanillaJava {
 			args = append(args, "nogui")
 		} else {
-			endpoints, err := p.Endpoints(dir)
+			var err error
+			endpoints, err = p.Endpoints(dir)
 			if err != nil {
 				return Launch{}, err
 			}
 			bind := net.JoinHostPort(endpoints[0].Address, strconv.Itoa(endpoints[0].Port))
 			args = append(args, "--assets", hytaleAssets, "--bind", bind)
 		}
-		return Launch{Dir: p.RuntimeDirectory(dir), Args: args}, nil
+		return Launch{Dir: p.RuntimeDirectory(dir), Args: args, Endpoints: endpoints}, nil
 	case Bedrock:
 		if runtime.GOARCH != "amd64" {
 			return Launch{}, errors.New("the supported Linux Bedrock distribution requires x86-64")

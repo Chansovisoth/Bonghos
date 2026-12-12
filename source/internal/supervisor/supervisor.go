@@ -57,8 +57,7 @@ type Config struct {
 	RuntimeID           int64
 	Launch              game.Launch
 	Profile             game.Profile
-	Endpoints           []game.Endpoint
-	AcquireLaunch       func(context.Context) (func(), error)
+	PrepareLaunch       func(context.Context) (game.Launch, func(), error)
 	ServerDir           string // absolute
 	RestartPolicy       string // never | on-failure | always
 	RestartDelaySeconds int
@@ -83,6 +82,7 @@ type PersistedState struct {
 	LastSignal      string          `json:"last_signal"`
 	LastClass       string          `json:"last_classification"`
 	HytaleUpdates   bool            `json:"hytale_updates,omitempty"`
+	ReloadsLaunch   bool            `json:"reloads_launch,omitempty"`
 	RestartCount    int             `json:"restart_count"`
 	UpdatedAt       string          `json:"updated_at"`
 }
@@ -101,6 +101,7 @@ type Supervisor struct {
 	scriptPID    int
 	pgid         int
 	startedAt    time.Time
+	endpoints    []game.Endpoint
 	lastExitCode int
 	lastSignal   string
 	lastClass    string
@@ -171,11 +172,12 @@ func (s *Supervisor) Snapshot() PersistedState {
 func (s *Supervisor) snapshotLocked() PersistedState {
 	ps := PersistedState{
 		InstanceID: s.cfg.InstanceID, State: s.state,
-		SupervisorPID: os.Getpid(), ProcessIdentity: s.identity, Endpoints: s.cfg.Endpoints,
+		SupervisorPID: os.Getpid(), ProcessIdentity: s.identity, Endpoints: s.endpoints,
 		ScriptPID: s.scriptPID, JavaPID: s.findJavaPID(), PGID: s.pgid,
 		LastExitCode: s.lastExitCode, LastSignal: s.lastSignal,
 		LastClass: s.lastClass, RestartCount: s.restartCount,
 		HytaleUpdates: s.cfg.Profile.ID == game.Hytale,
+		ReloadsLaunch: s.cfg.PrepareLaunch != nil,
 		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
 	ps.ScriptIdentity = processIdentity(ps.ScriptPID)
@@ -321,8 +323,11 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	s.historySize = 0
 	s.subMu.Unlock()
 
-	if s.cfg.AcquireLaunch != nil {
-		release, err := s.cfg.AcquireLaunch(ctx)
+	launch := s.cfg.Launch
+	if s.cfg.PrepareLaunch != nil {
+		var release func()
+		var err error
+		launch, release, err = s.cfg.PrepareLaunch(ctx)
 		if err != nil {
 			return err
 		}
@@ -352,16 +357,16 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 		default:
 		}
 	}
-	args := s.cfg.Launch.Args
+	args := launch.Args
 	if len(args) == 0 {
 		return errors.New("server launch configuration is missing")
 	}
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Dir = s.cfg.Launch.Dir
+	cmd.Dir = launch.Dir
 	if cmd.Dir == "" {
 		cmd.Dir = s.cfg.ServerDir
 	}
-	cmd.Env = append(append(os.Environ(), "TERM=xterm-256color"), s.cfg.Launch.Env...)
+	cmd.Env = append(append(os.Environ(), "TERM=xterm-256color"), launch.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // own session+pgid; pty gives controlling terminal
 
 	tty, err := pty.Start(cmd)
@@ -376,6 +381,7 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 
 	s.mu.Lock()
 	s.cmd = cmd
+	s.endpoints = launch.Endpoints
 	s.tty = tty
 	done := make(chan struct{})
 	s.readerDone = done
@@ -604,6 +610,7 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 	s.tty = nil
 	s.scriptPID = 0
 	s.pgid = 0
+	s.endpoints = nil
 	s.mu.Unlock()
 
 	if pgid > 0 {

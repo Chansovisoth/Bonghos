@@ -266,22 +266,14 @@ func cmdSupervisor(home string, args []string) error {
 	if err != nil {
 		return err
 	}
-	launch, err := profile.Launch(dir, inst.StartupScript, inst.JavaSelection, inst.JVMXms, inst.JVMXmx)
-	if err != nil {
-		return err
-	}
-	endpoints, err := profile.Endpoints(dir)
-	if err != nil {
-		return err
-	}
 	sup := supervisor.New(supervisor.Config{
 		Home:       home,
 		InstanceID: instID,
 		RuntimeID:  *runtimeID,
 		ServerDir:  dir,
-		Launch:     launch, Profile: profile, Endpoints: endpoints,
-		AcquireLaunch: func(ctx context.Context) (func(), error) {
-			return app.LockSupervisorLaunch(ctx, home, db, inst, profile)
+		Profile:    profile,
+		PrepareLaunch: func(ctx context.Context) (game.Launch, func(), error) {
+			return app.PrepareSupervisorLaunch(ctx, home, db, inst, profile)
 		},
 		RestartPolicy:       inst.RestartPolicy,
 		RestartDelaySeconds: inst.RestartDelaySeconds,

@@ -136,9 +136,9 @@ func TestRecoveryDoesNotRetryBlockedLaunch(t *testing.T) {
 	home := t.TempDir()
 	attempts := 0
 	s := New(Config{Home: home, ServerDir: home, RestartPolicy: "on-failure", RestartDelaySeconds: 1,
-		AcquireLaunch: func(context.Context) (func(), error) {
+		PrepareLaunch: func(context.Context) (game.Launch, func(), error) {
 			attempts++
-			return nil, errors.New("port is already in use")
+			return game.Launch{}, nil, errors.New("port is already in use")
 		}})
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()

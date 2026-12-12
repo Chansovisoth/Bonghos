@@ -125,6 +125,15 @@ func (a *App) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	if r.URL.Query().Get("preview") == "true" {
+		preview, err := a.Backups.StoredPreview(rec)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, errors.New("could not read the backup's file list"))
+			return
+		}
+		writeJSON(w, http.StatusOK, preview)
+		return
+	}
 	info, err := file.Stat()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, errors.New("could not read backup archive"))
