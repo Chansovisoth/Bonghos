@@ -1,6 +1,7 @@
 package minecraft
 
 import (
+	"cmp"
 	"regexp"
 	"strconv"
 	"strings"
@@ -9,17 +10,32 @@ import (
 )
 
 var (
-	versionAssignment = regexp.MustCompile(`(?mi)^\s*(?:(?:export|set)\s+)?["']?([A-Z][A-Z0-9_]*)\s*=\s*["']?([0-9][A-Za-z0-9.+_-]{0,63})(?:["'\t ]*(?:#.*)?$)`)
+	versionAssignment = regexp.MustCompile(`(?mi)^[ \t]*(?:(?:export|set)[ \t]+)?["']?([A-Z][A-Z0-9_]*)[ \t]*=[ \t]*["']?([A-Z0-9][A-Z0-9.+_-]{0,63})["'\t ]*(?:#.*)?\r?$`)
+	forgeArgsPath     = regexp.MustCompile(`(?:^|\s)["']?@["']?(?:\./)?(libraries/net/(neoforged/neoforge|minecraftforge/forge)/([0-9][A-Za-z0-9.+_-]{0,63})/unix_args\.txt)["']?(?:\s|$)`)
+	forgeVersionArg   = regexp.MustCompile(`(?:^|\s)--fml\.(mcVersion|neoForgeVersion|forgeVersion)(?:=|\s+)["']?([0-9][A-Za-z0-9.+_-]{0,63})\b`)
+	argComment        = regexp.MustCompile(`(?m)#.*$`)
 	loaderVersionKey  = map[string]string{
 		"neoforge": "NEOFORGE_VERSION", "forge": "FORGE_VERSION",
 		"fabric": "FABRIC_LOADER_VERSION", "quilt": "QUILT_LOADER_VERSION",
 	}
 )
 
-// DetectModpackVersions reads literal version assignments without running the
-// pack's scripts. It is also used for linked projects with no stored versions.
+type ModpackMetadata struct {
+	MinecraftVersion string
+	Modloader        string
+	ModloaderVersion string
+}
+
 func DetectModpackVersions(root, startupScript, loader string) (minecraft, modloader string) {
-	key := loaderVersionKey[strings.ToLower(loader)]
+	pack := DetectModpackMetadata(root, startupScript, loader)
+	return pack.MinecraftVersion, pack.ModloaderVersion
+}
+
+// DetectModpackMetadata reads only literal settings and the argument file named
+// by the selected launcher. Old libraries often remain after a pack upgrade.
+func DetectModpackMetadata(root, startupScript, loader string) ModpackMetadata {
+	pack := ModpackMetadata{Modloader: strings.ToLower(loader)}
+	versions := make(map[string]string)
 	for _, name := range []string{startupScript, "variables.txt"} {
 		if name == "" {
 			continue
@@ -28,19 +44,54 @@ func DetectModpackVersions(root, startupScript, loader string) (minecraft, modlo
 		if err != nil {
 			continue
 		}
-		for _, match := range versionAssignment.FindAllStringSubmatch(string(data), -1) {
-			switch strings.ToUpper(match[1]) {
-			case "MINECRAFT_VERSION", "MC_VERSION":
-				minecraft = match[2]
-			case "MODLOADER_VERSION", "MOD_LOADER_VERSION", key:
-				modloader = match[2]
+		body := string(data)
+		if name == startupScript {
+			if m := forgeArgsPath.FindStringSubmatch(argComment.ReplaceAllString(body, "")); m != nil {
+				return forgeLaunchMetadata(root, m[1], m[2], m[3])
+			}
+		}
+		for _, match := range versionAssignment.FindAllStringSubmatch(body, -1) {
+			key, value := strings.ToUpper(match[1]), match[2]
+			if key == "MODLOADER" || key == "MOD_LOADER" {
+				if loader := strings.ToLower(value); loaderVersionKey[loader] != "" {
+					pack.Modloader = loader
+				}
+			} else if value[0] >= '0' && value[0] <= '9' {
+				versions[key] = value
 			}
 		}
 	}
-	if minecraft == "" && strings.EqualFold(loader, "neoforge") {
-		minecraft = minecraftVersionFromNeoForge(modloader)
+	pack.MinecraftVersion = cmp.Or(versions["MINECRAFT_VERSION"], versions["MC_VERSION"])
+	pack.ModloaderVersion = cmp.Or(versions["MODLOADER_VERSION"], versions["MOD_LOADER_VERSION"], versions[loaderVersionKey[pack.Modloader]])
+	if pack.MinecraftVersion == "" && pack.Modloader == "neoforge" {
+		pack.MinecraftVersion = minecraftVersionFromNeoForge(pack.ModloaderVersion)
 	}
-	return minecraft, modloader
+	return pack
+}
+
+func forgeLaunchMetadata(root, path, artifact, version string) ModpackMetadata {
+	pack := ModpackMetadata{Modloader: "neoforge", ModloaderVersion: version}
+	if artifact == "minecraftforge/forge" {
+		pack.Modloader = "forge"
+		if mc, forge, ok := strings.Cut(version, "-"); ok {
+			pack.MinecraftVersion, pack.ModloaderVersion = mc, forge
+		}
+	}
+	if data, err := security.ReadRegular(root, path, 256<<10); err == nil {
+		args := argComment.ReplaceAllString(string(data), "")
+		for _, match := range forgeVersionArg.FindAllStringSubmatch(args, -1) {
+			switch match[1] {
+			case "mcVersion":
+				pack.MinecraftVersion = match[2]
+			case "neoForgeVersion", "forgeVersion":
+				pack.ModloaderVersion = match[2]
+			}
+		}
+	}
+	if pack.MinecraftVersion == "" && pack.Modloader == "neoforge" {
+		pack.MinecraftVersion = minecraftVersionFromNeoForge(pack.ModloaderVersion)
+	}
+	return pack
 }
 
 func minecraftVersionFromNeoForge(version string) string {
@@ -55,6 +106,9 @@ func minecraftVersionFromNeoForge(version string) string {
 	}
 	if major >= 26 {
 		return parts[0] + "." + parts[1]
+	}
+	if parts[1] == "0" {
+		return "1." + parts[0]
 	}
 	return "1." + parts[0] + "." + parts[1]
 }

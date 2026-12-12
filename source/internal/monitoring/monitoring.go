@@ -16,21 +16,25 @@ import (
 
 // Sample is one metrics snapshot.
 type Sample struct {
-	CollectedAt    string  `json:"collected_at"`
-	CPUPercent     float64 `json:"cpu_percent"`
-	HostCPUPercent float64 `json:"host_cpu_percent"`
-	RSSBytes       int64   `json:"rss_bytes"` // resident memory (NOT Java heap)
-	HostMemTotal   int64   `json:"host_mem_total"`
-	HostMemAvail   int64   `json:"host_mem_avail"`
-	Load1          float64 `json:"load1"`
-	DiskTotal      int64   `json:"disk_total"`
-	DiskFree       int64   `json:"disk_free"`
-	ServerDirBytes int64   `json:"server_dir_bytes"`
-	BackupDirBytes int64   `json:"backup_dir_bytes"`
-	OnlinePlayers  int     `json:"online_players"`
-	UptimeSeconds  int64   `json:"uptime_seconds"`
-	JavaPID        int     `json:"java_pid"`
-	ProcessPID     int     `json:"process_pid,omitempty"`
+	CollectedAt    string    `json:"collected_at"`
+	CPUPercent     float64   `json:"cpu_percent"`
+	HostCPUPercent float64   `json:"host_cpu_percent"`
+	RSSBytes       int64     `json:"rss_bytes"` // resident memory (NOT Java heap)
+	HostMemTotal   int64     `json:"host_mem_total"`
+	HostMemAvail   int64     `json:"host_mem_avail"`
+	Load1          float64   `json:"load1"`
+	DiskTotal      int64     `json:"disk_total"`
+	DiskFree       int64     `json:"disk_free"`
+	ServerDirBytes int64     `json:"server_dir_bytes"`
+	BackupDirBytes int64     `json:"backup_dir_bytes"`
+	OnlinePlayers  int       `json:"online_players"`
+	UptimeSeconds  int64     `json:"uptime_seconds"`
+	JavaPID        int       `json:"java_pid"`
+	ProcessPID     int       `json:"process_pid,omitempty"`
+	CPUTempCelsius *float64  `json:"cpu_temp_celsius,omitempty"`
+	CPUCores       []CPUCore `json:"cpu_cores,omitempty"`
+	JVMXmsBytes    int64     `json:"jvm_xms_bytes,omitempty"`
+	JVMXmxBytes    int64     `json:"jvm_xmx_bytes,omitempty"`
 }
 
 // Collector tracks CPU tick deltas per PID between samples.
@@ -42,6 +46,9 @@ type Collector struct {
 	hostCPU      float64
 	lastProc     map[int]processTicks
 	nCPU         float64
+	coreTicks    map[int]cpuTicks
+	coreSampleAt time.Time
+	cores        []CPUCore
 }
 
 func NewCollector() *Collector {
@@ -266,11 +273,11 @@ func DiskUsage(path string) (int64, int64) {
 func StoreSample(db *sql.DB, instanceID int64, s *Sample) {
 	db.Exec(`INSERT INTO metrics (collected_at, instance_id, cpu_percent, rss_bytes,
 		host_mem_total, host_mem_avail, load1, disk_total, disk_free,
-		server_dir_bytes, backup_dir_bytes, online_players, host_cpu_percent)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		server_dir_bytes, backup_dir_bytes, online_players, host_cpu_percent, cpu_temp_celsius, jvm_xms_bytes, jvm_xmx_bytes)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.CollectedAt, instanceID, s.CPUPercent, s.RSSBytes,
 		s.HostMemTotal, s.HostMemAvail, s.Load1, s.DiskTotal, s.DiskFree,
-		s.ServerDirBytes, s.BackupDirBytes, s.OnlinePlayers, s.HostCPUPercent)
+		s.ServerDirBytes, s.BackupDirBytes, s.OnlinePlayers, s.HostCPUPercent, s.CPUTempCelsius, s.JVMXmsBytes, s.JVMXmxBytes)
 }
 
 // Prune removes samples older than retention.
@@ -283,7 +290,7 @@ func Prune(db *sql.DB, retention time.Duration) {
 func History(db *sql.DB, instanceID int64, since time.Time, limit int) ([]Sample, error) {
 	rows, err := db.Query(`SELECT collected_at, cpu_percent, rss_bytes, host_mem_total,
 		host_mem_avail, load1, disk_total, disk_free, server_dir_bytes,
-		backup_dir_bytes, online_players, host_cpu_percent
+		backup_dir_bytes, online_players, host_cpu_percent, cpu_temp_celsius, jvm_xms_bytes, jvm_xmx_bytes
 		FROM metrics WHERE instance_id=? AND collected_at >= ? ORDER BY collected_at ASC LIMIT ?`,
 		instanceID, since.UTC().Format(time.RFC3339), limit)
 	if err != nil {
@@ -295,7 +302,7 @@ func History(db *sql.DB, instanceID int64, since time.Time, limit int) ([]Sample
 		var s Sample
 		if err := rows.Scan(&s.CollectedAt, &s.CPUPercent, &s.RSSBytes, &s.HostMemTotal,
 			&s.HostMemAvail, &s.Load1, &s.DiskTotal, &s.DiskFree,
-			&s.ServerDirBytes, &s.BackupDirBytes, &s.OnlinePlayers, &s.HostCPUPercent); err != nil {
+			&s.ServerDirBytes, &s.BackupDirBytes, &s.OnlinePlayers, &s.HostCPUPercent, &s.CPUTempCelsius, &s.JVMXmsBytes, &s.JVMXmxBytes); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

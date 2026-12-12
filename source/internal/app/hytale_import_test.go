@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
@@ -14,6 +15,54 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 )
+
+func TestHytaleDiscoveryAudit(t *testing.T) {
+	for _, command := range []string{"discovery link secret", " /Discovery\tlink secret"} {
+		if consoleAuditDetail(command) != "[redacted]" {
+			t.Fatal("discovery credential visible in audit")
+		}
+	}
+	if consoleAuditDetail("say hello") != "say hello" {
+		t.Fatal("unrelated command changed")
+	}
+}
+
+func TestHytaleRejectsAssetsOnlyBeforePublishing(t *testing.T) {
+	env := newTestEnv(t)
+	client := updateOwner(t, env)
+	src := t.TempDir()
+	osPath := filepath.Join(src, "Assets.zip")
+	assetZip := updateZip(t, "Server/NPC/example.json", "{}")
+	if err := os.WriteFile(osPath, []byte(assetZip), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var queued struct {
+		OperationID string            `json:"operation_id"`
+		Server      instance.Instance `json:"server"`
+	}
+	request := map[string]any{"path": osPath, "display_name": "Only assets", "server_type": game.Hytale}
+	if status, body := client.do(http.MethodPost, "/api/imports/local-archive", request, &queued); status != http.StatusOK {
+		t.Fatalf("import: %d %s", status, body)
+	}
+	waitOfficialInstall(t, env, queued.OperationID, "failed")
+	op, err := env.app.Operations.Get(queued.OperationID)
+	if err != nil || !strings.Contains(op.Error, "complete Hytale server pack") {
+		t.Fatalf("incorrect failure for assets-only archive: %+v %v", op, err)
+	}
+	if _, err := os.Stat(queued.Server.AbsoluteDir(env.home)); !os.IsNotExist(err) {
+		t.Fatalf("published assets-only archive: %v", err)
+	}
+	request["path"] = src
+	request["display_name"] = "Only assets folder"
+	request["mode"] = "move"
+	if status, body := client.do(http.MethodPost, "/api/imports/existing-directory", request, nil); status != http.StatusBadRequest ||
+		!strings.Contains(body, "complete Hytale server pack") {
+		t.Fatalf("assets-only directory: %d %s", status, body)
+	}
+	if _, err := os.Stat(osPath); err != nil {
+		t.Fatalf("invalid import changed the source: %v", err)
+	}
+}
 
 func TestHytaleImportConfiguresSelectedRuntimeAndPort(t *testing.T) {
 	env := newTestEnv(t)
@@ -51,10 +100,22 @@ func TestHytaleImportConfiguresSelectedRuntimeAndPort(t *testing.T) {
 		t.Fatal("the Java runtime used by the existing Hytale server was omitted")
 	}
 
+	var jarData bytes.Buffer
+	jar := zip.NewWriter(&jarData)
+	manifest, err := jar.Create("META-INF/MANIFEST.MF")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(manifest, "Manifest-Version: 1.0\r\nImplementation-Version: 2026.12.\r\n 11-test\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := jar.Close(); err != nil {
+		t.Fatal(err)
+	}
 	var payload bytes.Buffer
 	archive := zip.NewWriter(&payload)
 	for path, data := range map[string]string{
-		"game/Server/HytaleServer.jar":   "test server jar",
+		"game/Server/HytaleServer.jar":   jarData.String(),
 		"game/Assets.zip":                "test assets",
 		"game/hytale-network.properties": "port=5520\nbind-address=127.0.0.1\n# retained\n",
 	} {
@@ -93,6 +154,22 @@ func TestHytaleImportConfiguresSelectedRuntimeAndPort(t *testing.T) {
 	if err != nil || project.JavaSelection != javaPath {
 		t.Fatalf("runtime selection: %+v %v", project, err)
 	}
+	var listed struct {
+		Servers []instance.Instance `json:"servers"`
+	}
+	if status, body := client.do(http.MethodGet, "/api/servers", nil, &listed); status != http.StatusOK {
+		t.Fatalf("server list: %d %s", status, body)
+	}
+	for _, server := range listed.Servers {
+		if server.ID == project.ID {
+			if server.GameVersion != "2026.12.11-test" {
+				t.Fatalf("Hytale version: %q", server.GameVersion)
+			}
+			goto versionFound
+		}
+	}
+	t.Fatal("imported Hytale server missing from list")
+versionFound:
 	profile, _ := game.Lookup(game.Hytale)
 	dir := project.AbsoluteDir(env.app.Home)
 	endpoints, err := profile.Endpoints(dir)

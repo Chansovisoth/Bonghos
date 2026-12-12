@@ -53,6 +53,7 @@ type Operation struct {
 	ID              string          `json:"id"`
 	Kind            string          `json:"kind"`
 	DisplayName     string          `json:"display_name,omitempty"`
+	UploadKey       string          `json:"upload_key,omitempty"`
 	InstanceID      int64           `json:"instance_id,omitempty"`
 	Stage           string          `json:"stage"`
 	Cancellable     bool            `json:"cancellable,omitempty"`
@@ -84,6 +85,9 @@ func (op Operation) ForViewer(canManage bool) Operation {
 			op.Error = "Import failed. Review the source and try again."
 			if op.Kind == "move-server" {
 				op.Error = "Could not move the server. Check the source and destination directories."
+			}
+			if op.Kind == "update-server" || op.Kind == "rollback-server-update" {
+				op.Error = "Could not complete the server update operation."
 			}
 		}
 	}
@@ -354,10 +358,14 @@ func scanOp(row interface{ Scan(...any) error }) (*Operation, error) {
 	}
 	op.Detail = json.RawMessage(detail)
 	var display struct {
-		Name string `json:"display_name"`
+		Name      string `json:"display_name"`
+		UploadKey string `json:"upload_key"`
 	}
 	if json.Unmarshal(op.Detail, &display) == nil {
 		op.DisplayName = display.Name
+		if op.Kind == "import-upload" {
+			op.UploadKey = display.UploadKey
+		}
 	}
 	if op.TotalBytes > 0 {
 		op.Percentage = float64(op.BytesProcessed) / float64(op.TotalBytes) * 100
@@ -448,7 +456,15 @@ var _ = strings.TrimSpace
 // ServerLock serializes conflicting operations across the panel, CLI, and
 // installer processes. Linux releases the lease when a process exits.
 func ServerLock(home string, id int64) (func(), error) {
-	return RuntimeLock(home, id, ".operation.lock")
+	release, err := RuntimeLock(home, id, ".operation.lock")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(config.ServerRuntimePath(home, id, config.ServerUpdateJournal)); !errors.Is(err, os.ErrNotExist) {
+		release()
+		return nil, errors.New("the server has an interrupted update awaiting recovery")
+	}
+	return release, nil
 }
 
 var ErrLockBusy = errors.New("another operation is in progress")

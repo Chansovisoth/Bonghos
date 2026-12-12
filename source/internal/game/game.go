@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -65,6 +66,17 @@ func (p Profile) Ready(line string) bool {
 	}
 }
 
+var discoveryLink = regexp.MustCompile(`(?i)(\bdiscovery\s+link\s+)\S+`)
+
+// RedactConsoleLine removes credentials from echoed Hytale commands, even
+// for operators. The server still receives the original command.
+func (p Profile) RedactConsoleLine(line string) string {
+	if p.ID != Hytale || !discoveryLink.MatchString(line) {
+		return line
+	}
+	return discoveryLink.ReplaceAllString(line, "${1}[redacted]")
+}
+
 // OperatorConsoleLine reports provider authorization material that should
 // be visible only to operators who can authenticate the game.
 func (p Profile) OperatorConsoleLine(line string) bool {
@@ -116,11 +128,38 @@ func regular(dir, name string) (string, error) {
 }
 
 func hytaleJar(dir string) (string, error) {
-	jar, err := regular(dir, "HytaleServer.jar")
-	if err == nil {
-		return jar, nil
+	for _, name := range []string{"HytaleServer.jar", "Server/HytaleServer.jar"} {
+		jar, err := regular(dir, name)
+		if err == nil {
+			return jar, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("cannot read %s: %w", name, err)
+		}
 	}
-	return regular(dir, "Server/HytaleServer.jar")
+	return "", errors.New("HytaleServer.jar is missing. Use a complete Hytale server pack with Server/HytaleServer.jar and Assets.zip")
+}
+
+func hytaleFiles(dir string) (jar, assets string, err error) {
+	jar, err = hytaleJar(dir)
+	if err != nil {
+		return "", "", err
+	}
+	assets, err = regular(dir, "Assets.zip")
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", errors.New("Assets.zip is missing. Use the Assets.zip from the same Hytale release as the server JAR")
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("cannot read Assets.zip: %w", err)
+	}
+	return jar, assets, nil
+}
+
+// ValidateHytaleInstall checks that the pack can be published or linked without
+// creating state in the source directory.
+func ValidateHytaleInstall(dir string) error {
+	_, _, err := hytaleFiles(dir)
+	return err
 }
 
 // RuntimeDirectory resolves the directory in which the game keeps writable
@@ -140,6 +179,22 @@ func (p Profile) RuntimeDirectory(root string) string {
 		}
 	}
 	return filepath.Dir(jar)
+}
+
+// HytaleUniverseDirectory finds the active world and player saves in either
+// the current nested pack or a legacy flat installation.
+func HytaleUniverseDirectory(root string) (string, error) {
+	profile := Profile{ID: Hytale}
+	world := filepath.Join(profile.RuntimeDirectory(root), "universe")
+	resolved, err := filepath.EvalSymlinks(world)
+	if err != nil || resolved != world || !security.WithinRoot(root, world) {
+		return "", errors.New("Hytale universe is missing or uses a symbolic link")
+	}
+	info, err := os.Lstat(world)
+	if err != nil || !info.IsDir() {
+		return "", errors.New("Hytale universe is not a directory")
+	}
+	return world, nil
 }
 
 func (p Profile) ConfigurationPath(root string) string {
@@ -166,11 +221,7 @@ func (p Profile) hasFiles(dir string) bool {
 		_, err := terrariaExecutable(dir)
 		return err == nil
 	case Hytale:
-		if _, err := hytaleJar(dir); err != nil {
-			return false
-		}
-		_, err := regular(dir, "Assets.zip")
-		return err == nil
+		return ValidateHytaleInstall(dir) == nil
 	}
 	return false
 }
@@ -191,6 +242,14 @@ type Launch struct {
 }
 
 func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
+	var hytaleBinary, hytaleAssets string
+	if p.ID == Hytale {
+		var err error
+		hytaleBinary, hytaleAssets, err = hytaleFiles(dir)
+		if err != nil {
+			return Launch{}, err
+		}
+	}
 	javaPath := ""
 	if p.Java {
 		var err error
@@ -216,16 +275,13 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 			"PATH=" + filepath.Dir(javaPath) + ":" + os.Getenv("PATH"),
 		}}, nil
 	case VanillaJava, Hytale:
-		name := "server.jar"
-		if p.ID == Hytale {
-			name = "HytaleServer.jar"
-		}
-		jar, err := regular(dir, name)
-		if p.ID == Hytale {
-			jar, err = hytaleJar(dir)
-		}
-		if err != nil {
-			return Launch{}, fmt.Errorf("%s: %w", name, err)
+		jar := hytaleBinary
+		if p.ID == VanillaJava {
+			var err error
+			jar, err = regular(dir, "server.jar")
+			if err != nil {
+				return Launch{}, fmt.Errorf("server.jar: %w", err)
+			}
 		}
 		args := []string{javaPath}
 		if min != "" {
@@ -238,16 +294,12 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 		if p.ID == VanillaJava {
 			args = append(args, "nogui")
 		} else {
-			assets, err := regular(dir, "Assets.zip")
-			if err != nil {
-				return Launch{}, fmt.Errorf("Assets.zip: %w", err)
-			}
 			endpoints, err := p.Endpoints(dir)
 			if err != nil {
 				return Launch{}, err
 			}
 			bind := net.JoinHostPort(endpoints[0].Address, strconv.Itoa(endpoints[0].Port))
-			args = append(args, "--assets", assets, "--bind", bind)
+			args = append(args, "--assets", hytaleAssets, "--bind", bind)
 		}
 		return Launch{Dir: p.RuntimeDirectory(dir), Args: args}, nil
 	case Bedrock:
@@ -401,7 +453,11 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 // Prepare checks installed artifacts and enables execution of known native
 // binaries. The game runs later under the supervisor.
 func (p Profile) Prepare(dir string) error {
-	if !p.hasFiles(dir) {
+	if p.ID == Hytale {
+		if err := ValidateHytaleInstall(dir); err != nil {
+			return err
+		}
+	} else if !p.hasFiles(dir) {
 		return fmt.Errorf("%s server files are missing from the import", p.Name)
 	}
 	var executable string
@@ -496,7 +552,7 @@ func (p Profile) SupportsNotification(event string) bool {
 	case "server_started", "server_stopped":
 		return true
 	case "player_joined", "player_left":
-		return p.MinecraftJava
+		return p.MinecraftJava || p.ID == Hytale
 	default:
 		return false
 	}

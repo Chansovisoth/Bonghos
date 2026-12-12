@@ -530,14 +530,15 @@ func (sc *Scheduler) execute(ctx context.Context, s *Schedule, planned time.Time
 	switch {
 	case err == nil:
 		sc.finish(s, key, "succeeded", "")
-	case errors.Is(err, errOffline):
+	case errors.Is(err, ErrServerOffline):
 		sc.finish(s, key, "skipped", err.Error())
 	default:
 		sc.finish(s, key, "failed", err.Error())
 	}
 }
 
-var errOffline = errors.New("server offline")
+// ErrServerOffline marks runs that should be recorded as skipped.
+var ErrServerOffline = errors.New("server offline")
 
 func (sc *Scheduler) waitOnline(ctx context.Context, s *Schedule) error {
 	if sc.Exec.ServerOnline(s.InstanceID) {
@@ -550,7 +551,7 @@ func (sc *Scheduler) waitOnline(ctx context.Context, s *Schedule) error {
 		}
 	case "wait_until_online":
 	default:
-		return errOffline
+		return ErrServerOffline
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -564,7 +565,7 @@ func (sc *Scheduler) waitOnline(ctx context.Context, s *Schedule) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
-			return fmt.Errorf("%w: readiness timed out", errOffline)
+			return fmt.Errorf("%w: readiness timed out", ErrServerOffline)
 		case <-tick.C:
 		}
 	}
@@ -598,6 +599,13 @@ func (sc *Scheduler) runAction(ctx context.Context, s *Schedule, planned time.Ti
 	case "stop_server":
 		return sc.Exec.StopServer(ctx, s.InstanceID)
 	case "restart_server":
+		if s.OfflinePolicy == "start_then_execute" {
+			if !sc.Exec.ServerOnline(s.InstanceID) {
+				return sc.Exec.StartServer(ctx, s.InstanceID)
+			}
+		} else if err := sc.waitOnline(ctx, s); err != nil {
+			return err
+		}
 		return sc.Exec.RestartServer(ctx, s.InstanceID)
 	case "send_console_command":
 		if !safeConsoleCommand(payload.Command) {

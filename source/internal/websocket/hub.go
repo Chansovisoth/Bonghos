@@ -50,6 +50,8 @@ type client struct {
 	conn       *ws.Conn
 	send       chan delivery
 	topics     map[string]bool
+	intervals  map[string]time.Duration
+	lastSent   map[string]time.Time
 	userID     int64
 	sessionKey string
 	serverID   int64
@@ -83,6 +85,28 @@ func (h *Hub) ServerSubscriberCount(serverID int64, topic string) int {
 	return n
 }
 
+// ServerIDsWithSubscribers returns the server IDs currently watching a topic.
+func (h *Hub) ServerIDsWithSubscribers(topics ...string) []int64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	ids := make(map[int64]bool)
+	for c := range h.clients {
+		c.mu.Lock()
+		for _, topic := range topics {
+			if c.serverID > 0 && c.topics[topic] {
+				ids[c.serverID] = true
+				break
+			}
+		}
+		c.mu.Unlock()
+	}
+	result := make([]int64, 0, len(ids))
+	for id := range ids {
+		result = append(result, id)
+	}
+	return result
+}
+
 // Broadcast sends an event to all clients subscribed to its topic.
 func (h *Hub) Broadcast(topic, typ string, data any) {
 	h.BroadcastServer(0, topic, typ, data)
@@ -99,8 +123,19 @@ func (h *Hub) BroadcastServer(serverID int64, topic, typ string, data any) {
 	for c := range h.clients {
 		c.mu.Lock()
 		subscribed := c.topics[topic]
+		if subscribed && serverID > 0 && c.serverID != serverID {
+			subscribed = false
+		}
+		if subscribed && (topic == "performance" || topic == "overview_performance") {
+			now := time.Now()
+			if now.Sub(c.lastSent[topic]) < c.intervals[topic] {
+				subscribed = false
+			} else {
+				c.lastSent[topic] = now
+			}
+		}
 		c.mu.Unlock()
-		if !subscribed || (serverID > 0 && c.serverID != serverID) {
+		if !subscribed {
 			continue
 		}
 		select {
@@ -120,7 +155,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, userID, serverID int
 	}
 	c := &client{
 		conn: conn, send: make(chan delivery, 256),
-		topics: map[string]bool{}, userID: userID, serverID: serverID, sessionKey: sessionKey, canUse: canUse,
+		topics: map[string]bool{}, intervals: map[string]time.Duration{}, lastSent: map[string]time.Time{}, userID: userID, serverID: serverID, sessionKey: sessionKey, canUse: canUse,
 	}
 	h.mu.Lock()
 	h.clients[c] = true
@@ -168,10 +203,11 @@ func (c *client) readLoop(onCommand func(string)) {
 			return
 		}
 		var msg struct {
-			Action  string `json:"action"` // subscribe | unsubscribe | console_command
-			Type    string `json:"type"`   // accepted alias for "action"
-			Topic   string `json:"topic"`
-			Command string `json:"command"`
+			Action          string `json:"action"` // subscribe | unsubscribe | console_command
+			Type            string `json:"type"`   // accepted alias for "action"
+			Topic           string `json:"topic"`
+			Command         string `json:"command"`
+			IntervalSeconds int    `json:"interval_seconds"`
 		}
 		if json.Unmarshal(raw, &msg) != nil {
 			continue
@@ -188,11 +224,24 @@ func (c *client) readLoop(onCommand func(string)) {
 			if c.canUse == nil || c.canUse(msg.Topic) {
 				c.mu.Lock()
 				c.topics[msg.Topic] = true
+				if msg.Topic == "performance" || msg.Topic == "overview_performance" {
+					seconds := msg.IntervalSeconds
+					if seconds < 1 {
+						seconds = 2
+					}
+					if seconds > 60 {
+						seconds = 60
+					}
+					c.intervals[msg.Topic] = time.Duration(seconds) * time.Second
+					delete(c.lastSent, msg.Topic)
+				}
 				c.mu.Unlock()
 			}
 		case "unsubscribe":
 			c.mu.Lock()
 			delete(c.topics, msg.Topic)
+			delete(c.intervals, msg.Topic)
+			delete(c.lastSent, msg.Topic)
 			c.mu.Unlock()
 		case "console_command":
 			if (c.canUse == nil || c.canUse("console_use")) && onCommand != nil {

@@ -126,10 +126,6 @@ func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File
 		return nil, err
 	}
 	defer release()
-	world, err := a.javaWorld(inst)
-	if err != nil {
-		return nil, err
-	}
 	slot, err := a.workSlot(r.Context())
 	if err != nil {
 		return nil, err
@@ -138,6 +134,21 @@ func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File
 	runner := a.RunnerFor(inst.ID)
 	state, before := runner.State()
 	live := state == "running"
+	if inst.ServerType == game.Hytale && runtimeOnline(state) {
+		return nil, errors.New("stop the Hytale server before downloading its world")
+	}
+	var world string
+	if inst.ServerType == game.Hytale {
+		if err := a.checkStorage(inst); err != nil {
+			return nil, err
+		}
+		world, err = game.HytaleUniverseDirectory(inst.AbsoluteDir(a.Home))
+	} else {
+		world, err = a.javaWorld(inst)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if live {
 		resume, err := a.pauseJavaSaves(runner)
 		if err != nil {

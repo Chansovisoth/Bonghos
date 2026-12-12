@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,6 +11,48 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/database"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 )
+
+type restartExecutor struct {
+	recordingExecutor
+	online           bool
+	starts, restarts int
+}
+
+func (e *restartExecutor) ServerOnline(int64) bool { return e.online }
+func (e *restartExecutor) StartServer(context.Context, int64) error {
+	e.starts++
+	return nil
+}
+func (e *restartExecutor) RestartServer(context.Context, int64) error {
+	e.restarts++
+	return nil
+}
+
+func TestScheduledRestartRespectsOfflinePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy     string
+		online           bool
+		starts, restarts int
+		wantErr          error
+	}{
+		{name: "default skips", wantErr: ErrServerOffline},
+		{name: "explicit skip", policy: "skip_when_offline", wantErr: ErrServerOffline},
+		{name: "online restart", policy: "skip_when_offline", online: true, restarts: 1},
+		{name: "explicit startup", policy: "start_then_execute", starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := &restartExecutor{online: tc.online}
+			sc := &Scheduler{Exec: exec}
+			s := &Schedule{InstanceID: 1, Action: "restart_server", OfflinePolicy: tc.policy}
+			if err := sc.runAction(context.Background(), s, time.Now()); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("run returned %v, want %v", err, tc.wantErr)
+			}
+			if exec.starts != tc.starts || exec.restarts != tc.restarts {
+				t.Fatalf("got %d starts, %d restarts", exec.starts, exec.restarts)
+			}
+		})
+	}
+}
 
 type targetCommand struct {
 	id    int64

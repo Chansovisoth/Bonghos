@@ -27,6 +27,7 @@ type Instance struct {
 	SourceType                  string `json:"source_type"`
 	SourceURLHost               string `json:"source_url_host"`
 	MinecraftVersion            string `json:"minecraft_version"`
+	GameVersion                 string `json:"game_version,omitempty"`
 	Modloader                   string `json:"modloader"`
 	ModloaderVersion            string `json:"modloader_version"`
 	ServerDirectory             string `json:"server_directory"` // relative unless external

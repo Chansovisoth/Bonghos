@@ -158,7 +158,7 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var displayName, slug, filename, serverType string
+	var displayName, slug, filename, serverType, uploadKey string
 	var settings importSettings
 	slot, err := a.workSlot(r.Context())
 	if err != nil {
@@ -195,6 +195,11 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 		case "server_type":
 			b, _ := io.ReadAll(io.LimitReader(part, 1<<9))
 			serverType = string(b)
+		case "upload_key":
+			b, _ := io.ReadAll(io.LimitReader(part, 33))
+			if _, err := hex.DecodeString(string(b)); len(b) == 32 && err == nil {
+				uploadKey = string(b)
+			}
 		case "settings":
 			b, err := io.ReadAll(io.LimitReader(part, 4097))
 			if err != nil || len(b) > 4096 || json.Unmarshal(b, &settings) != nil {
@@ -218,7 +223,8 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			op, err = a.Operations.Create("import-upload", 0, u.ID, map[string]string{
-				"filename": filename, "display_name": displayName,
+				"filename": filename, "display_name": displayName, "upload_key": uploadKey,
+				"server_type": serverType,
 			})
 			if err != nil {
 				writeErr(w, 500, err)
@@ -316,6 +322,42 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"operation_id": op.ID, "server": inst})
 }
 
+func (a *App) archiveDownloadOptions() download.Options {
+	opts := download.DefaultOptions()
+	opts.AllowInsecureHTTP = a.Cfg.AllowInsecureHTTPURL
+	opts.TrustedHosts = a.Cfg.TrustedDownloadHosts
+	opts.MaxBytes = a.Cfg.MaxArchiveBytes
+	opts.FreeSpaceReserve = a.Cfg.FreeSpaceReserveMB << 20
+	return opts
+}
+
+func (a *App) fetchServerArchive(ctx context.Context, id, rawURL, dest string) (*download.Result, error) {
+	opts := a.archiveDownloadOptions()
+	opts.WaitForTransfer = func(ctx context.Context) error {
+		return a.Operations.WaitForDownload(ctx, id)
+	}
+	var endDownload func()
+	var last time.Time
+	result, err := download.Fetch(ctx, rawURL, dest, opts, func(done, total int64) {
+		if endDownload == nil {
+			endDownload = a.Operations.BeginDownload(id, "")
+		}
+		if time.Since(last) > 500*time.Millisecond || (total > 0 && done == total) {
+			a.Operations.Progress(id, done, max(total, 0))
+			last = time.Now()
+		}
+	})
+	if endDownload != nil {
+		endDownload()
+	}
+	if err != nil {
+		// Transport errors can contain the complete signed URL.
+		return nil, errors.New("Download failed. Check the URL and the host’s connection.")
+	}
+	a.Operations.SetStage(id, operations.StageVerifyingDownload, "Verifying archive")
+	return result, nil
+}
+
 // handleImportURL starts a server-side download; the Linux host performs it.
 func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
@@ -334,15 +376,7 @@ func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	opts := download.DefaultOptions()
-	opts.AllowInsecureHTTP = a.Cfg.AllowInsecureHTTPURL
-	opts.TrustedHosts = a.Cfg.TrustedDownloadHosts
-	opts.MaxBytes = a.Cfg.MaxArchiveBytes
-	// Without this the downloader falls back to its own default and the
-	// operator's configured reserve is ignored, so a large pack can fill the
-	// filesystem the server itself needs.
-	opts.FreeSpaceReserve = a.Cfg.FreeSpaceReserveMB << 20
-	pu, err := download.ValidateURL(req.URL, opts)
+	pu, err := download.ValidateURL(req.URL, a.archiveDownloadOptions())
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -371,28 +405,11 @@ func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.Operations.SetStage(op.ID, "connecting", "Connecting to "+host)
-		lastProg := time.Now()
-		var endDownload func()
-		opts.WaitForTransfer = func(ctx context.Context) error {
-			return a.Operations.WaitForDownload(ctx, op.ID)
-		}
-		res, err := download.Fetch(ctx, req.URL, uploadDir, opts, func(done, tot int64) {
-			if endDownload == nil {
-				endDownload = a.Operations.BeginDownload(op.ID, "")
-				a.Operations.Progress(op.ID, done, tot)
-			} else if time.Since(lastProg) > 500*time.Millisecond || (tot > 0 && done == tot) {
-				a.Operations.Progress(op.ID, done, tot)
-				lastProg = time.Now()
-			}
-		})
-		if endDownload != nil {
-			endDownload()
-		}
+		res, err := a.fetchServerArchive(ctx, op.ID, req.URL, uploadDir)
 		if err != nil {
-			a.finishArchiveError(ctx, op.ID, errors.New("Download failed. Check the URL and the host’s connection."))
+			a.finishArchiveError(ctx, op.ID, err)
 			return
 		}
-		a.Operations.SetStage(op.ID, "verifying_download", "Verifying archive")
 		a.installArchive(ctx, op.ID, inst, res.Path, req.Settings)
 	})
 	writeJSON(w, 200, map[string]any{"operation_id": op.ID, "server": inst})
@@ -524,6 +541,12 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	if err := protectInternalStorage(a.Home, resolved); err != nil {
 		writeErr(w, 400, err)
 		return
+	}
+	if req.ServerType == game.Hytale {
+		if err := game.ValidateHytaleInstall(resolved); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
 	}
 
 	// A live server writing into this directory while it is copied, moved or
@@ -701,6 +724,12 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 	a.Operations.SetStage(opID, "detecting_server_root", "Locating server root")
 	p, _ := game.Lookup(inst.ServerType)
 	root := p.Root(staging)
+	if p.ID == game.Hytale {
+		if err := game.ValidateHytaleInstall(root); err != nil {
+			fail(err)
+			return
+		}
+	}
 	if p.ID == game.ModdedJava {
 		if found, err := files.FindServerRoot(staging); err == nil {
 			root = found
@@ -808,12 +837,16 @@ func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...i
 }
 
 func (a *App) fillModpackVersions(inst *instance.Instance) {
-	gameVersion, loaderVersion := minecraft.DetectModpackVersions(inst.AbsoluteDir(a.Home), inst.StartupScript, inst.Modloader)
+	if inst.ServerType != game.ModdedJava || (inst.MinecraftVersion != "" && inst.ModloaderVersion != "") {
+		return
+	}
+	pack := minecraft.DetectModpackMetadata(inst.AbsoluteDir(a.Home), inst.StartupScript, inst.Modloader)
 	if inst.MinecraftVersion == "" {
-		inst.MinecraftVersion = gameVersion
+		inst.MinecraftVersion = pack.MinecraftVersion
 	}
 	if inst.ModloaderVersion == "" {
-		inst.ModloaderVersion = loaderVersion
+		inst.Modloader = pack.Modloader
+		inst.ModloaderVersion = pack.ModloaderVersion
 	}
 }
 
@@ -852,6 +885,9 @@ func copyFileProgress(ctx context.Context, src, dst string, maxBytes, reserve in
 		return err
 	}
 	defer out.Close()
+	if progress != nil {
+		progress(0, st.Size())
+	}
 	buf := make([]byte, 1<<20)
 	var done int64
 	last := time.Now()
@@ -883,7 +919,13 @@ func copyFileProgress(ctx context.Context, src, dst string, maxBytes, reserve in
 			return rerr
 		}
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	if progress != nil {
+		progress(done, st.Size())
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1088,6 +1130,11 @@ func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir, se
 		return nil, err
 	}
 	defer unlockSource()
+	if serverType == game.Hytale {
+		if err := game.ValidateHytaleInstall(resolved); err != nil {
+			return nil, err
+		}
+	}
 
 	inst, err := a.createProjectForImport(displayName, slug, "existing-directory", "", serverType)
 	if err != nil {

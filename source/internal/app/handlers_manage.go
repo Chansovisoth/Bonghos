@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/scheduler"
+	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
 // maxTextEditBytes caps in-browser text editing. Larger files are still
@@ -252,6 +255,23 @@ func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 // configuration
 // ---------------------------------------------------------------------------
 
+// Hytale owns this file. Only expose whether a local token is configured,
+// never the credential or a claim that the public listing is approved.
+func hytaleDiscoveryConfigured(root, configurationPath string) *bool {
+	path := filepath.Join(filepath.Dir(configurationPath), "mods", "Hytale_DiscoveryModule", "DiscoveryModule.json")
+	data, err := security.ReadRegular(root, path, 64<<10)
+	configured := false
+	if errors.Is(err, os.ErrNotExist) {
+		return &configured
+	}
+	var cfg struct{ DiscoveryToken string }
+	if err != nil || json.Unmarshal(data, &cfg) != nil {
+		return nil
+	}
+	configured = strings.TrimSpace(cfg.DiscoveryToken) != ""
+	return &configured
+}
+
 func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	inst, err := a.requestInstance(r)
 	if err != nil {
@@ -260,6 +280,21 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := inst.AbsoluteDir(a.Home)
 	p, _ := game.Lookup(inst.ServerType)
+	configurationPath := p.ConfigurationPath(dir)
+	var discovery *bool
+	if p.ID == game.Hytale {
+		discovery = hytaleDiscoveryConfigured(dir, configurationPath)
+	}
+	// Recheck a command without rediscovering Java or reloading the editor.
+	if r.URL.Query().Get("view") == "discovery" {
+		if p.ID != game.Hytale {
+			writeErr(w, 400, errors.New("server discovery requires Hytale"))
+			return
+		}
+		state, _ := a.RunnerFor(inst.ID).State()
+		writeJSON(w, 200, map[string]any{"discovery_configured": discovery, "state": state})
+		return
+	}
 	props, _ := game.ReadSettings(dir, p)
 	var jvm *minecraft.JVMConfig
 	var scripts []minecraft.StartupCandidate
@@ -273,7 +308,6 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	if p.Java {
 		java = minecraft.DiscoverJava()
 	}
-	configurationPath := p.ConfigurationPath(dir)
 	var configurationFiles []string
 	if p.ID == game.Hytale {
 		for _, name := range []string{"config.json", "whitelist.json", "permissions.json", "bans.json"} {
@@ -286,12 +320,16 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 			configurationFiles = append(configurationFiles, "hytale-network.properties")
 		}
 	}
-	writeJSON(w, 200, map[string]any{
+	response := map[string]any{
 		"instance": inst, "properties": props, "jvm": jvm, "scripts": scripts,
 		"java": java, "has_java": p.Java, "has_eula": p.MinecraftJava, "eula": a.eulaAccepted(inst),
 		"game": p.Name, "configuration_path": configurationPath, "configuration_files": configurationFiles,
 		"list_command": p.List, "save_command": p.Save,
-	})
+	}
+	if p.ID == game.Hytale {
+		response["discovery_configured"] = discovery
+	}
+	writeJSON(w, 200, response)
 }
 
 func (a *App) handleConfigJVM(w http.ResponseWriter, r *http.Request) {
@@ -469,6 +507,14 @@ func (a *App) handleBackupList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
+	if r.URL.Query().Get("view") == "details" {
+		types := []backup.Type{}
+		if a.checkStorage(inst) == nil {
+			types = a.Backups.AvailableTypes(inst)
+		}
+		writeJSON(w, 200, map[string]any{"backups": list, "available_types": types})
+		return
+	}
 	writeJSON(w, 200, list)
 }
 
@@ -508,6 +554,10 @@ func (a *App) pauseJavaSaves(runner *Runner) (func(), error) {
 // operation lock. Restore uses this for its emergency pre-restore copy, which
 // happens inside the restore lock and must not try to take a second one.
 func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t backup.Type, trigger string, by int64, alreadyOffline bool) (*backup.Record, error) {
+	return a.runBackupLockedWithProgress(ctx, inst, t, trigger, by, alreadyOffline, nil)
+}
+
+func (a *App) runBackupLockedWithProgress(ctx context.Context, inst *instance.Instance, t backup.Type, trigger string, by int64, alreadyOffline bool, progress func(string, int64, int64)) (*backup.Record, error) {
 	if err := a.checkStorage(inst); err != nil {
 		return nil, err
 	}
@@ -549,6 +599,9 @@ func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t ba
 	}
 	rec, err := a.Backups.CreateChecked(ctx, inst, t, mode, trigger, by, nil, nil,
 		func(stage string, done, total int64) {
+			if progress != nil {
+				progress(stage, done, total)
+			}
 			a.broadcastServer(inst.ID, "backups", "progress", map[string]any{
 				"stage": stage, "bytes_processed": done, "total_bytes": total,
 			})
@@ -568,7 +621,7 @@ func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t ba
 		return nil, err
 	}
 	a.broadcastServer(inst.ID, "backups", "created", rec)
-	if trigger != "emergency-pre-restore" && trigger != "emergency-pre-world-reset" {
+	if trigger != "emergency-pre-restore" && trigger != "emergency-pre-world-reset" && trigger != "pre-update" {
 		a.pruneBackups(inst.ID)
 	}
 	return rec, nil
@@ -602,6 +655,10 @@ func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	mode := "offline"
 	if a.RunnerFor(inst.ID).Online() {
+		if profile, err := game.Lookup(inst.ServerType); err != nil || !profile.MinecraftJava {
+			writeErr(w, 409, errors.New("stop this game server before making a consistent backup"))
+			return
+		}
 		mode = "online"
 	}
 	go func() {
@@ -950,6 +1007,24 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
+	hytale := inst.ServerType == game.Hytale
+	var access map[string]game.HytaleAccess
+	var accessErr error
+	if hytale {
+		if err := a.checkStorage(inst); err != nil {
+			writeErr(w, 409, err)
+			return
+		}
+		root := inst.AbsoluteDir(a.Home)
+		runner := a.RunnerFor(inst.ID)
+		runner.loadHytaleHistory(root)
+		access, accessErr = game.HytaleAccessList(root)
+		for _, id := range runner.hytaleSavedIDs {
+			if _, ok := access[id]; !ok {
+				access[id] = game.HytaleAccess{}
+			}
+		}
+	}
 	rows, err := a.DB.Query(`SELECT username, uuid, is_online, first_seen_at, last_seen_at,
 		last_joined_at, last_left_at, observed_playtime_seconds, current_session_started_at
 		FROM players WHERE instance_id=? ORDER BY is_online DESC, last_seen_at DESC`, inst.ID)
@@ -959,6 +1034,8 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type player struct {
+		game.HytaleAccess
+		Hytale           bool   `json:"hytale,omitempty"`
 		Username         string `json:"username"`
 		UUID             string `json:"uuid,omitempty"`
 		Online           bool   `json:"online"`
@@ -969,7 +1046,7 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 		ObservedPlaytime int64  `json:"observed_playtime_seconds"`
 		SessionStart     string `json:"current_session_started_at,omitempty"`
 	}
-	var out []player
+	out := []player{}
 	for rows.Next() {
 		var p player
 		var uuid, joined, left, sess *string
@@ -991,12 +1068,36 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 		if sess != nil {
 			p.SessionStart = *sess
 		}
+		if hytale {
+			p.Hytale = true
+			p.HytaleAccess = access[p.UUID]
+			delete(access, p.UUID)
+			if started, err := time.Parse(time.RFC3339, p.SessionStart); err == nil && p.Online {
+				p.ObservedPlaytime += max(0, int64(time.Since(started).Seconds()))
+			}
+		}
 		out = append(out, p)
 	}
-	writeJSON(w, 200, map[string]any{
+	// Allow revocation even for players granted access before their first join.
+	var unseen []string
+	for id := range access {
+		unseen = append(unseen, id)
+	}
+	slices.Sort(unseen)
+	for _, id := range unseen {
+		out = append(out, player{Username: id, UUID: id, Hytale: true, HytaleAccess: access[id]})
+	}
+	result := map[string]any{
 		"players": out,
 		"note":    "Playtime reflects only sessions observed while Bonghos was running (observed playtime).",
-	})
+	}
+	if hytale {
+		result["note"] = "Playtime includes observed sessions and completed sessions from recent Hytale logs."
+	}
+	if accessErr != nil {
+		result["access_warning"] = accessErr.Error()
+	}
+	writeJSON(w, 200, result)
 }
 
 func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
@@ -1008,7 +1109,7 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
 	p, _ := runner.profile()
-	if !p.MinecraftJava {
+	if !p.MinecraftJava && p.ID != game.Hytale {
 		writeErr(w, 409, errors.New("use the game console for player actions on this server"))
 		return
 	}
@@ -1036,15 +1137,37 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		extra = req.Message
 	}
 
-	// Build the command from a fixed template. Validation lives in the
-	// minecraft package so the CLI, scheduler and API cannot drift apart, and
-	// so player-supplied text never reaches a shell.
-	cmd, err := minecraft.PlayerCommand(req.Action, target, extra)
+	var cmd string
+	state, _ := runner.State()
+	savedOffline := !runtimeOnline(state) && (req.Action == "ban" || req.Action == "whitelist_add" || req.Action == "op")
+	if p.ID == game.Hytale {
+		if runtimeOnline(state) && state != "running" {
+			writeErr(w, 409, errors.New("wait for the Hytale server to finish starting or stopping"))
+			return
+		}
+		savedOffline = state != "running"
+		if !game.HytaleUUID(target) && (savedOffline || req.Action == "op" || req.Action == "deop") {
+			if err := a.checkStorage(inst); err != nil {
+				writeErr(w, 409, err)
+				return
+			}
+			runner.loadHytaleHistory(inst.AbsoluteDir(a.Home))
+			var id string
+			err := a.DB.QueryRow(`SELECT uuid FROM players WHERE instance_id=? AND username=? COLLATE NOCASE ORDER BY last_seen_at DESC LIMIT 1`, inst.ID, target).Scan(&id)
+			if err != nil || !game.HytaleUUID(id) {
+				writeErr(w, 400, errors.New("enter the Hytale player UUID for someone who hasn't joined this server"))
+				return
+			}
+			target = id
+		}
+		cmd, err = game.HytalePlayerCommand(req.Action, target, extra)
+	} else {
+		cmd, err = minecraft.PlayerCommand(req.Action, target, extra)
+	}
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	savedOffline := !runner.Online() && (req.Action == "ban" || req.Action == "whitelist_add" || req.Action == "op")
 	if savedOffline {
 		if err := a.saveOfflinePlayerAction(r.Context(), inst, req.Action, target, extra); err != nil {
 			writeErr(w, http.StatusConflict, err)
@@ -1071,6 +1194,9 @@ func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instan
 	defer offline()
 	if err := a.checkStorage(inst); err != nil {
 		return err
+	}
+	if inst.ServerType == game.Hytale {
+		return game.SaveHytaleAccess(inst.AbsoluteDir(a.Home), action, username, reason)
 	}
 	return minecraft.SaveOfflinePlayerAction(ctx, inst.AbsoluteDir(a.Home), action, username, reason)
 }

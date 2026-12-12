@@ -184,7 +184,7 @@ a:hover{ color: var(--accent-strong)}
 
 label, .field-label, .otp-label{ display: flex; flex-direction: column; gap: var(--space-2); color: var(--muted); font-size: 0.78rem; font-weight: 700}
 .check-row{ flex-direction: row; align-items: center; gap: var(--space-3)}
-.check-row input[type="checkbox"]{
+.check-row input[type="checkbox"], .server-selection-input{
   appearance: none;
   width: 20px;
   height: 20px;
@@ -198,7 +198,7 @@ label, .field-label, .otp-label{ display: flex; flex-direction: column; gap: var
   background: var(--inset);
   cursor: pointer;
 }
-.check-row input[type="checkbox"]::before{
+.check-row input[type="checkbox"]::before, .server-selection-input::before{
   content: "";
   width: 10px;
   height: 5px;
@@ -207,8 +207,9 @@ label, .field-label, .otp-label{ display: flex; flex-direction: column; gap: var
   opacity: 0;
   transform: translateY(-1px) rotate(-45deg);
 }
-.check-row input[type="checkbox"]:checked{ border-color: var(--accent); background: var(--accent)}
-.check-row input[type="checkbox"]:checked::before{ opacity: 1}
+.check-row input[type="checkbox"]:checked, .server-selection-input:checked{ border-color: var(--accent); background: var(--accent)}
+.check-row input[type="checkbox"]:checked::before, .server-selection-input:checked::before{ opacity: 1}
+.server-selection-input{ margin: 0}
 input, select, textarea{
   width: 100%;
   min-height: 38px;
@@ -680,6 +681,7 @@ tr:hover td{ background: var(--surface-2)}
 .user-identity{ min-width: 0; display: grid}
 .mobile-row-detail{ margin-top: 2px; color: var(--muted); font-family: var(--font-ui); font-size: 0.74rem}
 .player-avatar{ width: 32px; height: 32px; display: block; flex: 0 0 32px; border: 1px solid var(--border); background: var(--inset); object-fit: cover; image-rendering: pixelated}
+.player-avatar.hytale-player-face, .overview-player-face .hytale-player-face{ image-rendering: auto}
 .player-avatar-link{ flex: 0 0 32px; display: block; color: inherit}
 .player-avatar-link:hover .player-avatar, .player-avatar-link:focus-visible .player-avatar{ border-color: var(--accent)}
 .player-avatar-fallback{ display: grid; place-items: center; color: var(--faint); font-family: var(--font-mono); font-size: 0.78rem; font-weight: 800}
@@ -800,31 +802,38 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .progress.indeterminate > div{ width: 35% !important; animation: slide 1.4s linear infinite}
 @keyframes slide{ from{ transform: translateX(-130%)} to{ transform: translateX(330%)} }
 
-.operation-card{ display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: start; gap: var(--space-4); border-radius: 0}
-.operation-artwork .server-card-icon{ width: 100%; height: auto; aspect-ratio: 1; border-radius: 0}
-.operation-body{ min-width: 0; display: grid; gap: var(--space-2)}
-.operation-name, .operation-body > .error{ overflow-wrap: anywhere}
-.operation-progress-row, .operation-state, .operation-metrics, .operation-byte-count{ display: flex; align-items: center; gap: var(--space-2)}
-.operation-progress-row > .progress{ flex: 1; min-width: 0}
-.operation-progress-row > .icon-button{ flex: 0 0 36px; width: 36px; min-height: 36px; padding: 0}
-.operation-progress-row > .icon-button[hidden], .operation-metrics[hidden]{ display: none}
+.operation-card{ display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); border-radius: 0}
+.operation-card:has(> .operation-controls:not([hidden])){ grid-template-columns: 52px minmax(0, 1fr) auto}
+.operation-artwork .server-card-icon{ display: block; width: 100%; height: auto; aspect-ratio: 1; border-radius: 0}
+.operation-body{ min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2)}
+.operation-name{ min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
+.operation-body > .error{ grid-column: 1 / -1; overflow-wrap: anywhere}
+.operation-progress-row, .operation-state, .operation-controls, .operation-metrics{ display: flex; align-items: center; gap: var(--space-2)}
+.operation-progress-row{ grid-column: 1 / -1; flex-wrap: wrap; row-gap: var(--space-1)}
+.operation-progress-row > .progress{ flex: 1 1 40px; min-width: 0; height: 6px}
+.operation-controls > .icon-button{ flex: 0 0 36px; width: 36px; min-height: 36px; padding: 0}
+.operation-controls[hidden], .operation-controls > .icon-button[hidden], .operation-metrics[hidden]{ display: none}
 .operation-progress-row .is-paused > div{ opacity: 0.65}
-.operation-state, .operation-metrics{ font-size: 0.82rem; font-variant-numeric: tabular-nums}
-.operation-stage{ font-weight: 700}
-.operation-metrics{ flex-wrap: wrap; column-gap: var(--space-4); border-top: 1px solid var(--border); padding-top: var(--space-2)}
-.operation-byte-count{ flex-wrap: wrap; gap: var(--space-1); font-weight: 600}
-.operation-byte-count .muted{ font-weight: 400; white-space: nowrap}
-.operation-byte-count .icon{ width: 15px; height: 15px; color: var(--muted)}
-.operation-body > .detail-note{ margin-top: 0}
+.operation-state, .operation-metrics{ font-variant-numeric: tabular-nums; white-space: nowrap}
+.operation-state{ justify-self: end; font-size: 0.82rem}
+.operation-stage{ color: var(--accent)}
+.operation-metrics{ flex-wrap: wrap; justify-content: flex-end; row-gap: var(--space-1); margin-inline-start: auto; font-size: 0.75rem}
+.operation-spinner{ width: 11px; height: 11px; border: 1px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: operation-spin 1s linear infinite}
+.operation-spinner[hidden]{ display: none}
+@keyframes operation-spin{ to{ transform: rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){ .operation-spinner{ animation: none}}
 @media (max-width: 980px){
   .operation-card{ scroll-margin-top: calc(56px + var(--space-3))}
 }
 @media (max-width: 600px){
-  .operation-card{ grid-template-columns: 48px minmax(0, 1fr); gap: var(--space-2) var(--space-3); padding: var(--space-3)}
-  .operation-body{ display: contents}
-  .operation-name{ align-self: center}
-  .operation-body > :not(.operation-name){ grid-column: 1 / -1}
-  .operation-progress-row > .icon-button{ flex-basis: 40px; width: 40px; min-height: 40px}
+  .operation-card{ gap: var(--space-2) var(--space-3); padding: var(--space-3)}
+  .operation-card:not(.operation-update):has(> .operation-controls:not([hidden])){ grid-template-columns: 52px minmax(0, 1fr)}
+  .operation-card:not(.operation-update) > .operation-controls{ grid-column: 2; justify-self: end}
+  .operation-controls > .icon-button{ flex-basis: 40px; width: 40px; min-height: 40px}
+}
+@media (max-width: 360px){
+  .operation-card:has(.operation-apply:not([hidden])) .operation-body{ grid-template-columns: minmax(0, 1fr); row-gap: var(--space-1)}
+  .operation-card:has(.operation-apply:not([hidden])) .operation-state{ justify-self: start}
 }
 
 #modal-host .overlay{ position: fixed; inset: 0; display: grid; place-items: center; padding: var(--space-5); background: rgba(3, 3, 3, 0.72); z-index: 100}
@@ -1128,16 +1137,9 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .server-properties-card-actions > .btn{ flex: 0 0 auto; white-space: nowrap}
 .server-properties-fields{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(5, auto); grid-auto-flow: column; column-gap: var(--space-5)}
 .server-properties-fields > .field-row{ min-width: 0}
-.configuration-automation-card{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6)}
-.configuration-automation-controls, .configuration-automation-help-column, .configuration-automation-help{ min-width: 0}
-.configuration-automation-controls > .field-row:last-child{ margin-bottom: 0}
-.configuration-automation-help-column{ position: relative; min-height: 0}
-.configuration-automation-help{ position: absolute; inset: 0; overflow-y: auto; padding-right: var(--space-2)}
-.configuration-automation-help-group + .configuration-automation-help-group{ margin-top: var(--space-5)}
-.configuration-automation-help-group > p:last-child{ margin-bottom: 0}
-.configuration-automation-policy-list{ margin: 0 0 var(--space-3); padding-left: var(--space-5); color: var(--muted); font-size: 0.86rem}
-.configuration-automation-policy-list li + li{ margin-top: var(--space-2)}
-.configuration-automation-policy-list strong{ color: inherit}
+.configuration-automation-controls{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4) var(--space-5); min-width: 0}
+.configuration-automation-controls > .field-row{ min-width: 0; margin-bottom: 0}
+.configuration-boot-delay{ grid-area: 2 / 1}
 .backup-action-help{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); margin-top: var(--space-6)}
 .backup-action-help-item{ min-width: 0}
 .backup-action-help-item > strong{ display: block; margin-bottom: var(--space-1); color: var(--muted); font-size: 0.82rem}
@@ -1148,6 +1150,28 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .configuration-server-icon-copy{ min-width: 0; flex: 1 1 auto}
 .configuration-server-icon-copy > strong{ display: block; margin-bottom: var(--space-1)}
 .configuration-server-icon-copy > p{ margin-bottom: var(--space-3)}
+.hytale-images .configuration-server-icon-card{ min-width: 0; container-type: inline-size}
+.hytale-images .configuration-server-icon-copy .icon-button{ flex: 0 0 38px; width: 38px; padding: 0}
+.hytale-discovery{ display: flex; flex-direction: column; justify-content: center; container-type: inline-size}
+.hytale-discovery .actions{ flex-wrap: wrap}
+.hytale-discovery .hint{ margin-bottom: 0}
+@container (max-width: 350px){
+  .hytale-images .configuration-server-icon-preview, .hytale-images .server-card-icon{ flex-basis: 64px; width: 64px; height: 64px}
+  .hytale-images .actions > .btn{ padding-inline: var(--space-2)}
+  .hytale-discovery .actions > .btn{ flex: 1 1 auto}
+}
+@container (max-width: 310px){
+  .hytale-discovery .btn .icon, .hytale-images .actions > button:not(.icon-button) .icon{ display: none}
+  .hytale-discovery .actions > .btn{ font-size: 0.78rem}
+}
+.hytale-dialog-content{ display: grid; gap: var(--space-4); min-width: 0; overflow-wrap: anywhere}
+.hytale-dialog-content p{ margin: 0; font-size: 0.86rem}
+.hytale-dialog-content p:empty, .hytale-device-field:empty, .hytale-device-modal > .actions:empty{ display: none}
+.hytale-discovery-field, .hytale-device-field{ display: grid; gap: var(--space-2); min-width: 0}
+.hytale-device-code{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2)}
+.hytale-device-code code{ display: flex; align-items: center; padding-inline: var(--space-3)}
+.hytale-device-code .icon-button{ width: 38px; min-height: 38px; padding: 0}
+.hytale-device-modal > .actions > .btn{ font-size: 0.85rem}
 #backup-server-groups, #schedule-server-groups{ display: grid; gap: var(--space-6); margin-top: var(--space-6)}
 .server-record-stack{ display: grid; gap: var(--space-6)}
 .server-record-card{ min-width: 0; border: 1px solid var(--border); background: var(--surface)}
@@ -1416,9 +1440,10 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 code, pre{ background: var(--inset); border: 1px solid var(--border); padding: var(--space-1) var(--space-2); border-radius: var(--radius)}
 pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .notice, .alert{ border: 1px solid color-mix(in oklch, var(--warn) 70%, var(--border)); background: color-mix(in oklch, var(--warn) 10%, transparent); padding: var(--space-3) var(--space-4); font-size: 0.86rem; margin-bottom: var(--space-4)}
+.hytale-auth-notice{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:var(--space-2) var(--space-4)}
 .alert.danger{ border-color: color-mix(in oklch, var(--danger) 70%, var(--border)); background: color-mix(in oklch, var(--danger) 10%, transparent)}
 .empty{ padding: var(--space-5); border: 1px dashed var(--border); color: var(--muted); background: var(--surface)}
-.dropzone{ border: 2px dashed var(--border-strong); padding: var(--space-6); text-align: center; color: var(--muted); cursor: pointer; transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease}
+.dropzone{ min-width: 0; border: 2px dashed var(--border-strong); padding: var(--space-6); text-align: center; color: var(--muted); cursor: pointer; transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease}
 .dropzone p{ margin: 0 0 var(--space-2)}
 .dropzone:hover, .dropzone.dragover{ border-color: var(--accent); color: var(--accent); background: color-mix(in oklch, var(--accent) 7%, transparent)}
 
@@ -1629,11 +1654,12 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   .performance-donut-layout{ grid-template-columns: 1fr}
   .performance-donut-plot{ width: min(300px, 100%)}
   .server-properties-fields{ grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row}
-  .configuration-automation-card{ grid-template-columns: 1fr}
-  .configuration-automation-help-column{ position: static}
-  .configuration-automation-help{ position: static; overflow-y: visible; padding-right: 0}
+  .configuration-automation-controls{ grid-template-columns: 1fr}
+  .configuration-boot-delay{ grid-area: auto}
   .configuration-server-icon-card{ align-items: flex-start}
   .configuration-server-icon-copy .actions, .configuration-server-icon-copy .actions > .btn{ width: 100%}
+  .hytale-images .configuration-server-icon-card{ gap: var(--space-3)}
+  .hytale-images .actions > .btn{ flex: 1 1 auto; width: auto; padding-inline: var(--space-2)}
   .role-permission-manager{ min-height: 0; grid-template-columns: 1fr}
   .role-permission-tabs{ flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border)}
   .role-permission-tab{ min-width: 96px; border-right: 1px solid var(--border); border-bottom: 0; text-align: center}
@@ -1647,6 +1673,8 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 }
 
 @media (max-width: 520px){
+  .hytale-device-modal > .actions{ flex-wrap: nowrap}
+  .hytale-device-modal > .actions > .btn{ flex: 1 1 0; min-width: 0; padding-inline: var(--space-2); text-align: center; white-space: normal}
   .login-wrap{ padding: var(--space-4)}
   .login-card{ padding: var(--space-5) var(--space-4)}
   .page-header .actions, .toolbar{ align-items: stretch}
@@ -1720,6 +1748,8 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 }
 
 @media (max-width: 360px){
+  .hytale-discovery-modal .modal-confirm-actions .btn{ padding-inline: var(--space-2)}
+  .hytale-discovery-modal .modal-confirm-actions .icon{ display: none}
   #modal-host .overlay:has(> .playit-editor-modal){ padding: var(--space-2)}
   .playit-editor-modal{ padding: var(--space-3)}
 }
@@ -1814,7 +1844,6 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .server-selection-bar{ display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3)}
 .server-selection-bar[hidden]{ display: none}
 .server-selection-bar strong{ margin-right: auto}
-.server-card .server-selection-input{ width: 20px; height: 20px; min-height: 20px; flex: 0 0 20px; margin: 0; accent-color: var(--accent)}
 @media (max-width: 820px){
   .server-page-actions > .btn{ flex: 1 1 auto !important; width: auto !important}
   .server-page-menu{ flex: 0 0 38px}
@@ -1832,24 +1861,41 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
  .server-selection-bar{display:flex}
 }
 
-.operation-card.operation-move{grid-template-columns:52px minmax(0,1fr);align-items:center;padding:var(--space-3) var(--space-4)}
-.operation-move .operation-body{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:var(--space-2)}
-.operation-move .operation-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.operation-move .operation-state{justify-self:end;white-space:nowrap;font-variant-numeric:tabular-nums}
-.operation-move .operation-stage{font-weight:400;color:var(--accent)}
-.operation-move .operation-progress-row{grid-column:1/-1}
-.operation-move .progress{height:6px}
-.operation-move .operation-progress-row > .muted{font-size:.75rem;white-space:nowrap;font-variant-numeric:tabular-nums}
-.operation-move .error{grid-column:1/-1}
-.operation-spinner{width:11px;height:11px;border:1px solid var(--border-strong);border-top-color:var(--accent);border-radius:50%;animation:operation-spin 1s linear infinite}
-.operation-spinner[hidden]{display:none}
-@keyframes operation-spin{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){.operation-spinner{animation:none}}
-@media(max-width:600px){
- .operation-card.operation-move{grid-template-columns:52px minmax(0,1fr);padding:var(--space-3)}
- .operation-move .operation-body{display:grid}
- .operation-move .operation-body > :not(.operation-name){grid-column:auto}
- .operation-move .operation-body > .operation-progress-row,.operation-move .operation-body > .error{grid-column:1/-1}
-}
+.server-update-modal .operation-update{margin:var(--space-3) 0 0}
+.server-update-modal > p:empty{display:none}
 
 .operation-card.transfer-pixels{position:relative;isolation:isolate}
+
+.server-update-content {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.server-update-content > .field-row {
+  min-width: 0;
+  margin-bottom: 0;
+}
+.dropzone .hint,
+.server-update-content p,
+.server-update-mods li {
+  overflow-wrap: anywhere;
+}
+.server-update-mods {
+  max-height: 12rem;
+  overflow: auto;
+  padding-inline-start: 1.5rem;
+}
+@media (max-width: 600px) {
+  .server-update-modal .actions.modal-confirm-actions { align-items: stretch; }
+  .server-update-modal .actions.modal-confirm-actions > .btn { flex-basis: auto; }
+}
+@media (max-width: 420px) {
+  #modal-host .overlay:has(> .server-update-modal) { padding: var(--space-2); }
+  .server-update-modal { padding: var(--space-3); }
+  .server-update-modal .modal-confirm-actions > .btn {
+    padding-inline: var(--space-2);
+    font-size: 0.82rem;
+    gap: var(--space-1);
+  }
+  .dropzone { padding: var(--space-3); }
+}

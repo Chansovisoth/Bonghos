@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/qrcode"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
+	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
 // routes builds the complete HTTP handler.
@@ -118,6 +120,13 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/servers/{id}/download", a.requirePerm(authorization.PermFilesManage, a.handleServerDownload))
 	mux.HandleFunc("POST /api/servers/{id}/move", a.requirePerm(authorization.PermImportManage, a.handleServerMove))
 	mux.HandleFunc("POST /api/servers/{id}/duplicate", a.requirePerm(authorization.PermImportManage, a.handleServerDuplicate))
+	mux.HandleFunc("GET /api/servers/{id}/update", a.requirePerm(authorization.PermImportManage, a.handleServerUpdateOptions))
+	mux.HandleFunc("GET /api/servers/{id}/hytale-update", a.requirePerm(authorization.PermConsoleUse, a.handleHytaleUpdate))
+	mux.HandleFunc("POST /api/servers/{id}/hytale-update/{action}", a.requirePerm(authorization.PermConsoleUse, a.handleHytaleUpdate))
+	mux.HandleFunc("POST /api/servers/{id}/update/prepare", a.requirePerm(authorization.PermImportManage, a.handlePrepareServerUpdate))
+	mux.HandleFunc("POST /api/servers/{id}/update/{updateID}/apply", a.requirePerm(authorization.PermImportManage, a.handleApplyServerUpdate))
+	mux.HandleFunc("DELETE /api/servers/{id}/update/{updateID}", a.requirePerm(authorization.PermImportManage, a.handleDiscardServerUpdate))
+	mux.HandleFunc("POST /api/servers/{id}/update/rollback", a.requirePerm(authorization.PermImportManage, a.handleRollbackServerUpdate))
 	mux.HandleFunc("GET /api/servers/{id}/world.zip", a.requirePerm(authorization.PermFilesManage, a.handleWorldDownload))
 	mux.HandleFunc("POST /api/servers/{id}/world/reset", a.requirePerm(authorization.PermConfigManage, a.handleWorldReset))
 	mux.HandleFunc("PATCH /api/servers/{id}", a.requirePerm(authorization.PermConfigManage, a.handleServerUpdate))
@@ -154,6 +163,10 @@ func (a *App) routes() http.Handler {
 
 	// --- monitoring ---------------------------------------------------------
 	a.serverRoute(mux, "GET", "/api/metrics", "metrics", authorization.PermPerformanceView, a.handleMetrics)
+	mux.HandleFunc("GET /api/metrics/storage", a.requirePerm(authorization.PermPerformanceView, a.handlePerformanceStorage))
+	mux.HandleFunc("GET /api/metrics/internet", a.requirePerm(authorization.PermPerformanceView, a.handlePerformanceInternet))
+	mux.HandleFunc("POST /api/metrics/internet/refresh", a.requirePerm(authorization.PermPerformanceView, a.handlePerformanceInternet))
+	mux.HandleFunc("POST /api/metrics/internet/speed-test", a.requirePerm(authorization.PermPerformanceTest, a.handlePerformanceSpeedTest))
 	a.serverRoute(mux, "GET", "/api/overview", "overview", authorization.PermServerView, a.handleOverview)
 	mux.HandleFunc("GET /api/servers/{serverID}/console/history", a.requirePerm(authorization.PermConsoleView, a.handleConsoleHistory))
 	mux.HandleFunc("GET /api/game-types", a.requirePerm(authorization.PermServerView, a.handleGameTypes))
@@ -515,11 +528,18 @@ func (a *App) handleServerList(w http.ResponseWriter, r *http.Request) {
 	for _, inst := range list {
 		states[inst.ID] = a.status(inst.ID)
 		inst.DirectoryMissing = inst.ExternalDirectory && errors.Is(a.checkStorage(inst), errStorageUnavailable)
-		if inst.ServerType == game.ModdedJava && (inst.MinecraftVersion == "" || inst.ModloaderVersion == "") && a.checkStorage(inst) == nil {
-			a.fillModpackVersions(inst)
-		}
+		a.fillServerVersions(inst)
 	}
 	writeJSON(w, 200, map[string]any{"servers": list, "active_id": activeID, "states": states, "directories": directories})
+}
+
+func (a *App) fillServerVersions(inst *instance.Instance) {
+	if inst.ServerType == game.ModdedJava && (inst.MinecraftVersion == "" || inst.ModloaderVersion == "") && a.checkStorage(inst) == nil {
+		a.fillModpackVersions(inst)
+	}
+	if inst.ServerType == game.Hytale && a.checkStorage(inst) == nil {
+		inst.GameVersion = game.HytaleVersion(inst.AbsoluteDir(a.Home))
+	}
 }
 
 func (a *App) handleSlugPreview(w http.ResponseWriter, r *http.Request) {
@@ -592,12 +612,24 @@ func (a *App) handleServerGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
+	a.fillServerVersions(inst)
 	writeJSON(w, 200, inst)
 }
 
 func (a *App) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	inst, err := a.pathInstance(r)
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	release, err := operations.ServerLock(a.Home, inst.ID)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer release()
+	inst, err = a.Instances.ByID(inst.ID)
 	if err != nil {
 		writeErr(w, 404, err)
 		return
@@ -887,6 +919,14 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 			out["port"] = props["server-port"]
 			out["max_players"] = props["max-players"]
 		}
+		if p.ID == game.Hytale {
+			out["hytale_auth"] = a.RunnerFor(id).hytaleAuthForRun(ps)
+			var cfg struct{ MaxPlayers int }
+			data, err := security.ReadRegular(dir, p.ConfigurationPath(dir), 2<<20)
+			if err == nil && json.Unmarshal(data, &cfg) == nil && cfg.MaxPlayers > 0 {
+				out["max_players"] = strconv.Itoa(cfg.MaxPlayers)
+			}
+		}
 	}
 	if inst, err := a.requestInstance(r); err == nil {
 		p, _ := game.Lookup(inst.ServerType)
@@ -895,7 +935,7 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 		if ps != nil && a.RunnerFor(id).Online() && len(ps.Endpoints) > 0 {
 			out["endpoints"] = ps.Endpoints
 		}
-		out["player_management"] = p.MinecraftJava
+		out["player_management"] = p.MinecraftJava || p.ID == game.Hytale
 		out["public_address"] = a.publicEndpoint(inst.ID)
 		if ip := localLANIPv4(a.Cfg.BindAddress); ip != "" {
 			out["lan_ip"] = ip
@@ -1100,7 +1140,7 @@ func (a *App) websocketTopicAllowed(role authorization.Role, topic string) bool 
 		return a.hasPermission(role, authorization.PermSchedulesManage)
 	case "operations":
 		return a.hasPermission(role, authorization.PermImportManage)
-	case "performance":
+	case "performance", "overview_performance":
 		return a.hasPermission(role, authorization.PermPerformanceView)
 	case "servers", "overview":
 		return a.hasPermission(role, authorization.PermServerView)
@@ -1164,6 +1204,11 @@ func (a *App) handleConsoleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	lines := msg.Lines
 	p, _ := game.Lookup(inst.ServerType)
+	if p.ID == game.Hytale {
+		for i, line := range lines {
+			lines[i] = p.RedactConsoleLine(line)
+		}
+	}
 	if !a.hasPermission(currentUser(r).Role, authorization.PermConsoleUse) {
 		lines = make([]string, 0, len(msg.Lines))
 		for _, line := range msg.Lines {

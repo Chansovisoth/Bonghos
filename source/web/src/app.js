@@ -30,6 +30,9 @@ const INLINE_SOLAR_ICONS = {
   "close-linear": {
     body: '<path fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="1.5" d="m6 6l12 12M18 6L6 18"/>',
   },
+  "check-linear": {
+    body: '<path fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="1.5" d="m5 12l4 4L19 6"/>',
+  },
   "moon-linear": {
     body: '<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M21.75 15.5A9.75 9.75 0 0 1 8.5 2.25A10 10 0 1 0 21.75 15.5Z"/>',
   },
@@ -237,10 +240,15 @@ const fmtDur = (s) => {
   if (h) return `${h}h ${m}m`;
   return `${m}m ${s % 60}s`;
 };
-const fmtTime = (iso) => iso ? new Date(iso).toLocaleString() : "—";
-const fmtTimeToMinute = (iso) => iso ? new Date(iso).toLocaleString(undefined, {
-  year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit",
-}) : "—";
+const formatDateTime = (iso, seconds) => {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  return `${date.toLocaleDateString("en-GB")}, ${date.toLocaleTimeString(undefined, {
+    hour: "numeric", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}),
+  })}`;
+};
+const fmtTime = (iso) => formatDateTime(iso, true);
+const fmtTimeToMinute = (iso) => formatDateTime(iso, false);
 
 function recordMatchesSearch(record, query, ...formattedValues) {
   if (!query) return true;
@@ -623,7 +631,7 @@ const DEMO_DIRECTORIES = [{ id: 1, path: "/mnt/hdd/servers", linked: true }];
 const DEMO_SERVERS = [
   { id: 1, slug: "bio1", display_name: "Bio1 Survival - Long Local Demo Server Name", provider: "curseforge", modloader: "neoforge", modloader_version: "21.1.228", minecraft_version: "1.21.1", source_type: "direct-url", server_directory: "servers/minecraft-java/modded/bio1", external_directory: false, startup_script: "run.sh", restart_policy: "on-failure", autostart_enabled: true, created_at: new Date(Date.now() - 30 * 86400000).toISOString(), updated_at: new Date(Date.now() - 2 * 3600000).toISOString(), demo_icon: "demo-server-bio1.png" },
   { id: 2, slug: "creative-lab", display_name: "Creative Lab", provider: "modrinth", modloader: "fabric", modloader_version: "0.16.10", minecraft_version: "1.21.1", source_type: "archive-upload", server_directory: "servers/minecraft-java/modded/creative-lab", external_directory: false, created_at: new Date(Date.now() - 12 * 86400000).toISOString(), updated_at: new Date(Date.now() - 86400000).toISOString(), demo_icon: "demo-server-creative-lab.png" },
-  { id: 3, slug: "vanilla-survival", display_name: "Vanilla Survival", server_type: "minecraft-java-vanilla", minecraft_version: "1.21.11", server_directory: "servers/minecraft-java/vanilla/vanilla-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 3 * 86400000).toISOString() },
+  { id: 3, slug: "vanilla-survival", display_name: "Vanilla Survival", server_type: "minecraft-java-vanilla", minecraft_version: "1.21.8", server_directory: "servers/minecraft-java/vanilla/vanilla-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 3 * 86400000).toISOString() },
   { id: 4, slug: "bedrock-friends", display_name: "Bedrock Friends", server_type: "minecraft-bedrock-vanilla", minecraft_version: "1.26.66.1", server_directory: "servers/minecraft-bedrock-vanilla/bedrock-friends", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 5 * 86400000).toISOString() },
   { id: 5, slug: "hytale-adventure", display_name: "Hytale Adventure", server_type: "hytale", server_directory: "servers/hytale/hytale-adventure", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 6 * 86400000).toISOString() },
   { id: 6, slug: "terraria-world", display_name: "Terraria World", server_type: "terraria-vanilla", server_directory: "servers/terraria-vanilla/terraria-world", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 7 * 86400000).toISOString() },
@@ -631,7 +639,10 @@ const DEMO_SERVERS = [
   { id: 8, slug: "linked-survival", display_name: "Linked Survival", server_type: "minecraft-java-modded", modloader: "neoforge", minecraft_version: "1.21.1", external_directory: true, server_directory_id: 1, demo_folder: "linked-survival", server_directory: "/mnt/hdd/servers/linked-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 4 * 86400000).toISOString() },
 ];
 const demoServerState = { 1: "running", 2: "running" };
+let demoHytaleUpdate = { stage: "available", version: "0.8.1" };
 const demoMoves = new Map();
+const demoUpdateReviews = new Map();
+const demoUpdateBackups = new Map();
 
 function demoMoveOperations(serverID, activeOnly) {
   return [...demoMoves.values()].filter((op) => (!serverID || op.instance_id === serverID) &&
@@ -701,7 +712,7 @@ function demoRouteServerOptions() {
     .map((server) => ({
       id: server.id, name: server.display_name, server_type: server.server_type, demo_icon: server.demo_icon,
       created_at: server.created_at || "2026-11-28T03:12:00Z",
-      events: !server.server_type || server.server_type.startsWith("minecraft-java")
+      events: !server.server_type || server.server_type === "hytale" || server.server_type.startsWith("minecraft-java")
         ? ["server_started", "server_stopped", "player_joined", "player_left"] : ["server_started", "server_stopped"],
     }));
 }
@@ -936,14 +947,151 @@ async function developmentBotApi(path, opts = {}) {
 const demoSchedulesByServer = new Map();
 let demoScheduleId = 2;
 
+const demoHytalePlayers = [
+  { hytale: true, username: "Rowan", uuid: "e2401943-5e90-409d-9814-f8c898a88acd", op: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 3600000).toISOString(), observed_playtime_seconds: 5400 },
+  { hytale: true, username: "Ash", uuid: "50faa070-eb80-4797-a159-90cbd02e304f", whitelisted: true, first_seen_at: new Date(Date.now() - 2 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 2724 },
+];
+
+async function demoUpdateTransfer(op, stage, total, signal) {
+  Object.assign(op, { stage, total_bytes: total, bytes_processed: 0,
+    current_speed_bytes_per_second: stage === "downloading" ? total / 2 : 0 });
+  for (let step = 0; step <= 8; step++) {
+    signal?.throwIfAborted();
+    if (op.kind === "hytale-update" && demoHytaleUpdate !== op) return;
+    op.bytes_processed = Math.round(total * step / 8);
+    if (op.kind === "hytale-update") showHytaleUpdate(op.instance_id, { ...op });
+    else updateOperation({ ...op }, "operation");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
 async function demoApi(path, opts = {}) {
   await demoDelay();
   const method = opts.method || "GET";
   const clean = path.split("?")[0];
   const query = new URL(path, "http://bonghos.demo").searchParams;
+  const hytaleAction = clean.match(/^\/servers\/5\/hytale-update(?:\/(check|download|apply|cancel))?$/);
+  if (hytaleAction) {
+    const running = demoServerState[5] === "running";
+    const action = hytaleAction[1];
+    if (action === "check" && running) {
+      if (demoHytaleUpdate.stage === "completed") demoHytaleUpdate = { stage: "up_to_date", version: "0.8.1" };
+      if (demoHytaleUpdate.stage === "cancelled") demoHytaleUpdate = { stage: "available", version: "0.8.1" };
+    }
+    if (method === "GET" || action === "check") return { ...demoHytaleUpdate, running, supported: true, can_apply: running };
+    if (!running || !action) throw new Error("Start the Hytale server first.");
+    const update = { kind: "hytale-update", instance_id: 5, version: "0.8.1" };
+    if (action === "cancel" && canCancelHytaleUpdate(demoHytaleUpdate)) {
+      demoHytaleUpdate = { stage: "cancelled" };
+    } else if (action === "download" && ["available", "cancelled"].includes(demoHytaleUpdate.stage)) {
+      demoHytaleUpdate = update;
+      void demoUpdateTransfer(update, "downloading", 1_650_000_000).then(() => {
+        if (demoHytaleUpdate !== update) return;
+        demoHytaleUpdate = { stage: "staged", version: update.version };
+        showHytaleUpdate(5, demoHytaleUpdate);
+      });
+    } else if (action === "apply" && demoHytaleUpdate.stage === "staged") {
+      demoHytaleUpdate = { stage: "applying_update", version: update.version };
+      setTimeout(() => {
+        const server = DEMO_SERVERS.find((entry) => entry.id === 5);
+        if (server) server.game_version = update.version;
+        demoHytaleUpdate = { stage: "completed" };
+        showHytaleUpdate(5, demoHytaleUpdate);
+      }, 1600);
+    } else {
+      throw new Error("Hytale is already processing the update.");
+    }
+    return { ...demoHytaleUpdate };
+  }
+  const updateRoute = clean.match(/^\/servers\/(\d+)\/update(?:\/(.+))?$/);
+  if (updateRoute) {
+    const id = Number(updateRoute[1]);
+    const server = DEMO_SERVERS.find((entry) => entry.id === id);
+    const action = updateRoute[2];
+    const review = demoUpdateReviews.get(id);
+    const rollback = demoUpdateBackups.get(id);
+    if (!server) throw new Error("Server not found.");
+    const releases = ["1.21.11", "1.21.8"];
+    const installed = releases.indexOf(server.minecraft_version);
+    if (method === "GET") return {
+      installed_version: server.minecraft_version,
+      versions: installed < 0 ? releases : releases.slice(0, installed),
+      review, rollback,
+    };
+    if (method === "DELETE" && action === review?.operation_id) {
+      demoUpdateReviews.delete(id);
+      return { ok: true };
+    }
+    if (method === "POST" && action === "prepare") {
+      const vanilla = server.server_type === "minecraft-java-vanilla";
+      const sourceName = opts.body?.get("archive")?.name || opts.json?.path?.split("/").filter(Boolean).pop()
+        || (opts.json?.url ? new URL(opts.json.url).hostname : "");
+      const prepared = {
+        operation_id: `demo-update-${Date.now()}`, archive: sourceName,
+        target: { minecraft_version: opts.json?.version || (vanilla ? releases[0] : server.minecraft_version),
+          modloader: server.modloader, modloader_version: server.modloader_version },
+        java_major: vanilla ? 21 : 0,
+        added_mods: [], removed_mods: [],
+      };
+      const stage = opts.body ? "receiving_upload" : opts.json?.path ? "copying_update_source" : "downloading";
+      const operation = { id: prepared.operation_id, instance_id: id, kind: "update-server",
+        display_name: server.display_name, cancellable: true };
+      demoMoves.set(operation.id, operation);
+      try {
+        await demoUpdateTransfer(operation, stage, opts.body?.get("archive")?.size || (vanilla ? 60_000_000 : 850_000_000), opts.signal);
+        opts.signal?.throwIfAborted();
+      } finally {
+        demoMoves.delete(operation.id);
+      }
+      demoUpdateReviews.set(id, prepared);
+      return prepared;
+    }
+    if (method === "POST" && ((review && action === `${review.operation_id}/apply`) || (rollback && action === "rollback"))) {
+      const reverting = action === "rollback";
+      const operation = { id: reverting ? `demo-rollback-${Date.now()}` : review.operation_id,
+        instance_id: id, kind: reverting ? "rollback-server-update" : "update-server",
+        display_name: server.display_name, stage: "backing_up_update" };
+      demoMoves.set(operation.id, operation);
+      void (async () => {
+        await demoUpdateTransfer(operation, "backing_up_update", 1_500_000_000);
+        await demoUpdateTransfer(operation, "applying_update", reverting ? 1_500_000_000
+          : server.server_type === "minecraft-java-vanilla" ? 60_000_000 : 850_000_000);
+        operation.stage = "finalizing_update";
+        updateOperation({ ...operation }, "operation");
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (reverting) {
+          server.minecraft_version = rollback.previous.minecraft_version;
+          demoUpdateBackups.delete(id);
+        } else {
+          demoUpdateBackups.set(id, { created_at: new Date().toISOString(),
+            previous: { minecraft_version: server.minecraft_version } });
+          server.minecraft_version = review.target.minecraft_version;
+          demoUpdateReviews.delete(id);
+        }
+        demoServerState[id] = opts.json?.start_after ? "running" : "stopped";
+        Object.assign(operation, { stage: "completed", status_message: "Server files updated" });
+      })();
+      return { operation_id: operation.id };
+    }
+    throw new Error("No prepared server update is available.");
+  }
   const playerActionRoute = clean.match(/^\/servers\/(\d+)\/players\/action$/);
   if (playerActionRoute && method === "POST") {
-    return { ok: true, saved_for_next_start: demoServerState[Number(playerActionRoute[1])] !== "running" };
+    const id = Number(playerActionRoute[1]);
+    const stopped = demoServerState[id] !== "running";
+    if (id === 5) {
+      const { username, action } = opts.json;
+      let player = demoHytalePlayers.find((p) => [p.username.toLowerCase(), p.uuid].includes(username.toLowerCase()));
+      if (!player) {
+        if (username.length !== 36 && (stopped || action === "op")) throw new Error("Enter a player UUID for someone who hasn't joined this server.");
+        player = { hytale: true, username, uuid: username.length === 36 ? username : "" };
+        demoHytalePlayers.push(player);
+      }
+      Object.assign(player, { ban: { banned: true, online: false }, pardon: { banned: false }, op: { op: true }, deop: { op: false },
+        whitelist_add: { whitelisted: true }, whitelist_remove: { whitelisted: false }, kick: { online: false } }[action]);
+      if (!player.first_seen_at && !player.op && !player.banned && !player.whitelisted) demoHytalePlayers.splice(demoHytalePlayers.indexOf(player), 1);
+    }
+    return { ok: true, saved_for_next_start: stopped };
   }
   const scheduleRoute = clean.match(/^\/servers\/(\d+)\/schedules(?:\/(\d+)(\/run)?)?$/);
   if (scheduleRoute) {
@@ -1427,10 +1575,20 @@ async function demoApi(path, opts = {}) {
     const duplicateMatch = clean.match(/^\/servers\/(\d+)\/duplicate$/);
     if (duplicateMatch) {
       const source = DEMO_SERVERS.find((server) => server.id === Number(duplicateMatch[1]));
-      const displayName = (opts.json && opts.json.display_name) || ((source && source.display_name) || "Server") + " Copy";
-      const slugBase = displayName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "server-copy";
+      if (!source) throw new Error("Server not found.");
+      const displayName = opts.json?.display_name?.trim() || source.display_name + " Copy";
+      const slugBase = (displayName.toLowerCase().replace(/[^a-z0-9\s-]/g, "").replace(/[\s-]+/g, "-").slice(0, 64).replace(/^-|-$/g, "")) || "server-copy";
+      const parent = source.server_directory.replace(/[^/]+\/?$/, "");
+      let slug = slugBase;
+      for (let suffix = 2; DEMO_SERVERS.some((server) => server.server_directory === parent + slug ||
+        (serverGameType(server) === serverGameType(source) && server.slug === slug)); suffix++) {
+        const tail = `-${suffix}`;
+        slug = slugBase.slice(0, 64 - tail.length).replace(/-$/, "") + tail;
+      }
       const createdAt = new Date().toISOString();
-      const clone = { ...source, id: Math.max(...DEMO_SERVERS.map((server) => server.id)) + 1, display_name: displayName, slug: slugBase, autostart_enabled: false, created_at: createdAt, updated_at: createdAt };
+      const clone = { ...source, id: Math.max(...DEMO_SERVERS.map((server) => server.id)) + 1,
+        display_name: displayName, slug, server_directory: parent + slug,
+        autostart_enabled: false, created_at: createdAt, updated_at: createdAt };
       DEMO_SERVERS.push(clone);
       return { operation_id: "demo-duplicate", server: clone };
     }
@@ -1450,7 +1608,16 @@ async function demoApi(path, opts = {}) {
   const scopedOps = clean.match(/^\/servers\/(\d+)\/operations$/);
   if (scopedOps) return demoMoveOperations(Number(scopedOps[1]), query.get("active") === "true");
   const scopedBackups = clean.match(/^\/servers\/(\d+)\/backups$/);
-  if (scopedBackups) return Number(scopedBackups[1]) <= 2 ? demoApi("/backups") : [];
+  if (scopedBackups) {
+    const id = Number(scopedBackups[1]);
+    const backups = id <= 2 ? await demoApi("/backups") : [];
+    if (query.get("view") === "details") {
+      const available_types = ["full_server", "configuration_only"];
+      if (id !== 7) available_types.push("world_and_player_data");
+      return { backups, available_types };
+    }
+    return backups;
+  }
   const scopedStatus = clean.match(/^\/servers\/(\d+)\/status$/);
   if (scopedStatus) {
     const id = Number(scopedStatus[1]);
@@ -1471,7 +1638,8 @@ async function demoApi(path, opts = {}) {
     case "/playit": return demoPlayitConfig();
     case "/version": return { version: "0.3.0-rc.1-demo" };
     case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
-      states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped" }])) };
+      states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped",
+        ...(id === 5 ? { hytale_update: demoHytaleUpdate } : {}) }])) };
     case "/server/status": return { server_id: demoOverviewServerId, state: demoServerState[demoOverviewServerId] || "stopped" };
     case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
     case "/overview": return {
@@ -1542,7 +1710,9 @@ async function demoApi(path, opts = {}) {
         ],
       };
     }
-    case "/players": return { players: [
+    case "/players": return { players: S.selectedServerId === 5 ? demoHytalePlayers.map((p, i) => ({
+      ...p, online: demoServerState[5] === "running" && (p.online ?? i === 0),
+    })) : [
       { username: "iKlaude", uuid: "03c69a88-5438-4b03-952a-17efcbcfe6f7", online: true, op: true, whitelisted: true, first_seen_at: new Date(Date.now() - 12 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 7342 },
       { username: "Alex", online: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 3922 },
       { username: "Long_Name_With_Underscores", online: true, first_seen_at: new Date(Date.now() - 7 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 18422 },
@@ -1862,6 +2032,7 @@ const PAGE_TOPICS = {
   activity: "activity",
 };
 let currentPageTopic = null;
+let hytaleDeviceFlow = null;
 const PERFORMANCE_INTERVAL_KEY = "bonghos.performance.interval";
 const PERFORMANCE_INTERVAL_OPTIONS = [1, 2, 3, 5, 10, 30, 60];
 let demoOverviewTimer = null;
@@ -1912,12 +2083,19 @@ function wsSend(obj) {
 
 
 
+function syncConsoleAuthSubscription(page = S.page) {
+  const waiting = hytaleDeviceFlow && hytaleDeviceFlow.serverId === S.selectedServerId
+    && ["requesting", "waiting"].includes(hytaleDeviceFlow.phase);
+  wsSend({ action: can("server.console.use") && (page === "console" || waiting) ? "subscribe" : "unsubscribe", topic: "console_auth" });
+}
+
 function syncPageSubscription(page) {
   if (page !== "performance") {
     stopPerformanceInternetPolling();
     cancelPerformanceSpeedTest();
   }
   const next = PAGE_TOPICS[page] || null;
+  syncConsoleAuthSubscription(page);
   if (next === currentPageTopic) {
     if (next === "performance") wsSend(performanceSubscription());
     syncDemoPerformanceStream();
@@ -1948,6 +2126,7 @@ function connectWS() {
       syncCurrentUserUI();
       if (changed) {
         closeAllModals();
+        if (!can("server.console.use")) clearHytaleDeviceFlow();
         buildNav();
         if (!pageAllowed(S.page)) {
           navigate(defaultPage(), { replaceHash: true });
@@ -1966,6 +2145,11 @@ function connectWS() {
     // what we think is subscribed and re-send for the current page.
     currentPageTopic = null;
     syncPageSubscription(S.page);
+    if (hytaleDeviceFlow) {
+      const { serverId } = hytaleDeviceFlow;
+      api(`/servers/${serverId}/status`).then((status) =>
+        completeHytaleDeviceFlow(serverId, status.hytale_auth)).catch(() => {});
+    }
     updatePerformanceFreshness();
     if (S.page === "servers") refreshServerCardStates();
   };
@@ -1984,12 +2168,26 @@ function connectWS() {
 
 function handleEvent(m) {
   const { topic, type, data } = m;
-  if (topic === "console" && type === "line") {
-    S.consoleLines.push(data.line);
-    trimConsoleLines();
-    appendConsoleLine(data.line);
+  if ((topic === "console" || topic === "console_auth") && type === "line") {
+    if (topic === "console_auth") receiveHytaleDeviceCode(m.server_id, data.line);
+    if (S.page === "console") {
+      S.consoleLines.push(data.line);
+      trimConsoleLines();
+      appendConsoleLine(data.line);
+    }
   } else if (topic === "servers" && type === "server_status") {
     applyServerCardStatus(data);
+    if (data.hytale_update) showHytaleUpdate(data.server_id, data.hytale_update);
+  } else if (topic === "servers" && type === "hytale_update") {
+    showHytaleUpdate(data.server_id, data.update);
+  } else if (topic === "servers" && type === "hytale_auth") {
+    completeHytaleDeviceFlow(data.server_id, data.auth);
+    if (S.serverStates[data.server_id]) S.serverStates[data.server_id].hytale_auth = data.auth;
+    hytaleUpdateDialogs.get(data.server_id)?.({ hytale_auth: data.auth });
+    if (data.server_id === S.selectedServerId) {
+      S.status.hytale_auth = data.auth;
+      refreshHytaleAuthNotice();
+    }
   } else if (topic === "servers" && type === "directories_changed") {
     if (S.page === "servers") renderPage();
     else refreshServers();
@@ -1999,8 +2197,10 @@ function handleEvent(m) {
     markLifecyclePendingSettled(S.status.state);
     renderStatusPill();
     refreshEULANotice();
+    refreshHytaleAuthNotice();
     if (S.page === "console") refreshDiagnostics();
     if (S.page === "overview" && !S.lifecyclePending) renderPage();
+    if (S.page === "players") $(".players-table tbody")?.dispatchEvent(new Event("refresh"));
   } else if (topic === "overview" && type === "event") {
     if (S.page === "overview") renderPage();
     if (S.page === "console") refreshDiagnostics();
@@ -2019,8 +2219,9 @@ function handleEvent(m) {
   } else if (topic === "overview" && type === "players") {
     refreshOverviewPlayers();
   } else if (topic === "players") {
-    refreshPlayerCount();
-    if (S.page === "players") renderPage();
+    if (S.page === "players") $(".players-table tbody")?.dispatchEvent(new Event("refresh"));
+    else if (S.page === "overview") refreshOverviewPlayers();
+    else refreshPlayerCount();
   } else if (topic === "servers" && (type === "operation" || type === "installed")) {
     updateOperation(data, type);
   } else if (topic === "backups") {
@@ -2207,6 +2408,7 @@ $("#sidebar-scrim").addEventListener("click", closeMobileSidebar);
 mobileNavQuery.addEventListener("change", (event) => { if (!event.matches) setSidebarOpen(false); });
 
 function showLogin() {
+  clearHytaleDeviceFlow();
   setSidebarOpen(false);
   stopPerformanceInternetPolling();
   cancelPerformanceSpeedTest();
@@ -2599,6 +2801,7 @@ function syncHash(page, replace) {
 function selectManagedServer(server) {
   if (S.selectedServerId !== (server?.id ?? null)) {
     closeAllModals();
+    clearHytaleDeviceFlow();
     S.selectedServerId = server?.id ?? null;
     if (DEMO_MODE) demoOverviewServerId = server?.id ?? 1;
     S.status = S.serverStates[server?.id] || {};
@@ -2682,7 +2885,10 @@ function navigateFromHash() {
 window.addEventListener("hashchange", navigateFromHash);
 window.addEventListener("popstate", navigateFromHash);
 
+let serverSelectionEscapeAction = null;
+
 function escapeBack() {
+  if (S.me && S.page === "servers" && serverSelectionEscapeAction?.()) return true;
   if (!S.me || S.page !== "files" || !fileEscapeAction) return false;
   fileEscapeAction();
   return true;
@@ -3088,7 +3294,7 @@ async function pageOverview(main) {
     throw err;
   }
   if (!isCurrent()) return;
-  S.status = { state: d.state, detail: d.supervisor, eula: d.eula };
+  S.status = { state: d.state, detail: d.supervisor, eula: d.eula, hytale_auth: d.hytale_auth };
   renderStatusPill();
   const s = d.sample || {};
   if (showPerformance) setUptimeBaseline(s);
@@ -3164,8 +3370,8 @@ async function pageOverview(main) {
       el("dt", {}, "Modloader"), el("dd", {}, inst?.modloader || "unknown"),
       el("dt", {}, "Startup script"), el("dd", { class: "mono" }, inst?.startup_script || "not selected"),
     ] : []),
-    el("dt", {}, "Restart policy"), el("dd", {}, inst?.restart_policy || "never"),
-    el("dt", {}, "Autostart"), el("dd", {}, inst?.autostart_enabled ? "enabled" : "disabled"),
+    el("dt", {}, "After a crash"), el("dd", {}, ["on-failure", "always"].includes(inst?.restart_policy) ? "Restart server" : "Stay stopped"),
+    el("dt", {}, "After host reboot"), el("dd", {}, inst?.autostart_enabled ? "Resume if running" : "Stay stopped"),
   ];
   if (showBackups) projectDetails.push(
     el("dt", {}, "Last backup"), el("dd", {}, d.last_backup ? fmtTime(d.last_backup.created_at) : "none yet"));
@@ -3221,7 +3427,7 @@ async function pageOverview(main) {
       arrow("previous", "alt-arrow-left-linear", -1),
       arrow("next", "alt-arrow-right-linear", 1));
   }
-  overviewSections.splice(1, 0, el("div", { id: "eula-region" }, eulaNotice(d.eula)), el("div", { id: "diagnostics-region" }));
+  overviewSections.splice(1, 0, el("div", { id: "eula-region" }, eulaNotice(d.eula)), hytaleAuthRegion(), el("div", { id: "diagnostics-region" }));
   const focusedArrow = main.contains(document.activeElement) && document.activeElement.matches(".demo-overview-arrow")
     ? document.activeElement.classList.contains("next") ? ".next" : ".previous"
     : "";
@@ -3459,11 +3665,7 @@ function overviewPlayerFace(player, moreCount = 0) {
   const username = player?.username || "MHF_Steve";
   const fallback = el("span", { class: "overview-player-face-fallback", "aria-hidden": "true" },
     String(username).charAt(0).toUpperCase());
-  const image = el("img", {
-    src: getPlayerFaceUrl(username), alt: "", width: "36", height: "36",
-    loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
-    onerror: () => handlePlayerFaceError(image, fallback, username, 64),
-  });
+  const image = playerFaceImage(player?.username, player?.hytale, fallback, 36);
   return el("span", {
     class: "overview-player-face" + (moreCount ? " is-more" : ""),
     title: moreCount ? `${moreCount} more online` : username,
@@ -3641,6 +3843,10 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
         onclick: () => navigate("servers", managementSource === "console" ? { fromConsole: true } : { fromOverview: true }),
       }, solarIcon("server-square-linear"), "Servers"),
     ];
+    const server = S.servers.find((entry) => entry.id === S.selectedServerId);
+    if (server) {
+      menuItems.push(...[serverUpdateMenuItem(server), serverBackupMenuItem(server), serverDownloadMenuItem(server), serverRenameMenuItem(server)].filter(Boolean));
+    }
     if (can("server.force_stop") && st !== "stopped") {
       menuItems.push(el("button", {
         class: "action-menu-item danger", type: "button", role: "menuitem", onclick: forceStop,
@@ -3660,9 +3866,9 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
     appendOverviewManagementActions();
     return wrap;
   }
-  if (can("server.start") && !running)
+  if (can("server.start") && !running && st !== "restarting" && st !== "stopping")
     wrap.append(lifecycleButton("start", "/server/start", "Start", "running", "btn primary"));
-  if (can("server.stop") && running)
+  if (can("server.stop") && (running || st === "restarting"))
     wrap.append(lifecycleButton("stop", "/server/stop", "Stop", "stopped", "btn"));
   if (can("server.restart") && running)
     wrap.append(lifecycleButton("restart", "/server/restart", "Restart", "running", "btn"));
@@ -3724,7 +3930,7 @@ async function pageConsole(main) {
     }
     if (e.key !== "Enter" || !input.value.trim()) return;
     const cmd = input.value.trim(); input.value = "";
-    S.commandHistory.push(cmd);
+    if (!/^\/?discovery\s+link\b/i.test(cmd)) S.commandHistory.push(cmd);
     S.commandHistoryAt = -1;
     try { await api("/server/command", { method: "POST", json: { command: cmd } }); }
     catch (err) { toast(err.message, "err"); }
@@ -3767,6 +3973,7 @@ async function pageConsole(main) {
   main.append(
     pageHeader("Console", null, [lifecycleButtons(true, "console")]),
     el("div", { id: "eula-region" }, eulaNotice(S.status.eula)),
+    hytaleAuthRegion(),
     el("div", { id: "diagnostics-region" }),
     el("div", { class: "console-shell" },
       el("div", { class: "console-toolbar" },
@@ -3857,7 +4064,7 @@ function consoleLineMatchesFilter(line, query = (S.consoleSearch || "").toLowerC
   if (S.consoleFilterMode === "errors") return /ERROR|SEVERE|FATAL/i.test(text);
   if (S.consoleFilterMode === "warnings") return /WARN(?:ING)?/i.test(text);
   if (S.consoleFilterMode === "info") return /(?:\[|\/)INFO(?:\]|:)/i.test(text);
-  if (S.consoleFilterMode === "players") return /joined the game|left the game|logged in with entity id|lost connection:/i.test(text);
+  if (S.consoleFilterMode === "players") return /joined the game|left the game|logged in with entity id|lost connection:|\[World\|[^\]]+\] Player '.+' joined world |\[Universe\|P\] Removing player '/i.test(text);
   if (S.consoleFilterMode === "chat") {
     return /(?:\]:|\[CHAT\])\s*(?:\[Not Secure\]\s*)?(?:<[^>]+>|\[Server\])\s+/i.test(text)
       || /^(?:\[[^\]]*\bINFO\]\s+)?\[Server\]\s+/i.test(text);
@@ -3886,18 +4093,50 @@ function appendConsoleLine(line) {
 async function pagePlayers(main) {
   const serverId = S.selectedServerId;
   const d = await api("/players");
-  if (!main.isConnected) return;
+  if (!main.isConnected || S.page !== "players" || S.selectedServerId !== serverId) return;
   const server = S.servers.find((entry) => entry.id === serverId);
-  const manageByUsername = server && serverGameType(server).startsWith("minecraft-java-") && can("server.players.manage");
-  const players = d.players || [];
-  setOnlinePlayerCount(players);
+  const hytale = server && serverGameType(server) === "hytale";
+  const manageByUsername = server && (hytale || serverGameType(server).startsWith("minecraft-java-")) && can("server.players.manage");
+  let players = [];
+  const counts = el("div", { class: "toolbar" });
+  const warning = el("p", { class: "muted", role: "status" });
   const search = el("input", { class: "page-search", type: "search", placeholder: "Search players", "aria-label": "Search players" });
   const tbody = el("tbody");
+  let request = 0;
+  const isCurrent = () => tbody.isConnected && S.page === "players" && S.selectedServerId === serverId;
+  const refresh = async () => {
+    if (!isCurrent()) return;
+    const id = ++request;
+    try {
+      const data = await api("/players");
+      if (isCurrent() && request === id) update(data);
+    } catch (err) {
+      if (isCurrent() && request === id) toast(err.message, "err");
+    }
+  };
+  tbody.addEventListener("refresh", refresh);
+  const afterAction = (result) => {
+    if (!hytale) return draw();
+    // A running Hytale server persists commands asynchronously. Only show
+    // badges reported by the server, including when profile lookup fails.
+    if (result.saved_for_next_start || DEMO_MODE) return refresh();
+    for (const delay of [500, 2500]) setTimeout(refresh, delay);
+  };
+  const update = (data) => {
+    players = data.players || [];
+    setOnlinePlayerCount(players);
+    counts.replaceChildren(
+      serverStatusBadge("running", { label: `${players.filter((p) => p.online).length} Online` }),
+      serverStatusBadge("observed", { label: `${players.filter((p) => !hytale || p.first_seen_at).length} Observed` }));
+    warning.textContent = data.access_warning || "";
+    warning.hidden = !data.access_warning;
+    draw();
+  };
   let filterMode = "name-asc";
   const byName = (a, b) => String(a.username || "").localeCompare(String(b.username || ""), undefined, { sensitivity: "base" });
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    let visible = players.filter((p) => !q || String(p.username).toLowerCase().includes(q));
+    let visible = players.filter((p) => !q || String(p.username).toLowerCase().includes(q) || (hytale && p.uuid?.toLowerCase().includes(q)));
     if (filterMode === "online-only") visible = visible.filter((p) => p.online);
     if (filterMode === "offline-only") visible = visible.filter((p) => !p.online);
     if (filterMode === "op-only") visible = visible.filter((p) => p.op);
@@ -3914,7 +4153,7 @@ async function pagePlayers(main) {
       return byName(a, b);
     });
     tbody.innerHTML = "";
-    tbody.append(...(visible.length ? visible.map((player) => playerRow(player, draw)) : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, players.length ? "No matching players." : "No players seen yet."))]));
+    tbody.append(...(visible.length ? visible.map((player) => playerRow(player, server, afterAction)) : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, players.length ? "No matching players." : "No players seen yet."))]));
   };
   const filterModes = [
     ["name-asc", "Name: A-Z"],
@@ -3943,12 +4182,10 @@ async function pagePlayers(main) {
         manageByUsername ? attachScreenCaption(el("button", {
           class: "btn small icon-button player-name-action", type: "button",
           title: "Manage player", "aria-label": "Manage player",
-          onclick: () => playerUsernameAction(server),
+          onclick: () => playerUsernameAction(server, afterAction),
         }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), "Manage player") : null),
     ], overviewBackButton(), "mobile-header-action-row"),
-    el("div", { class: "toolbar" },
-      serverStatusBadge("running", { label: `${players.filter((p) => p.online).length} Online` }),
-      serverStatusBadge("observed", { label: `${players.length} Observed` })),
+    counts, warning,
     el("div", { class: "table-wrap players-table" },
       el("table", {},
         el("thead", {}, el("tr", {},
@@ -3956,13 +4193,15 @@ async function pagePlayers(main) {
           el("th", { class: "mobile-hide" }, "First seen"), el("th", { class: "mobile-hide" }, "Last seen"),
           el("th", { class: "mobile-hide player-observed-playtime" }, "Playtime"), el("th", {}, ""))),
         tbody)));
-  draw();
+  update(d);
 }
 
-function playerUsernameAction(server) {
+function playerUsernameAction(server, afterAction) {
+  const hytale = serverGameType(server) === "hytale";
   const actions = { ban: "Ban", whitelist_add: "Whitelist", op: "OP" };
   const icons = { ban: "lock-keyhole-linear", whitelist_add: "shield-check-linear", op: "key-linear" };
-  const username = el("input", { type: "text", required: "", pattern: "[A-Za-z0-9_]{1,16}",
+  const username = el("input", { type: "text", required: "",
+    pattern: hytale ? "[A-Za-z0-9_]{1,32}|[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}" : "[A-Za-z0-9_]{1,16}",
     autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
   const reason = el("input", { type: "text", placeholder: "Optional" });
   const reasonRow = el("div", { class: "field-row hidden" }, el("label", {}, "Ban reason", reason));
@@ -3984,8 +4223,10 @@ function playerUsernameAction(server) {
     }, solarIcon(icons[value]), label)));
 
   modal("Manage player", [
-    el("p", { class: "muted" }, `Manage player access for ${server.display_name}. Changes made while the server is stopped take effect on its next start.`),
-    el("div", { class: "field-row" }, el("label", {}, "Minecraft username", username)),
+    el("p", { class: "muted" }, `Manage player access for ${server.display_name}. ` + (hytale
+      ? "For someone who hasn't joined yet, use their UUID when granting OP or while the server is stopped."
+      : "Changes made while the server is stopped take effect on its next start.")),
+    el("div", { class: "field-row" }, el("label", {}, hytale ? "Hytale username or UUID" : "Minecraft username", username)),
     el("div", { class: "field-row" }, el("span", {}, "Action"), actionButtons),
     reasonRow,
   ], [
@@ -4003,6 +4244,7 @@ function playerUsernameAction(server) {
           username: name, action: command, reason: command === "ban" ? reason.value.trim() : "",
         } });
         if (button.isConnected) close();
+        if (hytale) afterAction(result);
         toast(result.saved_for_next_start ? `${actions[command]} saved for ${name}` : `${actions[command]} sent for ${name}`, "ok");
       } catch (error) { toast(error.message, "err"); }
       finally { button.disabled = false; }
@@ -4010,21 +4252,12 @@ function playerUsernameAction(server) {
   ]);
 }
 
-function playerRow(p, onUpdated) {
+function playerRow(p, server, onUpdated) {
+  const hytale = p.hytale || (server && serverGameType(server) === "hytale");
   const fallback = el("span", { class: "player-avatar player-avatar-fallback", "aria-hidden": "true" },
     String(p.username || "?").charAt(0).toUpperCase());
-  const avatar = el("img", {
-    class: "player-avatar",
-    src: getPlayerFaceUrl(p.username),
-    alt: "",
-    width: "32",
-    height: "32",
-    loading: "lazy",
-    decoding: "async",
-    referrerpolicy: "no-referrer",
-    onerror: () => handlePlayerFaceError(avatar, fallback, p.username),
-  });
-  const profileURL = playerNameMCProfileURL(p.uuid, p.username);
+  const avatar = playerFaceImage(p.username, hytale, fallback, 32, "player-avatar");
+  const profileURL = hytale ? "" : playerNameMCProfileURL(p.uuid, p.username);
   const playerSkin = profileURL
     ? el("a", {
       class: "player-avatar-link",
@@ -4038,6 +4271,7 @@ function playerRow(p, onUpdated) {
   const username = String(p.username || "Unknown");
   const usernameTicker = el("span", {
     class: "player-name-ticker",
+    title: hytale && p.uuid ? p.uuid : username,
     "aria-label": username,
     onpointerenter: () => updatePlayerNameTicker(usernameTicker),
     onfocus: () => updatePlayerNameTicker(usernameTicker),
@@ -4066,8 +4300,8 @@ function playerRow(p, onUpdated) {
     el("td", {}, el("span", { class: "player-status" + (p.online ? "" : " is-offline") }, p.online ? "Online" : "Offline")),
     el("td", { class: "mobile-hide" }, fmtTime(p.first_seen_at)),
     el("td", { class: "mobile-hide" }, fmtTime(p.last_seen_at)),
-    el("td", { class: "mobile-hide player-observed-playtime" }, fmtDur(p.observed_playtime_seconds)),
-    el("td", { class: "table-actions" }, can("server.players.manage") ? playerActions(p, onUpdated) : ""));
+    el("td", { class: "mobile-hide player-observed-playtime" }, hytale && !p.first_seen_at ? "—" : fmtDur(p.observed_playtime_seconds)),
+    el("td", { class: "table-actions" }, can("server.players.manage") ? playerActions(p, server, hytale, onUpdated) : ""));
   requestAnimationFrame(() => updatePlayerNameTicker(usernameTicker));
   document.fonts?.ready.then(() => updatePlayerNameTicker(usernameTicker));
   return row;
@@ -4128,26 +4362,25 @@ function pageAccount(main) {
   );
 }
 
-function getPlayerFaceUrl(username, size = 64) {
+function playerFaceImage(username, hytale, fallback, displaySize, className = "") {
+  // Hyvatar takes usernames. A UUID-only entry has no known name yet.
+  if (hytale && !/^[A-Za-z0-9_]{1,32}$/.test(username || "")) return fallback;
   const name = encodeURIComponent(String(username || "MHF_Steve"));
-  if (DEMO_MODE) return directPlayerFaceUrl(username, size);
-  return `/api/players/avatar?username=${name}&size=${encodeURIComponent(size)}`;
+  const local = hytale ? `/api/players/avatar?game=hytale&username=${name}` : `/api/players/avatar?username=${name}&size=64`;
+  const direct = hytale ? `https://hyvatar.io/render/${name}?size=256&rotate=45` : `https://minotar.net/helm/${name}/64.png`;
+  const image = el("img", {
+    class: hytale ? (className + " hytale-player-face").trim() : className,
+    src: DEMO_MODE ? direct : local, alt: "", width: displaySize, height: displaySize,
+    loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
+    onerror: () => {
+      if (!hytale && !DEMO_MODE && image.src !== direct) image.src = direct;
+      else image.replaceWith(fallback);
+    },
+  });
+  return image;
 }
 
-function directPlayerFaceUrl(username, size = 64) {
-  return `https://minotar.net/helm/${encodeURIComponent(String(username || "MHF_Steve"))}/${size}.png`;
-}
-
-function handlePlayerFaceError(image, fallback, username, size = 64) {
-  if (!DEMO_MODE && !image.dataset.directFallback) {
-    image.dataset.directFallback = "true";
-    image.src = directPlayerFaceUrl(username, size);
-    return;
-  }
-  image.replaceWith(fallback);
-}
-
-function playerActions(p, onUpdated) {
+function playerActions(p, server, hytale, onUpdated) {
   const act = (label, apiAction, needsReason, onSuccess = null, buttonStyle = "danger") => () => {
     const reason = el("input", { placeholder: "Reason (optional)" });
     modal(`${label} ${p.username}`,
@@ -4156,14 +4389,16 @@ function playerActions(p, onUpdated) {
        [label, buttonStyle, async (c) => {
          c();
          try {
-           const result = await api("/players/action", { method: "POST", json: { action: apiAction, username: p.username, reason: reason.value || "" } });
-           if (onSuccess) onSuccess();
+           const path = server ? `/servers/${server.id}/players/action` : "/players/action";
+           const result = await api(path, { method: "POST", json: { action: apiAction, username: hytale && p.uuid ? p.uuid : p.username, reason: reason.value || "" } });
+           if (hytale) onUpdated(result);
+           else if (onSuccess) onSuccess();
            toast(result.saved_for_next_start ? `${label} saved for ${p.username}` : `${label} sent for ${p.username}`, "ok");
          } catch (e) { toast(e.message, "err"); }
        }]]);
   };
   const actions = [
-    p.online ? { slot: "kick", label: "Kick", icon: "sport-shoe-bold", danger: true, run: act("Kick", "kick", true) } : null,
+    p.online ? { slot: "kick", label: "Kick", icon: "sport-shoe-bold", danger: true, run: act("Kick", "kick", !hytale) } : null,
     {
       slot: "ban",
       label: p.banned ? "Unban" : "Ban",
@@ -5429,7 +5664,11 @@ async function openServerIconCropper(file, onCropped) {
 }
 
 function serverIconConfigurationCard(server, onChange) {
-  const preview = el("div", { class: "configuration-server-icon-preview" }, serverCardIcon(server));
+  const hytale = serverGameType(server) === "hytale";
+  const preview = el("div", { class: "configuration-server-icon-preview" });
+  const download = hytale ? attachScreenCaption(el("a", {
+    class: "btn icon-button hidden", download: "server-icon.png", "aria-label": "Download saved icon",
+  }, solarIcon("download-linear")), "Download saved icon") : null;
   const showPending = (pending) => preview.replaceChildren(el("img", {
     class: "server-card-icon",
     src: pending.previewURL,
@@ -5447,6 +5686,7 @@ function serverIconConfigurationCard(server, onChange) {
     const file = input.files && input.files[0];
     input.value = "";
     if (file) openServerIconCropper(file, (pending) => {
+      download?.classList.add("hidden");
       showPending(pending);
       onChange(pending);
     });
@@ -5456,12 +5696,158 @@ function serverIconConfigurationCard(server, onChange) {
   const card = el("div", { class: "card configuration-server-icon-card" },
     preview,
     el("div", { class: "configuration-server-icon-copy" },
-      el("strong", {}, serverGameType(server) === "hytale" ? "Server icon" : "Minecraft server icon"),
-      el("p", { class: "muted" }, "Upload a PNG, JPEG, or WebP image. This will be converted to a 64×64 PNG."),
-      can("server.icon.manage") ? el("div", { class: "actions" }, changeButton, input) :
+      el("strong", {}, hytale ? "Bonghos icon" : "Minecraft server icon"),
+      el("p", { class: "muted" }, hytale
+        ? "Shown only in Bonghos. Choose a PNG, JPEG, or WebP to crop to 64×64."
+        : "Upload a PNG, JPEG, or WebP image. This will be converted to a 64×64 PNG."),
+      can("server.icon.manage") ? el("div", { class: "actions" }, changeButton, download, input) :
         el("p", { class: "hint" }, "You do not have permission to change this icon.")));
-  card.resetPreview = () => preview.replaceChildren(serverCardIcon(server));
+  card.resetPreview = () => {
+    const icon = serverCardIcon(server);
+    download?.classList.add("hidden");
+    if (download && !icon.classList.contains("server-card-icon-fallback")) {
+      icon.addEventListener("load", () => {
+        if (!preview.contains(icon)) return;
+        download.href = icon.src;
+        download.classList.remove("hidden");
+      }, { once: true });
+    }
+    preview.replaceChildren(icon);
+  };
+  card.resetPreview();
   return card;
+}
+
+function hytaleDiscoveryCard(server, configured) {
+  const canManage = can("server.console.use") && !DEMO_MODE;
+  const link = el("button", { class: "btn", onclick: () => changeHytaleDiscovery(server, false, render) },
+    solarIcon("key-linear"), "Link server");
+  const unlink = el("button", { class: "btn danger", onclick: () => changeHytaleDiscovery(server, true, render) },
+    solarIcon("unlink-linear"), "Unlink server");
+  const note = el("p", { class: "hint", role: "status" });
+  function render(saved, pending = false) {
+    const focused = [link, unlink].includes(document.activeElement) ||
+      (link.disabled && document.activeElement === document.body);
+    link.classList.toggle("hidden", saved === true);
+    unlink.classList.toggle("hidden", saved === false);
+    link.disabled = unlink.disabled = pending;
+    note.textContent = pending ? "Waiting for Hytale to save the change…" :
+      typeof saved !== "boolean" ? "Couldn’t read the saved Discovery status." : "";
+    note.classList.toggle("hidden", !note.textContent);
+    if (focused && !pending) (saved ? unlink : link).focus({ preventScroll: true });
+  }
+  render(configured);
+  return el("div", { class: "card configuration-server-icon-copy hytale-discovery" },
+    el("strong", {}, "Hytale Server Discovery"),
+    el("p", { class: "muted" }, "Upload your in-game image in Server Profiles. Hytale reviews it before it appears in the public server browser."),
+    el("div", { class: "actions" },
+      el("a", { class: "btn", href: "https://accounts.hytale.com/servers", target: "_blank", rel: "noopener noreferrer" },
+        solarIcon("global-bold"), "Server Profiles"),
+      canManage ? [link, unlink] : null),
+    canManage ? note : el("p", { class: "hint" }, DEMO_MODE
+      ? "Linking is unavailable in the demo." : "Managing Discovery requires permission to use the console."));
+}
+
+function changeHytaleDiscovery(server, unlink, render) {
+  const path = "/servers/" + server.id;
+  const readStatus = () => api(path + "/configuration?view=discovery", { cache: "no-store" });
+  const name = server.display_name || server.slug;
+  const action = unlink ? "Unlink" : "Link";
+  const targetConfigured = !unlink;
+  const input = unlink ? null : el("input", { type: "password", autocomplete: "off", autocapitalize: "off",
+    spellcheck: "false", "aria-describedby": "discovery-hint discovery-status" });
+  const status = el("p", { id: "discovery-status", class: "muted", role: "status" }, "Checking server status…");
+  const form = el("div", { class: "hytale-dialog-content hidden" }, unlink
+    ? el("p", { class: "muted" }, "Unlinking ", el("strong", {}, name), " clears its Discovery token. The server stays online and signed in.")
+    : [
+      el("p", { class: "muted" }, "Link ", el("strong", {}, name), " to an approved Server Profile on the same Hytale account so players can find it in the public server browser."),
+      el("div", { class: "hytale-discovery-field" }, el("label", {}, "Discovery token", input),
+        el("p", { class: "muted", id: "discovery-hint" }, "Paste the token or the full /discovery link command from the listing.")),
+    ]);
+  const body = el("div", { class: "hytale-dialog-content" }, form, status);
+  let saved;
+  const submit = async (close, event) => {
+    const button = event.currentTarget;
+    const token = input?.value.trim().replace(/^\/?discovery[ \t]+link[ \t]+/i, "");
+    const command = unlink ? "discovery unlink" : "discovery link " + token;
+    if (!unlink && (!/^[!-~]+$/.test(token) || command.length > 1024)) {
+      status.className = "error";
+      status.textContent = "Enter a single discovery token or the link command from Hytale.";
+      input.focus();
+      return;
+    }
+    button.disabled = true;
+    if (input) input.disabled = true;
+    render(saved, true);
+    status.className = "muted";
+    status.textContent = "Sending request…";
+    try {
+      await api(path + "/command", { method: "POST", json: { command } });
+    } catch {
+      render(saved);
+      status.className = "error";
+      status.textContent = "Couldn’t send the request. Check that the server is running and you have console access.";
+      button.disabled = false;
+      if (input) input.disabled = false;
+      if (body.isConnected) (input || button).focus();
+      else toast(status.textContent, "err");
+      return;
+    }
+    close();
+    // Console acknowledgement only means the command reached the game.
+    for (const delay of [200, 400, 800, 1600, 2400]) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      const result = await readStatus().catch(() => null);
+      if (!result) break;
+      saved = result.discovery_configured;
+      if (saved === targetConfigured) {
+        render(saved);
+        toast(name + (unlink ? " unlinked from" : " linked to") + " Hytale Server Discovery.", "ok");
+        return;
+      }
+    }
+    render(saved);
+    toast("Couldn’t confirm the Discovery change for " + name + ". Check Console for Hytale’s response.", "warn");
+  };
+  const close = modal(action + " server", [body], [
+    ["Cancel", "ghost", (close) => close(), "close-circle-bold"],
+    [action, unlink ? "danger" : "primary", submit, unlink ? "unlink-linear" : "key-linear"],
+  ], () => { if (input) input.value = ""; }, "hytale-discovery-modal");
+  const actions = body.nextElementSibling;
+  const cancel = actions.querySelector(".modal-bottom-action");
+  const button = actions.querySelector(".primary, .danger");
+  button.classList.add("hidden");
+  const showUnavailable = (message, isError = false) => {
+    status.className = isError ? "error" : "muted";
+    status.textContent = message;
+    cancel.textContent = "Close";
+  };
+  input?.addEventListener("input", () => {
+    if (status.className === "error") status.textContent = "";
+  });
+  input?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) button.click();
+  });
+  readStatus().then(({ state, discovery_configured }) => {
+    if (!body.isConnected) return;
+    saved = discovery_configured;
+    if (saved === targetConfigured) {
+      close();
+      render(saved);
+      toast(name + (saved ? " already has a Discovery token." : " is already unlinked."));
+      return;
+    }
+    if (state === "running") {
+      status.textContent = "";
+      form.classList.remove("hidden");
+      button.classList.remove("hidden");
+      if (input && [cancel, body.parentElement].includes(document.activeElement)) input.focus();
+    } else {
+      showUnavailable("Start " + name + ", then reopen this dialog to " + action.toLowerCase() + " it.");
+    }
+  }).catch(() => {
+    if (body.isConnected) showUnavailable("Couldn’t check server status. Close this dialog and try again.", true);
+  });
 }
 
 const hytaleGameSettings = [
@@ -5665,32 +6051,16 @@ async function pageConfiguration(main) {
   const recover = el("input", { type: "checkbox" }); recover.checked = !!inst.recover_after_unclean_shutdown;
   const delay = el("input", { type: "number", min: "0", value: inst.boot_delay_seconds || 0, style: "width:110px" });
   const policy = el("select", {},
-    ...["never", "on-failure", "always"].map((p) => el("option", { value: p, selected: p === (inst.restart_policy || "never") ? "" : null }, p)));
+    el("option", { value: "never" }, "Stay stopped"),
+    el("option", { value: "on-failure" }, "Restart server"));
+  policy.value = ["on-failure", "always"].includes(inst.restart_policy) ? "on-failure" : "never";
 
   const automationCard = el("div", { class: "card configuration-automation-card" },
     el("div", { class: "configuration-automation-controls" },
-      el("div", { class: "field-row" }, el("label", { class: "check-row" }, auto, " Start this server when the machine boots")),
-      el("div", { class: "field-row" }, el("label", { class: "check-row" }, recover, " Recover after unclean shutdown (power loss)")),
-      el("div", { class: "field-row" }, el("label", {}, "Boot delay (seconds)", delay)),
-      el("div", { class: "field-row" }, el("label", {}, "Crash restart policy", policy))),
-    el("div", { class: "configuration-automation-help-column" },
-      el("div", { class: "configuration-automation-help" },
-        el("div", { class: "configuration-automation-help-group" },
-          el("h3", {}, "Start this server when the machine boots"),
-          el("p", { class: "muted" }, "Automatically launches this project after Bonghos starts and the boot delay finishes.")),
-        el("div", { class: "configuration-automation-help-group" },
-          el("h3", {}, "Recover after unclean shutdown"),
-          el("p", { class: "muted" }, "Allows autostart after a power loss or another unclean shutdown. When disabled, Bonghos leaves the server stopped for review.")),
-        el("div", { class: "configuration-automation-help-group" },
-          el("h3", {}, "Boot delay"),
-          el("p", { class: "muted" }, "Waits this many seconds after Bonghos starts before automatically launching this server.")),
-        el("div", { class: "configuration-automation-help-group" },
-          el("h3", {}, "Crash restart policy"),
-          el("ul", { class: "configuration-automation-policy-list" },
-            el("li", {}, el("strong", {}, "Never:"), " Leave the server stopped after a crash."),
-            el("li", {}, el("strong", {}, "On failure:"), " Restart after an unexpected non-zero exit."),
-            el("li", {}, el("strong", {}, "Always:"), " Keep automatic crash recovery enabled; requested and clean stops remain stopped.")),
-          el("p", { class: "hint" }, "Crash-loop protection pauses automatic restarts after repeated rapid crashes.")))));
+      el("div", { class: "field-row" }, el("label", {}, "After a crash", policy)),
+      el("div", { class: "field-row" }, el("label", { class: "check-row" }, auto, " Resume after host reboots")),
+      el("div", { class: "field-row" }, el("label", { class: "check-row" }, recover, " Resume after power loss")),
+      el("div", { class: "field-row configuration-boot-delay" }, el("label", {}, "Boot delay (seconds)", delay))));
 
   let pendingIcon = null;
   let iconChangeVersion = 0;
@@ -5726,6 +6096,7 @@ async function pageConfiguration(main) {
   }
 
   function updateActions() {
+    recover.disabled = delay.disabled = !auto.checked;
     const dirty = isDirty();
     saveButtons.forEach((button) => {
       button.disabled = saving || !dirty;
@@ -5829,7 +6200,10 @@ async function pageConfiguration(main) {
       if (next.autostartEnabled !== baseline.autostartEnabled) instanceChanges.autostart_enabled = next.autostartEnabled;
       if (next.recoverAfterUncleanShutdown !== baseline.recoverAfterUncleanShutdown) instanceChanges.recover_after_unclean_shutdown = next.recoverAfterUncleanShutdown;
       if (next.bootDelaySeconds !== baseline.bootDelaySeconds) instanceChanges.boot_delay_seconds = Number(next.bootDelaySeconds);
-      if (next.restartPolicy !== baseline.restartPolicy) instanceChanges.restart_policy = next.restartPolicy;
+      if (next.restartPolicy !== baseline.restartPolicy) {
+        instanceChanges.restart_policy = next.restartPolicy;
+        restartRequired = true;
+      }
       if (Object.keys(instanceChanges).length) {
         await api(`/servers/${inst.id}`, { method: "PATCH", json: instanceChanges });
       }
@@ -5920,13 +6294,11 @@ async function pageConfiguration(main) {
     hytale ? [
       ...hytaleDocuments.map(({ path, network, fields, error }) => el("section", { class: "flow-section hytale-configuration-file" },
         el("h3", {}, network ? "Network" : "Game settings"), el("p", { class: "muted mono" }, path),
-        error ? el("p", { class: "notice" }, error) : [
-          el("p", { class: "hint" }, network ? "Network changes apply on the next start." : "Stop the server before saving game settings."),
+        error ? el("p", { class: "notice" }, error) :
           el("div", { class: "server-properties-fields" }, fields.map(({ label, kind, input }) =>
             el("div", { class: "field-row" }, kind === "checkbox"
               ? el("label", { class: "check-row" }, input, label)
-              : el("label", {}, label, input)))),
-        ])),
+              : el("label", {}, label, input)))))),
       can("server.files.manage") && !hytaleDocuments.some(({ network }) => network === false)
         ? el("p", { class: "muted" }, "Hytale creates its game settings on first start.") : null,
     ] : terraria ? null : propRows.length
@@ -5949,8 +6321,8 @@ async function pageConfiguration(main) {
         hytale ? null : el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
         el("div", { class: "field-row flow-section" }, el("label", {}, "Java installation", javaSel)),
         discoveryStatus))] : []),
-    el("h2", {}, "Server icon"),
-    iconCard,
+    el("h2", {}, hytale ? "Server images" : "Server icon"),
+    hytale ? el("div", { class: "grid cols-2 hytale-images" }, iconCard, hytaleDiscoveryCard(inst, d.discovery_configured)) : iconCard,
     el("h2", {}, hytale ? "Configuration files" : terraria ? "serverconfig.txt" : "server.properties"),
     serverPropertiesCard,
     el("h2", {}, "Automation"),
@@ -6065,7 +6437,7 @@ async function pageBackups(main) {
   await refreshServers();
   const [results, storage] = await Promise.all([
     Promise.all(S.servers.map(async (server) => {
-      try { return { server, backups: await api(`/servers/${server.id}/backups`) }; }
+      try { return { server, ...await api(`/servers/${server.id}/backups?view=details`) }; }
       catch (error) { return { server, error }; }
     })),
     api("/backups/storage").catch(() => null),
@@ -6092,23 +6464,33 @@ async function pageBackups(main) {
     catch (e) { toast(e.message, "err"); }
   };
   const backupConfirmation = {
-    world: "Create a backup of the world and player data? Online backups briefly pause world saving while a consistent archive is created.",
-    full: "Create a full server backup? This includes the world, player data, configuration, mods, and other server files. Online backups briefly pause world saving.",
+    world: "Create a backup of world and player data",
+    full: "Create a full backup of server files",
   };
-  const backupMenu = (server) => {
+  const backupMenu = (server, availableTypes) => {
+    const game = serverGameType(server);
+    const java = game.startsWith("minecraft-java-");
+    const configDescription = game === "hytale" ? "Settings, access lists, and mods."
+      : game === "minecraft-bedrock-vanilla" ? "Settings, access lists, and packs." : "Settings and configuration files.";
     const options = [
-      ["world", "World backup", "World data only.", "mountains-bold"],
-      ["full", "Server backup", "Complete server files.", "server-square-linear"],
-      ["configuration", "Config backup", "Configuration files only.", "tuning-2-linear"],
-    ];
-    const items = options.map(([type, label, description, icon]) => el("button", {
+      ["world_and_player_data", "world", "World backup", "Worlds and player saves.", "mountains-bold"],
+      ["full_server", "full", "Server backup", "Complete server files.", "server-square-linear"],
+      ["configuration_only", "configuration", "Config backup", configDescription, "tuning-2-linear"],
+    ].filter(([kind]) => availableTypes?.includes(kind));
+    if (!options.length) return null;
+    const items = options.map(([, type, label, description, icon]) => el("button", {
       class: "action-menu-item backup-create-option", type: "button", role: "menuitem",
       onclick: () => {
         closeActionMenus();
         trigger.focus({ preventScroll: true });
+        if (!java && serverIsOnline(server)) {
+          toast("Stop the server before creating a backup.", "err");
+          return;
+        }
         const message = backupConfirmation[type];
         if (!message) return createBackup(server, type, label);
-        confirmModal(label, `${message} Server: ${server.display_name}.`, `Create ${label.toLowerCase()}`,
+        const consistency = java ? " Online backups briefly pause world saving." : "";
+        confirmModal(label, `${message} for ${server.display_name}?${consistency}`, `Create ${label.toLowerCase()}`,
           () => createBackup(server, type, label), false);
       },
     }, solarIcon(icon), el("span", {}, label, el("small", { class: "muted" }, description))));
@@ -6125,8 +6507,8 @@ async function pageBackups(main) {
       el("span", { class: "backup-id-line" },
         el("span", {}, b.backup_id),
         integrityIcon(b.verification_status)),
-      el("span", { class: "mobile-only mobile-row-detail" }, `${b.backup_type.replace(/_/g, " ")} · ${fmtBytes(b.compressed_size)}`)),
-    el("td", {}, b.backup_type.replace(/_/g, " ")),
+      el("span", { class: "mobile-only mobile-row-detail" }, `${backupTypeLabel(b.backup_type)} · ${fmtBytes(b.compressed_size)}`)),
+    el("td", {}, backupTypeLabel(b.backup_type)),
     el("td", { class: "mobile-hide" }, b.consistency_mode + " / " + b.trigger_type),
     el("td", {}, fmtBytes(b.compressed_size)),
     el("td", { class: "mobile-hide" }, fmtTime(b.created_at)),
@@ -6137,7 +6519,7 @@ async function pageBackups(main) {
   const byNewest = (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
   const backupRoot = (storage?.path || "backups").replace(/\/+$/, "");
   const draw = (query = "") => {
-    const serverGroup = ({ server, backups, error }) => {
+    const serverGroup = ({ server, backups, error, available_types }) => {
       let visible = (backups || []).filter((backup) => recordMatchesSearch(backup, query, server.display_name, fmtBytes(backup.compressed_size), fmtTime(backup.created_at)));
       if (filterMode === "full") visible = visible.filter((backup) => backup.backup_type === "full_server");
       if (filterMode === "world") visible = visible.filter((backup) => String(backup.backup_type).includes("world"));
@@ -6157,7 +6539,7 @@ async function pageBackups(main) {
             el("div", { class: "server-record-label" },
               el("h2", { title: server.display_name }, server.display_name),
               el("p", { class: "muted" }, error ? "Backup count unavailable" : `${backupCount} ${backupCount === 1 ? "backup" : "backups"}`))),
-          can("server.backups.create") ? backupMenu(server) : null),
+          can("server.backups.create") ? backupMenu(server, available_types) : null),
         error ? el("p", { class: "muted server-record-message" }, `Could not load backups: ${error.message}`) :
         !backupCount ? el("p", { class: "muted server-record-message" }, "No backups yet.") :
         el("div", { class: "table-wrap backups-table" }, el("table", {},
@@ -6216,7 +6598,8 @@ async function pageBackups(main) {
     },
   }, "Show tips");
   main.append(
-    pageHeader("Backups", "Online backups briefly pause world saving.", [
+    pageHeader("Backups", scopedServer && !serverGameType(scopedServer).startsWith("minecraft-java-")
+      ? "Stop the server before creating a backup." : "Create and manage server backups.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
     ], scopedServer ? el("button", {
       class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",
@@ -6241,18 +6624,22 @@ function backupActionIcon(name) {
   return svg;
 }
 
+function backupTypeLabel(type) {
+  switch (type) {
+    case "world_and_player_data": return "World backup";
+    case "full_server": return "Server backup";
+    case "configuration_only": return "Config backup";
+    default: return "Backup";
+  }
+}
+
 function backupActions(backup, server) {
   const backupPath = `/servers/${server.id}/backups/${encodeURIComponent(backup.backup_id)}`;
   const actions = [];
   if (can("server.files.manage")) {
-    const downloadLabels = {
-      world_and_player_data: "Download world backup",
-      full_server: "Download server backup",
-      configuration_only: "Download config backup",
-    };
     const sample = DEMO_MODE && backup.backup_type === "world_and_player_data";
     actions.push({
-      slot: "download", label: downloadLabels[backup.backup_type] || "Download backup", icon: "download-linear",
+      slot: "download", label: `Download ${backupTypeLabel(backup.backup_type).toLowerCase()}`, icon: "download-linear",
       href: DEMO_MODE ? (sample ? "/demo-world.zip" : null) : `/api${backupPath}/download`,
       filename: sample ? `${server.slug}-world-sample.zip` : null,
       run: DEMO_MODE ? () => toast("This archive is unavailable in demo mode.", "ok") : null,
@@ -6320,16 +6707,22 @@ function restoreBackup(b, server) {
     b.backup_type === "world_and_player_data" ? "world_only" :
     b.backup_type === "configuration_only" ? "configuration_only" : "full_server";
 
+  const scopes = [
+    ["full_server", "Full server — everything in the archive"],
+    ["world_only", "World only — worlds and player saves"],
+    ["configuration_only", "Configuration only — server settings and related files"],
+  ];
   const scopeSel = el("select", { class: "input" },
-    el("option", { value: "full_server", selected: defaultScope === "full_server" }, "Full server — everything in the archive"),
-    el("option", { value: "world_only", selected: defaultScope === "world_only" }, "World only — world, dimensions and player data"),
-    el("option", { value: "configuration_only", selected: defaultScope === "configuration_only" }, "Configuration only — settings, mod config and scripts"));
+    ...scopes.filter(([scope]) => defaultScope === "full_server" || scope === defaultScope)
+      .map(([value, label]) => el("option", { value, selected: value === defaultScope ? "" : null }, label)));
 
   modal("Restore backup", [
-    el("p", {}, `Restore ${b.backup_id} for ${server.display_name} (${b.backup_type.replace(/_/g, " ")}) created ${fmtTime(b.created_at)}.`),
+    el("p", {}, `Restore ${b.backup_id} for ${server.display_name} (${backupTypeLabel(b.backup_type)}) created ${fmtTime(b.created_at)}.`),
     el("label", { class: "field" }, el("span", {}, "Restore scope"), scopeSel),
     el("p", { class: "muted modal-control-note" },
-      "The server must be stopped. Bonghos takes a verified emergency backup of the current state first — that backup is how you undo this, and it appears in the list below. Files in the selected scope are then replaced. If a world-only restore brings back a world under a different name, level-name is repointed at it so the server actually loads it."),
+      "The server must be stopped. Bonghos creates a verified backup of the current server before replacing files in the selected scope.",
+      serverGameType(server).startsWith("minecraft-java-")
+        ? " A world-only restore updates level-name if needed so the server loads the restored world." : ""),
   ], [
     ["Cancel", "ghost", (c) => c()],
     ["Restore", "danger", async (c) => {
@@ -6778,7 +7171,7 @@ async function pagePerformance(main) {
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-internet-title" },
       el("div", { class: "performance-section-heading has-action" },
         performanceSectionTitle("performance-internet-title", "Internet",
-          "Checks follow the update interval while this page is open. Speed tests are manual.", "global-linear"),
+          "Connectivity checks run about every 15 seconds while this page is open. Speed tests are manual.", "global-linear"),
         el("button", {
           class: "btn ghost icon-button performance-storage-refresh",
           id: "performance-internet-refresh",
@@ -7140,7 +7533,7 @@ function renderStorageVisual(sample = S.perfStorage) {
     }),
     storageDonutChart({
       title: "Bonghos",
-      description: "Servers, backups, system files, and other managed data",
+      description: "Files under the Bonghos home; linked folders are excluded",
       total: bonghosTotal,
       centerTotal: bonghosTotal,
       centerLabel: "used",
@@ -7176,14 +7569,14 @@ function internetSpeedTestPanel() {
       performanceReadout("Upload", "performance-speed-upload", "Not tested")),
     el("div", { class: "performance-speed-test-detail metric-note", id: "performance-speed-test-detail" },
       allowed
-        ? "Manual only · transfers up to about 53 MB · results are approximate"
+        ? "Manual only · transfers about 14 MB · results are approximate"
         : "Requires the Test internet speed permission."));
 }
 
 function confirmInternetSpeedTest() {
   confirmModal(
     "Test Internet speed",
-    "This test transfers up to about 53 MB through Cloudflare and may temporarily slow a running Minecraft server.",
+    "This test transfers about 14 MB through Cloudflare and may temporarily slow running servers.",
     "Run test",
     runInternetSpeedTest,
     false,
@@ -7356,7 +7749,7 @@ function renderInternetVisual(snapshot = S.perfInternet) {
     : "Checking");
   setNodeText("performance-internet-https-note", diagnosticsReady
     ? `${httpsSuccessful}/${httpsTotal} diagnostic targets reachable`
-    : "Follows the selected update interval");
+    : "Checking connectivity");
 
   const reliabilitySuccessful = Number(snapshot.reliability_successful || 0);
   const reliabilityTotal = Number(snapshot.reliability_total || 0);
@@ -7947,7 +8340,7 @@ function serverProviderLabel(server) {
 
 function serverVersionSummary(server, playerCount = null) {
   const items = [serverProviderLabel(server)];
-  const gameVersion = String(server.minecraft_version || "").trim();
+  const gameVersion = String(server.game_version || server.minecraft_version || "").trim();
   if (gameVersion) items.push(el("span", { class: "server-game-version" }, gameVersionIcon(), gameVersion));
   if (playerCount) items.push(playerCount);
   if (server.created_at) items.push(el("span", { class: "server-game-version" },
@@ -7960,10 +8353,24 @@ function serverVersionSummary(server, playerCount = null) {
   return el("div", { class: "server-provider-row muted" }, children);
 }
 
+function serverIsOnline(server) {
+  return ["running", "starting", "stopping", "restarting", "orphaned"].includes(S.serverStates[server.id]?.state);
+}
+
 function worldDownloadMenuItem(server) {
+  const hytale = serverGameType(server) === "hytale";
+  const attrs = { class: "action-menu-item", role: "menuitem" };
+  const children = [solarIcon("download-linear"), "Download world"];
+  if (hytale && DEMO_MODE) {
+    return el("button", { ...attrs, type: "button", onclick: () => toast("This archive is unavailable in demo mode.", "ok") }, ...children);
+  }
   const href = DEMO_MODE ? "demo-world.zip" : `/api/servers/${server.id}/world.zip`;
-  return el("a", { class: "action-menu-item", role: "menuitem", href, download: `${server.slug}-world.zip` },
-    solarIcon("download-linear"), "Download world");
+  return el("a", { ...attrs, href, download: `${server.slug}-world.zip`, onclick: (event) => {
+    if (hytale && serverIsOnline(server)) {
+      event.preventDefault();
+      toast("Stop the server before downloading its world.", "err");
+    }
+  } }, ...children);
 }
 
 function closeActionMenus(except = null) {
@@ -8057,27 +8464,66 @@ function overflowActionsMenu(label, items, className = "", triggerChildren = nul
   return owner;
 }
 
+function serverRenameMenuItem(server) {
+  if (!can("server.configuration.manage")) return null;
+  return el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => renameProject(server) },
+    solarIcon("pen-new-square-linear"), "Rename");
+}
+
+function serverUpdateMenuItem(server) {
+  const hytale = serverGameType(server) === "hytale";
+  const java = serverGameType(server).startsWith("minecraft-java-");
+  if (server.directory_missing || !(hytale && can("server.console.use") || java && can("server.import.manage"))) return null;
+  return el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+    onclick: () => hytale ? openHytaleUpdate(server) : updateProject(server) },
+    solarIcon("upload-linear"), "Update");
+}
+
+function serverBackupMenuItem(server) {
+  if (!can("server.backups.view")) return null;
+  return el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+    onclick: () => navigate("backups", { serverId: server.id, fromServers: true }) },
+    solarIcon("archive-linear"), "Backup");
+}
+
+function serverDownloadMenuItem(server) {
+  if (server.directory_missing || !can("server.files.manage")) return null;
+  const attrs = { class: "action-menu-item", role: "menuitem" };
+  const children = [solarIcon("download-linear"), "Download server"];
+  return DEMO_MODE
+    ? el("button", { ...attrs, type: "button", onclick: () => toast("Server downloads are unavailable in demo mode.", "ok") }, ...children)
+    : el("a", { ...attrs, href: `/api/servers/${server.id}/download`, download: `${server.slug}-server.zip`,
+      onclick: (event) => {
+        if (serverIsOnline(server)) {
+          event.preventDefault();
+          toast("Stop the server before downloading it.", "err");
+        }
+      } }, ...children);
+}
+
 function serverActionsMenu(server) {
   const items = [];
   if (server.directory_missing && can("server.import.manage")) items.push(
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => chooseRelinkDirectory(server) },
       solarIcon("folder-open-linear"), "Relink folder"));
-  if (can("server.configuration.manage")) items.push(
-    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => renameProject(server) },
-      solarIcon("pen-new-square-linear"), "Rename"));
+  const rename = serverRenameMenuItem(server);
+  if (rename) items.push(rename);
   if (!server.directory_missing && can("server.import.manage")) items.push(
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => moveProject(server) },
       solarIcon("folder-open-linear"), "Move"),
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => duplicateProject(server) },
       solarIcon("copy-linear"), "Duplicate"));
   const javaWorld = serverGameType(server).startsWith("minecraft-java-");
-  if (javaWorld && !server.directory_missing && can("server.files.manage")) items.push(worldDownloadMenuItem(server));
-  if (!server.directory_missing && can("server.files.manage")) items.push(DEMO_MODE
-    ? el("button", { class: "action-menu-item", type: "button", role: "menuitem",
-      onclick: () => toast("Server downloads are unavailable in demo mode.", "ok") }, solarIcon("download-linear"), "Download server")
-    : el("a", { class: "action-menu-item", role: "menuitem",
-      href: `/api/servers/${server.id}/download`, download: `${server.slug}-server.zip` },
-      solarIcon("download-linear"), "Download server"));
+  const update = serverUpdateMenuItem(server);
+  if (update) items.push(update);
+  const backup = serverBackupMenuItem(server);
+  if (backup) items.push(backup);
+  const hytaleWorld = serverGameType(server) === "hytale" && (DEMO_MODE || S.serverStates[server.id]?.hytale_world_available);
+  if ((javaWorld || hytaleWorld) && !server.directory_missing && can("server.files.manage")) {
+    items.push(worldDownloadMenuItem(server));
+  }
+  const download = serverDownloadMenuItem(server);
+  if (download) items.push(download);
   if (server.server_directory_id && !server.directory_missing && can("server.import.manage")) items.push(
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => changeLinkedGame(server) },
       gameVersionIcon(), "Correct game type"));
@@ -8090,6 +8536,355 @@ function serverActionsMenu(server) {
   const menu = overflowActionsMenu(`Actions for ${server.display_name}`, items, "server-actions");
   if (menu) attachScreenCaption($(".action-menu-trigger", menu), "More actions");
   return menu;
+}
+
+// Prepare holds a per-server lock and returns the operation ID only when the
+// review is ready. Route its live events to the open dialog in the meantime.
+const updatePreparations = new Map();
+function showUpdatePreparation(server, host, request) {
+  const { signal } = request;
+  const card = opCard({ kind: "update-server", id: "", instance_id: server.id,
+    display_name: server.display_name, stage: "preparing_update" }, { abortPreparation: () => request.abort() });
+  host.replaceChildren(card);
+  card.querySelector(".operation-state").focus();
+  let timer;
+  let revision = 0;
+  const receive = (op) => {
+    revision++;
+    operationCardUpdates.get(card)?.(op);
+    clearTimeout(timer);
+    timer = setTimeout(poll, 900);
+  };
+  const poll = async () => {
+    const before = revision;
+    const snapshots = await api(`/servers/${server.id}/operations?active=true`, { signal }).catch(() => []);
+    if (!card.isConnected || signal.aborted || before !== revision) return;
+    const active = snapshots?.find((op) => op.kind === "update-server" && op.cancellable && op.stage !== "update_review");
+    if (active) receive(active);
+    else timer = setTimeout(poll, 900);
+  };
+  updatePreparations.set(server.id, receive);
+  timer = setTimeout(poll, 200);
+  signal.addEventListener("abort", () => {
+    clearTimeout(timer);
+    if (updatePreparations.get(server.id) === receive) updatePreparations.delete(server.id);
+    clearScreenCaption(card);
+    card.remove();
+  }, { once: true });
+}
+
+const hytaleUpdateDialogs = new Map();
+const canCancelHytaleUpdate = (progress) => ["downloading", "staged"].includes(progress.stage);
+
+function confirmHytaleUpdate(serverName, version, onConfirm) {
+  const release = version ? `Hytale ${version}` : "the Hytale update";
+  confirmModal("Apply Hytale update", `Apply ${release} and restart ${serverName}?`,
+    "Apply update", onConfirm, true, "check-linear");
+}
+
+function openHytaleUpdate(server) {
+  const path = `/servers/${server.id}/hytale-update`;
+  const message = el("p", { class: "muted", role: "status" }, "Checking for updates…");
+  let details;
+  let busy = false;
+  const close = modal("Update Hytale", [
+    el("p", { class: "muted server-directory-path" }, server.display_name), message,
+  ], [
+    ["Cancel", "ghost", (dismiss) => dismiss(), "close-circle-linear"],
+    ["Download update", "primary", () => {
+      if (button.disabled || busy) return;
+      if (details.stage === "staged") {
+        confirmHytaleUpdate(server.display_name, details.version, () => send("apply"));
+      } else {
+        void send("download");
+      }
+    }, "download-linear"],
+  ], () => hytaleUpdateDialogs.delete(server.id), "server-update-modal");
+  const button = message.closest(".modal").querySelector(".actions .primary");
+  const render = (status) => {
+    if (!message.isConnected || !details) return;
+    details = Object.hasOwn(status, "stage") || !Object.hasOwn(status, "hytale_auth")
+      ? { ...details, stage: "", version: "", error: "", ...status }
+      : { ...details, hytale_auth: status.hytale_auth };
+    const staged = details.stage === "staged";
+    const available = details.stage === "available" && !!details.version;
+    const needsAuth = !staged && details.hytale_auth === "required";
+    const active = ["downloading", "applying_update", "starting_after_update"].includes(details.stage);
+    message.textContent = !details.running ? "Start the server to use Hytale’s updater."
+      : !details.supported ? "Hytale needs the Server folder, Assets.zip and its launcher. Run update setup in Console if the launcher is missing."
+      : staged && !details.can_apply ? "Stop and start the server once to load the new supervisor. The update will stay ready to apply."
+      : needsAuth ? "Sign in to Hytale in Console before downloading updates."
+      : details.error || (staged ? `Hytale ${details.version || ""} is ready to apply.`
+        : active ? "Track this update on Servers."
+          : details.stage === "up_to_date" || details.stage === "completed" ? "Hytale is up to date."
+            : available ? `Hytale ${details.version} is available.` : "No update is available.");
+    button.disabled = busy || !details.running || !details.supported || active || needsAuth
+      || (staged ? !details.can_apply || !can("server.restart") : !available);
+    button.replaceChildren(solarIcon(staged ? "check-linear" : "download-linear"), staged ? "Apply update" : "Download update");
+  };
+  const send = async (action) => {
+    busy = true;
+    button.disabled = true;
+    try {
+      const progress = await api(`${path}/${action}`, { method: "POST", json: {} });
+      close();
+      if (S.page !== "servers") navigate("servers");
+      showHytaleUpdate(server.id, progress, true);
+    } catch (error) {
+      busy = false;
+      render(details);
+      message.textContent = error.message;
+    } finally {
+      busy = false;
+    }
+  };
+  button.disabled = true;
+  hytaleUpdateDialogs.set(server.id, render);
+  api(`${path}/check`, { method: "POST", json: {} }).then((status) => {
+    if (!message.isConnected) return;
+    details = status;
+    render(status);
+    showHytaleUpdate(server.id, status);
+  }).catch((error) => { message.textContent = error.message; });
+}
+
+function showHytaleUpdate(id, progress, reveal = false) {
+  if (!id || !progress) return;
+  const serverState = S.serverStates[id];
+  if (serverState) serverState.hytale_update = progress;
+  hytaleUpdateDialogs.get(id)?.(progress);
+  const host = $("#ops-host");
+  if (!host) return;
+  const key = `hytale-update-${id}`;
+  let card = host.querySelector(`[data-op="${CSS.escape(key)}"]`);
+  const previousStage = card?.dataset.stage;
+  if (!canCancelHytaleUpdate(progress) && !["applying_update", "starting_after_update"].includes(progress.stage) && !operationDone(progress.stage)) {
+    card?.remove();
+    return;
+  }
+  if (!card && operationDone(progress.stage) && !reveal) return;
+  const op = { ...progress, id: key, instance_id: id, kind: "hytale-update" };
+  if (card) {
+    operationCardUpdates.get(card)?.(op);
+  } else {
+    card = opCard(op);
+    host.prepend(card);
+  }
+  card.dataset.stage = progress.stage;
+  if (reveal) card.scrollIntoView({ block: "nearest" });
+  if (operationDone(progress.stage) && previousStage !== progress.stage) {
+    if (progress.stage === "completed") {
+      void api(`/servers/${id}`).then((updated) => {
+        const server = S.servers.find((entry) => entry.id === Number(id));
+        if (server && updated?.game_version) {
+          server.game_version = updated.game_version;
+          if (S.page === "servers") S.updateServerCard?.(server.id);
+        }
+      }).catch(() => {});
+    }
+    setTimeout(() => {
+      if (operationDone(S.serverStates[id]?.hytale_update?.stage)) card.remove();
+    }, 8000);
+  }
+}
+
+function updateProject(server) {
+  const path = `/servers/${server.id}/update`;
+  const modded = serverGameType(server) === "minecraft-java-modded";
+  const content = el("div", { class: "server-update-content" });
+  const serverName = el("p", { class: "muted server-directory-path" }, server.display_name);
+  const progress = el("div");
+  const message = el("p", { class: "muted", role: "status" }, "Loading update options…");
+  const versions = el("select", { required: "" });
+  const { method, url, localPath, dirPath, rows, selectedFile } = serverSourceFields({
+    vanilla: !modded, onFile: () => sourceChanged(),
+  });
+  const releaseRow = el("div", { class: "field-row" }, el("label", {}, "Target release", versions));
+  const sourceHint = el("span", { class: "hint" });
+  const startAfter = el("input", { type: "checkbox" });
+  startAfter.checked = can("server.start") && S.serverStates[server.id]?.state === "running";
+  const keepConfig = el("input", { type: "checkbox" });
+  let options;
+  let review;
+  let pending = true;
+  let request = null;
+  let primary;
+  const sourceReady = () => {
+    if (!options || (!modded && !options.versions.length)) return false;
+    switch (method.value) {
+      case "official": return !!versions.value;
+      case "url": return !!url.value.trim();
+      case "upload": return !!selectedFile();
+      case "local": return !!localPath.value.trim();
+      case "dir": return !!dirPath.value.trim();
+      default: return false;
+    }
+  };
+  const sync = () => {
+    primary.disabled = pending || (!review && !sourceReady());
+    content.inert = pending;
+    for (const element of [serverName, content, primary]) element.classList.toggle("hidden", !!request);
+    const running = S.serverStates[server.id]?.state === "running";
+    primary.replaceChildren(solarIcon(review ? "check-linear" : "refresh-linear"), review ? (running ? "Stop and update" : "Apply update") : "Next");
+  };
+  const sourceChanged = () => {
+    releaseRow.classList.toggle("hidden", method.value !== "official");
+    const folder = method.value === "dir";
+    if (modded) {
+      sourceHint.textContent = folder ? "Bonghos copies the server pack and keeps the original folder intact."
+        : "Use the dedicated server archive for the new release of this pack.";
+    } else {
+      sourceHint.textContent = folder ? "Bonghos copies server.jar from this folder and verifies it with Mojang."
+        : method.value === "official" ? "" : "Use an official Vanilla JAR or an archive containing server.jar. Bonghos verifies the release with Mojang.";
+    }
+    sourceHint.hidden = !sourceHint.textContent;
+    message.textContent = !modded && !options.versions.length
+      ? options.catalog_error || "No newer stable release is available." : "";
+    sync();
+  };
+  const preparePayload = () => {
+    if (method.value === "upload") {
+      const body = new FormData();
+      body.append("archive", selectedFile());
+      return { body };
+    }
+    const json = { method: method.value };
+    if (method.value === "official") json.version = versions.value;
+    else if (method.value === "url") json.url = url.value.trim();
+    else json.path = (method.value === "dir" ? dirPath : localPath).value.trim();
+    return { json };
+  };
+  const beginJob = (result, kind) => {
+    if (!result?.operation_id) throw new Error("Bonghos did not confirm the update operation.");
+    close();
+    if (S.page !== "servers") navigate("servers");
+    watchServerOperation({ id: result.operation_id, instance_id: server.id, display_name: server.display_name,
+      kind, stage: "preparing_update" }, true);
+  };
+  const rollbackButton = () => {
+    if (!options?.rollback || !can("server.backups.restore")) return null;
+    const saved = options.rollback;
+    return el("button", {
+      type: "button", class: "btn ghost", onclick: () => {
+        const detail = `Restore the pre-update files and world from ${fmtTime(saved.created_at)}? Game progress since that backup will be replaced. Bonghos first backs up the current server.`;
+        confirmModal("Roll back update", detail, "Roll back", async () => {
+          const result = await api(path + "/rollback", { method: "POST", json: { confirm: true, start_after: startAfter.checked } });
+          beginJob(result, "rollback-server-update");
+        });
+      },
+    }, solarIcon("undo-left-linear"), "Roll back previous update");
+  };
+  const diffSection = (label, mods) => mods?.length ? el("details", { class: "field-row" },
+    el("summary", {}, `${label} (${mods.length})`),
+    el("ul", { class: "server-update-mods" }, ...mods.map((mod) => el("li", { class: "mono" }, mod)))) : null;
+  const render = () => {
+    if (!content.isConnected) return;
+    const rollback = rollbackButton();
+    const installed = [options?.installed_version, server.minecraft_version]
+      .map((value) => String(value ?? "").trim())
+      .find((value) => value && !/^(unknown|null|undefined|—)$/i.test(value));
+    if (review) {
+      const target = review.target;
+      const stopLabel = can("server.start") ? el("label", { class: "check-row" }, startAfter, " Start after update") : null;
+      content.replaceChildren(el("div", { class: "field-row" },
+        el("p", {}, modded ? review.archive : `Minecraft ${installed || "—"} → ${target.minecraft_version}`),
+        ...(review.java_major ? [el("p", { class: "muted" }, `Java ${review.java_major} will be used.`)] : []),
+        ...(modded ? [
+          el("p", { class: "muted" }, [target.minecraft_version, [target.modloader, target.modloader_version].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || "Version details are unavailable for this pack."),
+          el("p", { class: "muted" }, "The update replaces the installed mods, scripts, and pack files. Bonghos carries forward the configured world, server settings, access lists, icon, and user JVM arguments."),
+          el("label", { class: "check-row" }, keepConfig, " Keep the existing config folder"),
+        ] : [el("p", { class: "muted" }, "Bonghos replaces the server JAR and keeps your world and settings.")]),
+        el("p", { class: "muted" }, "Bonghos stops the server if it is running and creates a protected backup before applying the update."),
+        ...(stopLabel ? [stopLabel] : [])),
+      ...[diffSection("Mods added", review.added_mods), diffSection("Mods removed", review.removed_mods)].filter(Boolean),
+      el("button", { class: "btn ghost", type: "button", onclick: async (event) => {
+        if (pending) return;
+        pending = true;
+        const button = event.currentTarget;
+        button.disabled = true;
+        sync();
+        try {
+          const result = await api(`${path}/${encodeURIComponent(review.operation_id)}`, { method: "DELETE" });
+          if (!result?.ok) throw new Error("Could not discard the prepared update.");
+          review = null;
+          message.textContent = options.catalog_error || "";
+          render();
+        } catch (error) { message.textContent = error.message; }
+        finally {
+          button.disabled = false;
+          pending = false;
+          sync();
+        }
+      } }, "Discard prepared update"));
+    } else if (options) {
+      content.replaceChildren(
+        el("p", { class: "muted" }, installed ? `Installed Minecraft version · ${installed}`
+          : "Couldn’t detect the installed Minecraft version from the server files."),
+        el("div", { class: "field-row" }, el("label", {}, "Method", method), sourceHint),
+        releaseRow, ...Object.values(rows),
+        ...(rollback ? [rollback] : []));
+      sourceChanged();
+    }
+    sync();
+  };
+  const close = modal("Update server", [
+    serverName, content, progress, message,
+  ], [
+    ["Cancel", "ghost", (dismiss) => dismiss(), "close-circle-linear"],
+    ["Next", "primary", async () => {
+      if (pending || (!review && !sourceReady())) return;
+      pending = true;
+      if (!review) request = new AbortController();
+      sync();
+      message.textContent = review ? "Queuing update…" : "";
+      try {
+        if (review) {
+          const result = await api(`${path}/${encodeURIComponent(review.operation_id)}/apply`, {
+            method: "POST", json: { confirm: true, start_after: startAfter.checked, keep_config: keepConfig.checked },
+          });
+          beginJob(result, "update-server");
+          return;
+        }
+        showUpdatePreparation(server, progress, request);
+        const prepared = await api(path + "/prepare", { method: "POST", signal: request.signal, ...preparePayload() });
+        if (!prepared?.operation_id || !prepared.target) throw new Error("Bonghos could not prepare the update.");
+        review = prepared;
+        message.textContent = "";
+        render();
+      } catch (error) {
+        if (content.isConnected) message.textContent = request?.signal.aborted ? "Update cancelled." : error.message;
+      } finally {
+        request?.abort();
+        request = null;
+        pending = false;
+        sync();
+        if (content.isConnected) primary.focus();
+      }
+    }, "refresh-linear"],
+  ], () => request?.abort(), "server-update-modal");
+  primary = content.closest(".modal").querySelector(".actions .primary");
+  method.addEventListener("change", sourceChanged);
+  versions.addEventListener("change", sourceChanged);
+  for (const input of [url, localPath, dirPath]) input.addEventListener("input", sourceChanged);
+  sync();
+  void (async () => {
+    try {
+      const result = await api(path);
+      if (!content.isConnected) return;
+      if (!Array.isArray(result?.versions)) throw new Error("Bonghos could not load update options.");
+      options = result;
+      review = result.review;
+      for (const release of result.versions) versions.append(el("option", { value: release }, release));
+      versions.disabled = !result.versions.length;
+      message.textContent = "";
+      render();
+    } catch (error) {
+      if (content.isConnected) message.textContent = error.message;
+    } finally {
+      pending = false;
+      sync();
+    }
+  })();
 }
 
 function defaultServerStoragePath(serverType) {
@@ -8129,7 +8924,7 @@ function moveProject(server) {
           method: "POST", json: { directory_id: Number(choices.value) },
         });
         close();
-        watchServerMove(result.operation || {
+        watchServerOperation(result.operation || {
           id: result.operation_id, instance_id: server.id, kind: "move-server",
           display_name: server.display_name, stage: "preparing_move",
         }, true);
@@ -8177,7 +8972,7 @@ function moveSelectedServers(servers) {
              server.server_directory === `${defaultServerStoragePath(serverGameType(server))}/${server.slug}`)) continue;
         try {
           const response = await api(`/servers/${server.id}/move`, { method: "POST", json: { directory_id: destinationID } });
-          watchServerMove(response.operation || { id: response.operation_id, instance_id: server.id, kind: "move-server",
+          watchServerOperation(response.operation || { id: response.operation_id, instance_id: server.id, kind: "move-server",
             display_name: server.display_name, stage: "preparing_move" });
           let operation;
           do {
@@ -8519,6 +9314,7 @@ function renameProject(server) {
         const updated = await api(`/servers/${server.id}`, { method: "PATCH", json: { display_name: displayName } });
         close();
         toast(`Renamed server to ${updated.display_name}`, "ok");
+        if (S.page !== "servers") await refreshServers();
         await renderPage();
       } catch (error) { toast(error.message, "err"); }
     }],
@@ -8529,7 +9325,7 @@ function renameProject(server) {
 function duplicateProject(server) {
   const name = el("input", { value: server.display_name + " Copy", maxlength: "120" });
   modal("Duplicate server", [
-    el("p", { class: "muted" }, "Copies the complete server into a new managed project. Autostart stays disabled on the copy."),
+    el("p", { class: "muted" }, "The copy will be created beside this server. Autostart stays off."),
     el("div", { class: "field-row" }, el("label", {}, "New server name", name)),
   ], [
     ["Cancel", "ghost", (close) => close()],
@@ -8612,7 +9408,7 @@ async function pageServers(main, createServerIfEmpty = false) {
   const quickAction = (server) => {
     const state = stateFor(server);
     const pending = S.serverCardRequests.get(server.id);
-    const action = ["running", "stopping"].includes(pending || state) ? "stop" : "start";
+    const action = ["running", "restarting", "stopping"].includes(pending || state) ? "stop" : "start";
     if ((server.directory_missing && action === "start") || !can(`server.${action}`)) return null;
     const title = action === "start" ? "Start server" : "Stop server";
     const button = el("button", {
@@ -8642,7 +9438,7 @@ async function pageServers(main, createServerIfEmpty = false) {
     }, pending || ["starting", "stopping"].includes(state)
       ? lifecycleLoadingIcon()
       : solarIcon(action === "start" ? "power-linear" : "stop-linear", `server-card-action-${action}`));
-    button.disabled = !!pending || !["running", "stopped", "crashed"].includes(state);
+    button.disabled = !!pending || !["running", "restarting", "stopped", "crashed"].includes(state);
     return attachScreenCaption(button, title);
   };
   let selectingServers = false;
@@ -8658,6 +9454,11 @@ async function pageServers(main, createServerIfEmpty = false) {
   const setSelectingServers = (enabled) => {
     selectingServers = enabled;
     if (!enabled) selectedServers.clear();
+    serverSelectionEscapeAction = enabled ? () => {
+      if (!selectionBar?.isConnected || !selectingServers) return false;
+      setSelectingServers(false);
+      return true;
+    } : null;
     updateSelection();
     draw(search.value.trim().toLowerCase());
   };
@@ -8727,8 +9528,8 @@ async function pageServers(main, createServerIfEmpty = false) {
       if (filterMode === "running-first") return Number(stateFor(b) === "running") - Number(stateFor(a) === "running") || byName(a, b);
       if (filterMode === "created-newest") return (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0) || byName(a, b);
       if (filterMode === "created-oldest") return (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0) || byName(a, b);
-      if (filterMode === "game-version") return String(a.minecraft_version || "").localeCompare(String(b.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
-      if (filterMode === "game-version-desc") return String(b.minecraft_version || "").localeCompare(String(a.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
+      if (filterMode === "game-version") return String(a.game_version || a.minecraft_version || "").localeCompare(String(b.game_version || b.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
+      if (filterMode === "game-version-desc") return String(b.game_version || b.minecraft_version || "").localeCompare(String(a.game_version || a.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
       if (filterMode === "modloader") return String(a.modloader || "").localeCompare(String(b.modloader || ""), undefined, { sensitivity: "base" }) || String(a.modloader_version || "").localeCompare(String(b.modloader_version || ""), undefined, { numeric: true }) || byName(a, b);
       if (filterMode === "modloader-desc") return String(b.modloader || "").localeCompare(String(a.modloader || ""), undefined, { sensitivity: "base" }) || String(b.modloader_version || "").localeCompare(String(a.modloader_version || ""), undefined, { numeric: true }) || byName(a, b);
       return byName(a, b);
@@ -8868,17 +9669,22 @@ async function pageServers(main, createServerIfEmpty = false) {
       card.setAttribute("aria-pressed", String(card.dataset.serverType === S.serverType));
     }
   }
+  const visibleOps = (ops || []).filter((op) => op.stage !== "update_review" && !browserUploadOwnsProgress(op));
   main.append(
     pageHeader("Servers", "Manage your servers and see which ones are online.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
       ...actions,
     ], overviewBackButton(), "mobile-header-action-row"),
-    el("div", { id: "ops-host" }, ...(ops || []).map(opCard)),
+    el("div", { id: "ops-host" },
+      ...browserUploadCards.values(), ...visibleOps.map((op) => opCard(op))),
     typeStrip,
     selectionBar,
     cardsHost);
   for (const op of ops || []) {
-    if (op.kind === "move-server") watchServerMove(op);
+    if (op.kind === "move-server" || isUpdateOperation(op)) watchServerOperation(op);
+  }
+  for (const server of S.servers) {
+    if (serverGameType(server) === "hytale") showHytaleUpdate(server.id, S.serverStates[server.id]?.hytale_update);
   }
   const nextExpiry = directories.filter((dir) => !dir.linked && dir.unlinked_at)
     .map((dir) => Date.parse(dir.unlinked_at) + 24 * 60 * 60 * 1000)
@@ -8900,7 +9706,7 @@ async function pageServers(main, createServerIfEmpty = false) {
   const refreshPlayerCounts = async () => {
     if (!cardsHost.isConnected || S.page !== "servers" || !can("server.players.view")) return;
     const running = S.servers.filter((server) => stateFor(server) === "running" &&
-      ["minecraft-java-modded", "minecraft-java-vanilla"].includes(serverGameType(server)));
+      ["minecraft-java-modded", "minecraft-java-vanilla", "hytale"].includes(serverGameType(server)));
     await Promise.all(running.map(async (server) => {
       const [result, overview] = await Promise.all([
         api(`/servers/${server.id}/players`).catch(() => null),
@@ -8949,55 +9755,90 @@ function activatePendingServerTarget() {
 }
 
 const operationCardUpdates = new WeakMap();
-const watchedServerMoves = new Set();
+const browserUploadCards = new Map();
+const watchedServerOperations = new Map();
 const operationDone = (stage) => ["completed", "failed", "cancelled"].includes(stage);
+const isUpdateOperation = (op) => op.kind === "update-server" || op.kind === "rollback-server-update";
 
-function watchServerMove(op, reveal = false) {
-  if (!op?.id || !S.me || S.page !== "servers" || operationDone(op.stage)) return;
+function browserUploadOwnsProgress(op) {
+  if (!browserUploadCards.has(op.upload_key)) return false;
+  if (["queued", "receiving_upload"].includes(op.stage)) return true;
+  removeBrowserUpload(op.upload_key);
+  return false;
+}
+
+function removeBrowserUpload(key) {
+  const card = browserUploadCards.get(key);
+  if (!card) return;
+  clearScreenCaption(card);
+  card.remove();
+  browserUploadCards.delete(key);
+}
+
+function watchServerOperation(op, reveal = false) {
+  if (!op?.id || !S.me || S.page !== "servers" || operationDone(op.stage) || op.stage === "update_review") return;
   const host = $("#ops-host");
   let card = host?.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
   if (!card && host) {
     card = opCard(op);
     host.prepend(card);
+  } else if (card && isUpdateOperation(op) && !reveal) {
+    operationCardUpdates.get(card)?.(op);
   }
   if (reveal && card) card.scrollIntoView({ block: "nearest" });
-  if (watchedServerMoves.has(op.id)) return;
-  watchedServerMoves.add(op.id);
+  const current = watchedServerOperations.get(op.id);
+  if (current) {
+    if (isUpdateOperation(op) && !reveal) current.revision++;
+    return;
+  }
+  const watch = { revision: 0 };
+  watchedServerOperations.set(op.id, watch);
 
   const poll = async () => {
+    if (watchedServerOperations.get(op.id) !== watch) return;
     if (!S.me || S.page !== "servers") {
-      watchedServerMoves.delete(op.id);
+      watchedServerOperations.delete(op.id);
       return;
     }
+    const revision = watch.revision;
     const snapshots = await api(`/servers/${op.instance_id}/operations`).catch(() => []);
-    const next = snapshots?.find((snapshot) => snapshot.id === op.id);
-    if (next && operationDone(next.stage)) {
-      if (next.stage === "completed") await rerenderServerDirectories();
-      watchedServerMoves.delete(op.id);
-      if (S.me) updateOperation(next, "move_snapshot");
+    // A live update can arrive while an older snapshot is still in flight.
+    if (watchedServerOperations.get(op.id) !== watch) return;
+    if (watch.revision !== revision) {
+      setTimeout(poll, 900);
       return;
     }
-    if (next) updateOperation(next, "move_snapshot");
+    const next = snapshots?.find((snapshot) => snapshot.id === op.id);
+    if (next && (operationDone(next.stage) || next.stage === "update_review")) {
+      if (next.stage === "completed" || (isUpdateOperation(next) && next.stage === "failed")) await rerenderServerDirectories();
+      watchedServerOperations.delete(op.id);
+      if (S.me) updateOperation(next, "server_operation_snapshot");
+      return;
+    }
+    if (next) updateOperation(next, "server_operation_snapshot");
     setTimeout(poll, 900);
   };
   setTimeout(poll, 250);
 }
 
-function opCard(op) {
+function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
+  const moving = op.kind === "move-server";
+  const hytaleUpdate = op.kind === "hytale-update";
+  const updating = hytaleUpdate || isUpdateOperation(op);
+  const rollback = op.kind === "rollback-server-update";
   const name = el("strong", { class: "operation-name" });
   const stage = el("span", { class: "operation-stage", role: "status" });
   const percent = el("span", { class: "muted", "aria-hidden": "true" });
+  const spinner = el("span", { class: "operation-spinner", "aria-hidden": "true", hidden: "" });
+  const state = el("div", { class: "operation-state", tabindex: "0" }, spinner, stage, percent);
   const artwork = el("div", { class: "operation-artwork", "aria-hidden": "true" });
   const fill = el("div");
   const bar = el("div", { class: "progress", role: "progressbar",
-    "aria-label": op.kind === "move-server" ? "Server transfer progress" : "Operation progress" }, fill);
-  const sizes = el("span", { class: "muted" });
-  const metricLabel = el("span");
-  const moving = op.kind === "move-server";
-  const transferMetric = el("div", { class: "operation-byte-count" },
-    solarIcon(moving ? "folder-open-linear" : "download-linear"), metricLabel, sizes);
-  const speed = el("span", { class: "muted" });
-  const status = el("div", { class: "muted detail-note" });
+    "aria-label": moving ? "Server transfer progress" : rollback ? "Server rollback progress"
+      : updating ? "Server update progress" : "Operation progress" }, fill);
+  const sizes = el("span");
+  const speed = el("span");
+  const metrics = el("div", { class: "operation-metrics muted" }, sizes, speed);
   const error = el("div", { class: "error" });
   let current = op;
   let pending = false;
@@ -9008,8 +9849,12 @@ function opCard(op) {
     button.setAttribute("aria-busy", "true");
     clearScreenCaption(button);
     try {
-      const result = await api(`/operations/${encodeURIComponent(op.id)}/${path}`, options);
-      if (result?.id) apply(result);
+      const url = hytaleUpdate
+        ? `/servers/${op.instance_id}/hytale-update/${path}`
+        : `/operations/${encodeURIComponent(current.id)}/${path}`;
+      const result = await api(url, options);
+      if (hytaleUpdate) showHytaleUpdate(op.instance_id, result);
+      else if (result?.id) apply(result);
     } catch (err) {
       toast(err.message, "err");
     } finally {
@@ -9021,38 +9866,46 @@ function opCard(op) {
     onclick: () => action(pause, "download", { method: "PUT", json: { paused: !current.download_paused } }) });
   attachScreenCaption(pause, () => pause.getAttribute("aria-label"));
   const cancel = attachScreenCaption(el("button", { class: "btn ghost icon-button", type: "button", "aria-label": "Cancel download",
-    onclick: () => action(cancel, "cancel", { method: "POST", json: {} }) }, solarIcon("close-linear")),
+    onclick: () => {
+      if (pending) return;
+      if (abortPreparation) return abortPreparation();
+      if (cancelUpload) return cancelUpload();
+      const send = () => action(cancel, "cancel", { method: "POST", json: {} });
+      if (hytaleUpdate && current.stage === "staged") {
+        confirmModal("Discard update", "Discard this downloaded Hytale update?", "Discard update", send);
+      } else {
+        void send();
+      }
+    } }, solarIcon("close-linear")),
     () => cancel.getAttribute("aria-label"));
-  const metrics = el("div", { class: "operation-metrics" }, transferMetric, speed);
-  const card = el("div", { class: "card list-card operation-card" + (moving ? " operation-move" : ""), "data-op": op.id },
+  const applyUpdate = hytaleUpdate ? attachScreenCaption(el("button", {
+    class: "btn primary icon-button operation-apply", type: "button", "aria-label": "Apply update",
+    onclick: () => {
+      if (pending || current.stage !== "staged") return;
+      confirmHytaleUpdate(name.textContent, current.version, () => {
+        if (current.stage === "staged") return action(applyUpdate, "apply", { method: "POST", json: {} });
+      });
+    },
+  }, solarIcon("check-linear")), "Apply update") : null;
+  const controls = el("div", { class: "operation-controls" }, pause, cancel, applyUpdate);
+  const card = el("div", { class: "card list-card operation-card transfer-pixels"
+    + (updating ? " operation-update" : ""), "data-op": op.id },
     artwork, el("div", { class: "operation-body" },
-      name,
-      el("div", { class: "operation-progress-row" }, bar, pause, cancel),
-      el("div", { class: "operation-state" }, stage, percent),
-      metrics, status, error));
-
-  if (moving) {
-    const state = card.querySelector(".operation-state");
-    const row = card.querySelector(".operation-progress-row");
-    const spinner = el("span", { class: "operation-spinner", "aria-hidden": "true", hidden: "" });
-    state.prepend(spinner);
-    state.tabIndex = 0;
-    row.append(sizes);
-    card.querySelector(".operation-body").insertBefore(state, row);
-  }
+      name, state, el("div", { class: "operation-progress-row" }, bar, metrics), error),
+    controls);
 
   function apply(next) {
+    const sameStage = current.stage === next.stage;
     current = next;
+    if (abortPreparation && next.id) card.dataset.op = next.id;
     const downloading = next.stage === "downloading";
-    if (moving || downloading || ["install-vanilla-java", "install-bedrock", "import-url"].includes(next.kind)) {
-      card.classList.add("transfer-pixels");
-    }
     const paused = downloading && next.download_paused;
     const finished = operationDone(next.stage);
-    const total = Number(next.total_bytes) || 0;
-    const done = Number(next.bytes_processed) || 0;
+    const checking = (updating || cancelUpload) && ["resolving_source", "verifying_download", "verifying_update_backup", "validating_installation"].includes(next.stage);
+    const total = checking ? 0 : Number(next.total_bytes) || 0;
+    const done = checking ? 0 : Number(next.bytes_processed) || 0;
     const knownTotal = total > 0;
-    const pct = knownTotal ? Math.max(0, Math.min(100, done / total * 100)) : 0;
+    const pct = knownTotal ? Math.max(0, Math.min(100, hytaleUpdate && Number.isFinite(next.percentage) ? next.percentage : done / total * 100)) : 0;
     const serverID = next.instance_id || op.instance_id;
     const server = serverID ? S.servers.find((entry) => entry.id === serverID) : null;
     const kinds = { "install-vanilla-java": "Minecraft Java", "install-bedrock": "Minecraft Bedrock", "import-url": "Server archive" };
@@ -9065,58 +9918,70 @@ function opCard(op) {
       artwork.replaceChildren(serverCardIcon(server || { server_type: fallbackType }, { fallbackOnly: !server }));
       iconSource = nextIconSource;
     }
-    const titles = { receiving_upload: "Receiving files", verifying_download: "Verifying download",
-      validating_installation: "Validating installation", moving_to_destination: moving ? "Moving" : "Installing",
-      preparing_move: "Preparing", copying_move: "Copying", finalizing_move: "Finalizing" };
+    const titles = { receiving_upload: cancelUpload ? "Uploading" : "Receiving files", verifying_download: "Verifying",
+      validating_installation: "Checking files", moving_to_destination: next.kind === "duplicate-server" ? "Copying" : moving ? "Moving" : "Installing",
+      detecting_server_root: "Finding files", detecting_startup_script: "Checking startup",
+      detecting_java: "Checking Java", detecting_jvm_configuration: "Checking JVM",
+      preparing_move: "Preparing", copying_move: "Copying", finalizing_move: "Finalizing",
+      preparing_update: "Preparing", copying_update_source: "Copying", stopping_for_update: "Stopping",
+      backing_up_update: "Backing up", verifying_update_backup: "Verifying backup",
+      applying_update: rollback ? "Rolling back" : "Updating", finalizing_update: "Finalizing",
+      starting_after_update: "Starting", staged: "Ready to apply" };
+    if (updating) Object.assign(titles, { receiving_upload: "Uploading", resolving_source: "Checking release",
+      verifying_download: "Verifying", validating_installation: "Checking files" });
     name.textContent = next.display_name || server?.display_name || next.detail?.display_name ||
       op.display_name || kinds[next.kind] || (next.kind || "Operation").replace(/[-_]/g, " ");
     name.title = name.textContent;
     const stageLabel = paused ? "Paused" : titles[next.stage] || next.stage.replace(/_/g, " ").replace(/^./, char => char.toUpperCase());
     if (stage.textContent !== stageLabel) stage.textContent = stageLabel;
-    bar.classList.toggle("indeterminate", !knownTotal && !paused && !finished);
+    const staged = next.stage === "staged";
+    bar.classList.toggle("indeterminate", !knownTotal && !paused && !finished && !staged);
     bar.classList.toggle("is-paused", !!paused);
-    fill.style.width = knownTotal ? `${pct}%` : paused ? "35%" : next.stage === "completed" ? "100%" : "0%";
-    const reportedPct = knownTotal ? (moving ? Math.floor(pct) : Math.round(pct)) : next.stage === "completed" ? 100 : null;
+    fill.style.width = knownTotal ? `${pct}%` : paused ? "35%" : (next.stage === "completed" || staged) ? "100%" : "0%";
+    const reportedPct = knownTotal ? Math.floor(pct) : next.stage === "completed" ? 100 : null;
     percent.textContent = reportedPct === null ? "" : `${reportedPct}%`;
-    const finalizing = moving && next.stage === "finalizing_move";
+    const finalizing = ["finalizing_move", "finalizing_update", "starting_after_update"].includes(next.stage);
     percent.hidden = reportedPct === null || finalizing;
-    if (moving) {
-      card.querySelector(".operation-spinner").hidden = !finalizing;
-      const state = card.querySelector(".operation-state");
-      const description = next.status_message || next.message || "";
-      state.title = description;
-      state.setAttribute("aria-label", [stageLabel, description].filter(Boolean).join(". "));
-      if (finalizing) {
-        bar.classList.remove("indeterminate");
-        fill.style.width = "100%";
-        bar.setAttribute("aria-valuenow", "100");
-      }
+    spinner.hidden = !finalizing;
+    const description = finished ? "" : next.status_message || next.message
+      || (hytaleUpdate && next.version ? `Hytale ${next.version}` : sameStage ? state.title : "");
+    state.title = description;
+    state.setAttribute("aria-label", [stageLabel, description].filter(Boolean).join(". "));
+    if (finalizing) {
+      bar.classList.remove("indeterminate");
+      fill.style.width = "100%";
     }
-    if (finalizing) bar.setAttribute("aria-valuenow", "100");
+    bar.setAttribute("aria-valuetext", percent.hidden ? stageLabel : `${stageLabel} ${reportedPct}%`);
+    if (finalizing || staged) bar.setAttribute("aria-valuenow", "100");
     else if (reportedPct === null) bar.removeAttribute("aria-valuenow");
     else bar.setAttribute("aria-valuenow", String(reportedPct));
     const canManage = can("server.import.manage");
     pause.hidden = !canManage || !next.can_pause_download;
-    cancel.hidden = !canManage || !next.cancellable;
+    const canCancel = hytaleUpdate
+      ? can("server.console.use") && canCancelHytaleUpdate(next)
+      : canManage && (abortPreparation || next.cancellable);
+    cancel.hidden = finished || !canCancel;
+    if (applyUpdate) {
+      const serverState = S.serverStates[serverID];
+      const running = next.running ?? (serverState?.state === "running");
+      const supported = next.can_apply ?? (DEMO_MODE || serverState?.detail?.hytale_updates);
+      applyUpdate.hidden = !staged || !running || !supported || next.supported === false
+        || !can("server.console.use") || !can("server.restart");
+    }
+    controls.hidden = pause.hidden && cancel.hidden && (!applyUpdate || applyUpdate.hidden);
     const pauseLabel = paused ? "Resume download" : "Pause download";
     if (pause.getAttribute("aria-label") !== pauseLabel) {
       pause.setAttribute("aria-label", pauseLabel);
       pause.replaceChildren(solarIcon(paused ? "play-linear" : "pause-linear"));
     }
-    cancel.setAttribute("aria-label", downloading ? "Cancel download" : "Cancel operation");
-    metricLabel.textContent = moving ? "Transferred" : downloading ? "Downloaded" : "Processed";
-    if (downloading) {
-      const mb = bytes => `${(bytes / 1_000_000).toFixed(1)} MB`;
-      sizes.textContent = knownTotal ? `${mb(done)} / ${mb(total)}` : mb(done);
-      speed.textContent = `${((Number(next.current_speed_bytes_per_second) || 0) / 1_000_000).toFixed(1)} MB/s`;
-    } else {
-      sizes.textContent = knownTotal ? `${fmtBytes(done)} / ${fmtBytes(total)}` : done ? fmtBytes(done) : "";
-      speed.textContent = "";
-    }
-    metrics.hidden = moving || !sizes.textContent;
-    speed.hidden = !downloading;
-    status.textContent = next.status_message || next.message || "";
-    status.hidden = moving || downloading || !status.textContent;
+    cancel.setAttribute("aria-label", hytaleUpdate && staged ? "Discard update" : updating ? "Cancel update"
+      : downloading ? "Cancel download" : cancelUpload ? "Cancel upload" : "Cancel operation");
+    sizes.textContent = knownTotal ? `${fmtBytes(done)} / ${fmtBytes(total)}` : done ? fmtBytes(done) : "";
+    const rate = Number(next.current_speed_bytes_per_second) || 0;
+    speed.textContent = !paused && !finished && rate > 0 ? `${(rate / 1_000_000).toFixed(1)} MB/s` : "";
+    speed.hidden = !speed.textContent;
+    metrics.hidden = !sizes.textContent && speed.hidden;
+    metrics.title = rate > 0 && next.estimated_seconds_remaining > 0 ? `About ${fmtDur(next.estimated_seconds_remaining)} remaining` : "";
     error.textContent = next.error || "";
     error.hidden = !error.textContent;
   }
@@ -9132,17 +9997,36 @@ function updateOperation(op, type) {
     return;
   }
   if (type === "installed") { toast("Server installed: " + (op.display_name || op.slug), "ok"); refreshServers().then(() => { if (S.page === "servers") renderPage(); }); return; }
-  if (op.kind === "move-server" && type === "operation") {
-    watchServerMove(op);
+  if (browserUploadOwnsProgress(op)) return;
+  if (isUpdateOperation(op) && op.stage === "update_review") {
+    watchedServerOperations.delete(op.id);
+    const card = $(`#ops-host [data-op="${CSS.escape(op.id)}"]`);
+    if (card) {
+      clearScreenCaption(card);
+      card.remove();
+    }
+    return;
+  }
+  if ((op.kind === "move-server" || isUpdateOperation(op)) && type === "operation") {
+    const preparation = updatePreparations.get(op.instance_id);
+    if (preparation && op.kind === "update-server" && op.cancellable) {
+      preparation(op);
+      return;
+    }
+    watchServerOperation(op);
     return;
   }
   if (op.kind === "move-server" && can("server.import.manage")) {
     if (op.stage === "completed") toast(DEMO_MODE ? "Server moved in demo" : "Server moved", "ok");
     if (op.stage === "failed") toast(op.error || "Could not move the server.", "err");
   }
+  if (isUpdateOperation(op) && type === "server_operation_snapshot" && can("server.import.manage")) {
+    if (op.stage === "completed") toast(op.kind === "update-server" ? "Server updated" : "Server rolled back", "ok");
+    if (op.stage === "failed") toast(op.error || "Server update failed", "err");
+  }
   const host = $("#ops-host");
   if (!host) return;
-  const existing = host.querySelector(`[data-op="${op.id}"]`);
+  const existing = host.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
   const card = existing || opCard(op);
   if (existing) operationCardUpdates.get(existing)?.(op);
   else host.prepend(card);
@@ -9168,210 +10052,136 @@ function deleteProject(s2) {
     }]]);
 }
 
-async function uploadArchiveChunk(operationID, offset, chunk, onProgress, onXHR, isCancelled, retry = false) {
-  const token = await requestCSRF(retry);
-  if (isCancelled()) throw new Error("Upload cancelled");
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    onXHR(xhr);
-    xhr.upload.addEventListener("progress", (event) => onProgress(event.loaded));
-    xhr.addEventListener("load", () => {
-      let data = {};
-      try { data = JSON.parse(xhr.responseText); } catch {}
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(data);
-      } else if (!retry && isCSRFRejection(xhr.status, data)) {
-        resolve(uploadArchiveChunk(operationID, offset, chunk, onProgress, onXHR, isCancelled, true));
-      } else {
-        reject(new Error(data.error || "Upload chunk failed (HTTP " + xhr.status + ")"));
-      }
-    });
-    xhr.addEventListener("error", () => reject(new Error("Upload failed: connection lost")));
-    xhr.addEventListener("abort", () => reject(new Error("Upload cancelled")));
-    xhr.open("PUT", `/api/imports/upload/${encodeURIComponent(operationID)}/chunk`);
-    xhr.withCredentials = true;
-    xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    xhr.setRequestHeader("X-Bonghos-CSRF", token);
-    xhr.setRequestHeader("X-Bonghos-Upload-Offset", String(offset));
-    xhr.send(chunk);
-  });
-}
-
-
-
-
-
-function uploadArchive(file, displayName) {
-  const host = $("#ops-host");
-  const started = Date.now();
-  let lastTime = started, lastLoaded = 0, instantRate = 0;
-  let operationID = "";
-  let currentXHR = null;
-  let cancelled = false;
-
-  const bar = el("div", { style: "width:0%" });
-  const line = el("div", { class: "muted detail-note" }, "Preparing upload…");
-  const cancelBtn = el("button", { class: "btn ghost" }, "Cancel");
-  const card = el("div", { class: "card list-card" },
-    el("div", { class: "toolbar compact" },
-      el("strong", {}, "Uploading " + file.name),
-      el("span", { class: "tag" }, "browser → host"),
-      el("div", { class: "spacer" }), cancelBtn),
-    el("div", { class: "progress" }, bar), line);
-  if (host) host.prepend(card); else toast("Upload started", "ok");
-
-  function updateProgress(loaded) {
-    const now = Date.now();
-    const dt = (now - lastTime) / 1000;
-    if (dt >= 0.5) {
-      instantRate = (loaded - lastLoaded) / dt;
-      lastTime = now; lastLoaded = loaded;
-    }
-    const avg = loaded / Math.max(0.001, (now - started) / 1000);
-    const pct = (loaded / file.size) * 100;
-    bar.style.width = pct.toFixed(1) + "%";
-    const remaining = instantRate > 0 ? (file.size - loaded) / instantRate : null;
-    line.textContent =
-      `${fmtBytes(loaded)} / ${fmtBytes(file.size)} · ${pct.toFixed(0)}%` +
-      ` · ${fmtBytes(instantRate || avg)}/s` +
-      (remaining !== null && isFinite(remaining) ? ` · about ${fmtDur(remaining)} remaining` : "");
-  }
-
-  cancelBtn.addEventListener("click", async () => {
-    if (cancelled) return;
-    cancelled = true;
-    currentXHR?.abort();
-    if (operationID) {
-      try { await api(`/operations/${operationID}/cancel`, { method: "POST" }); } catch {}
-    }
-    card.remove();
-    toast("Upload cancelled", "ok");
-  });
-
-  (async () => {
-    try {
-      const session = await api("/imports/upload/start", {
-        method: "POST",
-        json: { display_name: displayName, filename: file.name, size: file.size },
-      });
-      operationID = session.operation_id;
-      const chunkSize = Number(session.chunk_size) || 16 * 1024 * 1024;
-      let offset = Number(session.offset) || 0;
-      while (offset < file.size) {
-        if (cancelled) return;
-        const end = Math.min(file.size, offset + chunkSize);
-        const baseOffset = offset;
-        const result = await uploadArchiveChunk(
-          operationID,
-          offset,
-          file.slice(offset, end),
-          (chunkLoaded) => updateProgress(baseOffset + chunkLoaded),
-          (xhr) => { currentXHR = xhr; },
-          () => cancelled,
-        );
-        currentXHR = null;
-        offset = Number(result.offset);
-        if (!Number.isFinite(offset) || offset !== end) throw new Error("Host returned an invalid upload offset");
-        updateProgress(offset);
-      }
-      cancelBtn.disabled = true;
-      line.textContent = "Upload received · verifying archive…";
-      await api(`/imports/upload/${operationID}/finish`, { method: "POST" });
-      card.remove();
-      toast("Upload complete — the host is now extracting and installing it", "ok");
-    } catch (error) {
-      if (cancelled) return;
-      if (operationID) {
-        try { await api(`/operations/${operationID}/cancel`, { method: "POST" }); } catch {}
-      }
-      card.remove();
-      toast(error.message, "err");
-    }
-  })();
-}
-
 function uploadCreateArchive(file, displayName, serverType, settings) {
   if (DEMO_MODE) { toast("Archive uploads are unavailable in the demo.", "err"); return; }
-  const host = $("#ops-host");
+  const uploadKey = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
   const started = Date.now();
-  let lastTime = started, lastLoaded = 0, instantRate = 0;
-
-  const bar = el("div", { style: "width:0%" });
-  const line = el("div", { class: "muted", style: "margin-top:6px" }, "Preparing upload…");
-  const xhr = new XMLHttpRequest();
+  let lastTime = started, lastLoaded = 0, rate = 0;
   let cancelled = false;
   let retried = false;
-  const cancelBtn = el("button", { class: "btn ghost", onclick: () => {
+  const xhr = new XMLHttpRequest();
+  const op = { id: "browser-upload-" + uploadKey, kind: "import-upload", stage: "receiving_upload",
+    display_name: displayName.trim() || file.name, detail: { server_type: serverType },
+    status_message: file.name, total_bytes: file.size, cancellable: true };
+  const card = opCard(op, { cancelUpload: () => {
     cancelled = true;
+    closeCard();
     xhr.abort();
-    card.remove();
     toast("Upload cancelled", "ok");
-  } }, "Cancel");
-  const card = el("div", { class: "card", style: "margin-bottom:14px" },
-    el("div", { class: "toolbar", style: "margin-bottom:8px" },
-      el("strong", {}, "Uploading " + file.name),
-      el("span", { class: "tag" }, "browser → host"),
-      el("div", { class: "spacer" }), cancelBtn),
-    el("div", { class: "progress" }, bar), line);
-  if (host) host.prepend(card); else toast("Upload started", "ok");
+  } });
+  const closeCard = () => removeBrowserUpload(uploadKey);
+  browserUploadCards.set(uploadKey, card);
+  $("#ops-host")?.prepend(card);
 
-  xhr.upload.addEventListener("progress", (e) => {
-    if (!e.lengthComputable) {
-      line.textContent = `${fmtBytes(e.loaded)} sent`;
-      return;
-    }
+  xhr.upload.addEventListener("progress", (event) => {
+    const total = event.lengthComputable ? event.total : 0;
     const now = Date.now();
-    const dt = (now - lastTime) / 1000;
-    if (dt >= 0.5) {
-      instantRate = (e.loaded - lastLoaded) / dt;
-      lastTime = now; lastLoaded = e.loaded;
+    const elapsed = (now - lastTime) / 1000;
+    if (elapsed >= 0.5) {
+      rate = (event.loaded - lastLoaded) / elapsed;
+      lastTime = now;
+      lastLoaded = event.loaded;
     }
-    const avg = e.loaded / Math.max(0.001, (now - started) / 1000);
-    const pct = (e.loaded / e.total) * 100;
-    bar.style.width = pct.toFixed(1) + "%";
-    const remaining = instantRate > 0 ? (e.total - e.loaded) / instantRate : null;
-    line.textContent =
-      `${fmtBytes(e.loaded)} / ${fmtBytes(e.total)} · ${pct.toFixed(0)}%` +
-      ` · ${fmtBytes(instantRate || avg)}/s` +
-      (remaining !== null && isFinite(remaining) ? ` · about ${fmtDur(remaining)} remaining` : "");
+    const average = event.loaded / Math.max(0.001, (now - started) / 1000);
+    operationCardUpdates.get(card)?.({ ...op, bytes_processed: event.loaded, total_bytes: total,
+      current_speed_bytes_per_second: rate || average,
+      estimated_seconds_remaining: rate > 0 && total > event.loaded ? (total - event.loaded) / rate : 0 });
   });
 
   xhr.addEventListener("load", () => {
-    let d = {}; try { d = JSON.parse(xhr.responseText); } catch {}
-    if (!retried && isCSRFRejection(xhr.status, d)) {
+    let result = {};
+    try { result = JSON.parse(xhr.responseText); } catch {}
+    if (!retried && isCSRFRejection(xhr.status, result)) {
       retried = true;
-      void sendUpload();
+      void send();
       return;
     }
-    card.remove();
+    closeCard();
     if (xhr.status >= 200 && xhr.status < 300) {
-      toast("Upload complete — the host is now extracting and installing it", "ok");
+      toast("Upload complete. The host is extracting and installing the archive.", "ok");
     } else {
-      toast(d.error || `Upload failed (HTTP ${xhr.status})`, "err");
+      toast(result.error || "Upload failed (HTTP " + xhr.status + ")", "err");
     }
   });
-  xhr.addEventListener("error", () => { card.remove(); toast("Upload failed: connection lost", "err"); });
+  xhr.addEventListener("error", () => {
+    closeCard();
+    toast("Upload failed: connection lost", "err");
+  });
 
-  const fd = new FormData();
-  fd.append("display_name", displayName);
-  fd.append("server_type", serverType);
-  if (settings) fd.append("settings", JSON.stringify(settings));
-  fd.append("archive", file);
-  async function sendUpload() {
+  const body = new FormData();
+  body.append("upload_key", uploadKey);
+  body.append("display_name", displayName);
+  if (serverType) body.append("server_type", serverType);
+  if (settings) body.append("settings", JSON.stringify(settings));
+  body.append("archive", file);
+  async function send() {
     try {
       const token = await requestCSRF(retried);
       if (cancelled) return;
       xhr.open("POST", "/api/imports/upload");
       xhr.withCredentials = true;
       xhr.setRequestHeader("X-Bonghos-CSRF", token);
-      xhr.send(fd);
+      xhr.send(body);
     } catch (error) {
       if (cancelled) return;
-      card.remove();
+      closeCard();
       toast(error.message, "err");
     }
   }
-  void sendUpload();
+  void send();
+}
+
+function serverSourceFields({ create = false, vanilla = false, onFile }) {
+  const method = el("select", {},
+    create || vanilla ? el("option", { value: "official" }, "Download from Minecraft") : null,
+    el("option", { value: "url" }, "Download from URL"),
+    create ? el("option", { value: "bedrock-zip", hidden: "" }, "Use a Bedrock ZIP on the host") : null,
+    el("option", { value: "upload" }, create ? "Upload archive from this device" : "Upload from this device"),
+    el("option", { value: "local" }, "Existing archive on host"),
+    el("option", { value: "dir" }, "Existing folder on host"));
+  const url = el("input", { placeholder: vanilla ? "https://…/server.jar" : "https://…/server-pack.zip" });
+  const localPath = el("input", { placeholder: vanilla ? "/home/user/Downloads/server.jar" : "/home/user/Downloads/pack.tar.gz" });
+  const dirPath = el("input", { placeholder: "/home/user/existing-server" });
+  const accept = ".zip,.tar,.gz,.tgz,.xz,.zst,.7z,.rar" + (vanilla ? ",.jar" : "");
+  const fileInput = el("input", { type: "file", accept, hidden: "" });
+  const chosen = el("div", { class: "hint mono", role: "status" });
+  const prompt = vanilla ? "Drag a server JAR or archive here" : "Drag a server-pack archive here";
+  const dropzone = el("div", { class: "dropzone", onclick: () => fileInput.click() },
+    el("p", {}, prompt),
+    el("p", { class: "muted" }, "or"),
+    el("button", { class: "btn ghost", type: "button" }, vanilla ? "Choose file" : "Choose Archive"),
+    chosen);
+  let file = null;
+  function setChosen(selected) {
+    file = selected;
+    chosen.textContent = file ? `${file.name} — ${fmtBytes(file.size)}` : "";
+    onFile(file);
+  }
+  fileInput.addEventListener("change", () => setChosen(fileInput.files[0]));
+  ["dragenter", "dragover"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
+    e.preventDefault(); e.stopPropagation(); dropzone.classList.add("dragover");
+  }));
+  ["dragleave", "drop"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
+    e.preventDefault(); e.stopPropagation(); dropzone.classList.remove("dragover");
+  }));
+  dropzone.addEventListener("drop", (e) => {
+    const file = e.dataTransfer?.files[0];
+    if (file) setChosen(file);
+  });
+  const rows = {
+    upload: el("div", { class: "field-row" },
+      el("span", { class: "field-label" }, vanilla ? "Server JAR or archive" : "Archive (.zip, .tar.gz, .tar.xz, .tar.zst, .7z, .rar)"), dropzone, fileInput),
+    url: el("div", { class: "field-row" }, el("label", {}, "URL", url)),
+    local: el("div", { class: "field-row" }, el("label", {}, vanilla ? "Absolute path to JAR or archive" : "Absolute path to archive", localPath)),
+    dir: el("div", { class: "field-row" }, el("label", {}, "Absolute path to directory", dirPath)),
+  };
+  const showMethod = () => {
+    for (const [key, row] of Object.entries(rows)) row.classList.toggle("hidden", method.value !== key);
+  };
+  method.addEventListener("change", showMethod);
+  showMethod();
+  return { method, url, localPath, dirPath, rows, selectedFile: () => file };
 }
 
 async function createServerWizard(initialType, sourcePage = $("#main")) {
@@ -9427,61 +10237,20 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     try { const d = await api("/servers/slug-preview", { method: "POST", json: { name: name.value } });
       slugPrev.textContent = "Folder name: " + d.slug; } catch {}
   });
-  const method = el("select", {},
-    el("option", { value: "official" }, "Download from Minecraft"),
-    el("option", { value: "url" }, "Download from URL"),
-    el("option", { value: "bedrock-zip", hidden: "" }, "Use a Bedrock ZIP on the host"),
-    el("option", { value: "upload" }, "Upload archive from this device"),
-    el("option", { value: "local" }, "Existing archive on host"),
-    el("option", { value: "dir" }, "Existing folder on host"));
-  const url = el("input", { placeholder: "https://…/server-pack.zip" });
-  const localPath = el("input", { placeholder: "/home/user/Downloads/pack.tar.gz" });
-  const dirPath = el("input", { placeholder: "/home/user/existing-server" });
+  const { method, url, localPath, dirPath, rows, selectedFile } = serverSourceFields({
+    create: true,
+    onFile(file) {
+      if (file && !name.value.trim()) {
+        name.value = file.name.replace(/\.(zip|tar|tgz|gz|xz|zst|7z|rar)$/i, "").replace(/[._]+/g, " ").trim();
+        name.dispatchEvent(new Event("input"));
+      }
+    },
+  });
   const dirMode = el("select", {},
     el("option", { value: "copy" }, "Copy into Bonghos (source untouched)"),
     el("option", { value: "move" }, "Move into Bonghos"),
     el("option", { value: "link" }, "Link in place (advanced — excluded from Bonghos migration)"));
-  const fileInput = el("input", { type: "file", accept: ".zip,.tar,.gz,.tgz,.xz,.zst,.7z,.rar", style: "display:none" });
-  const chosen = el("div", { class: "hint mono" }, "");
-  const dropzone = el("div", { class: "dropzone", tabindex: "0", role: "button",
-    "aria-label": "Drag a server-pack archive here, or choose one" },
-    el("p", {}, "Drag a server-pack archive here"),
-    el("p", { class: "muted" }, "or"),
-    el("button", { class: "btn ghost", type: "button", onclick: (e) => { e.preventDefault(); fileInput.click(); } }, "Choose Archive"),
-    chosen);
-
-  function setChosen(f) {
-    if (!f) { chosen.textContent = ""; return; }
-    chosen.textContent = `${f.name} — ${fmtBytes(f.size)}`;
-    if (!name.value.trim()) {
-      // Offer the archive name as a starting display name.
-      name.value = f.name.replace(/\.(zip|tar|tgz|gz|xz|zst|7z|rar)$/i, "").replace(/[._]+/g, " ").trim();
-      name.dispatchEvent(new Event("input"));
-    }
-  }
-  fileInput.addEventListener("change", () => setChosen(fileInput.files[0]));
-  dropzone.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); }
-  });
-  ["dragenter", "dragover"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
-    e.preventDefault(); e.stopPropagation(); dropzone.classList.add("dragover");
-  }));
-  ["dragleave", "drop"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
-    e.preventDefault(); e.stopPropagation(); dropzone.classList.remove("dragover");
-  }));
-  dropzone.addEventListener("drop", (e) => {
-    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (!f) return;
-    // DataTransfer files cannot be assigned to an input in every browser, so
-    // keep the dropped file separately and prefer it when submitting.
-    dropzone.droppedFile = f;
-    setChosen(f);
-  });
-  const rowUpload = el("div", { class: "field-row" },
-    el("label", {}, "Archive (.zip, .tar.gz, .tar.xz, .tar.zst, .7z, .rar)", dropzone), fileInput);
-  const rowURL = el("div", { class: "field-row hidden" }, el("label", {}, "URL", url));
-  const rowLocal = el("div", { class: "field-row hidden" }, el("label", {}, "Absolute path to archive", localPath));
-  const rowDir = el("div", { class: "field-row hidden" }, el("label", {}, "Absolute path to directory", dirPath), el("label", {}, "Mode", dirMode));
+  rows.dir.append(el("label", {}, "Mode", dirMode));
   const moddedMotd = el("input", { placeholder: "Use server pack setting", maxlength: "160" });
   const moddedPort = el("input", { type: "number", min: "1", max: "65535", placeholder: "Use server pack setting" });
   const moddedPlayers = el("input", { type: "number", min: "1", max: "10000", placeholder: "Use server pack setting" });
@@ -9641,10 +10410,6 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     zipRow.hidden = !local;
     olderRow.hidden = !local;
     versionStatus.textContent = local ? "The version can be read from the official ZIP filename." : "";
-    rowUpload.classList.toggle("hidden", method.value !== "upload");
-    rowURL.classList.toggle("hidden", method.value !== "url");
-    rowLocal.classList.toggle("hidden", method.value !== "local");
-    rowDir.classList.toggle("hidden", method.value !== "dir");
     syncHytaleSource();
     if (official) loadVersions();
     else catalogRequest++;
@@ -9681,7 +10446,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     el("div", { class: "field-row create-server-name" }, el("label", {}, "Server folder name", name), slugPrev),
     serverPathRow,
     el("div", { class: "field-row" }, el("label", {}, "Method", method), hytaleSourceHint),
-    rowVersion, rowUpload, rowURL, rowLocal, rowDir, moddedSettings, hytaleSetup,
+    rowVersion, ...Object.values(rows), moddedSettings, hytaleSetup,
   ], [
     ["Cancel", "ghost", (c) => c()],
     ["Create Server", "primary", async (c, event) => {
@@ -9725,7 +10490,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
           } finally { button.disabled = false; }
           c(); navigate("servers");
         } else if (method.value === "upload") {
-          const f = dropzone.droppedFile || fileInput.files[0];
+          const f = selectedFile();
           if (!f) throw new Error("Choose or drop an archive file first.");
           if (!name.value.trim()) throw new Error("Enter a display name for the project.");
           c(); navigate("servers");
@@ -9841,7 +10606,7 @@ function importWizard() {
             toast("Demo import simulated for " + f.name, "ok");
             return;
           }
-          uploadArchive(f, name.value);
+          uploadCreateArchive(f, name.value);
         } else if (method.value === "url") {
           await api("/imports/url", { method: "POST", json: { url: url.value, display_name: name.value } });
           c(); navigate("servers");
@@ -12491,6 +13256,124 @@ function refreshEULANotice() {
   const region = $("#eula-region");
   if (region) {
     const notice = eulaNotice(S.status.eula);
+    region.replaceChildren(...(notice ? [notice] : []));
+  }
+}
+
+function hytaleAuthNotice() {
+  const serverId = S.selectedServerId;
+  if (!serverId || S.status.hytale_auth !== "required") return null;
+  const running = S.status.state === "running";
+  const signIn = el("button", { class: "btn", type: "button", onclick: () => showHytaleDeviceDialog(serverId) }, "Sign in");
+  return el("div", { class: "notice hytale-auth-notice" },
+    el("span", {}, el("strong", {}, "Hytale sign-in required. "), "Sign in to enable online play and updates. ",
+      !can("server.console.use") ? "Ask a server operator to sign in." : !running ? "Start the server to sign in." : ""),
+    running && can("server.console.use") ? signIn : null);
+}
+
+const HYTALE_DEVICE_VERIFY = "https://oauth.accounts.hytale.com/oauth2/device/verify";
+
+function clearHytaleDeviceFlow() {
+  const flow = hytaleDeviceFlow;
+  if (!flow) return;
+  hytaleDeviceFlow = null;
+  clearTimeout(flow.timer);
+  flow.code = "";
+  flow.close?.();
+  syncConsoleAuthSubscription();
+}
+
+function setHytaleDevicePhase(flow, phase, message = "") {
+  clearTimeout(flow.timer);
+  flow.phase = phase;
+  flow.message = message;
+  if (phase !== "waiting") flow.code = "";
+  flow.render?.();
+  syncConsoleAuthSubscription();
+}
+
+function receiveHytaleDeviceCode(serverId, line) {
+  const flow = hytaleDeviceFlow;
+  if (!flow || flow.serverId !== serverId || !["requesting", "waiting"].includes(flow.phase)) return;
+  const code = /^(?:\[\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+[A-Z]+\]\s*)?(?:\[AbstractCommand\]\s*)?Enter code:\s*([A-Za-z0-9-]{4,40})$/.exec(line.trim())?.[1];
+  if (!code || code === flow.code) return;
+  flow.code = code;
+  setHytaleDevicePhase(flow, "waiting", "After authorizing in your browser, give Hytale up to a minute to confirm sign-in, even if Console reports a failure.");
+  flow.timer = setTimeout(() => setHytaleDevicePhase(flow, "retry", "This code has expired. Request a new one to try again."), 600_000);
+}
+
+function completeHytaleDeviceFlow(serverId, auth) {
+  const flow = hytaleDeviceFlow;
+  if (flow?.serverId === serverId && auth === "authenticated") {
+    setHytaleDevicePhase(flow, "complete", "Hytale is signed in.");
+    if (!flow.render) clearHytaleDeviceFlow();
+  }
+}
+
+function showHytaleDeviceDialog(serverId) {
+  if (serverId !== S.selectedServerId || !can("server.console.use")) return;
+  const existing = hytaleDeviceFlow;
+  if (existing?.render) return;
+  const flow = existing?.serverId === serverId ? existing : { serverId, phase: "new" };
+  hytaleDeviceFlow = flow;
+  const codeField = el("div", { class: "hytale-device-field" });
+  const status = el("p", { class: "muted", role: "status" });
+  const body = el("div", { class: "hytale-dialog-content" }, codeField, status);
+  const requestCode = () => {
+    setHytaleDevicePhase(flow, "requesting", "Requesting a verification code…");
+    // The scoped socket processes the protected subscription before the
+    // command, so a fast reply cannot arrive before the popup is listening.
+    if (!wsSend({ action: "console_command", command: "auth login device" })) {
+      setHytaleDevicePhase(flow, "retry", "The console connection is unavailable. Try again once it reconnects.");
+      return;
+    }
+    flow.timer = setTimeout(() => setHytaleDevicePhase(flow, "retry", "Hytale hasn’t sent a code yet. Check whether the server is running and try again."), 15_000);
+  };
+  flow.close = modal("Sign in to Hytale", [body], [], () => {
+    flow.render = null;
+    flow.close = null;
+    if (flow.phase === "complete") clearHytaleDeviceFlow();
+  }, "hytale-device-modal");
+  const actions = body.nextElementSibling;
+  flow.render = () => {
+    const focus = document.activeElement;
+    clearScreenCaption(codeField);
+    codeField.replaceChildren();
+    actions.replaceChildren();
+    status.textContent = flow.message || "";
+    if (flow.phase === "retry") {
+      actions.append(el("button", { class: "btn primary", type: "button", onclick: requestCode }, "Request new code"));
+    } else if (flow.phase === "waiting") {
+      const url = new URL(HYTALE_DEVICE_VERIFY);
+      url.searchParams.set("user_code", flow.code);
+      const verifyLink = (href, label, accessibleLabel, cls) => el("a", {
+        href, class: cls, "aria-label": accessibleLabel, target: "_blank", rel: "noopener noreferrer",
+      }, label);
+      const copy = attachScreenCaption(el("button", {
+        class: "btn icon-button", type: "button", "aria-label": "Copy verification code",
+        onclick: () => copyText(flow.code, "Verification code copied"),
+      }, solarIcon("copy-linear")), "Copy verification code");
+      codeField.append(el("span", { class: "field-label" }, "Verification code"),
+        el("div", { class: "hytale-device-code" }, el("code", {}, flow.code), copy));
+      actions.append(verifyLink(HYTALE_DEVICE_VERIFY, "Enter code", "Enter code manually", "btn"),
+        verifyLink(url.href, "Verify", "Verify on Hytale", "btn primary"));
+    } else if (flow.phase === "complete") {
+      actions.append(el("button", { class: "btn", type: "button", onclick: flow.close }, "Done"));
+    }
+    if (!focus?.isConnected) (actions.querySelector(".primary, button") || body.parentElement.querySelector(".modal-close")).focus();
+  };
+  if (flow.phase === "new") requestCode();
+  else flow.render();
+}
+
+function hytaleAuthRegion() {
+  return el("div", { id: "hytale-auth-region", "aria-live": "polite" }, hytaleAuthNotice());
+}
+
+function refreshHytaleAuthNotice() {
+  const region = $("#hytale-auth-region");
+  if (region) {
+    const notice = hytaleAuthNotice();
     region.replaceChildren(...(notice ? [notice] : []));
   }
 }

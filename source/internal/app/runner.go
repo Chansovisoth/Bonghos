@@ -23,6 +23,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/playit"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
+	"github.com/Chansovisoth/Bonghos/internal/scheduler"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
@@ -34,15 +35,24 @@ type Runner struct {
 	app *App
 	id  int64
 
-	mu           sync.Mutex
-	busy         string // active lifecycle operation name ("" when idle)
-	console      *console.Client
-	attaching    bool
-	phases       map[string]bool
-	phaseRun     string
-	diagnosisRun string
-	diagnoses    map[string]bool
-	diagnosisMu  sync.Mutex
+	mu                 sync.Mutex
+	busy               string // active lifecycle operation name ("" when idle)
+	console            *console.Client
+	attaching          bool
+	phases             map[string]bool
+	phaseRun           string
+	diagnosisRun       string
+	diagnoses          map[string]bool
+	diagnosisMu        sync.Mutex
+	hytaleHistory      sync.Once
+	hytaleSavedIDs     []string
+	hytaleUpdate       hytaleUpdateStatus
+	hytaleCheck        *hytaleUpdateCheck
+	hytaleUpdateRun    string
+	hytaleUpdatePoll   time.Time
+	hytaleAuth         string
+	hytaleAuthRun      string
+	hytaleAuthProbeRun string
 }
 
 var ErrBusy = errors.New("another lifecycle operation is in progress")
@@ -125,6 +135,28 @@ func (r *Runner) Start(ctx context.Context) error {
 		return errors.New("server is already running")
 	}
 	return r.startNoLock(ctx)
+}
+
+func (r *Runner) startAtBoot(ctx context.Context, queued *instance.Instance, previousStart string) (bool, error) {
+	release, err := r.acquire()
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	inst, err := r.server()
+	if err != nil {
+		return false, err
+	}
+	state, persisted := r.State()
+	if runtimeOnline(state) || !canResumeAtBoot(inst, persisted) ||
+		inst.LastStartedAt != queued.LastStartedAt || inst.LastStoppedAt != queued.LastStoppedAt ||
+		persisted.StartedAt != previousStart {
+		return false, nil
+	}
+	if err := r.startInstanceLocked(ctx, inst); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *Runner) validateStartable(ctx context.Context, inst *instance.Instance) error {
@@ -247,6 +279,10 @@ func (r *Runner) stopLocked(ctx context.Context) error {
 
 // Restart asks the supervisor to restart in place.
 func (r *Runner) Restart(ctx context.Context) error {
+	return r.restart(ctx, true)
+}
+
+func (r *Runner) restart(ctx context.Context, allowStart bool) error {
 	release, err := r.acquire()
 	if err != nil {
 		return err
@@ -254,6 +290,9 @@ func (r *Runner) Restart(ctx context.Context) error {
 	defer release()
 
 	if !r.Online() {
+		if !allowStart {
+			return scheduler.ErrServerOffline
+		}
 		return r.startNoLock(ctx)
 	}
 	if err := r.request("control", "restart", "", time.Duration(r.app.Cfg.GracefulStopSeconds+20)*time.Second); err != nil {
@@ -268,7 +307,17 @@ func (r *Runner) startNoLock(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return r.startInstanceLocked(ctx, inst)
+}
+
+func (r *Runner) startInstanceLocked(ctx context.Context, inst *instance.Instance) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := r.validateStartable(ctx, inst); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	previousStart := ""
@@ -298,7 +347,8 @@ func (r *Runner) startNoLock(ctx context.Context) error {
 	for {
 		st, ps := r.State()
 		if ps != nil && ps.StartedAt != previousStart {
-			if st == string(supervisor.StateCrashed) || (st == string(supervisor.StateRestarting) && ps.ScriptPID == 0) {
+			if st == string(supervisor.StateCrashed) || (st == string(supervisor.StateStopped) && ps.LastClass == supervisor.ClassLaunchFailed) ||
+				(st == string(supervisor.StateRestarting) && ps.ScriptPID == 0) {
 				return errors.New("server failed to start; review its console")
 			}
 			if ps.ScriptPID > 0 && r.Online() {
@@ -420,6 +470,11 @@ func (r *Runner) attachConsole() {
 					for _, ln := range m.Lines {
 						r.handleConsoleLine(ln, false)
 					}
+					if inst, err := r.server(); err == nil && inst.ServerType == game.Hytale && r.app.checkStorage(inst) == nil {
+						r.recoverHytaleSessions(inst.AbsoluteDir(r.app.Home))
+						_, runtime := r.State()
+						r.publishHytaleAuth(r.hytaleAuthForRun(runtime))
+					}
 				case "line":
 					r.handleConsoleLine(m.Line, true)
 				case "status":
@@ -450,7 +505,7 @@ func (e *executor) StopServer(ctx context.Context, id int64) error {
 	return e.app.RunnerFor(id).Stop(ctx)
 }
 func (e *executor) RestartServer(ctx context.Context, id int64) error {
-	return e.app.RunnerFor(id).Restart(ctx)
+	return e.app.RunnerFor(id).restart(ctx, false)
 }
 func (e *executor) SendCommand(id int64, cmd string) error {
 	return e.app.RunnerFor(id).SendCommand(cmd)
@@ -488,7 +543,7 @@ func (e *executor) OperationInProgress(id int64) bool {
 	}
 	release()
 	var found int
-	err = e.app.DB.QueryRow(`SELECT 1 FROM operations WHERE instance_id=? AND finished_at IS NULL LIMIT 1`, id).Scan(&found)
+	err = e.app.DB.QueryRow(`SELECT 1 FROM operations WHERE instance_id=? AND finished_at IS NULL AND stage<>? LIMIT 1`, id, updateReviewStage).Scan(&found)
 	return err == nil || !errors.Is(err, sql.ErrNoRows)
 }
 
@@ -512,6 +567,13 @@ func (r *Runner) handleConsoleLine(line string, live bool) {
 		return
 	}
 	if !p.MinecraftJava {
+		if p.ID == game.Hytale {
+			// A running supervisor may predate discovery token redaction.
+			line = p.RedactConsoleLine(line)
+			r.handleHytalePlayerLine(line, live)
+			r.observeHytaleAuth(line, live)
+			r.observeHytaleUpdate(line, live)
+		}
 		if live {
 			topic := "console"
 			if p.OperatorConsoleLine(line) {

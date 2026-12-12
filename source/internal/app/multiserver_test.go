@@ -324,3 +324,40 @@ func TestHytaleConfigurationUsesServerScopedActiveLayout(t *testing.T) {
 		t.Fatal("another server returned the Hytale configuration")
 	}
 }
+
+func TestHytaleDiscoveryConfiguration(t *testing.T) {
+	env := newTestEnv(t)
+	client := updateOwner(t, env)
+	inst, root, _ := updateFixture(t, env, game.Hytale)
+	other := createScopedFixture(t, env.app, "other")
+	if err := env.app.Instances.SetActive(other.ID); err != nil {
+		t.Fatal(err)
+	}
+	const module = "mods/Hytale_DiscoveryModule/DiscoveryModule.json"
+	writeUpdateFixture(t, root, map[string]string{"Server/HytaleServer.jar": "test", "Server/config.json": "{}"})
+	path := fmt.Sprintf("/api/servers/%d/configuration?view=", inst.ID)
+	check := func(view, want string) {
+		t.Helper()
+		code, body := client.do(http.MethodGet, path+view, nil, nil)
+		var result map[string]json.RawMessage
+		if code != 200 || json.Unmarshal([]byte(body), &result) != nil || string(result["discovery_configured"]) != want {
+			t.Fatalf("%s: expected discovery_configured=%s (status %d)", view, want, code)
+		}
+		if strings.Contains(body, "private-test-token") || (view == "discovery" && len(result) != 2) {
+			t.Fatal("unexpected data in discovery response")
+		}
+	}
+	check("discovery", "false")
+	writeUpdateFixture(t, root, map[string]string{"Server/" + module: `{"DiscoveryToken":"private-test-token"}`})
+	check("summary", "true")
+	check("discovery", "true")
+	writeUpdateFixture(t, root, map[string]string{"Server/" + module: `{"DiscoveryToken":null}`})
+	check("discovery", "false")
+	writeUpdateFixture(t, root, map[string]string{"Server/" + module: `{"DiscoveryToken":`})
+	check("discovery", "null")
+	writeUpdateFixture(t, root, map[string]string{"config.json": "{}", module: `{"DiscoveryToken":"private-test-token"}`})
+	check("discovery", "true")
+	if code, _ := client.do(http.MethodGet, fmt.Sprintf("/api/servers/%d/configuration?view=discovery", other.ID), nil, nil); code != 400 {
+		t.Fatalf("unexpected non-Hytale discovery status %d", code)
+	}
+}

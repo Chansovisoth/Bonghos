@@ -297,8 +297,11 @@ func cmdSupervisor(home string, args []string) error {
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
-		<-sig
-		_ = sup.Stop(true)
+		if <-sig == syscall.SIGTERM {
+			_ = sup.Shutdown()
+		} else {
+			_ = sup.Stop(true)
+		}
 		// Give the graceful stop room; supervisor.Run returns when stopped.
 		go func() {
 			<-sig

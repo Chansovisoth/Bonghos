@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +45,23 @@ func TestExtractZipOK(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dest, "pack", "run.sh")); err != nil {
 		t.Error("expected extracted file:", err)
+	}
+}
+
+func TestZIPProgressUsesUncompressedSizeAndReportsWithinFile(t *testing.T) {
+	const size = 2 << 20
+	src := writeZip(t, map[string]string{"mods/large.jar": strings.Repeat("x", size), "start.sh": "run"})
+	var last int64
+	var partial bool
+	err := ExtractWithProgress(t.Context(), src, t.TempDir(), Limits{MaxBytes: size + 3}, func(done, total int64) {
+		if total != size+3 || done < last || done > total {
+			t.Fatalf("bad extraction progress %d / %d after %d", done, total, last)
+		}
+		partial = partial || (done > 3 && done < size)
+		last = done
+	})
+	if err != nil || !partial || last != size+3 {
+		t.Fatalf("partial=%v last=%d err=%v", partial, last, err)
 	}
 }
 

@@ -7,13 +7,92 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
+	"github.com/Chansovisoth/Bonghos/internal/backup"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 )
+
+func TestHytaleWorldDownloadAndBackupOptions(t *testing.T) {
+	env := newTestEnv(t)
+	client := updateOwner(t, env)
+	inst, root, _ := updateFixture(t, env, game.Hytale)
+	writeUpdateFixture(t, root, map[string]string{
+		"Server/HytaleServer.jar": "jar",
+		"Server/config.json":      "{}",
+		"Assets.zip":              "assets",
+	})
+	prefix := fmt.Sprintf("/api/servers/%d", inst.ID)
+	checkTypes := func(hasWorld bool) {
+		t.Helper()
+		var result struct {
+			Types []backup.Type `json:"available_types"`
+		}
+		if status, body := client.do(http.MethodGet, prefix+"/backups?view=details", nil, &result); status != http.StatusOK {
+			t.Fatalf("backup options: %d %s", status, body)
+		}
+		if slices.Contains(result.Types, backup.TypeWorld) != hasWorld ||
+			!slices.Contains(result.Types, backup.TypeFull) || !slices.Contains(result.Types, backup.TypeConfig) {
+			t.Fatalf("world present %t, got backup options %v", hasWorld, result.Types)
+		}
+	}
+	checkTypes(false)
+	saves := map[string]string{
+		"universe/worlds/default/chunk.bin": "saved world",
+		"universe/players/player.json":      "saved inventory",
+	}
+	checkDownload := func() {
+		t.Helper()
+		status, body := client.do(http.MethodGet, prefix+"/world.zip", nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("world download: %d %s", status, body)
+		}
+		archive, err := zip.NewReader(strings.NewReader(body), int64(len(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, entry := range archive.File {
+			if entry.FileInfo().IsDir() {
+				continue
+			}
+			want, ok := saves[entry.Name]
+			if !ok {
+				t.Fatalf("world download includes unrelated file %s", entry.Name)
+			}
+			file, err := entry.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(file)
+			_ = file.Close()
+			if err != nil || string(data) != want {
+				t.Fatalf("%s: %q (%v)", entry.Name, data, err)
+			}
+			count++
+		}
+		if count != len(saves) {
+			t.Fatalf("expected %d save files, got %d", len(saves), count)
+		}
+	}
+	for path, data := range saves {
+		writeUpdateFixture(t, root, map[string]string{filepath.Join("Server", path): data})
+	}
+	checkTypes(true)
+	checkDownload()
+	for _, name := range []string{"universe", "config.json"} {
+		if err := os.Rename(filepath.Join(root, "Server", name), filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkTypes(true)
+	checkDownload()
+}
 
 func TestServerWorldActionsUseRequestedServer(t *testing.T) {
 	env := newTestEnv(t)

@@ -14,9 +14,17 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
+	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
 func (a *App) handleServerDuplicate(w http.ResponseWriter, r *http.Request) {
+	// Serialize reservation with directory moves, links, and discovery.
+	releaseDirectory, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	defer releaseDirectory()
 	source, err := a.pathInstance(r)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
@@ -59,7 +67,27 @@ func (a *App) handleServerDuplicate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
-	clone, err := a.reserveDuplicate(source, name)
+	sourcePath, err := filepath.EvalSymlinks(source.AbsoluteDir(a.Home))
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	sourceIdentity, err := moveIdentity(sourcePath)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	parent, err := a.duplicateParent(source)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	parentMount, err := mountFor(parent)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	clone, err := a.reserveDuplicate(source, parent, name)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -86,15 +114,53 @@ func (a *App) handleServerDuplicate(w http.ResponseWriter, r *http.Request) {
 		defer sourceLock()
 		defer offline()
 		defer cloneLock()
-		a.duplicateServer(op.ID, source, clone)
+		a.duplicateServer(op.ID, source, clone, sourcePath, sourceIdentity, parentMount)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"operation_id": op.ID, "server": clone})
 }
 
-func (a *App) reserveDuplicate(source *instance.Instance, name string) (*instance.Instance, error) {
+func (a *App) duplicateParent(source *instance.Instance) (string, error) {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(source.AbsoluteDir(a.Home)))
+	if err != nil {
+		return "", err
+	}
+	if source.ServerDirectoryID != 0 {
+		var dir linkedDirectory
+		err := dir.scan(a.DB.QueryRow("SELECT "+directoryColumns+" FROM server_directories WHERE id=? AND linked=1", source.ServerDirectoryID))
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", errors.New("linked directory not found")
+			}
+			return "", err
+		}
+		if err := a.checkLinkedRoot(dir); err != nil {
+			return "", err
+		}
+		if !security.WithinRoot(dir.Path, parent) {
+			return "", errors.New("the server folder is outside its linked directory")
+		}
+	}
+	return parent, nil
+}
+
+func (a *App) reserveDuplicate(source *instance.Instance, parent, name string) (*instance.Instance, error) {
 	base := instance.GenerateSlug(name)
 	if base == "" {
-		base = source.Slug + "-copy"
+		base = instance.GenerateSlug(source.Slug + "-copy")
+	}
+	storedParent := parent
+	if !source.ExternalDirectory {
+		home, err := filepath.EvalSymlinks(a.Home)
+		if err != nil {
+			return nil, err
+		}
+		if !security.WithinRoot(home, parent) {
+			return nil, errors.New("the managed server's parent folder is outside Bonghos storage")
+		}
+		storedParent, err = filepath.Rel(home, parent)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for attempt := 1; attempt <= 100; attempt++ {
 		slug := base
@@ -107,23 +173,24 @@ func (a *App) reserveDuplicate(source *instance.Instance, name string) (*instanc
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		directory := instance.DirectoryFor(source.ServerType, slug)
-		destination := filepath.Join(a.Home, directory)
+		destination := filepath.Join(parent, slug)
 		if _, err := os.Lstat(destination); err == nil {
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
+		validated, err := a.validateCustomServerDirectory(destination)
+		if err != nil {
 			return nil, err
 		}
-		if _, err := a.validateCustomServerDirectory(destination); err != nil {
-			return nil, err
+		if validated != destination {
+			return nil, errors.New("the parent directory path changed")
 		}
 		clone := &instance.Instance{
 			Slug: slug, DisplayName: name, ServerType: source.ServerType, SourceType: "duplicate",
 			MinecraftVersion: source.MinecraftVersion, Modloader: source.Modloader, ModloaderVersion: source.ModloaderVersion,
-			ServerDirectory: directory, StartupScript: source.StartupScript, JavaSelection: source.JavaSelection,
+			ServerDirectory: filepath.Join(storedParent, slug), ExternalDirectory: source.ExternalDirectory,
+			ServerDirectoryID: source.ServerDirectoryID, StartupScript: source.StartupScript, JavaSelection: source.JavaSelection,
 			JVMConfigurationSource: source.JVMConfigurationSource, JVMXms: source.JVMXms, JVMXmx: source.JVMXmx, JVMExtraArgs: source.JVMExtraArgs,
 			IconRevision: source.IconRevision, BootDelaySeconds: source.BootDelaySeconds,
 			RestartPolicy: source.RestartPolicy, RestartDelaySeconds: source.RestartDelaySeconds,
@@ -140,12 +207,16 @@ func (a *App) reserveDuplicate(source *instance.Instance, name string) (*instanc
 	return nil, errors.New("could not allocate a unique duplicate slug")
 }
 
-func (a *App) duplicateServer(opID string, source, clone *instance.Instance) {
+func (a *App) duplicateServer(opID string, source, clone *instance.Instance, sourcePath string, sourceIdentity moveDirectoryIdentity, parentMount string) {
 	destination := clone.AbsoluteDir(a.Home)
-	created := false
+	parent := filepath.Dir(destination)
+	var copyPath string
+	var copyIdentity moveDirectoryIdentity
 	fail := func(err error) {
-		if created {
-			_ = os.RemoveAll(destination)
+		if copyPath != "" && verifyMoveMount(parent, parentMount) == nil {
+			if identity, identityErr := moveIdentity(copyPath); identityErr == nil && identity == copyIdentity {
+				err = errors.Join(err, os.RemoveAll(copyPath))
+			}
 		}
 		_ = a.Instances.Delete(clone.ID)
 		a.Operations.Finish(opID, operations.StageFailed, err.Error())
@@ -156,13 +227,69 @@ func (a *App) duplicateServer(opID string, source, clone *instance.Instance) {
 		return
 	}
 	defer slot()
-	if err := os.Mkdir(destination, 0o750); err != nil {
+	checkSource := func() error {
+		if err := verifyMoveMount(parent, parentMount); err != nil {
+			return err
+		}
+		if err := a.checkStorage(source); err != nil {
+			return err
+		}
+		currentPath, err := filepath.EvalSymlinks(source.AbsoluteDir(a.Home))
+		if err != nil || currentPath != sourcePath {
+			return errors.New("the source folder path changed")
+		}
+		if identity, err := moveIdentity(sourcePath); err != nil || identity != sourceIdentity {
+			return errors.New("the source folder changed")
+		}
+		return nil
+	}
+	if err := checkSource(); err != nil {
 		fail(err)
 		return
 	}
-	created = true
+	if err := files.CheckSpace(parent, files.DirSize(sourcePath), a.Cfg.FreeSpaceReserveMB<<20); err != nil {
+		fail(err)
+		return
+	}
+	// Keep a partial copy out of directory discovery and publish it only when
+	// copying succeeds. Renaming must never overwrite a newly occupied path.
+	copyPath, err = os.MkdirTemp(parent, ".bonghos-duplicate-*")
+	if err != nil {
+		fail(err)
+		return
+	}
+	copyIdentity, err = moveIdentity(copyPath)
+	if err != nil {
+		fail(err)
+		return
+	}
 	a.Operations.SetStage(opID, operations.StageMoving, "Copying server files")
-	if err := files.CopyTree(source.AbsoluteDir(a.Home), destination); err != nil {
+	if err := files.CopyTree(sourcePath, copyPath); err != nil {
+		fail(err)
+		return
+	}
+	if err := checkSource(); err != nil {
+		fail(err)
+		return
+	}
+	if identity, err := moveIdentity(copyPath); err != nil || identity != copyIdentity {
+		fail(errors.New("the temporary copy changed"))
+		return
+	}
+	if err := os.Chmod(copyPath, 0o750); err != nil {
+		fail(err)
+		return
+	}
+	if err := renameMoveDirectory(copyPath, destination); err != nil {
+		fail(err)
+		return
+	}
+	copyPath = destination
+	if err := verifyMoveMount(destination, parentMount); err != nil {
+		fail(err)
+		return
+	}
+	if err := a.recordMount(clone); err != nil {
 		fail(err)
 		return
 	}

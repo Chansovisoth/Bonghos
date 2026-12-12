@@ -315,6 +315,9 @@ func endpointConflict(a, b game.Endpoint) bool {
 // LockSupervisorLaunch serializes binding checks and process launch across
 // servers, including restarts initiated by systemd or by the supervisor.
 func LockSupervisorLaunch(ctx context.Context, home string, db *sql.DB, inst *instance.Instance, profile game.Profile) (func(), error) {
+	if _, err := os.Lstat(config.ServerRuntimePath(home, inst.ID, config.ServerUpdateJournal)); !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("the server has an interrupted update awaiting recovery")
+	}
 	release, err := operations.WaitRuntimeLock(ctx, home, 0, ".start.lock")
 	if err != nil {
 		return nil, err

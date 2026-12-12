@@ -86,6 +86,17 @@ func selectPaths(serverDir string, t Type, includes, excludes []string, profile 
 		return false
 	}
 	var out []string
+	if profile.ID == game.Hytale && t == TypeWorld {
+		world, err := game.HytaleUniverseDirectory(serverDir)
+		if err != nil {
+			return nil, err
+		}
+		name, err := filepath.Rel(serverDir, world)
+		if err == nil && !excluded(name) {
+			return []string{name}, nil
+		}
+		return nil, errors.New("nothing to back up for this type")
+	}
 	if !profile.MinecraftJava && t != TypeFull {
 		scope := ScopeConfig
 		if t == TypeWorld {
@@ -152,6 +163,30 @@ func selectPaths(serverDir string, t Type, includes, excludes []string, profile 
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// AvailableTypes reports which creation options have data in this installation.
+func (m *Manager) AvailableTypes(inst *instance.Instance) []Type {
+	types := []Type{}
+	profile, err := game.Lookup(inst.ServerType)
+	if err != nil {
+		return types
+	}
+	root := inst.AbsoluteDir(m.Home)
+	for _, kind := range []Type{TypeWorld, TypeFull, TypeConfig} {
+		if kind == TypeWorld && profile.MinecraftJava {
+			// A legacy Java world backup may include access lists and properties
+			// alone. Only offer to create one when the world exists.
+			world := filepath.Join(root, minecraft.WorldDir(root))
+			if info, err := os.Lstat(world); world == root || err != nil || !info.IsDir() {
+				continue
+			}
+		}
+		if _, err := selectPaths(root, kind, nil, nil, profile); err == nil {
+			types = append(types, kind)
+		}
+	}
+	return types
 }
 
 // Create builds a verified backup for inst. It stages the archive under
@@ -226,19 +261,26 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 		}
 	}()
 
-	// create the archive in staging
-	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, progress)
+	// Only the update bar needs a size pass. Count exactly the paths being archived.
+	var total int64
+	if trigger == "pre-update" && progress != nil {
+		for _, name := range paths {
+			total += files.DirSize(filepath.Join(serverDir, name))
+		}
+		progress("archiving", 0, total)
+	}
+	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, progress)
 	if err != nil {
 		m.DB.Exec(`UPDATE backups SET verification_status='failed' WHERE backup_id=?`, backupID)
 		return nil, err
 	}
 	// checksum + verification
+	if progress != nil {
+		progress("verifying", 0, 0)
+	}
 	sum, csize, err := fileChecksum(stagingArchive)
 	if err != nil {
 		return nil, err
-	}
-	if progress != nil {
-		progress("verifying", 0, 0)
 	}
 	vCount, vBytes, err := verifyArchive(stagingArchive)
 	if err != nil || vCount != count || vBytes != uncompressed {
@@ -304,16 +346,21 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 type cancelReader struct {
 	ctx    context.Context
 	source io.Reader
+	onRead func(int64)
 }
 
 func (r cancelReader) Read(b []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return r.source.Read(b)
+	n, err := r.source.Read(b)
+	if n > 0 && r.onRead != nil {
+		r.onRead(int64(n))
+	}
+	return n, err
 }
 
-func writeTarZst(ctx context.Context, dest, baseDir string, paths []string,
+func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, total int64,
 	progress func(string, int64, int64)) (uncompressed int64, count int64, err error) {
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -325,6 +372,20 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string,
 		return 0, 0, err
 	}
 	tw := tar.NewWriter(zw)
+	// A single world file can take seconds, while a pack can contain thousands
+	// of small files. Report both at the same bounded rate.
+	var onRead func(int64)
+	if total > 0 && progress != nil {
+		var done int64
+		last := time.Now()
+		onRead = func(n int64) {
+			done += n
+			if time.Since(last) >= 500*time.Millisecond {
+				progress("archiving", done, total)
+				last = time.Now()
+			}
+		}
+	}
 	for _, p := range paths {
 		full := filepath.Join(baseDir, p)
 		err := filepath.Walk(full, func(fp string, info os.FileInfo, werr error) error {
@@ -367,11 +428,11 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string,
 				if err != nil {
 					return err
 				}
-				n, err := io.Copy(tw, cancelReader{ctx: ctx, source: in})
+				n, err := io.Copy(tw, cancelReader{ctx: ctx, source: in, onRead: onRead})
 				in.Close()
 				uncompressed += n
 				count++
-				if progress != nil {
+				if progress != nil && onRead == nil {
 					progress("archiving", uncompressed, 0)
 				}
 				if err != nil {
@@ -391,6 +452,9 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string,
 	}
 	if err := zw.Close(); err != nil {
 		return 0, 0, err
+	}
+	if onRead != nil {
+		progress("archiving", uncompressed, total)
 	}
 	return uncompressed, count, f.Sync()
 }

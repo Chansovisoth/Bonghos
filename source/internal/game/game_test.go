@@ -113,6 +113,19 @@ func TestHytaleLaunchKeepsOfficialAndExistingStateLayouts(t *testing.T) {
 	}
 }
 
+func TestHytaleDiscoveryCommandRedaction(t *testing.T) {
+	hytale, _ := Lookup(Hytale)
+	java, _ := Lookup(VanillaJava)
+	line := "[CommandManager] Console: /Discovery  link\tabc-xyz.123=="
+	want := "[CommandManager] Console: /Discovery  link\t[redacted]"
+	if got := hytale.RedactConsoleLine(line); got != want || hytale.RedactConsoleLine(got) != want {
+		t.Fatalf("unexpected redaction %q", got)
+	}
+	if java.RedactConsoleLine(line) != line || hytale.RedactConsoleLine("discovery unlink") != "discovery unlink" {
+		t.Fatal("unrelated console output changed")
+	}
+}
+
 func TestHytaleAuthorizationLinesAreOperatorOnly(t *testing.T) {
 	hytale, _ := Lookup(Hytale)
 	java, _ := Lookup(VanillaJava)

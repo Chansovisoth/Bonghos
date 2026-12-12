@@ -42,7 +42,10 @@ const (
 // Classification of a terminated session.
 const (
 	ClassCleanStop        = "clean_stop"
+	ClassHostShutdown     = "host_shutdown"
+	ClassLaunchFailed     = "launch_failed"
 	ClassRequestedRestart = "requested_restart"
+	ClassHytaleUpdate     = "hytale_update"
 	ClassCrash            = "crash"
 	ClassUnclean          = "unclean"
 )
@@ -79,6 +82,7 @@ type PersistedState struct {
 	LastExitCode    int             `json:"last_exit_code"`
 	LastSignal      string          `json:"last_signal"`
 	LastClass       string          `json:"last_classification"`
+	HytaleUpdates   bool            `json:"hytale_updates,omitempty"`
 	RestartCount    int             `json:"restart_count"`
 	UpdatedAt       string          `json:"updated_at"`
 }
@@ -87,25 +91,24 @@ type PersistedState struct {
 type Supervisor struct {
 	cfg Config
 
-	mu            sync.Mutex
-	persistMu     sync.Mutex
-	readerDone    chan struct{}
-	state         State
-	ready         bool
-	cmd           *exec.Cmd
-	tty           *os.File
-	scriptPID     int
-	pgid          int
-	startedAt     time.Time
-	lastExitCode  int
-	lastSignal    string
-	lastClass     string
-	restartCount  int
-	stopIntent    bool // requested shutdown overrides restart policy
-	restartIntent bool
-	stopCh        chan struct{}
-	stopOnce      sync.Once
-	identity      string
+	mu           sync.Mutex
+	persistMu    sync.Mutex
+	readerDone   chan struct{}
+	state        State
+	ready        bool
+	cmd          *exec.Cmd
+	tty          *os.File
+	scriptPID    int
+	pgid         int
+	startedAt    time.Time
+	lastExitCode int
+	lastSignal   string
+	lastClass    string
+	restartCount int
+	stopIntent   string // requested exit classification, overriding crash recovery
+	stopCh       chan struct{}
+	stopOnce     sync.Once
+	identity     string
 
 	crashTimes []time.Time
 
@@ -172,7 +175,8 @@ func (s *Supervisor) snapshotLocked() PersistedState {
 		ScriptPID: s.scriptPID, JavaPID: s.findJavaPID(), PGID: s.pgid,
 		LastExitCode: s.lastExitCode, LastSignal: s.lastSignal,
 		LastClass: s.lastClass, RestartCount: s.restartCount,
-		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		HytaleUpdates: s.cfg.Profile.ID == game.Hytale,
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
 	ps.ScriptIdentity = processIdentity(ps.ScriptPID)
 	ps.JavaIdentity = processIdentity(ps.JavaPID)
@@ -204,49 +208,61 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			return nil
 		default:
 		}
-		if err := s.startOnce(ctx); err != nil {
-			s.broadcast(fmt.Sprintf("[bonghos] start failed: %v", err))
+		launchErr := s.startOnce(ctx)
+		if launchErr != nil {
+			s.broadcast(fmt.Sprintf("[bonghos] start failed: %v", launchErr))
 		}
 		exitCode, signal := s.wait(ctx)
 		s.mu.Lock()
 		s.lastExitCode = exitCode
 		s.lastSignal = signal
-		requestedRestart := s.restartIntent
-		requestedStop := s.stopIntent && !requestedRestart
-		s.stopIntent = false
-		s.restartIntent = false
+		intent := s.stopIntent
+		s.stopIntent = ""
+		requestedRestart := intent == ClassRequestedRestart
+		updateRestart := s.cfg.Profile.ID == game.Hytale && exitCode == game.HytaleUpdateExitCode && s.ready && intent == "" && ctx.Err() == nil
 		policy := s.cfg.RestartPolicy
 		switch {
-		case requestedStop || ctx.Err() != nil:
+		case intent == ClassHostShutdown:
+			s.lastClass = ClassHostShutdown
+			s.state = StateStopped
+		case intent == ClassCleanStop || ctx.Err() != nil:
 			s.lastClass = ClassCleanStop
 			s.state = StateStopped
 		case requestedRestart:
 			s.lastClass = ClassRequestedRestart
 			s.state = StateRestarting
-		case exitCode == 0 && s.ready && policy != "always":
+		case launchErr != nil:
+			// No game process started. Retrying a blocked port can start
+			// this server much later when the other server is stopped.
+			s.lastClass = ClassLaunchFailed
+			s.state = StateStopped
+		case updateRestart:
+			s.lastClass = ClassHytaleUpdate
+			s.state = StateRestarting
+		case exitCode == 0 && s.ready:
 			s.lastClass = ClassCleanStop
 			s.state = StateStopped
 		default:
 			s.lastClass = ClassCrash
 			s.crashTimes = append(s.recentCrashes(10*time.Minute), time.Now())
 			s.state = StateCrashed
-			if policy != "never" && len(s.crashTimes) < s.cfg.MaxCrashLoop {
+			if s.ready && policy != "never" && len(s.crashTimes) < s.cfg.MaxCrashLoop {
 				s.state = StateRestarting
 			}
 		}
 		state := s.state
 		delay := time.Duration(s.cfg.RestartDelaySeconds) * time.Second
-		if state == StateRestarting && !requestedRestart {
+		if state == StateRestarting && !requestedRestart && !updateRestart {
 			s.restartCount++
 			for i := 1; i < len(s.crashTimes) && i < 5; i++ {
 				delay *= 2
 			}
 		}
-		if requestedRestart {
+		if requestedRestart || updateRestart {
 			s.restartCount++
 			delay = time.Second
 		}
-		crashLoop := state == StateCrashed && policy != "never"
+		crashLoop := state == StateCrashed && policy != "never" && len(s.crashTimes) >= s.cfg.MaxCrashLoop
 		s.mu.Unlock()
 		s.persist()
 		if crashLoop {
@@ -294,6 +310,7 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	}
 	s.state = StateStarting
 	s.ready = false
+	updatingHytale := s.lastClass == ClassHytaleUpdate
 	s.startedAt = time.Now()
 	s.mu.Unlock()
 	// Reconnects replay only this attempt. Retaining an earlier crashed run's
@@ -310,6 +327,30 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 			return err
 		}
 		defer release()
+	}
+	select {
+	case <-s.stopCh:
+		return errors.New("launch cancelled")
+	default:
+	}
+	if s.cfg.Profile.ID == game.Hytale {
+		if updatingHytale {
+			s.broadcast("[bonghos] Installing staged Hytale update")
+		}
+		applied, err := game.ApplyHytaleUpdate(s.cfg.ServerDir, updatingHytale)
+		if err != nil {
+			return fmt.Errorf("installing staged Hytale update: %w", err)
+		}
+		if applied {
+			s.broadcast("[bonghos] Hytale update installed")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.stopCh:
+			return errors.New("launch cancelled")
+		default:
+		}
 	}
 	args := s.cfg.Launch.Args
 	if len(args) == 0 {
@@ -364,15 +405,11 @@ func (s *Supervisor) readConsole(tty *os.File) {
 	sc := bufio.NewScanner(tty)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
-		// The raw PTY text goes to the log file so nothing is lost for
-		// debugging, but everything the UI sees is sanitized: escape
-		// sequences are meaningless outside a terminal and would otherwise
-		// be stored in the history buffer and rendered in the browser.
 		raw := sc.Text()
+		line := s.cfg.Profile.RedactConsoleLine(SanitizeLine(raw))
 		if logFile != nil {
-			fmt.Fprintln(logFile, SanitizeLine(raw))
+			fmt.Fprintln(logFile, line)
 		}
-		line := SanitizeLine(raw)
 		if line == "" && strings.TrimSpace(raw) != "" {
 			continue // the line was entirely control sequences
 		}
@@ -518,6 +555,28 @@ func (s *Supervisor) SendCommand(cmd string) error {
 		return errors.New("console not attached")
 	}
 	_ = tty.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	// A typed stop is intentional even when the launch wrapper exits with
+	// a non-zero status. Record it before wait can classify that exit.
+	verb := strings.ToLower(strings.TrimPrefix(cmd, "/"))
+	if verb == s.cfg.Profile.Stop || (s.cfg.Profile.MinecraftJava && verb == "minecraft:stop") ||
+		(s.cfg.Profile.ID == game.Terraria && verb == "exit-nosave") {
+		s.mu.Lock()
+		if s.tty != tty {
+			s.mu.Unlock()
+			return errors.New("server console changed")
+		}
+		_, err := tty.WriteString(verb + "\n")
+		if err == nil {
+			s.stopIntent = ClassCleanStop
+			s.state = StateStopping
+			s.stopOnce.Do(func() { close(s.stopCh) })
+		}
+		s.mu.Unlock()
+		if err == nil {
+			s.persist()
+		}
+		return err
+	}
 	_, err := tty.WriteString(cmd + "\n")
 	return err
 }
@@ -566,17 +625,34 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 	return -1, ""
 }
 
-// Stop performs a graceful stop: save-all flush, stop, wait, escalate.
+// Stop leaves the server offline until a new start is requested.
 func (s *Supervisor) Stop(graceful bool) error {
+	return s.stop(graceful, ClassCleanStop)
+}
+
+// Shutdown is used when the service manager terminates the supervisor.
+// Remember only a game that was running before the termination signal.
+func (s *Supervisor) Shutdown() error {
+	return s.stop(true, ClassHostShutdown)
+}
+
+func (s *Supervisor) stop(graceful bool, reason string) error {
 	s.mu.Lock()
-	if !s.restartIntent {
+	if reason == ClassRequestedRestart && s.state != StateRunning && s.state != StateStarting {
+		s.mu.Unlock()
+		return errors.New("server is not running")
+	}
+	if reason != ClassRequestedRestart {
 		s.stopOnce.Do(func() { close(s.stopCh) })
 	}
 	if s.state == StateStopped || s.state == StateCrashed {
 		s.mu.Unlock()
 		return nil
 	}
-	s.stopIntent = true
+	if reason == ClassHostShutdown && s.state != StateRunning {
+		reason = ClassCleanStop
+	}
+	s.stopIntent = reason
 	s.state = StateStopping
 	tty := s.tty
 	pgid := s.pgid
@@ -612,24 +688,20 @@ func (s *Supervisor) Stop(graceful bool) error {
 // Restart flags a requested restart then performs a graceful stop; the Run
 // loop starts the server again.
 func (s *Supervisor) Restart() error {
-	s.mu.Lock()
-	if s.state != StateRunning && s.state != StateStarting {
-		s.mu.Unlock()
-		return errors.New("server is not running")
-	}
-	s.restartIntent = true
-	s.mu.Unlock()
-	return s.Stop(true)
+	return s.stop(true, ClassRequestedRestart)
 }
 
 // ForceStop kills the process group immediately.
 func (s *Supervisor) ForceStop() error {
 	s.stopOnce.Do(func() { close(s.stopCh) })
 	s.mu.Lock()
-	s.restartIntent = false
-	s.stopIntent = true
+	s.stopIntent = ClassCleanStop
+	if s.state != StateStopped && s.state != StateCrashed {
+		s.state = StateStopping
+	}
 	pgid := s.pgid
 	s.mu.Unlock()
+	s.persist()
 	if pgid > 0 {
 		syscall.Kill(-pgid, syscall.SIGKILL)
 	}

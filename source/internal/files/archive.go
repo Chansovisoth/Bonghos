@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,6 +158,16 @@ func Extract(src, dest string, lim Limits, progress func(int64)) error {
 // ExtractContext validates each archive entry before writing it. Progress
 // reports the cumulative number of regular-file bytes written.
 func ExtractContext(ctx context.Context, src, dest string, lim Limits, progress func(int64)) error {
+	var report func(int64, int64)
+	if progress != nil {
+		report = func(done, _ int64) { progress(done) }
+	}
+	return ExtractWithProgress(ctx, src, dest, lim, report)
+}
+
+// ExtractWithProgress reports uncompressed regular-file bytes. Streaming
+// formats have no central directory and report zero for the unknown total.
+func ExtractWithProgress(ctx context.Context, src, dest string, lim Limits, progress func(done, total int64)) error {
 	format, err := DetectFormat(src)
 	if err != nil {
 		return err
@@ -174,7 +185,10 @@ func ExtractContext(ctx context.Context, src, dest string, lim Limits, progress 
 	if err := CheckSpace(dest, 0, lim.FreeSpaceReserve); err != nil {
 		return err
 	}
-	x := extraction{ctx: ctx, dest: dest, limits: lim, progress: progress}
+	x := extraction{ctx: ctx, dest: dest, limits: lim}
+	if progress != nil {
+		x.progress = func(done int64) { progress(done, x.expected) }
+	}
 	switch format {
 	case "zip":
 		err = x.zip(src)
@@ -203,7 +217,60 @@ type extraction struct {
 	dest         string
 	limits       Limits
 	progress     func(int64)
+	expected     int64
 	total, count int64
+}
+
+// StageDirectory gives a host folder the same size, file count, and link
+// checks as an extracted archive. The caller supplies a fresh destination.
+func StageDirectory(ctx context.Context, src, dest string, limits Limits, progress func(int64)) error {
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		return err
+	}
+	x := extraction{ctx: ctx, dest: dest, limits: limits, progress: progress}
+	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || name == "." {
+			return err
+		}
+		out, err := x.entry(name)
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.IsDir():
+			return os.Mkdir(out, 0o755)
+		case entry.Type()&os.ModeSymlink != 0:
+			target, err := root.Readlink(name)
+			if err != nil {
+				return err
+			}
+			return safeSymlink(out, target)
+		case !entry.Type().IsRegular():
+			return fmt.Errorf("%w: unsupported entry type for %s", ErrUnsupported, name)
+		}
+		file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("expected a regular file at %s", name)
+		}
+		return x.regular(out, file, info.Mode(), info.Size())
+	})
+	if err != nil {
+		return err
+	}
+	return ValidateTree(dest)
 }
 
 func (x *extraction) entry(name string) (string, error) {
@@ -235,7 +302,18 @@ func (x *extraction) regular(out string, r io.Reader, mode os.FileMode, size int
 	if err != nil {
 		return err
 	}
-	n, err := io.CopyN(f, archiveReader{x.ctx, r}, size)
+	var outFile io.Writer = f
+	if x.progress != nil && size > 1<<20 {
+		// Keep a large single-file extraction moving between entry boundaries.
+		var written int64
+		outFile = progressWriter{destination: f, onWrite: func(n int64) {
+			written += n
+			if written < size {
+				x.progress(x.total + written)
+			}
+		}}
+	}
+	n, err := io.CopyN(outFile, archiveReader{x.ctx, r}, size)
 	if err == nil {
 		// Read to EOF so ZIP verifies its checksum. A false declared size cannot
 		// cause even one byte beyond that limit to be written.
@@ -276,6 +354,18 @@ func (x *extraction) zip(src string) error {
 		return err
 	}
 	defer zr.Close()
+	if x.progress != nil {
+		for _, f := range zr.File {
+			if !f.Mode().IsRegular() {
+				continue
+			}
+			if f.UncompressedSize64 > uint64(1<<63-1-x.expected) {
+				return ErrTooLarge
+			}
+			x.expected += int64(f.UncompressedSize64)
+		}
+		x.progress(0)
+	}
 	for _, f := range zr.File {
 		out, err := x.entry(f.Name)
 		if err != nil {
@@ -495,7 +585,7 @@ func ValidateLink(root, rel string) error {
 // real root can be identified safely by server markers.
 func FindServerRoot(staging string) (string, error) {
 	markers := []string{
-		"server.properties", "eula.txt", "run.sh", "start.sh", "startserver.sh",
+		"server.properties", "server.jar", "eula.txt", "run.sh", "start.sh", "startserver.sh",
 		"server-start.sh", "start-server.sh", "mods", "libraries", "user_jvm_args.txt",
 	}
 	hasMarker := func(dir string) bool {

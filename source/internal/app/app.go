@@ -23,6 +23,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/bot"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/database"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
@@ -43,17 +44,19 @@ type App struct {
 	Cfg  *config.Config
 	DB   *sql.DB
 
-	SecretKey  []byte
-	Auth       *auth.Store
-	Instances  *instance.Store
-	Operations *operations.Store
-	OpLock     *operations.Lock
-	Backups    *backup.Manager
-	Sched      *scheduler.Scheduler
-	Hub        *websocket.Hub
-	runnersMu  sync.Mutex
-	runners    map[int64]*Runner
-	Collector  *monitoring.Collector
+	SecretKey     []byte
+	Auth          *auth.Store
+	Instances     *instance.Store
+	Operations    *operations.Store
+	OpLock        *operations.Lock
+	Backups       *backup.Manager
+	Sched         *scheduler.Scheduler
+	Hub           *websocket.Hub
+	runnersMu     sync.Mutex
+	runners       map[int64]*Runner
+	Collector     *monitoring.Collector
+	performance   performanceState
+	hytaleAvatars hytaleAvatarCache
 
 	Turnstile               *turnstile.Service
 	Bots                    *bot.Store
@@ -188,6 +191,7 @@ func (a *App) Serve(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.recoverServerMoves()
+	a.recoverServerUpdates()
 	a.Operations.CleanStale()
 	a.playitRuntimeMu.Lock()
 	a.playitParent = ctx
@@ -199,6 +203,7 @@ func (a *App) Serve(ctx context.Context) error {
 	go a.bootPlayit(ctx)
 	go a.Sched.Run(ctx)
 	go a.metricsLoop(ctx)
+	go a.liveMetricsLoop(ctx)
 	go a.playerPollLoop(ctx)
 	go a.bootAutostart(ctx)
 	go a.watchRuntimes(ctx)
@@ -257,12 +262,25 @@ func (a *App) serveLAN(ctx context.Context, srv *http.Server, addr string) {
 	}
 }
 
-// bootAutostart starts opted-in servers after control-plane startup
-// when autostart is enabled, honoring boot delay, conflicts and recovery.
+// bootAutostart runs once after a host reboot, even if the panel is restarted
+// several times during that boot. Serve holds the control-plane lease.
 func (a *App) bootAutostart(ctx context.Context) {
+	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		a.Logf("read host boot ID for autostart: %v", err)
+		return
+	}
 	all, err := a.Instances.List()
 	if err != nil {
 		a.Logf("load autostart servers: %v", err)
+		return
+	}
+	newBoot, err := claimAutostartBoot(a.Home, strings.TrimSpace(string(bootID)))
+	if err != nil {
+		a.Logf("record host boot for autostart: %v", err)
+		return
+	}
+	if !newBoot {
 		return
 	}
 	for _, inst := range all {
@@ -272,22 +290,53 @@ func (a *App) bootAutostart(ctx context.Context) {
 	}
 }
 
+func claimAutostartBoot(home, bootID string) (bool, error) {
+	if bootID == "" {
+		return false, errors.New("host boot ID is empty")
+	}
+	path := filepath.Join(home, config.DirRuntime, "autostart-boot-id")
+	previous, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	lastBoot := strings.TrimSpace(string(previous))
+	if lastBoot == bootID {
+		return false, nil
+	}
+	if err := config.AtomicWrite(path, []byte(bootID+"\n"), 0o600); err != nil {
+		return false, err
+	}
+	// Establish a baseline on upgrade so a panel restart cannot start games.
+	return lastBoot != "", nil
+}
+
+// Boot recovery resumes an interrupted session. An enabled preference alone
+// does not establish that a server was running when the host went down.
+func canResumeAtBoot(inst *instance.Instance, ps *supervisor.PersistedState) bool {
+	if !inst.AutostartEnabled || ps == nil || ps.InstanceID != inst.ID || ps.StartedAt == "" {
+		return false
+	}
+	// A forced systemd stop may have killed the supervisor before its final write.
+	if inst.LastStoppedAt != "" && inst.LastStoppedAt >= inst.LastStartedAt {
+		return false
+	}
+	switch ps.State {
+	case supervisor.StateRunning:
+		return inst.RecoverAfterUncleanShutdown
+	case supervisor.StateStopped:
+		return ps.LastClass == supervisor.ClassHostShutdown
+	default:
+		return false
+	}
+}
+
 func (a *App) bootServer(ctx context.Context, inst *instance.Instance) {
-	if ctx.Err() != nil {
+	ps, err := supervisor.LoadServerState(a.Home, inst.ID)
+	if ctx.Err() != nil || err != nil || !canResumeAtBoot(inst, ps) {
 		return
 	}
-	// Unclean shutdown classification.
-	unclean := false
-	if ps, _ := supervisor.LoadServerState(a.Home, inst.ID); ps != nil {
-		stale, wasUnclean := supervisor.StaleCheck(ps)
-		if !stale {
-			return // already running
-		}
-		unclean = wasUnclean
-	}
-	if unclean && !inst.RecoverAfterUncleanShutdown {
-		a.Logf("autostart: previous shutdown was unclean and recovery is disabled for %s", inst.Slug)
-		a.audit(0, "system", "autostart_skipped", inst.Slug, "unclean shutdown, recovery disabled", "")
+	stale, unclean := supervisor.StaleCheck(ps)
+	if !stale {
 		return
 	}
 
@@ -301,15 +350,15 @@ func (a *App) bootServer(ctx context.Context, inst *instance.Instance) {
 	case <-time.After(delay):
 	}
 	runner := a.RunnerFor(inst.ID)
-	if runner.Online() {
-		return // duplicate-start prevention
-	}
 	for {
-		err := runner.Start(ctx)
+		started, err := runner.startAtBoot(ctx, inst, ps.StartedAt)
+		if err == nil && !started {
+			return
+		}
 		if err == nil {
 			break
 		}
-		if runner.Online() {
+		if ctx.Err() != nil {
 			return
 		}
 		if !errors.Is(err, errStorageUnavailable) && !errors.Is(err, operations.ErrLockBusy) && !errors.Is(err, ErrBusy) {
@@ -357,14 +406,34 @@ func (a *App) metricsLoop(ctx context.Context) {
 				}
 				s := a.collectSample(inst.ID)
 				monitoring.StoreSample(a.DB, inst.ID, s)
-				a.broadcastServer(inst.ID, "performance", "sample", s)
-				a.broadcastServer(inst.ID, "overview", "sample", s)
 			}
 		}
 	}
 }
 
 func (a *App) collectSample(id int64) *monitoring.Sample {
+	return a.collectSampleWithCollector(id, a.Collector)
+}
+
+func (a *App) liveMetricsLoop(ctx context.Context) {
+	collector := monitoring.NewCollector()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			for _, id := range a.Hub.ServerIDsWithSubscribers("performance", "overview_performance") {
+				sample := a.collectSampleWithCollector(id, collector)
+				a.broadcastServer(id, "performance", "sample", sample)
+				a.broadcastServer(id, "overview_performance", "sample", sample)
+			}
+		}
+	}
+}
+
+func (a *App) collectSampleWithCollector(id int64, collector *monitoring.Collector) *monitoring.Sample {
 	s := &monitoring.Sample{CollectedAt: time.Now().UTC().Format(time.RFC3339)}
 	state, ps := a.RunnerFor(id).State()
 	if ps != nil && (state == "running" || state == "starting" || state == "stopping") {
@@ -374,13 +443,17 @@ func (a *App) collectSample(id int64) *monitoring.Sample {
 		}
 		s.JavaPID = ps.JavaPID
 		s.ProcessPID = pid
-		s.CPUPercent = a.Collector.ProcessCPU(pid)
+		s.CPUPercent = collector.ProcessCPU(pid)
 		s.RSSBytes = monitoring.ProcessRSS(pid)
 		if t, err := time.Parse(time.RFC3339, ps.StartedAt); err == nil {
 			s.UptimeSeconds = int64(time.Since(t).Seconds())
 		}
 	}
-	s.HostCPUPercent = a.Collector.HostCPU()
+	s.HostCPUPercent = collector.HostCPU()
+	s.CPUCores, s.CPUTempCelsius = collector.CPUDetails()
+	if s.JavaPID > 0 {
+		s.JVMXmsBytes, s.JVMXmxBytes = monitoring.JVMHeapLimits(s.JavaPID)
+	}
 	s.HostMemTotal, s.HostMemAvail = monitoring.HostMemory()
 	s.Load1 = monitoring.LoadAvg()
 	s.DiskTotal, s.DiskFree = monitoring.DiskUsage(a.Home)
@@ -411,6 +484,10 @@ func (a *App) watchRuntimes(ctx context.Context) {
 				if state == "running" {
 					go r.resumeSaving()
 				}
+			}
+			if inst.ServerType == game.Hytale {
+				go r.pollHytaleUpdate(state, ps)
+				go r.probeHytaleAuth(state, ps)
 			}
 			if seen[inst.ID] != key {
 				a.observeBotLifecycle(inst.ID, state)
@@ -561,9 +638,21 @@ func (a *App) status(id int64) map[string]any {
 	}
 	if inst, err := a.Instances.ByID(id); err == nil {
 		payload["eula"] = a.eulaAccepted(inst)
-		if stateErr := a.checkStorage(inst); errors.Is(stateErr, errStorageUnavailable) && !a.RunnerFor(id).Online() && inst.ExternalDirectory {
+		storageErr := a.checkStorage(inst)
+		if inst.ServerType == game.Hytale {
+			runner := a.RunnerFor(id)
+			payload["hytale_auth"] = runner.hytaleAuthForRun(ps)
+			runner.mu.Lock()
+			payload["hytale_update"] = runner.hytaleUpdate
+			runner.mu.Unlock()
+			if storageErr == nil {
+				_, err := game.HytaleUniverseDirectory(inst.AbsoluteDir(a.Home))
+				payload["hytale_world_available"] = err == nil
+			}
+		}
+		if errors.Is(storageErr, errStorageUnavailable) && !a.RunnerFor(id).Online() && inst.ExternalDirectory {
 			payload["state"] = "waiting for storage"
-			payload["reason"] = stateErr.Error()
+			payload["reason"] = storageErr.Error()
 		}
 	}
 	return payload
@@ -597,9 +686,12 @@ func (a *App) auditServer(id, userID int64, username, action, target, detail, re
 }
 
 func consoleAuditDetail(command string) string {
-	verb, _, _ := strings.Cut(strings.ToLower(strings.TrimLeft(command, "/ ")), " ")
-	switch verb {
-	case "auth", "login", "password", "token":
+	parts := strings.Fields(strings.TrimLeft(command, "/ \t"))
+	if len(parts) == 0 {
+		return command
+	}
+	switch strings.ToLower(parts[0]) {
+	case "auth", "login", "password", "token", "discovery":
 		return "[redacted]"
 	}
 	return command
