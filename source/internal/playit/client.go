@@ -17,6 +17,30 @@ const defaultAPIBase = "https://api.playit.gg"
 
 const ManagedTunnelName = "Bonghos Minecraft"
 
+type TunnelType string
+
+const (
+	Java   TunnelType = "minecraft-java"
+	Hytale TunnelType = "hytale"
+)
+
+func (k TunnelType) Valid() bool { return k == Java || k == Hytale }
+func (k TunnelType) Protocol() string {
+	switch k {
+	case Java:
+		return "tcp"
+	case Hytale:
+		return "udp"
+	}
+	return ""
+}
+func (k TunnelType) DefaultName() string {
+	if k == Hytale {
+		return "Bonghos Hytale"
+	}
+	return ManagedTunnelName
+}
+
 type HTTPDoer interface {
 	Do(*http.Request) (*http.Response, error)
 }
@@ -65,7 +89,7 @@ func (e *ProviderError) Error() string {
 	case "AuthRequired", "InvalidHeader", "InvalidSignature", "InvalidTimestamp", "InvalidApiKey", "InvalidAgentKey", "SessionExpired", "InvalidAuthType", "NoLongerValid", "InvalidToken":
 		return "The linked Playit credential is no longer valid; relink the agent"
 	case "ScopeNotAllowed", "AgentNotSelfManaged", "SelfManagedAgentCanOnlyAffectSelf", "AccountNotAuthorized", "NotAllowedWithReadOnly":
-		return "This Playit agent does not allow Bonghos to manage that resource"
+		return "Playit denied this change. Manage it directly on Playit.gg."
 	case "GuestAccountNotAllowed":
 		return "This Playit operation is not available for guest accounts"
 	case "PathNotFound":
@@ -244,7 +268,7 @@ func (c *Client) ClaimSetup(ctx context.Context, code string) (string, error) {
 		return "", errors.New("the official Playit agent version is unavailable")
 	}
 	err := c.post(ctx, "/claim/setup", "", map[string]any{
-		"code": code, "agent_type": "assignable", "version": "playit " + agentVersion,
+		"code": code, "agent_type": "self-managed", "version": "playit " + agentVersion,
 	}, &state)
 	return state, err
 }
@@ -283,16 +307,23 @@ type RunData struct {
 	Pending     []TunnelData `json:"pending"`
 	Permissions struct {
 		AccountStatus string `json:"account_status"`
+		IsSelfManaged bool   `json:"is_self_managed"`
 	} `json:"permissions"`
 }
 
+// CanManageTunnels checks the provider's grant and, for a saved assignment,
+// that the credential still belongs to the expected agent.
+func (d RunData) CanManageTunnels(agentID string) bool {
+	return d.Permissions.IsSelfManaged && d.AgentID != "" && (agentID == "" || agentID == d.AgentID)
+}
+
 type TunnelData struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	TunnelType     string `json:"tunnel_type"`
-	DisplayAddress string `json:"display_address"`
-	StatusMessage  string `json:"status_msg"`
-	DisabledReason string `json:"disabled_reason"`
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	TunnelType     TunnelType `json:"tunnel_type"`
+	DisplayAddress string     `json:"display_address"`
+	StatusMessage  string     `json:"status_msg"`
+	DisabledReason string     `json:"disabled_reason"`
 	AgentConfig    struct {
 		Fields []struct {
 			Name  string `json:"name"`
@@ -330,14 +361,28 @@ func (c *Client) CreateNamedMinecraftTunnel(ctx context.Context, secret, agentID
 	if localPort < 1 || localPort > 65535 {
 		return "", errors.New("Minecraft port must be between 1 and 65535")
 	}
-	return c.createMinecraftTunnel(ctx, secret, agentID, name, &localPort, true)
+	return c.CreateGameTunnel(ctx, secret, agentID, name, Java, localPort)
 }
 
 func (c *Client) ReserveMinecraftTunnel(ctx context.Context, secret, agentID, name string) (string, error) {
-	return c.createMinecraftTunnel(ctx, secret, agentID, name, nil, false)
+	return c.ReserveGameTunnel(ctx, secret, agentID, name, Java)
 }
 
-func (c *Client) createMinecraftTunnel(ctx context.Context, secret, agentID, name string, localPort *int, enabled bool) (string, error) {
+func (c *Client) CreateGameTunnel(ctx context.Context, secret, agentID, name string, kind TunnelType, port int) (string, error) {
+	if port < 1 || port > 65535 {
+		return "", errors.New("local port must be between 1 and 65535")
+	}
+	return c.createGameTunnel(ctx, secret, agentID, name, kind, &port)
+}
+
+func (c *Client) ReserveGameTunnel(ctx context.Context, secret, agentID, name string, kind TunnelType) (string, error) {
+	return c.createGameTunnel(ctx, secret, agentID, name, kind, nil)
+}
+
+func (c *Client) createGameTunnel(ctx context.Context, secret, agentID, name string, kind TunnelType, localPort *int) (string, error) {
+	if !kind.Valid() {
+		return "", errors.New("unsupported Playit tunnel type")
+	}
 	var result struct {
 		ID string `json:"id"`
 	}
@@ -348,8 +393,8 @@ func (c *Client) createMinecraftTunnel(ctx context.Context, secret, agentID, nam
 	// eventual public address.
 	request := map[string]any{
 		"name":        name,
-		"tunnel_type": "minecraft-java",
-		"port_type":   "tcp",
+		"tunnel_type": kind,
+		"port_type":   kind.Protocol(),
 		"port_count":  1,
 		"origin": map[string]any{
 			"type": "agent",
@@ -359,7 +404,7 @@ func (c *Client) createMinecraftTunnel(ctx context.Context, secret, agentID, nam
 				"local_port": localPort,
 			},
 		},
-		"enabled": enabled,
+		"enabled": localPort != nil,
 	}
 	if err := c.post(ctx, "/tunnels/create", secret, request, &result); err != nil {
 		return "", err
@@ -371,9 +416,16 @@ func (c *Client) createMinecraftTunnel(ctx context.Context, secret, agentID, nam
 }
 
 type TunnelAllocation struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Active     *bool  `json:"active"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Active *bool  `json:"active"`
+	Origin struct {
+		Kind string `json:"type"`
+		Data struct {
+			AgentID   string `json:"agent_id"`
+			AgentName string `json:"agent_name"`
+		} `json:"data"`
+	} `json:"origin"`
 	Allocation struct {
 		Status string `json:"status"`
 		Data   struct {

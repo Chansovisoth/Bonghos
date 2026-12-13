@@ -147,13 +147,19 @@ and preview. You can also enter an exact stable Bedrock version if Minecraft sti
 Choose **Use a Bedrock ZIP on the host** to use the same setup with a package you already have.
 The dialog also supports importing existing servers.
 
-Under **Settings → Playit.gg**, link the official Playit agent once and give each Minecraft Java server
-its own tunnel. Bonghos reserves the tunnel’s local TCP port for that server.
-Games with externally managed tunnels can display their public address from the same settings page.
+Under **Settings → Playit.gg**, link the official agent. If the agent is managed
+on Playit.gg, choose **Edit on Playit.gg** (or **Manage guest account** for guests),
+change the tunnel’s local port there, then refresh the tunnel list in Bonghos.
 
-Under **Settings → Bots**, assign each Telegram or Discord bot to one server. Installations can connect
-up to six bots per provider, with up to three destinations per bot. Server start and stop notifications
-are available across game types. Player join and leave notifications use Minecraft Java logs.
+For agents with tunnel management enabled, expand an existing tunnel or choose
+**Add tunnel**. Select **Minecraft Java (TCP)** or **Hytale (UDP)**. A **Game server**
+target follows the server’s listening port and pauses forwarding while it is stopped.
+A **Local port** target forwards to whichever service listens on that loopback port.
+TCP and UDP can use the same port number.
+
+Under **Settings → Bots**, expand a Discord or Telegram group and a channel or topic.
+Choose a game server and set its notifications. Minecraft Java and Hytale support
+player join and leave alerts alongside server start and stop alerts.
 
 | Game | Installation |
 | --- | --- |
@@ -161,14 +167,22 @@ are available across game types. Player join and leave notifications use Minecra
 | Vanilla Minecraft Java | Select **Download from Minecraft** and choose a version. |
 | Minecraft Bedrock | Select **Download from Minecraft** or **Use a Bedrock ZIP on the host**. The official Linux package requires x86-64. |
 | Terraria | Import the Linux x86-64 dedicated server. Set `world` and `port` in `serverconfig.txt`. |
-| Hytale | Import the official `Server/` directory with `Assets.zip` beside it. Flat installations also work. Install Java 25, set the local endpoint in `hytale-network.properties`, and authenticate through the game console. |
+| Hytale | Install Java 25. On Linux x86-64 choose **Download from Hytale** and authorize the download, or import an official server archive or folder. Use Overview or Console to authenticate the running server separately. |
 
-Bonghos opens Hytale’s active `config.json` from Configuration. Scoped Hytale
-backups include the active layout’s world or settings and restore them into
-the target’s active layout.
+Hytale **Configuration** edits the active `config.json` and `hytale-network.properties`.
+Use **Manage mods** to upload, enable or disable JAR and ZIP mods, then restart the game.
+Duplicating a server leaves the original authentication and Discovery credentials behind.
 
-Bedrock, Terraria, and Hytale use their game consoles for player management.
-Bedrock, Terraria, and Hytale backups require a stopped server. Bonghos applies resource
+Under **Update**, stopped servers can repair a flat installation or roll back a retained
+release. Rollback replaces the game binaries and assets while keeping the current saves,
+settings and mods. Take a backup before changing versions.
+
+Hytale world and full backups use the game's own snapshot while it is running.
+Servers started with an older supervisor need a stop and start to enable online snapshots.
+Restore requires a stopped server. Use **Players** to manage Hytale players.
+
+Bedrock and Terraria use their game consoles for player management and require a
+stopped server for backups. Bonghos applies resource
 limits to its own concurrent disk-heavy jobs. Game processes run under the
 Bonghos Linux account, so install game files and mods from sources you trust.
 
@@ -531,9 +545,8 @@ This is v0.1.1. Being honest about what is and is not proven:
 - Startup recovery passed across a Linux guest reboot. The managed server
   recovered first, and the linked server waited for a separate ext4 disk to
   mount. Physical hardware and public tunnel providers remain unverified.
-- Hytale launch, configuration, and scoped backup and restore have fixture
-  coverage. Live verification requires official server assets, Java 25, and a
-  Hytale account.
+- Hytale 0.8.1 online world backup and offline restore were tested on a local
+  server with Java 25. Internet play requires separate account and tunnel verification.
 - ARM64 builds are supported by the toolchain but have not been run on ARM hardware.
 - URL downloads restart from zero if interrupted (range-resume is designed for, not
   implemented).

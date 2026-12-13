@@ -7,6 +7,7 @@ import (
 var ErrReservedPort = errors.New("this local port is reserved by a managed Playit tunnel")
 
 type TunnelTarget struct {
+	TunnelType    TunnelType
 	ServerID      int64
 	TunnelID      string
 	Name          string
@@ -15,7 +16,7 @@ type TunnelTarget struct {
 }
 
 func (s *Store) PortTargets(agentID string) ([]TunnelTarget, error) {
-	rows, err := s.DB.Query(`SELECT tunnel_id,name,public_address,local_port FROM playit_port_tunnels WHERE agent_id=? ORDER BY name,tunnel_id`, agentID)
+	rows, err := s.DB.Query(`SELECT tunnel_id,name,public_address,local_port,tunnel_type FROM playit_port_tunnels WHERE agent_id=? ORDER BY name,tunnel_id`, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -23,7 +24,7 @@ func (s *Store) PortTargets(agentID string) ([]TunnelTarget, error) {
 	var targets []TunnelTarget
 	for rows.Next() {
 		var target TunnelTarget
-		if err := rows.Scan(&target.TunnelID, &target.Name, &target.PublicAddress, &target.Port); err != nil {
+		if err := rows.Scan(&target.TunnelID, &target.Name, &target.PublicAddress, &target.Port, &target.TunnelType); err != nil {
 			return nil, err
 		}
 		targets = append(targets, target)
@@ -34,19 +35,19 @@ func (s *Store) PortTargets(agentID string) ([]TunnelTarget, error) {
 func (s *Store) FindTarget(agentID, tunnelID string) (TunnelTarget, error) {
 	var target TunnelTarget
 	target.TunnelID = tunnelID
-	err := s.DB.QueryRow(`SELECT COALESCE(instance_id,0),name,public_address,local_port FROM (
-		SELECT instance_id,'' AS name,public_address,local_port FROM server_playit_tunnels WHERE tunnel_id=? AND external_selected=0
-		UNION ALL SELECT NULL,name,public_address,local_port FROM playit_port_tunnels WHERE agent_id=? AND tunnel_id=?)`,
-		tunnelID, agentID, tunnelID).Scan(&target.ServerID, &target.Name, &target.PublicAddress, &target.Port)
+	err := s.DB.QueryRow(`SELECT COALESCE(instance_id,0),name,public_address,local_port,tunnel_type FROM (
+		SELECT instance_id,'' AS name,public_address,local_port,tunnel_type FROM server_playit_tunnels WHERE tunnel_id=? AND external_selected=0
+		UNION ALL SELECT NULL,name,public_address,local_port,tunnel_type FROM playit_port_tunnels WHERE agent_id=? AND tunnel_id=?)`,
+		tunnelID, agentID, tunnelID).Scan(&target.ServerID, &target.Name, &target.PublicAddress, &target.Port, &target.TunnelType)
 	return target, err
 }
 
-func (s *Store) CheckTargetPort(agentID, tunnelID string, serverID int64, port int) error {
+func (s *Store) CheckTargetPort(agentID, tunnelID string, serverID int64, port int, kind TunnelType) error {
 	var used bool
-	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM server_playit_tunnels WHERE tunnel_id<>'' AND tunnel_id<>? AND local_port=?
-		UNION ALL SELECT 1 FROM playit_saved_guest_tunnels WHERE instance_id<>? AND local_port=?
-		UNION ALL SELECT 1 FROM playit_port_tunnels WHERE agent_id=? AND tunnel_id<>? AND local_port=?)`,
-		tunnelID, port, serverID, port, agentID, tunnelID, port).Scan(&used)
+	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM server_playit_tunnels WHERE tunnel_id<>'' AND tunnel_id<>? AND tunnel_type=? AND local_port=?
+		UNION ALL SELECT 1 FROM playit_saved_guest_tunnels WHERE instance_id<>? AND tunnel_type=? AND local_port=?
+		UNION ALL SELECT 1 FROM playit_port_tunnels WHERE agent_id=? AND tunnel_id<>? AND tunnel_type=? AND local_port=?)`,
+		tunnelID, kind, port, serverID, kind, port, agentID, tunnelID, kind, port).Scan(&used)
 	if err == nil && used {
 		return ErrReservedPort
 	}
@@ -55,9 +56,9 @@ func (s *Store) CheckTargetPort(agentID, tunnelID string, serverID int64, port i
 
 // ActiveServerRoutes lists only server-bound routes that have not been
 // disabled in Playit. Explicit port targets never reserve a game listener.
-func (s *Store) ActiveServerRoutes(exclude int64, first, last int) ([]TunnelTarget, error) {
-	rows, err := s.DB.Query(`SELECT instance_id,tunnel_id,public_address,local_port FROM server_playit_tunnels
-		WHERE instance_id<>? AND tunnel_id<>'' AND forwarding_paused=0 AND local_port BETWEEN ? AND ?`, exclude, first, last)
+func (s *Store) ActiveServerRoutes(exclude int64, first, last int, kind TunnelType) ([]TunnelTarget, error) {
+	rows, err := s.DB.Query(`SELECT instance_id,tunnel_id,public_address,local_port,tunnel_type FROM server_playit_tunnels
+		WHERE instance_id<>? AND tunnel_id<>'' AND forwarding_paused=0 AND tunnel_type=? AND local_port BETWEEN ? AND ?`, exclude, kind, first, last)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +66,7 @@ func (s *Store) ActiveServerRoutes(exclude int64, first, last int) ([]TunnelTarg
 	var targets []TunnelTarget
 	for rows.Next() {
 		var target TunnelTarget
-		if err := rows.Scan(&target.ServerID, &target.TunnelID, &target.PublicAddress, &target.Port); err != nil {
+		if err := rows.Scan(&target.ServerID, &target.TunnelID, &target.PublicAddress, &target.Port, &target.TunnelType); err != nil {
 			return nil, err
 		}
 		targets = append(targets, target)
@@ -73,12 +74,12 @@ func (s *Store) ActiveServerRoutes(exclude int64, first, last int) ([]TunnelTarg
 	return targets, rows.Err()
 }
 
-func (s *Store) CheckForwardingRange(serverID int64, first, last int) error {
+func (s *Store) CheckForwardingRange(serverID int64, first, last int, kind TunnelType) error {
 	var used bool
 	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM server_playit_tunnels
-		WHERE instance_id<>? AND tunnel_id<>'' AND forwarding_paused=0 AND local_port BETWEEN ? AND ?
+		WHERE instance_id<>? AND tunnel_id<>'' AND forwarding_paused=0 AND tunnel_type=? AND local_port BETWEEN ? AND ?
 		UNION ALL SELECT 1 FROM playit_saved_guest_tunnels
-		WHERE instance_id<>? AND forwarding_paused=0 AND local_port BETWEEN ? AND ?)`, serverID, first, last, serverID, first, last).Scan(&used)
+		WHERE instance_id<>? AND forwarding_paused=0 AND tunnel_type=? AND local_port BETWEEN ? AND ?)`, serverID, kind, first, last, serverID, kind, first, last).Scan(&used)
 	if err == nil && used {
 		return ErrReservedPort
 	}
@@ -132,8 +133,8 @@ func (s *Store) SaveTarget(agentID string, namedID int64, target TunnelTarget) e
 		return err
 	}
 	if target.ServerID == 0 {
-		if _, err := tx.Exec(`INSERT INTO playit_port_tunnels(agent_id,tunnel_id,name,public_address,local_port) VALUES(?,?,?,?,?)`,
-			agentID, target.TunnelID, target.Name, target.PublicAddress, target.Port); err != nil {
+		if _, err := tx.Exec(`INSERT INTO playit_port_tunnels(agent_id,tunnel_id,name,public_address,local_port,tunnel_type) VALUES(?,?,?,?,?,?)`,
+			agentID, target.TunnelID, target.Name, target.PublicAddress, target.Port, target.TunnelType); err != nil {
 			return err
 		}
 	} else {

@@ -470,7 +470,11 @@ func (s *Server) waitCommand(command, match string) error {
 	if err := s.Sup.SendCommand(command); err != nil {
 		return err
 	}
-	timer := time.NewTimer(45 * time.Second)
+	timeout := 45 * time.Second
+	if command == "backup" {
+		timeout = 10 * time.Minute
+	}
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	for {
 		select {
@@ -479,6 +483,9 @@ func (s *Server) waitCommand(command, match string) error {
 		case line, ok := <-lines:
 			if !ok {
 				return errors.New("server console disconnected")
+			}
+			if (command == "backup" && match == "Backup completed!" || command == "world save --all --confirm" && match == "Finished saving all worlds") && strings.TrimSpace(line) == match {
+				return nil
 			}
 			if minecraft.JavaServerMessage(line) == match {
 				return nil

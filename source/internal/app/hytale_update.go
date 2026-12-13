@@ -27,6 +27,7 @@ type hytaleUpdateStatus struct {
 }
 
 type hytaleUpdateDetails struct {
+	RollbackVersion string `json:"rollback_version,omitempty"`
 	hytaleUpdateStatus
 	Supported bool   `json:"supported"`
 	Running   bool   `json:"running"`
@@ -277,10 +278,14 @@ func (a *App) handleHytaleUpdate(w http.ResponseWriter, req *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
+	if action := req.PathValue("action"); action == "repair-layout" || action == "rollback" {
+		a.hytaleMaintenance(w, req, inst, action)
+		return
+	}
 	dir := inst.AbsoluteDir(a.Home)
 	runner := a.RunnerFor(inst.ID)
 	state, runtime := runner.State()
-	details := hytaleUpdateDetails{Supported: game.HytaleUpdateLayout(dir), Running: state == "running",
+	details := hytaleUpdateDetails{RollbackVersion: game.HytaleRollbackVersion(dir), Supported: game.HytaleUpdateLayout(dir), Running: state == "running",
 		CanApply: runtime != nil && runtime.HytaleUpdates, Auth: runner.hytaleAuthForRun(runtime)}
 	runner.mu.Lock()
 	details.hytaleUpdateStatus = runner.hytaleUpdate

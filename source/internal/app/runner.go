@@ -547,6 +547,9 @@ func (e *executor) SaveAll(id int64) error {
 	if p.Save == "" {
 		return errors.New("manual save is unavailable for this game")
 	}
+	if p.ID == game.Hytale {
+		return e.app.RunnerFor(id).request("command", p.Save, "Finished saving all worlds", 47*time.Second)
+	}
 	return e.SendCommand(id, p.Save)
 }
 func (e *executor) CreateBackup(ctx context.Context, id int64, backupType string) error {

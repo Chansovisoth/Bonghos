@@ -17,7 +17,7 @@ func saveGuestProfile(tx *sql.Tx) error {
 		return err
 	}
 	_, err := tx.Exec(`INSERT INTO playit_saved_guest_tunnels
-		SELECT instance_id,tunnel_id,public_address,local_port,forwarding_paused FROM server_playit_tunnels WHERE tunnel_id<>''`)
+		SELECT instance_id,tunnel_id,public_address,local_port,forwarding_paused,tunnel_type FROM server_playit_tunnels WHERE tunnel_id<>''`)
 	return err
 }
 
@@ -46,10 +46,10 @@ func (s *Store) LogoutAccount(updatedBy int64) (Config, error) {
 	if err := clearManagedAssignments(tx); err != nil {
 		return Config{}, err
 	}
-	if _, err := tx.Exec(`INSERT INTO server_playit_tunnels(instance_id,tunnel_id,public_address,local_port,forwarding_paused)
-		SELECT instance_id,tunnel_id,public_address,local_port,forwarding_paused FROM playit_saved_guest_tunnels WHERE 1
+	if _, err := tx.Exec(`INSERT INTO server_playit_tunnels(instance_id,tunnel_id,public_address,local_port,forwarding_paused,tunnel_type)
+		SELECT instance_id,tunnel_id,public_address,local_port,forwarding_paused,tunnel_type FROM playit_saved_guest_tunnels WHERE 1
 		ON CONFLICT(instance_id) DO UPDATE SET tunnel_id=excluded.tunnel_id,public_address=excluded.public_address,
-			local_port=excluded.local_port,forwarding_paused=excluded.forwarding_paused`); err != nil {
+			local_port=excluded.local_port,forwarding_paused=excluded.forwarding_paused,tunnel_type=excluded.tunnel_type`); err != nil {
 		return Config{}, err
 	}
 	if _, err := tx.Exec(`UPDATE playit_settings SET account_mode='guest',

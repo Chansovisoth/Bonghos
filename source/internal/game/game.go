@@ -36,7 +36,7 @@ func Profiles() []Profile {
 		{VanillaJava, "Vanilla Minecraft Java", true, true, "stop", "save-all flush", "list", "say"},
 		{Bedrock, "Minecraft Bedrock", false, false, "stop", "", "list", "say"},
 		{Terraria, "Terraria", false, false, "exit", "save", "playing", "say"},
-		{Hytale, "Hytale", true, false, "stop", "", "", ""},
+		{Hytale, "Hytale", true, false, "stop", "world save --all --confirm", "", "say"},
 	}
 }
 

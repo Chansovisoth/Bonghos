@@ -35,8 +35,10 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/websocket"
 )
 
+const DevelopmentVersion = "0.1.0-dev"
+
 // Version is stamped at build time via -ldflags.
-var Version = "0.1.0-dev"
+var Version = DevelopmentVersion
 
 // App is the control plane.
 type App struct {
@@ -44,19 +46,20 @@ type App struct {
 	Cfg  *config.Config
 	DB   *sql.DB
 
-	SecretKey     []byte
-	Auth          *auth.Store
-	Instances     *instance.Store
-	Operations    *operations.Store
-	OpLock        *operations.Lock
-	Backups       *backup.Manager
-	Sched         *scheduler.Scheduler
-	Hub           *websocket.Hub
-	runnersMu     sync.Mutex
-	runners       map[int64]*Runner
-	Collector     *monitoring.Collector
-	performance   performanceState
-	hytaleAvatars hytaleAvatarCache
+	SecretKey           []byte
+	Auth                *auth.Store
+	Instances           *instance.Store
+	Operations          *operations.Store
+	OpLock              *operations.Lock
+	Backups             *backup.Manager
+	Sched               *scheduler.Scheduler
+	Hub                 *websocket.Hub
+	runnersMu           sync.Mutex
+	runners             map[int64]*Runner
+	Collector           *monitoring.Collector
+	performance         performanceState
+	hytaleAvatars       hytaleAvatarCache
+	hytaleDownloadCodes sync.Map
 
 	Turnstile               *turnstile.Service
 	Bots                    *bot.Store
@@ -192,6 +195,7 @@ func (a *App) Serve(ctx context.Context) error {
 	defer cancel()
 	a.recoverServerMoves()
 	a.recoverServerUpdates()
+	a.cleanHytaleCredentials()
 	a.Operations.CleanStale()
 	a.playitRuntimeMu.Lock()
 	a.playitParent = ctx

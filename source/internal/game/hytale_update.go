@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -133,6 +134,9 @@ func ApplyHytaleUpdate(dir string, confirmed bool) (bool, error) {
 			}
 			files = append(files, hytaleUpdateFile{Name: name, Dev: dev, Ino: ino})
 		}
+		if err := rememberHytaleRelease(dir, root); err != nil {
+			return false, fmt.Errorf("retain previous Hytale version: %w", err)
+		}
 		data, err := json.Marshal(files)
 		if err != nil {
 			return false, err
@@ -230,4 +234,132 @@ func syncHytaleDirectory(root *os.Root, name string) error {
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+// Keep a single previous binary set, independent of the game's optional
+// universe backup. The updater replaces files by rename, so these links
+// keep the previous inodes without copying a multi-gigabyte Assets.zip.
+const hytalePrevious = "updater/.bonghos-previous"
+
+func rememberHytaleRelease(dir string, root *os.Root) error {
+	if HytaleVersion(dir) == "" {
+		return nil
+	}
+	tmp, err := os.MkdirTemp(filepath.Join(dir, "updater"), ".bonghos-previous-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	rel := filepath.Join("updater", filepath.Base(tmp))
+	if err := root.Mkdir(filepath.Join(rel, "Server"), 0o700); err != nil {
+		return err
+	}
+	for i, name := range hytaleUpdateFiles {
+		if name == hytaleLicenses {
+			continue
+		}
+		_, _, err := hytaleFileIdentity(root, name, false)
+		if i >= 2 && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := root.Link(name, filepath.Join(rel, name)); err != nil {
+			return err
+		}
+	}
+	_, err = root.Lstat(hytalePrevious)
+	if err == nil {
+		// After the exchange the old directory becomes tmp. Only retire
+		// recognized release files, never unrelated operator data.
+		if err := fs.WalkDir(root.FS(), hytalePrevious, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() && (path == hytalePrevious || path == hytalePrevious+"/Server") {
+				return nil
+			}
+			name := strings.TrimPrefix(path, hytalePrevious+"/")
+			if !entry.Type().IsRegular() || name == hytaleLicenses || !slices.Contains(hytaleUpdateFiles, name) {
+				return fmt.Errorf("unexpected file in previous release directory: %s", name)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return publishHytaleFile(root, rel, hytalePrevious, true, err)
+}
+
+func previousHytaleRelease(dir string) (string, string) {
+	for _, name := range []string{hytalePrevious, "updater/backup"} {
+		valid := true
+		for _, path := range []string{"updater", name, name + "/Server"} {
+			if info, err := os.Lstat(filepath.Join(dir, path)); err != nil || !info.IsDir() {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		base := filepath.Join(dir, name)
+		if info, err := os.Lstat(filepath.Join(base, "Assets.zip")); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			continue
+		}
+		if version := HytaleVersion(base); version != "" && version != HytaleVersion(dir) {
+			if _, err := regular(base, "Server/HytaleServer.jar"); err == nil {
+				return name, version
+			}
+		}
+	}
+	return "", ""
+}
+
+func HytaleRollbackVersion(dir string) string {
+	_, version := previousHytaleRelease(dir)
+	return version
+}
+
+// RollbackHytale operates only on a disposable offline candidate. Exchange
+// release files without reverting current saves, mods, accounts or settings.
+func RollbackHytale(dir, expected string) error {
+	previous, version := previousHytaleRelease(dir)
+	if version == "" || version != expected || !HytaleUpdateLayout(dir) {
+		return errors.New("no matching Hytale rollback available")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for i, name := range hytaleUpdateFiles {
+		if name == hytaleLicenses {
+			continue
+		}
+		src := filepath.Join(previous, name)
+		_, _, err := hytaleFileIdentity(root, src, false)
+		if i >= 2 && errors.Is(err, fs.ErrNotExist) {
+			if strings.HasPrefix(name, "Server/HytaleServer.aot") {
+				if err := root.Rename(name, src); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_, _, targetErr := hytaleFileIdentity(root, name, false)
+		if err := publishHytaleFile(root, src, name, true, targetErr); err != nil {
+			return err
+		}
+	}
+	if HytaleVersion(dir) != version {
+		return errors.New("could not verify the rolled back Hytale version")
+	}
+	return nil
 }

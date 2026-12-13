@@ -9,16 +9,17 @@ import (
 )
 
 type NamedTunnel struct {
-	ID            int64  `json:"id"`
-	Name          string `json:"name"`
-	TunnelID      string `json:"-"`
-	ReservedID    string `json:"-"`
-	PublicAddress string `json:"public_address,omitempty"`
-	Reserved      bool   `json:"reserved,omitempty"`
+	TunnelType    TunnelType `json:"tunnel_type"`
+	ID            int64      `json:"id"`
+	Name          string     `json:"name"`
+	TunnelID      string     `json:"-"`
+	ReservedID    string     `json:"-"`
+	PublicAddress string     `json:"public_address,omitempty"`
+	Reserved      bool       `json:"reserved,omitempty"`
 }
 
 func (s *Store) NamedTunnels(agentID string) ([]NamedTunnel, error) {
-	rows, err := s.DB.Query(`SELECT id, name, tunnel_id, reserved_tunnel_id FROM playit_named_tunnels WHERE agent_id=? ORDER BY id`, agentID)
+	rows, err := s.DB.Query(`SELECT id, name, tunnel_id, reserved_tunnel_id, tunnel_type FROM playit_named_tunnels WHERE agent_id=? ORDER BY id`, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +27,7 @@ func (s *Store) NamedTunnels(agentID string) ([]NamedTunnel, error) {
 	var tunnels []NamedTunnel
 	for rows.Next() {
 		var tunnel NamedTunnel
-		if err := rows.Scan(&tunnel.ID, &tunnel.Name, &tunnel.TunnelID, &tunnel.ReservedID); err != nil {
+		if err := rows.Scan(&tunnel.ID, &tunnel.Name, &tunnel.TunnelID, &tunnel.ReservedID, &tunnel.TunnelType); err != nil {
 			return nil, err
 		}
 		tunnel.Reserved = tunnel.ReservedID != ""
@@ -35,12 +36,18 @@ func (s *Store) NamedTunnels(agentID string) ([]NamedTunnel, error) {
 	return tunnels, rows.Err()
 }
 
-func (s *Store) AddNamedTunnel(agentID, name string) (NamedTunnel, error) {
+func (s *Store) AddNamedTunnel(agentID, name string, kind TunnelType) (NamedTunnel, error) {
+	if kind == "" {
+		kind = Java
+	}
+	if !kind.Valid() {
+		return NamedTunnel{}, errors.New("unsupported Playit tunnel type")
+	}
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, unicode.IsControl) {
 		return NamedTunnel{}, errors.New("enter a tunnel name between 1 and 100 characters")
 	}
-	result, err := s.DB.Exec(`INSERT OR IGNORE INTO playit_named_tunnels(agent_id,name) VALUES(?,?)`, agentID, name)
+	result, err := s.DB.Exec(`INSERT OR IGNORE INTO playit_named_tunnels(agent_id,name,tunnel_type) VALUES(?,?,?)`, agentID, name, kind)
 	if err != nil {
 		return NamedTunnel{}, err
 	}
@@ -48,12 +55,12 @@ func (s *Store) AddNamedTunnel(agentID, name string) (NamedTunnel, error) {
 		return NamedTunnel{}, errors.New("an unassigned tunnel already has that name")
 	}
 	id, err := result.LastInsertId()
-	return NamedTunnel{ID: id, Name: name}, err
+	return NamedTunnel{ID: id, Name: name, TunnelType: kind}, err
 }
 
 func (s *Store) PendingNamedTunnel(agentID string, id int64) (NamedTunnel, error) {
 	tunnel := NamedTunnel{ID: id}
-	err := s.DB.QueryRow(`SELECT name, reserved_tunnel_id FROM playit_named_tunnels WHERE agent_id=? AND id=? AND tunnel_id=''`, agentID, id).Scan(&tunnel.Name, &tunnel.ReservedID)
+	err := s.DB.QueryRow(`SELECT name, reserved_tunnel_id, tunnel_type FROM playit_named_tunnels WHERE agent_id=? AND id=? AND tunnel_id=''`, agentID, id).Scan(&tunnel.Name, &tunnel.ReservedID, &tunnel.TunnelType)
 	return tunnel, err
 }
 

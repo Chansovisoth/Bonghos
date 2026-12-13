@@ -53,41 +53,45 @@ func (a *App) playitStore(ctx context.Context) (*playit.Store, int64) {
 
 type playitPayload struct {
 	playit.Config
-	Servers         []integrationServer  `json:"servers"`
-	Connections     []playitConnection   `json:"connections,omitempty"`
-	Tunnels         []playitTunnel       `json:"tunnels,omitempty"`
-	NamedTunnels    []playit.NamedTunnel `json:"named_tunnels,omitempty"`
-	Detections      []playit.Detection   `json:"detections"`
-	AgentOnline     bool                 `json:"agent_online"`
-	AgentPhase      string               `json:"agent_phase,omitempty"`
-	AgentVersion    string               `json:"agent_version,omitempty"`
-	AgentError      string               `json:"agent_error,omitempty"`
-	AccountStatus   string               `json:"account_status,omitempty"`
-	TunnelStatus    string               `json:"tunnel_status,omitempty"`
-	Notice          string               `json:"notice,omitempty"`
-	DaemonAvailable bool                 `json:"daemon_available"`
-	ManagedState    string               `json:"managed_state,omitempty"`
+	Servers          []integrationServer  `json:"servers"`
+	Connections      []playitConnection   `json:"connections,omitempty"`
+	Tunnels          []playitTunnel       `json:"tunnels,omitempty"`
+	NamedTunnels     []playit.NamedTunnel `json:"named_tunnels,omitempty"`
+	Detections       []playit.Detection   `json:"detections"`
+	AgentOnline      bool                 `json:"agent_online"`
+	AgentPhase       string               `json:"agent_phase,omitempty"`
+	AgentVersion     string               `json:"agent_version,omitempty"`
+	AgentError       string               `json:"agent_error,omitempty"`
+	CanManageTunnels bool                 `json:"can_manage_tunnels"`
+	AccountStatus    string               `json:"account_status,omitempty"`
+	TunnelStatus     string               `json:"tunnel_status,omitempty"`
+	Notice           string               `json:"notice,omitempty"`
+	DaemonAvailable  bool                 `json:"daemon_available"`
+	ManagedState     string               `json:"managed_state,omitempty"`
 }
 
 type playitConnection struct {
-	TargetMode       string `json:"target_mode,omitempty"`
-	ForwardingPaused bool   `json:"forwarding_paused,omitempty"`
-	ServerID         int64  `json:"server_id"`
-	TunnelID         string `json:"tunnel_id,omitempty"`
-	Name             string `json:"name,omitempty"`
-	PublicAddress    string `json:"public_address,omitempty"`
-	LocalPort        int    `json:"local_port"`
-	Status           string `json:"status,omitempty"`
-	Pending          bool   `json:"pending,omitempty"`
-	External         bool   `json:"external,omitempty"`
+	TunnelType       playit.TunnelType `json:"tunnel_type,omitempty"`
+	TargetMode       string            `json:"target_mode,omitempty"`
+	ForwardingPaused bool              `json:"forwarding_paused,omitempty"`
+	ServerID         int64             `json:"server_id"`
+	TunnelID         string            `json:"tunnel_id,omitempty"`
+	Name             string            `json:"name,omitempty"`
+	PublicAddress    string            `json:"public_address,omitempty"`
+	LocalPort        int               `json:"local_port"`
+	Status           string            `json:"status,omitempty"`
+	Pending          bool              `json:"pending,omitempty"`
+	External         bool              `json:"external,omitempty"`
 }
 
 type playitTunnel struct {
-	ID            string `json:"id"`
-	Name          string `json:"name,omitempty"`
-	PublicAddress string `json:"public_address,omitempty"`
-	Status        string `json:"status"`
-	Assignable    bool   `json:"assignable"`
+	TunnelType    playit.TunnelType `json:"tunnel_type,omitempty"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name,omitempty"`
+	PublicAddress string            `json:"public_address,omitempty"`
+	Status        string            `json:"status"`
+	LocalPort     int               `json:"local_port,omitempty"`
+	Assignable    bool              `json:"assignable"`
 }
 
 type remotePlayitTunnel struct {
@@ -125,18 +129,18 @@ func playitTunnelOriginMatches(tunnel playit.TunnelData, port int) bool {
 	return true
 }
 
-func isManagedPlayitTunnel(tunnel playit.TunnelData, localPort int, pending bool) bool {
+func isManagedPlayitTunnel(tunnel playit.TunnelData, localPort int, pending bool, kind playit.TunnelType) bool {
 	if tunnel.ID == "" {
 		return false
 	}
-	managedName := strings.EqualFold(strings.TrimSpace(tunnel.Name), playit.ManagedTunnelName)
+	managedName := strings.EqualFold(strings.TrimSpace(tunnel.Name), kind.DefaultName())
 	if pending {
 		// Pending run data does not expose the local agent configuration. A
-		// unique Minecraft tunnel on this linked agent is still safe to adopt;
+		// unique matching tunnel on this linked agent is still safe to adopt;
 		// an untyped pending tunnel must retain Bonghos's generated name.
-		return tunnel.TunnelType == "minecraft-java" || (tunnel.TunnelType == "" && managedName)
+		return tunnel.TunnelType == kind || (tunnel.TunnelType == "" && managedName)
 	}
-	if tunnel.TunnelType != "" && tunnel.TunnelType != "minecraft-java" {
+	if tunnel.TunnelType != "" && tunnel.TunnelType != kind {
 		return false
 	}
 	configuredPort := playitTunnelConfigPort(tunnel)
@@ -146,14 +150,14 @@ func isManagedPlayitTunnel(tunnel playit.TunnelData, localPort int, pending bool
 	if localPort > 0 && configuredPort != localPort {
 		return false
 	}
-	return tunnel.TunnelType == "minecraft-java" || managedName
+	return tunnel.TunnelType == kind || managedName
 }
 
-func discoverManagedPlayitTunnel(data playit.RunData, localPort int, excluded map[string]bool) (remotePlayitTunnel, bool, bool) {
+func discoverManagedPlayitTunnel(data playit.RunData, localPort int, excluded map[string]bool, kind playit.TunnelType) (remotePlayitTunnel, bool, bool) {
 	candidates := make([]remotePlayitTunnel, 0, 2)
 	seen := make(map[string]bool)
 	consider := func(tunnel playit.TunnelData, pending bool) {
-		if seen[tunnel.ID] || excluded[tunnel.ID] || !isManagedPlayitTunnel(tunnel, localPort, pending) {
+		if seen[tunnel.ID] || excluded[tunnel.ID] || !kind.Valid() || !isManagedPlayitTunnel(tunnel, localPort, pending, kind) {
 			return
 		}
 		seen[tunnel.ID] = true
@@ -202,7 +206,19 @@ func playitTunnelDisplay(remote remotePlayitTunnel) (string, string) {
 }
 
 func assignablePlayitTunnel(remote remotePlayitTunnel) bool {
-	return !remote.pending && isManagedPlayitTunnel(remote.data, 0, false)
+	kind := remoteTunnelType(remote.data)
+	return kind.Valid() && !remote.pending && isManagedPlayitTunnel(remote.data, 0, false, kind)
+}
+
+func remoteTunnelType(data playit.TunnelData) playit.TunnelType {
+	if data.TunnelType == "" {
+		for _, kind := range []playit.TunnelType{playit.Java, playit.Hytale} {
+			if strings.EqualFold(strings.TrimSpace(data.Name), kind.DefaultName()) {
+				return kind
+			}
+		}
+	}
+	return data.TunnelType
 }
 
 func cachePlayitTunnel(store *playit.Store, payload *playitPayload, remote remotePlayitTunnel, localPort int) error {
@@ -248,7 +264,7 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 			}
 			for _, target := range portTargets {
 				payload.Connections = append(payload.Connections, playitConnection{
-					TunnelID: target.TunnelID, Name: target.Name, PublicAddress: target.PublicAddress,
+					TunnelType: target.TunnelType, TunnelID: target.TunnelID, Name: target.Name, PublicAddress: target.PublicAddress,
 					LocalPort: target.Port, TargetMode: "port", Status: "configured",
 				})
 			}
@@ -267,7 +283,7 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 			}
 			if row.TunnelID != "" || row.PublicAddress != "" {
 				payload.Connections = append(payload.Connections, playitConnection{
-					ServerID: server.ID, TunnelID: row.TunnelID, Name: names[row.TunnelID], PublicAddress: row.PublicAddress,
+					TunnelType: row.TunnelType, ServerID: server.ID, TunnelID: row.TunnelID, Name: names[row.TunnelID], PublicAddress: row.PublicAddress,
 					LocalPort: row.LocalPort, External: row.External, ForwardingPaused: row.ForwardingPaused,
 				})
 			} else if config.SecretConfigured && config.ManagementMode == playit.ManagementBonghos {
@@ -332,15 +348,31 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 		return payload, nil
 	}
 	payload.AccountStatus = data.Permissions.AccountStatus
+	payload.CanManageTunnels = data.CanManageTunnels("")
 	if data.AgentID != "" && data.AgentID != config.AgentID {
 		_ = a.Playit.SaveAgent(data.AgentID)
 		payload.AgentID = data.AgentID
 	}
 	if canListTunnels {
-		allocations := a.loadPlayitAllocations(ctx, &payload, secret)
-		excluded, err := a.Playit.ExcludedTunnelIDs(0)
-		if err != nil {
-			return playitPayload{}, err
+		var allocations map[string]playit.TunnelAllocation
+		excluded := make(map[string]bool)
+		if payload.CanManageTunnels {
+			allocations = a.loadPlayitAllocations(ctx, &payload, secret)
+			excluded, err = a.Playit.ExcludedTunnelIDs(0)
+			if err != nil {
+				return playitPayload{}, err
+			}
+		} else {
+			// A dashboard-managed tunnel can be repointed outside Bonghos.
+			// Show its current origin without adopting or overwriting saved targets.
+			payload.NamedTunnels = nil
+			external := payload.Connections[:0]
+			for _, row := range payload.Connections {
+				if row.External {
+					external = append(external, row)
+				}
+			}
+			payload.Connections = external
 		}
 		for _, row := range payload.Connections {
 			excluded[row.TunnelID] = true
@@ -353,8 +385,9 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 			excluded[id] = true
 			status, address := playitTunnelDisplay(remote)
 			payload.Tunnels = append(payload.Tunnels, playitTunnel{
-				ID: id, Name: remote.data.Name, PublicAddress: address, Status: status,
-				Assignable: assignablePlayitTunnel(remote),
+				TunnelType: remoteTunnelType(remote.data), ID: id, Name: remote.data.Name, PublicAddress: address, Status: status,
+				LocalPort:  playitTunnelConfigPort(remote.data),
+				Assignable: payload.CanManageTunnels && assignablePlayitTunnel(remote),
 			})
 		}
 		for _, tunnel := range data.Tunnels {
@@ -406,6 +439,9 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 		}
 		return payload, nil
 	}
+	if !payload.CanManageTunnels && config.TunnelID == "" {
+		return payload, nil
+	}
 	if config.TunnelID == "" {
 		port := config.LocalPort
 		if serverID > 0 {
@@ -434,7 +470,7 @@ func (a *App) playitPayload(ctx context.Context, refresh bool) (playitPayload, e
 			a.Logf("Playit adopted remote Bonghos tunnel %s", remote.data.ID)
 			a.audit(0, "system", "playit_tunnel_adopted", remote.data.ID, "discovered during status refresh", "")
 		} else if ambiguous {
-			payload.Notice = "Multiple Playit tunnels match the selected server port; remove duplicates before refreshing"
+			payload.Notice = "Multiple tunnels match this port. Choose the tunnel in Playit settings."
 		} else if len(data.Tunnels)+len(data.Pending) > 0 {
 			payload.Notice = "Playit has tunnels, but none match the selected server port"
 		}
@@ -812,7 +848,47 @@ func (a *App) playitLocalPort(serverID int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return port, a.Playit.CheckLocalPort(serverID, port)
+	config, err := a.Playit.ForServer(serverID).Config()
+	if err != nil {
+		return 0, err
+	}
+	kind := a.playitServerType(serverID)
+	if config.TunnelID != "" && config.TunnelType != kind {
+		return 0, errors.New("this tunnel belongs to a different game type")
+	}
+	return port, a.Playit.CheckTargetPort(config.AgentID, config.TunnelID, serverID, port, kind)
+}
+
+func playitGameType(profile game.Profile) playit.TunnelType {
+	if profile.MinecraftJava {
+		return playit.Java
+	}
+	if profile.ID == game.Hytale {
+		return playit.Hytale
+	}
+	return ""
+}
+
+func (a *App) playitServerType(id int64) playit.TunnelType {
+	if id == 0 {
+		return playit.Java
+	}
+	inst, err := a.Instances.ByID(id)
+	if err != nil {
+		return ""
+	}
+	profile, _ := game.Lookup(inst.ServerType)
+	return playitGameType(profile)
+}
+
+func playitEndpointType(e game.Endpoint) playit.TunnelType {
+	if e.Protocol == "udp" {
+		return playit.Hytale
+	}
+	if e.Protocol == "tcp" {
+		return playit.Java
+	}
+	return ""
 }
 
 func (a *App) playitListenerPort(serverID int64) (int, error) {
@@ -821,8 +897,8 @@ func (a *App) playitListenerPort(serverID int64) (int, error) {
 		return 0, errors.New("select a game server for this Playit tunnel")
 	}
 	profile, err := game.Lookup(inst.ServerType)
-	if err != nil || !profile.MinecraftJava {
-		return 0, errors.New("Bonghos-managed Playit tunnels require a Minecraft Java server. Use an external tunnel for this game")
+	if err != nil || !playitGameType(profile).Valid() {
+		return 0, errors.New("managed Playit tunnels require Minecraft Java or Hytale")
 	}
 	if err := a.checkStorage(inst); err != nil {
 		return 0, err
@@ -831,14 +907,14 @@ func (a *App) playitListenerPort(serverID int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if len(endpoints) == 0 || !playitLoopbackTCP(endpoints[0]) {
-		return 0, errors.New("the Java game listener must accept connections on 127.0.0.1 for the managed tunnel")
+	if len(endpoints) == 0 || !playitLoopback(endpoints[0]) || playitEndpointType(endpoints[0]) != playitGameType(profile) {
+		return 0, errors.New("the game listener must accept connections on 127.0.0.1 for the managed tunnel")
 	}
 	return endpoints[0].Port, nil
 }
 
-func playitLoopbackTCP(endpoint game.Endpoint) bool {
-	return endpoint.Protocol == "tcp" && (endpoint.Address == "" || endpoint.Address == "0.0.0.0" ||
+func playitLoopback(endpoint game.Endpoint) bool {
+	return playitEndpointType(endpoint).Valid() && (endpoint.Address == "" || endpoint.Address == "0.0.0.0" ||
 		endpoint.Address == "127.0.0.1" || endpoint.Address == "::")
 }
 
@@ -854,6 +930,10 @@ func (a *App) playitEndpoints(inst *instance.Instance, profile game.Profile) ([]
 }
 
 func (a *App) checkPlayitRunningListener(serverID int64, port int) error {
+	kind := a.playitServerType(serverID)
+	if !kind.Valid() {
+		return errors.New("unsupported Playit target")
+	}
 	servers, err := a.Instances.List()
 	if err != nil {
 		return err
@@ -871,7 +951,7 @@ func (a *App) checkPlayitRunningListener(serverID int64, port int) error {
 			return err
 		}
 		for _, endpoint := range endpoints {
-			if playitLoopbackTCP(endpoint) && endpoint.Port <= port && port <= endpoint.LastPort() {
+			if playitLoopback(endpoint) && playitEndpointType(endpoint) == kind && endpoint.Port <= port && port <= endpoint.LastPort() {
 				return fmt.Errorf("running server %s is using port %d", server.DisplayName, port)
 			}
 		}
@@ -912,7 +992,7 @@ func (a *App) discoverPlayitTunnel(data playit.RunData, serverID int64, port int
 			excluded[remote.ID] = true
 		}
 	}
-	return discoverManagedPlayitTunnel(data, port, excluded)
+	return discoverManagedPlayitTunnel(data, port, excluded, a.playitServerType(serverID))
 }
 
 func playitTunnelIDs(data playit.RunData) map[string]bool {
@@ -926,7 +1006,7 @@ func playitTunnelIDs(data playit.RunData) map[string]bool {
 	return ids
 }
 
-func (a *App) recoverCreatedPlayitTunnel(ctx context.Context, secret string, before playit.RunData, localPort int, name string) (remotePlayitTunnel, bool) {
+func (a *App) recoverCreatedPlayitTunnel(ctx context.Context, secret string, before playit.RunData, localPort int, name string, kind playit.TunnelType) (remotePlayitTunnel, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	excluded := playitTunnelIDs(before)
@@ -942,7 +1022,7 @@ func (a *App) recoverCreatedPlayitTunnel(ctx context.Context, secret string, bef
 					}
 				}
 			}
-			if remote, found, ambiguous := discoverManagedPlayitTunnel(data, localPort, excluded); found && !ambiguous {
+			if remote, found, ambiguous := discoverManagedPlayitTunnel(data, localPort, excluded, kind); found && !ambiguous {
 				return remote, true
 			}
 		}
@@ -973,6 +1053,30 @@ func (a *App) waitForConfiguredPlayitTunnel(ctx context.Context, secret, tunnelI
 	}
 }
 
+// Check the current credential before pausing forwarding or changing local
+// assignments. Being able to run an agent does not grant tunnel write access.
+func (a *App) playitTunnelAccess(w http.ResponseWriter, r *http.Request, secret, agentID string) (playit.RunData, bool) {
+	data, err := a.PlayitAPI.RunData(r.Context(), secret)
+	if err != nil {
+		status := http.StatusBadGateway
+		var providerErr *playit.ProviderError
+		if errors.As(err, &providerErr) {
+			status = http.StatusConflict
+		}
+		writeErr(w, status, err)
+		return data, false
+	}
+	if data.AgentID == "" || (agentID != "" && data.AgentID != agentID) {
+		writeErr(w, http.StatusConflict, errors.New("refresh Playit settings to verify the linked agent"))
+		return data, false
+	}
+	if !data.Permissions.IsSelfManaged {
+		writeErr(w, http.StatusForbidden, errors.New("Manage tunnels for this agent directly on Playit.gg."))
+		return data, false
+	}
+	return data, true
+}
+
 func (a *App) handlePlayitNamedTunnel(w http.ResponseWriter, r *http.Request) {
 	a.playitMu.Lock()
 	defer a.playitMu.Unlock()
@@ -988,6 +1092,9 @@ func (a *App) handlePlayitNamedTunnel(w http.ResponseWriter, r *http.Request) {
 	secret, err := a.Playit.Secret()
 	if err != nil {
 		writeErr(w, http.StatusConflict, errors.New("could not access the Playit agent credentials"))
+		return
+	}
+	if _, ok := a.playitTunnelAccess(w, r, secret, config.AgentID); !ok {
 		return
 	}
 	if r.Method == http.MethodDelete {
@@ -1015,18 +1122,19 @@ func (a *App) handlePlayitNamedTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name string `json:"name"`
+		Name       string            `json:"name"`
+		TunnelType playit.TunnelType `json:"tunnel_type"`
 	}
 	if err := readJSON(r, &req, 1<<12); err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid tunnel name"))
 		return
 	}
-	tunnel, err := a.Playit.AddNamedTunnel(config.AgentID, req.Name)
+	tunnel, err := a.Playit.AddNamedTunnel(config.AgentID, req.Name, req.TunnelType)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	remoteID, err := a.PlayitAPI.ReserveMinecraftTunnel(r.Context(), secret, config.AgentID, tunnel.Name)
+	remoteID, err := a.PlayitAPI.ReserveGameTunnel(r.Context(), secret, config.AgentID, tunnel.Name, tunnel.TunnelType)
 	if err != nil {
 		_ = a.Playit.DeletePendingNamedTunnel(config.AgentID, tunnel.ID)
 		writeErr(w, http.StatusBadGateway, err)
@@ -1119,22 +1227,12 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := a.PlayitAPI.RunData(r.Context(), secret)
-	if err != nil {
-		a.Logf("Playit tunnel status request failed: %v", err)
-		status := http.StatusBadGateway
-		var providerErr *playit.ProviderError
-		if errors.As(err, &providerErr) {
-			status = http.StatusConflict
-		}
-		writeErr(w, status, err)
-		return
-	}
-	if data.AgentID == "" {
-		writeErr(w, http.StatusBadGateway, errors.New("Playit did not return an agent identifier"))
+	data, ok := a.playitTunnelAccess(w, r, secret, config.AgentID)
+	if !ok {
 		return
 	}
 	_ = a.Playit.SaveAgent(data.AgentID)
+	kind := a.playitServerType(serverID)
 	tunnelID := config.TunnelID
 	action := "playit_tunnel_updated"
 	var namedTunnel playit.NamedTunnel
@@ -1154,6 +1252,10 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, errors.New("this named tunnel is no longer available for assignment"))
 			return
 		}
+		if namedTunnel.TunnelType != kind {
+			writeErr(w, 409, errors.New("choose a tunnel for this game type"))
+			return
+		}
 		if namedTunnel.ReservedID != "" {
 			tunnelID = namedTunnel.ReservedID
 			if err = a.PlayitAPI.UpdateTunnelPort(r.Context(), secret, tunnelID, port); err == nil {
@@ -1161,9 +1263,9 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 				err = a.PlayitAPI.SetTunnelEnabled(r.Context(), secret, tunnelID, true)
 			}
 		} else {
-			tunnelID, err = a.PlayitAPI.CreateNamedMinecraftTunnel(r.Context(), secret, data.AgentID, namedTunnel.Name, port)
+			tunnelID, err = a.PlayitAPI.CreateGameTunnel(r.Context(), secret, data.AgentID, namedTunnel.Name, kind, port)
 			if err != nil {
-				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port, namedTunnel.Name); ok {
+				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port, namedTunnel.Name, kind); ok {
 					tunnelID, err = recovered.data.ID, nil
 				}
 			}
@@ -1189,7 +1291,7 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		remote, found := findPlayitTunnel(data, selected)
-		if !found || excluded[selected] || !assignablePlayitTunnel(remote) {
+		if !found || excluded[selected] || !assignablePlayitTunnel(remote) || remoteTunnelType(remote.data) != kind {
 			writeErr(w, http.StatusConflict, errors.New("this Playit tunnel is no longer available for assignment"))
 			return
 		}
@@ -1209,10 +1311,10 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 			tunnelID = remote.data.ID
 			action = "playit_tunnel_adopted"
 		} else {
-			tunnelID, err = a.PlayitAPI.CreateMinecraftTunnel(r.Context(), secret, data.AgentID, port)
+			tunnelID, err = a.PlayitAPI.CreateGameTunnel(r.Context(), secret, data.AgentID, kind.DefaultName(), kind, port)
 			action = "playit_tunnel_created"
 			if err != nil {
-				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port, ""); ok {
+				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port, "", kind); ok {
 					tunnelID = recovered.data.ID
 					err = nil
 					action = "playit_tunnel_recovered"
@@ -1233,10 +1335,10 @@ func (a *App) handlePlayitTunnel(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, errors.New("could not clear the missing Playit tunnel"))
 				return
 			}
-			tunnelID, err = a.PlayitAPI.CreateMinecraftTunnel(r.Context(), secret, data.AgentID, port)
+			tunnelID, err = a.PlayitAPI.CreateGameTunnel(r.Context(), secret, data.AgentID, kind.DefaultName(), kind, port)
 			action = "playit_tunnel_recreated"
 			if err != nil {
-				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port, ""); ok {
+				if recovered, ok := a.recoverCreatedPlayitTunnel(r.Context(), secret, data, port, "", kind); ok {
 					tunnelID = recovered.data.ID
 					err = nil
 					action = "playit_tunnel_recovered"
@@ -1411,14 +1513,12 @@ func (a *App) syncPlayitServerPort(ctx context.Context, allowCreate bool) (bool,
 	if err != nil {
 		return false, err
 	}
+	data, err := a.PlayitAPI.RunData(ctx, secret)
+	if err != nil || !data.CanManageTunnels(config.AgentID) {
+		return false, err
+	}
+	kind := a.playitServerType(serverID)
 	if config.TunnelID == "" {
-		data, runErr := a.PlayitAPI.RunData(ctx, secret)
-		if runErr != nil {
-			return false, runErr
-		}
-		if data.AgentID == "" {
-			return false, errors.New("Playit did not return an agent identifier")
-		}
 		remote, found, ambiguous := a.discoverPlayitTunnel(data, serverID, port)
 		if ambiguous {
 			return false, errors.New("multiple Bonghos Playit tunnels exist; remove duplicates in Playit.gg")
@@ -1432,9 +1532,9 @@ func (a *App) syncPlayitServerPort(ctx context.Context, allowCreate bool) (bool,
 			return true, nil
 		}
 
-		tunnelID, createErr := a.PlayitAPI.CreateMinecraftTunnel(ctx, secret, data.AgentID, port)
+		tunnelID, createErr := a.PlayitAPI.CreateGameTunnel(ctx, secret, data.AgentID, kind.DefaultName(), kind, port)
 		if createErr != nil {
-			if recovered, ok := a.recoverCreatedPlayitTunnel(ctx, secret, data, port, ""); ok {
+			if recovered, ok := a.recoverCreatedPlayitTunnel(ctx, secret, data, port, "", kind); ok {
 				remote = recovered
 				tunnelID = recovered.data.ID
 				createErr = nil
@@ -1459,10 +1559,6 @@ func (a *App) syncPlayitServerPort(ctx context.Context, allowCreate bool) (bool,
 		return true, nil
 	}
 	if config.LocalPort == port {
-		data, runErr := a.PlayitAPI.RunData(ctx, secret)
-		if runErr != nil {
-			return false, runErr
-		}
 		remote, found := findPlayitTunnel(data, config.TunnelID)
 		if !found {
 			remote, found = a.waitForConfiguredPlayitTunnel(ctx, secret, config.TunnelID)
@@ -1471,12 +1567,9 @@ func (a *App) syncPlayitServerPort(ctx context.Context, allowCreate bool) (bool,
 			if clearErr := store.ClearTunnel(); clearErr != nil {
 				return false, clearErr
 			}
-			if data.AgentID == "" {
-				return false, errors.New("Playit did not return an agent identifier")
-			}
-			tunnelID, createErr := a.PlayitAPI.CreateMinecraftTunnel(ctx, secret, data.AgentID, port)
+			tunnelID, createErr := a.PlayitAPI.CreateGameTunnel(ctx, secret, data.AgentID, kind.DefaultName(), kind, port)
 			if createErr != nil {
-				if recovered, ok := a.recoverCreatedPlayitTunnel(ctx, secret, data, port, ""); ok {
+				if recovered, ok := a.recoverCreatedPlayitTunnel(ctx, secret, data, port, "", kind); ok {
 					tunnelID = recovered.data.ID
 					createErr = nil
 				}
@@ -1565,7 +1658,11 @@ func (a *App) handlePlayitTunnelAssignment(w http.ResponseWriter, r *http.Reques
 	defer unlock()
 	port, err := a.playitListenerPort(targetID)
 	if err == nil {
-		err = a.Playit.CheckReassignmentPort(req.SourceID, targetID, port)
+		if source.TunnelType != a.playitServerType(targetID) {
+			err = errors.New("choose a server of the same game type")
+		} else {
+			err = a.Playit.CheckTargetPort(source.AgentID, req.TunnelID, targetID, port, source.TunnelType)
+		}
 	}
 	if err == nil {
 		err = a.checkPlayitRunningListener(targetID, port)
@@ -1575,9 +1672,8 @@ func (a *App) handlePlayitTunnelAssignment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	data, err := a.PlayitAPI.RunData(r.Context(), secret)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
+	data, ok := a.playitTunnelAccess(w, r, secret, source.AgentID)
+	if !ok {
 		return
 	}
 	remote, found := findPlayitTunnel(data, req.TunnelID)
@@ -1636,6 +1732,9 @@ func (a *App) handlePlayitTunnelDelete(w http.ResponseWriter, r *http.Request) {
 	secret, err := a.Playit.Secret()
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	if _, ok := a.playitTunnelAccess(w, r, secret, config.AgentID); !ok {
 		return
 	}
 	err = a.PlayitAPI.DeleteTunnel(r.Context(), secret, config.TunnelID)
@@ -1718,6 +1817,34 @@ func (a *App) handlePlayitRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+func (a *App) handlePlayitAgentName(w http.ResponseWriter, r *http.Request) {
+	config, err := a.Playit.Config()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("could not load Playit settings"))
+		return
+	}
+	if config.ManagementMode != playit.ManagementBonghos || !config.SecretConfigured {
+		writeErr(w, http.StatusConflict, errors.New("link a Bonghos-managed Playit agent first"))
+		return
+	}
+	name := config.AgentName
+	if secret, err := a.Playit.Secret(); err == nil && config.AgentID != "" {
+		if tunnels, err := a.PlayitAPI.TunnelAllocations(r.Context(), secret, config.AgentID); err == nil {
+			for _, tunnel := range tunnels {
+				origin := tunnel.Origin
+				if origin.Data.AgentID != config.AgentID || (origin.Kind != "agent" && origin.Kind != "managed") {
+					continue
+				}
+				if remoteName := strings.TrimSpace(origin.Data.AgentName); remoteName != "" {
+					name = remoteName
+					break
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"agent_name": name})
 }
 
 func (a *App) handlePlayitAgentRename(w http.ResponseWriter, r *http.Request) {

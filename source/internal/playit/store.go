@@ -25,24 +25,25 @@ const (
 // Config is safe to return to the browser. Agent credentials are represented
 // only by SecretConfigured and are never serialized or logged.
 type Config struct {
-	ServerID         int64  `json:"server_id,omitempty"`
-	Enabled          bool   `json:"enabled"`
-	AccountMode      string `json:"account_mode"`
-	GuestSaved       bool   `json:"guest_saved"`
-	ManagementMode   string `json:"management_mode"`
-	External         bool   `json:"external,omitempty"`
-	SecretConfigured bool   `json:"secret_configured"`
-	AgentID          string `json:"agent_id,omitempty"`
-	AgentName        string `json:"agent_name,omitempty"`
-	TunnelID         string `json:"tunnel_id,omitempty"`
-	PublicAddress    string `json:"public_address,omitempty"`
-	LocalPort        int    `json:"local_port"`
-	ForwardingPaused bool   `json:"forwarding_paused,omitempty"`
-	ClaimServerID    int64  `json:"claim_server_id,omitempty"`
-	ClaimAccountMode string `json:"claim_account_mode,omitempty"`
-	ClaimPending     bool   `json:"claim_pending"`
-	ClaimURL         string `json:"claim_url,omitempty"`
-	UpdatedAt        string `json:"updated_at,omitempty"`
+	TunnelType       TunnelType `json:"tunnel_type,omitempty"`
+	ServerID         int64      `json:"server_id,omitempty"`
+	Enabled          bool       `json:"enabled"`
+	AccountMode      string     `json:"account_mode"`
+	GuestSaved       bool       `json:"guest_saved"`
+	ManagementMode   string     `json:"management_mode"`
+	External         bool       `json:"external,omitempty"`
+	SecretConfigured bool       `json:"secret_configured"`
+	AgentID          string     `json:"agent_id,omitempty"`
+	AgentName        string     `json:"agent_name,omitempty"`
+	TunnelID         string     `json:"tunnel_id,omitempty"`
+	PublicAddress    string     `json:"public_address,omitempty"`
+	LocalPort        int        `json:"local_port"`
+	ForwardingPaused bool       `json:"forwarding_paused,omitempty"`
+	ClaimServerID    int64      `json:"claim_server_id,omitempty"`
+	ClaimAccountMode string     `json:"claim_account_mode,omitempty"`
+	ClaimPending     bool       `json:"claim_pending"`
+	ClaimURL         string     `json:"claim_url,omitempty"`
+	UpdatedAt        string     `json:"updated_at,omitempty"`
 }
 
 type storedConfig struct {
@@ -268,7 +269,7 @@ func (s *Store) SaveAgentName(agentName string) error {
 
 func (s *Store) SaveTunnel(tunnelID, publicAddress string, localPort int) error {
 	if localPort < 1 || localPort > 65535 {
-		return errors.New("Minecraft port must be between 1 and 65535")
+		return errors.New("Local port must be between 1 and 65535")
 	}
 	id, err := s.server()
 	if err != nil {

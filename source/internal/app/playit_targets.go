@@ -61,10 +61,10 @@ func (a *App) releaseStoppedPlayitPorts(ctx context.Context, inst *instance.Inst
 		return err
 	}
 	for _, endpoint := range endpoints {
-		if !playitLoopbackTCP(endpoint) {
+		if !playitLoopback(endpoint) {
 			continue
 		}
-		routes, err := a.Playit.ActiveServerRoutes(inst.ID, endpoint.Port, endpoint.LastPort())
+		routes, err := a.Playit.ActiveServerRoutes(inst.ID, endpoint.Port, endpoint.LastPort(), playitEndpointType(endpoint))
 		if err != nil {
 			return err
 		}
@@ -78,6 +78,14 @@ func (a *App) releaseStoppedPlayitPorts(ctx context.Context, inst *instance.Inst
 			}
 			secret, err := a.Playit.Secret()
 			if err == nil {
+				// Never release a reserved port until the provider confirms the pause.
+				data, accessErr := a.PlayitAPI.RunData(ctx, secret)
+				if accessErr != nil {
+					return accessErr
+				}
+				if !data.CanManageTunnels(config.AgentID) {
+					return fmt.Errorf("port %d is reserved by a tunnel managed on Playit.gg", route.Port)
+				}
 				err = a.pausePlayitServer(ctx, secret, config.AgentID, route.TunnelID)
 			}
 			if err != nil {
@@ -120,26 +128,29 @@ func (a *App) syncPlayitTarget(ctx context.Context, serverID int64) (bool, error
 	if state != "running" && runtimeOnline(state) {
 		return false, nil
 	}
+	var port int
+	if state == "running" {
+		port, err = a.playitLocalPort(serverID)
+		if err != nil || (config.LocalPort == port && !config.ForwardingPaused) {
+			return false, err
+		}
+		if err := a.checkPlayitRunningListener(serverID, port); err != nil {
+			return false, err
+		}
+	} else if config.ForwardingPaused {
+		return false, nil
+	}
 	secret, err := a.Playit.Secret()
 	if err != nil {
 		return false, err
 	}
+	data, err := a.PlayitAPI.RunData(ctx, secret)
+	if err != nil || !data.CanManageTunnels(config.AgentID) {
+		return false, err
+	}
 	if state != "running" {
-		if config.ForwardingPaused {
-			return false, nil
-		}
 		err := a.pausePlayitServer(ctx, secret, config.AgentID, config.TunnelID)
 		return err == nil, err
-	}
-	port, err := a.playitLocalPort(serverID)
-	if err != nil {
-		return false, err
-	}
-	if config.LocalPort == port && !config.ForwardingPaused {
-		return false, nil
-	}
-	if err := a.checkPlayitRunningListener(serverID, port); err != nil {
-		return false, err
 	}
 	if !config.ForwardingPaused {
 		if err := a.pausePlayitServer(ctx, secret, config.AgentID, config.TunnelID); err != nil {
@@ -193,6 +204,10 @@ func (a *App) handlePlayitTunnelTarget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
+	data, ok := a.playitTunnelAccess(w, r, secret, config.AgentID)
+	if !ok {
+		return
+	}
 	target := playit.TunnelTarget{TunnelID: req.TunnelID, ServerID: req.ServerID, Port: req.LocalPort}
 	var old playit.TunnelTarget
 	if req.NamedTunnelID > 0 {
@@ -201,7 +216,7 @@ func (a *App) handlePlayitTunnelTarget(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, errors.New("unassigned tunnel not found"))
 			return
 		}
-		target.TunnelID, target.Name = draft.ReservedID, draft.Name
+		target.TunnelID, target.Name, target.TunnelType = draft.ReservedID, draft.Name, draft.TunnelType
 	} else {
 		old, err = a.Playit.FindTarget(config.AgentID, req.TunnelID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -210,27 +225,26 @@ func (a *App) handlePlayitTunnelTarget(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}
-			data, err := a.PlayitAPI.RunData(ctx, secret)
-			if err != nil {
-				writeErr(w, http.StatusBadGateway, err)
-				return
-			}
 			remote, found := findPlayitTunnel(data, req.TunnelID)
-			if data.AgentID != config.AgentID || excluded[req.TunnelID] || !found || !assignablePlayitTunnel(remote) {
+			if excluded[req.TunnelID] || !found || !assignablePlayitTunnel(remote) {
 				writeErr(w, http.StatusConflict, errors.New("this tunnel is unavailable for assignment"))
 				return
 			}
-			target.Name, target.PublicAddress = remote.data.Name, remote.data.DisplayAddress
+			target.Name, target.PublicAddress, target.TunnelType = remote.data.Name, remote.data.DisplayAddress, remoteTunnelType(remote.data)
 		} else if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		} else {
-			target.Name, target.PublicAddress = old.Name, old.PublicAddress
+			target.Name, target.PublicAddress, target.TunnelType = old.Name, old.PublicAddress, old.TunnelType
 		}
 	}
 
 	running := false
 	if req.ServerID > 0 {
+		if target.TunnelType != a.playitServerType(req.ServerID) {
+			writeErr(w, 409, errors.New("choose a server matching this tunnel’s game type"))
+			return
+		}
 		dest, err := a.Playit.ForServer(req.ServerID).Config()
 		if err == nil && (dest.External || (dest.TunnelID != "" && dest.TunnelID != target.TunnelID)) {
 			err = errors.New("the destination server already has a Playit tunnel")
@@ -255,12 +269,12 @@ func (a *App) handlePlayitTunnelTarget(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := a.Playit.CheckTargetPort(config.AgentID, target.TunnelID, target.ServerID, target.Port); err != nil {
+	if err := a.Playit.CheckTargetPort(config.AgentID, target.TunnelID, target.ServerID, target.Port, target.TunnelType); err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
 	if target.TunnelID == "" {
-		target.TunnelID, err = a.PlayitAPI.ReserveMinecraftTunnel(ctx, secret, config.AgentID, target.Name)
+		target.TunnelID, err = a.PlayitAPI.ReserveGameTunnel(ctx, secret, config.AgentID, target.Name, target.TunnelType)
 		if err == nil {
 			err = a.Playit.ReserveNamedTunnel(config.AgentID, req.NamedTunnelID, target.TunnelID)
 			if err != nil {
@@ -336,6 +350,9 @@ func (a *App) handlePlayitPortTargetDelete(w http.ResponseWriter, r *http.Reques
 	secret, err := a.Playit.Secret()
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	if _, ok := a.playitTunnelAccess(w, r, secret, config.AgentID); !ok {
 		return
 	}
 	if err := a.PlayitAPI.DeleteTunnel(r.Context(), secret, target.TunnelID); err != nil && !playit.IsProviderError(err, "TunnelNotFound") {

@@ -153,7 +153,7 @@ func TestPlayitClaimStoresSecretEncryptedAndNeverReturnsIt(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
 				"agent_id": "agent-id", "tunnels": []any{}, "pending": []any{},
-				"permissions": map[string]string{"account_status": "verified"},
+				"permissions": map[string]any{"is_self_managed": true, "account_status": "verified"},
 			}})
 		case "/login/guest":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]string{"session_key": "guest-session"}})
@@ -253,7 +253,7 @@ func TestPlayitTunnelExplainsIncompatibleAgentRegistration(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/agents/rundata":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
-				"agent_id": "agent-id", "tunnels": []any{}, "pending": []any{}, "permissions": map[string]string{"account_status": "verified"},
+				"agent_id": "agent-id", "tunnels": []any{}, "pending": []any{}, "permissions": map[string]any{"is_self_managed": true, "account_status": "verified"},
 			}})
 		case "/tunnels/create":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "fail", "data": "TunnelTypeNotSupported"})
@@ -292,7 +292,7 @@ func TestPlayitRefreshAdoptsUniqueRemoteTunnelAndTracksPendingActivation(t *test
 		data := map[string]any{
 			"agent_id": "agent-id", "tunnels": []any{},
 			"pending":     []any{pendingTunnel},
-			"permissions": map[string]string{"account_status": "verified"},
+			"permissions": map[string]any{"is_self_managed": true, "account_status": "verified"},
 		}
 		if calls.Add(1) > 1 {
 			activeTunnel := managedTunnelJSON("remote-tunnel", "public.example:25565", 25565)
@@ -348,7 +348,7 @@ func TestPlayitTunnelCreateRecoversRemoteTunnelAfterIncompatibleResponse(t *test
 		case "/v1/agents/rundata":
 			data := map[string]any{
 				"agent_id": "agent-id", "tunnels": []any{}, "pending": []any{},
-				"permissions": map[string]string{"account_status": "verified"},
+				"permissions": map[string]any{"is_self_managed": true, "account_status": "verified"},
 			}
 			if runDataCalls.Add(1) > 1 {
 				data["pending"] = []any{managedTunnelJSON("recovered-tunnel", "", 25565)}
@@ -377,15 +377,15 @@ func TestPlayitTunnelCreateRecoversRemoteTunnelAfterIncompatibleResponse(t *test
 func TestDiscoverManagedPlayitTunnelIsConservative(t *testing.T) {
 	matching := playit.TunnelData{ID: "matching", Name: playit.ManagedTunnelName, TunnelType: "minecraft-java"}
 	unrelated := playit.TunnelData{ID: "unrelated", Name: "Another app", TunnelType: "minecraft-java"}
-	if remote, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{unrelated, matching}}, 25565, nil); !found || ambiguous || remote.data.ID != "matching" {
+	if remote, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{unrelated, matching}}, 25565, nil, playit.Java); !found || ambiguous || remote.data.ID != "matching" {
 		t.Fatalf("unique tunnel discovery = %+v, found=%v ambiguous=%v", remote, found, ambiguous)
 	}
 	second := matching
 	second.ID = "second"
-	if _, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{matching, second}}, 25565, nil); found || !ambiguous {
+	if _, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{matching, second}}, 25565, nil, playit.Java); found || !ambiguous {
 		t.Fatalf("duplicate tunnel discovery found=%v ambiguous=%v", found, ambiguous)
 	}
-	if _, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{unrelated}}, 25565, nil); found || ambiguous {
+	if _, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{unrelated}}, 25565, nil, playit.Java); found || ambiguous {
 		t.Fatalf("unrelated tunnel discovery found=%v ambiguous=%v", found, ambiguous)
 	}
 	var manual playit.TunnelData
@@ -394,11 +394,11 @@ func TestDiscoverManagedPlayitTunnelIsConservative(t *testing.T) {
 		t.Fatal("could not prepare manual Playit tunnel fixture")
 	}
 	manual.Name = "My manually created server"
-	if remote, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{manual}}, 25565, nil); !found || ambiguous || remote.data.ID != "manual" {
+	if remote, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{manual}}, 25565, nil, playit.Java); !found || ambiguous || remote.data.ID != "manual" {
 		t.Fatalf("manual matching tunnel discovery = %+v, found=%v ambiguous=%v", remote, found, ambiguous)
 	}
 	manual.AgentConfig.Fields[1].Value = "25566"
-	if _, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{manual}}, 25565, nil); found || ambiguous {
+	if _, found, ambiguous := discoverManagedPlayitTunnel(playit.RunData{Tunnels: []playit.TunnelData{manual}}, 25565, nil, playit.Java); found || ambiguous {
 		t.Fatalf("wrong-port tunnel discovery found=%v ambiguous=%v", found, ambiguous)
 	}
 }
@@ -415,8 +415,25 @@ func TestPlayitAgentCanBeRenamedWhileDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	var renameCalls atomic.Int32
+	var hideOrigin atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/tunnels/list" {
+			tunnels := []any{map[string]any{
+				"origin": map[string]any{
+					"type": "agent", "data": map[string]string{"agent_id": "another-agent", "agent_name": "Other agent"},
+				},
+			}}
+			if !hideOrigin.Load() {
+				tunnels = append(tunnels, map[string]any{
+					"origin": map[string]any{
+						"type": "agent", "data": map[string]string{"agent_id": "agent-id", "agent_name": "Original Playit name"},
+					},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"tunnels": tunnels}})
+			return
+		}
 		if r.URL.Path != "/agents/rename" {
 			http.NotFound(w, r)
 			return
@@ -436,9 +453,19 @@ func TestPlayitAgentCanBeRenamedWhileDisabled(t *testing.T) {
 	env.app.PlayitAPI = &playit.Client{BaseURL: provider.URL, HTTP: provider.Client(), AgentVersion: "1.0.10"}
 
 	var payload map[string]any
-	status, body := owner.do(http.MethodPut, "/api/playit/agent", map[string]string{"name": " Bonghos home "}, &payload)
+	var name map[string]string
+	status, body := owner.do(http.MethodGet, "/api/playit/agent", nil, &name)
+	if status != http.StatusOK || name["agent_name"] != "Original Playit name" {
+		t.Fatalf("read linked agent name: %d %s", status, body)
+	}
+	status, body = owner.do(http.MethodPut, "/api/playit/agent", map[string]string{"name": " Bonghos home "}, &payload)
 	if status != http.StatusOK || payload["agent_name"] != "Bonghos home" || payload["enabled"] != false {
 		t.Fatalf("rename disabled agent: %d %s", status, body)
+	}
+	hideOrigin.Store(true)
+	status, body = owner.do(http.MethodGet, "/api/playit/agent", nil, &name)
+	if status != http.StatusOK || name["agent_name"] != "Bonghos home" {
+		t.Fatalf("read last saved name with no matching tunnel: %d %s", status, body)
 	}
 	status, body = owner.do(http.MethodPut, "/api/playit/agent", map[string]string{"name": "  "}, nil)
 	if status != http.StatusBadRequest || renameCalls.Load() != 1 {
@@ -507,7 +534,7 @@ func TestPlayitRefreshHidesInactiveRemoteTunnelAddresses(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
 					"agent_id": "agent-id", "tunnels": test.tunnels, "pending": test.pending,
-					"permissions": map[string]string{"account_status": "verified"},
+					"permissions": map[string]any{"is_self_managed": true, "account_status": "verified"},
 				}})
 			}))
 			defer provider.Close()
@@ -555,7 +582,7 @@ func TestPlayitUpdateRecreatesMissingRemoteTunnel(t *testing.T) {
 		case "/v1/agents/rundata":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
 				"agent_id": "agent-id", "tunnels": []any{}, "pending": []any{},
-				"permissions": map[string]string{"account_status": "verified"},
+				"permissions": map[string]any{"is_self_managed": true, "account_status": "verified"},
 			}})
 		case "/v1/tunnels/config":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "fail", "data": "TunnelNotFound"})
@@ -605,7 +632,7 @@ func TestPlayitTunnelCreateAndMissingRemoteDelete(t *testing.T) {
 				tunnels = []any{managedTunnelJSON("tunnel-id", "public.example:25565", 25565)}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
-				"agent_id": "agent-id", "tunnels": tunnels, "pending": []any{}, "permissions": map[string]string{"account_status": "verified"},
+				"agent_id": "agent-id", "tunnels": tunnels, "pending": []any{}, "permissions": map[string]any{"is_self_managed": true, "account_status": "verified"},
 			}})
 		case "/tunnels/create":
 			tunnelCreated.Store(true)
@@ -660,7 +687,7 @@ func TestPlayitAutomaticSyncAdoptsExistingRemoteTunnel(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
 			"agent_id": "agent-id",
 			"tunnels":  []any{managedTunnelJSON("startup-tunnel", "startup.example:25565", 25565)},
-			"pending":  []any{}, "permissions": map[string]string{"account_status": "verified"},
+			"pending":  []any{}, "permissions": map[string]any{"is_self_managed": true, "account_status": "verified"},
 		}})
 	}))
 	defer provider.Close()
@@ -699,7 +726,7 @@ func TestPlayitAutomaticSyncCreatesMissingTunnel(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
 				"agent_id": "agent-id", "tunnels": []any{}, "pending": pending,
-				"permissions": map[string]string{"account_status": "guest"},
+				"permissions": map[string]any{"is_self_managed": true, "account_status": "guest"},
 			}})
 		case "/tunnels/create":
 			createCalls.Add(1)
@@ -842,7 +869,7 @@ func TestPlayitTunnelsRemainScopedWhenActiveProjectChanges(t *testing.T) {
 			// Keep returning the deleted tunnel to model stale provider data.
 			tunnels = append(tunnels, managedTunnelJSON("alpha-tunnel", "alpha.example:25565", 25565))
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
-				"agent_id": "shared-agent", "tunnels": tunnels, "pending": []any{},
+				"agent_id": "shared-agent", "permissions": map[string]bool{"is_self_managed": true}, "tunnels": tunnels, "pending": []any{},
 			}})
 		case "/tunnels/delete":
 			var data map[string]string
@@ -965,8 +992,8 @@ func TestPlayitAssignsSelectedDiscoveredTunnel(t *testing.T) {
 			unsupported := managedTunnelJSON("other", "other.example:25565", 25565)
 			unsupported["tunnel_type"] = "minecraft-bedrock"
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
-				"agent_id": "agent-id",
-				"tunnels":  []any{managedTunnelJSON("existing", "existing.example:25565", int(remotePort.Load())), unsupported},
+				"agent_id": "agent-id", "permissions": map[string]bool{"is_self_managed": true},
+				"tunnels": []any{managedTunnelJSON("existing", "existing.example:25565", int(remotePort.Load())), unsupported},
 			}})
 		case "/v1/tunnels/config":
 			var update struct {
@@ -1048,7 +1075,7 @@ func TestPlayitAssignsNamedTunnelWhileDisabled(t *testing.T) {
 				tunnels = append(tunnels, tunnel)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
-				"agent_id": "agent-id", "tunnels": tunnels,
+				"agent_id": "agent-id", "permissions": map[string]bool{"is_self_managed": true}, "tunnels": tunnels,
 			}})
 		case "/tunnels/create":
 			var request struct {
@@ -1164,7 +1191,7 @@ func TestPlayitChangesServerWithoutReplacingTunnel(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/agents/rundata":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
-				"agent_id": "agent-id",
+				"agent_id": "agent-id", "permissions": map[string]bool{"is_self_managed": true},
 				"tunnels": []any{
 					managedTunnelJSON("keep-this-tunnel", "public.example:32001", int(currentPort.Load())),
 					managedTunnelJSON("other-tunnel", "other.example:32002", 25577),

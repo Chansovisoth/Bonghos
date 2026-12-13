@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Chansovisoth/Bonghos/internal/files"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/security"
@@ -264,7 +265,11 @@ func (a *App) duplicateServer(opID string, source, clone *instance.Instance, sou
 		return
 	}
 	a.Operations.SetStage(opID, operations.StageMoving, "Copying server files")
-	if err := files.CopyTree(sourcePath, copyPath); err != nil {
+	var exclude func(string) bool
+	if source.ServerType == game.Hytale {
+		exclude = excludeHytaleIdentity
+	}
+	if err := files.CopyTreeFiltered(sourcePath, copyPath, nil, exclude); err != nil {
 		fail(err)
 		return
 	}
@@ -294,4 +299,12 @@ func (a *App) duplicateServer(opID string, source, clone *instance.Instance, sou
 		return
 	}
 	a.finishInstall(opID, clone)
+}
+
+// Keep credentials and previous update payloads out of the new installation.
+func excludeHytaleIdentity(rel string) bool {
+	name := strings.ToLower(filepath.Base(rel))
+	return name == "auth.enc" || name == "auth.key" || strings.HasPrefix(name, "auth.enc.") || strings.HasPrefix(name, "auth.key.") ||
+		name == ".hytale-downloader-credentials.json" || name == "hytale_discoverymodule" ||
+		name == "discoverymodule.json" || strings.HasPrefix(name, "discoverymodule.json.") || rel == "updater"
 }

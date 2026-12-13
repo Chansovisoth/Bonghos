@@ -81,6 +81,7 @@ type PersistedState struct {
 	LastExitCode    int             `json:"last_exit_code"`
 	LastSignal      string          `json:"last_signal"`
 	LastClass       string          `json:"last_classification"`
+	HytaleBackups   bool            `json:"hytale_backups,omitempty"`
 	HytaleUpdates   bool            `json:"hytale_updates,omitempty"`
 	ReloadsLaunch   bool            `json:"reloads_launch,omitempty"`
 	RestartCount    int             `json:"restart_count"`
@@ -176,6 +177,7 @@ func (s *Supervisor) snapshotLocked() PersistedState {
 		ScriptPID: s.scriptPID, JavaPID: s.findJavaPID(), PGID: s.pgid,
 		LastExitCode: s.lastExitCode, LastSignal: s.lastSignal,
 		LastClass: s.lastClass, RestartCount: s.restartCount,
+		HytaleBackups: s.cfg.Profile.ID == game.Hytale && s.cfg.PrepareLaunch != nil,
 		HytaleUpdates: s.cfg.Profile.ID == game.Hytale,
 		ReloadsLaunch: s.cfg.PrepareLaunch != nil,
 		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),

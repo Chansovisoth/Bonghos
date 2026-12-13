@@ -230,20 +230,35 @@ func (m *Manager) SaveUpload(rel string, r io.Reader) (int64, error) {
 	if limit <= 0 {
 		limit = 4 << 30
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	// Keep the previous file usable until the entire replacement is durable.
+	mode := os.FileMode(0o644)
+	if info, err := os.Lstat(p); err == nil {
+		if !info.Mode().IsRegular() {
+			return 0, errors.New("upload destination must be a regular file")
+		}
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	f, err := os.CreateTemp(filepath.Dir(p), ".bonghos-upload-*")
 	if err != nil {
 		return 0, err
 	}
+	defer os.Remove(f.Name())
 	n, err := io.Copy(f, io.LimitReader(r, limit+1))
-	cerr := f.Close()
 	if n > limit {
-		os.Remove(p)
-		return n, errors.New("upload exceeds size limit")
+		err = errors.New("upload exceeds size limit")
 	}
-	if err != nil {
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
 		return n, err
 	}
-	return n, cerr
+	return n, os.Rename(f.Name(), p)
 }
 
 // Search finds filenames containing q (case-insensitive), capped at 500 hits.
@@ -311,6 +326,11 @@ func CopyTree(src, dst string) error {
 
 // CopyTreeWithProgress reports bytes written to regular files as they are copied.
 func CopyTreeWithProgress(src, dst string, onWrite func(int64)) error {
+	return CopyTreeFiltered(src, dst, onWrite, nil)
+}
+
+// CopyTreeFiltered skips excluded paths before opening or copying any contents.
+func CopyTreeFiltered(src, dst string, onWrite func(int64), exclude func(string) bool) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -318,6 +338,12 @@ func CopyTreeWithProgress(src, dst string, onWrite func(int64)) error {
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
 			return err
+		}
+		if exclude != nil && exclude(filepath.ToSlash(rel)) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		out := filepath.Join(dst, rel)
 		switch {

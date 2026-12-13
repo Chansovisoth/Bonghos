@@ -45,6 +45,7 @@ func (a *App) handleBotList(w http.ResponseWriter, _ *http.Request) {
 }
 
 type integrationServer struct {
+	ServerType   string `json:"server_type"`
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	LocalAddress string `json:"local_address,omitempty"`
@@ -57,7 +58,7 @@ func (a *App) integrationServers() ([]integrationServer, error) {
 	}
 	servers := make([]integrationServer, 0, len(instances))
 	for _, inst := range instances {
-		servers = append(servers, integrationServer{ID: inst.ID, Name: inst.DisplayName})
+		servers = append(servers, integrationServer{ID: inst.ID, Name: inst.DisplayName, ServerType: inst.ServerType})
 	}
 	return servers, nil
 }

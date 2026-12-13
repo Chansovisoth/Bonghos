@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-const playitIPCVersion = 2
-
 var errUnsupportedIPC = errors.New("unsupported Playit IPC protocol")
 
 // AgentStatus is the daemon's own lifecycle state. A running process is not
@@ -44,7 +42,7 @@ func ManagedAgentStatus(ctx context.Context, home string) AgentStatus {
 	status, err := queryAgentStatus(conn)
 	if err != nil {
 		if errors.Is(err, errUnsupportedIPC) {
-			return AgentStatus{Phase: "incompatible", Error: "The installed Playit agent does not support status checks; update playitd"}
+			return AgentStatus{Phase: "incompatible", Error: "Bonghos cannot read this Playit agent’s status. Check that both are up to date."}
 		}
 		return AgentStatus{Phase: "starting"}
 	}
@@ -65,11 +63,14 @@ func queryAgentStatus(conn io.ReadWriter) (AgentStatus, error) {
 	if err := decoder.Decode(&hello); err != nil {
 		return AgentStatus{}, err
 	}
-	if hello.Kind != "hello" || hello.Data.Protocol.Version != playitIPCVersion {
+	// Both protocols use the same lifecycle query. Echo the daemon's
+	// advertised version and require it on the matching response.
+	version := hello.Data.Protocol.Version
+	if hello.Kind != "hello" || (version != 2 && version != 3) {
 		return AgentStatus{}, errUnsupportedIPC
 	}
 	if err := encoder.Encode(map[string]any{
-		"ipc_version": playitIPCVersion,
+		"ipc_version": version,
 		"request_id":  1,
 		"request":     map[string]string{"type": "get_state"},
 	}); err != nil {
@@ -90,7 +91,7 @@ func queryAgentStatus(conn io.ReadWriter) (AgentStatus, error) {
 		if envelope.Kind != "response" || envelope.Data.RequestID != 1 {
 			continue
 		}
-		if envelope.Data.Version != playitIPCVersion {
+		if envelope.Data.Version != version {
 			return AgentStatus{}, errUnsupportedIPC
 		}
 		var response struct {

@@ -355,6 +355,14 @@ func PrepareSupervisorLaunch(ctx context.Context, home string, db *sql.DB, origi
 	if err != nil {
 		return game.Launch{}, nil, err
 	}
+	if profile.ID == game.Hytale {
+		// Use a private directory per server, outside the live tree being archived.
+		dir := config.ServerRuntimePath(home, inst.ID, ".hytale-backups")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return game.Launch{}, nil, err
+		}
+		launch.Args = slices.Insert(launch.Args, len(launch.Args)-2, "--backup-dir", dir)
+	}
 	if launch.Endpoints == nil {
 		launch.Endpoints, err = profile.Endpoints(inst.AbsoluteDir(home))
 		if err != nil {
@@ -413,13 +421,13 @@ func (a *App) checkLaunchEndpoints(inst *instance.Instance, p game.Profile, endp
 	}
 	tunnels := playit.Store{DB: a.Instances.DB}
 	for i, e := range endpoints {
-		if playitLoopbackTCP(e) {
+		if playitLoopback(e) {
 			var owner int64
-			if i == 0 && p.MinecraftJava {
+			if i == 0 && playitGameType(p) == playitEndpointType(e) {
 				owner = inst.ID
 			}
-			if err := tunnels.CheckForwardingRange(owner, e.Port, e.LastPort()); err != nil {
-				return fmt.Errorf("TCP port %d: %w", e.Port, err)
+			if err := tunnels.CheckForwardingRange(owner, e.Port, e.LastPort(), playitEndpointType(e)); err != nil {
+				return fmt.Errorf("%s port %d: %w", strings.ToUpper(e.Protocol), e.Port, err)
 			}
 		}
 		network := e.Protocol

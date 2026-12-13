@@ -21,6 +21,9 @@ func TestClientClaimAndAuthenticatedRunData(t *testing.T) {
 			}
 			var request map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&request)
+			if request["agent_type"] != "self-managed" {
+				t.Errorf("claim type = %q", request["agent_type"])
+			}
 			if request["version"] != "playit 1.0.10" {
 				t.Errorf("claim version = %q", request["version"])
 			}
@@ -36,7 +39,7 @@ func TestClientClaimAndAuthenticatedRunData(t *testing.T) {
 					"id": "remote-tunnel", "name": ManagedTunnelName, "tunnel_type": "minecraft-java",
 					"agent_config": map[string]any{"fields": []map[string]string{{"name": "local_port", "value": "25565"}}},
 				}}, "pending": []any{},
-				"permissions": map[string]string{"account_status": "verified"},
+				"permissions": map[string]any{"is_self_managed": true, "account_status": "verified"},
 			}})
 		case "/login/guest":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]string{"session_key": "guest-session"}})
@@ -98,7 +101,7 @@ func TestClientClaimAndAuthenticatedRunData(t *testing.T) {
 		t.Fatalf("ClaimExchange = %q, %v", secret, err)
 	}
 	runData, err := client.RunData(context.Background(), secret)
-	if err != nil || runData.AgentID != "agent-id" || runData.Permissions.AccountStatus != "verified" ||
+	if err != nil || runData.AgentID != "agent-id" || !runData.Permissions.IsSelfManaged || runData.Permissions.AccountStatus != "verified" ||
 		len(runData.Tunnels) != 1 || runData.Tunnels[0].Name != ManagedTunnelName ||
 		runData.Tunnels[0].TunnelType != "minecraft-java" || len(runData.Tunnels[0].AgentConfig.Fields) != 1 {
 		t.Fatalf("RunData = %+v, %v", runData, err)

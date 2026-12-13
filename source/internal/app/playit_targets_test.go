@@ -98,7 +98,7 @@ func TestPlayitTunnelTargetsAndSharedPortHandoff(t *testing.T) {
 				t.Errorf("invalid origin update: %+v, %v", req, err)
 			}
 		case "/v1/agents/rundata":
-			data = map[string]any{"agent_id": "agent-id", "tunnels": []any{managedTunnelJSON(tunnelID, public, port)}}
+			data = map[string]any{"agent_id": "agent-id", "permissions": map[string]bool{"is_self_managed": true}, "tunnels": []any{managedTunnelJSON(tunnelID, public, port)}}
 		default:
 			t.Errorf("unexpected provider request: %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -180,5 +180,62 @@ func TestPlayitTunnelTargetsAndSharedPortHandoff(t *testing.T) {
 	}
 	if got := disableCalls.Load(); got != 4 {
 		t.Fatalf("disable called %d times, want 4", got)
+	}
+}
+
+func TestPlayitDashboardTunnelsAreReadOnly(t *testing.T) {
+	env := newTestEnv(t)
+	server := env.newServerProject(t, "playit-dashboard")
+	owner := updateOwner(t, env)
+	if _, err := env.app.Playit.BeginClaim(playit.AccountModeAccount, "0123456789", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.Playit.CompleteVerifiedClaim("agent-secret", "agent-id", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.app.Playit.SetPreference(false, playit.AccountModeAccount, playit.ManagementBonghos, 0); err != nil {
+		t.Fatal(err)
+	}
+	store := env.app.Playit.ForServer(server.ID)
+	if err := store.SaveTunnel("saved", "old.example:25565", 25565); err != nil {
+		t.Fatal(err)
+	}
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/agents/rundata" {
+			t.Errorf("unexpected provider operation: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		tunnel := managedTunnelJSON("new", "hytale.example:32001", 5520)
+		tunnel["tunnel_type"] = "hytale"
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
+			"agent_id": "agent-id", "permissions": map[string]bool{"is_self_managed": false},
+			"tunnels": []any{tunnel, managedTunnelJSON("saved", "fresh.example:25566", 25566)},
+		}})
+	}))
+	defer provider.Close()
+	env.app.PlayitAPI = &playit.Client{BaseURL: provider.URL, HTTP: provider.Client()}
+	var host playitPayload
+	if status, body := owner.do(http.MethodGet, "/api/playit?scope=host", nil, &host); status != http.StatusOK {
+		t.Fatalf("read: %d %s", status, body)
+	}
+	if host.CanManageTunnels || len(host.Connections) != 0 || len(host.Tunnels) != 2 || host.Tunnels[0].Assignable || host.Tunnels[0].LocalPort != 5520 || host.Tunnels[1].PublicAddress != "fresh.example:25566" || host.Tunnels[1].LocalPort != 25566 {
+		t.Fatalf("wrong dashboard view: %+v", host.Tunnels)
+	}
+	for _, req := range []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{"PUT", "/tunnel/target?scope=host", map[string]any{"tunnel_id": "new", "local_port": 5521}},
+		{"PUT", "/tunnel/target?scope=host", map[string]any{"tunnel_id": "saved", "server_id": server.ID}},
+		{"POST", "/named-tunnels?scope=host", map[string]any{"name": "new tunnel", "tunnel_type": "hytale"}},
+		{"DELETE", "/tunnel?server_id=" + itoa(server.ID), nil},
+	} {
+		if status, body := owner.do(req.method, "/api/playit"+req.path, req.body, nil); status != http.StatusForbidden {
+			t.Fatalf("%s: %d %s", req.path, status, body)
+		}
+	}
+	if row, err := store.Config(); err != nil || row.TunnelID != "saved" || row.LocalPort != 25565 || row.ForwardingPaused {
+		t.Fatalf("changed saved assignment: %+v %v", row, err)
 	}
 }

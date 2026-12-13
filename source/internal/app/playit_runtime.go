@@ -123,19 +123,16 @@ func (a *App) stopForegroundPlayit() {
 	cancel := a.playitCancel
 	done := a.playitDone
 	a.playitRuntimeMu.Unlock()
-	stopped := cancel == nil
+	// RunManagedAgent cleans up its own socket on exit. The systemd agent
+	// can still be using that same path when only the panel restarts.
 	if cancel != nil {
 		cancel()
 		if done != nil {
 			select {
 			case <-done:
-				stopped = true
 			case <-time.After(5 * time.Second):
 			}
 		}
-	}
-	if stopped {
-		playit.CleanupRuntime(a.Home)
 	}
 }
 

@@ -88,6 +88,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/playit/external", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitExternal)))
 	mux.HandleFunc("POST /api/playit/guest-login", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitGuestLogin)))
 	mux.HandleFunc("POST /api/playit/refresh", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitRefresh)))
+	mux.HandleFunc("GET /api/playit/agent", a.requirePerm(authorization.PermPlayitManage, a.handlePlayitAgentName))
 	mux.HandleFunc("PUT /api/playit/agent", a.requirePerm(authorization.PermPlayitManage, a.playitRequest(a.handlePlayitAgentRename)))
 
 	// --- notification bots -------------------------------------------------
@@ -139,6 +140,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/servers/slug-preview", a.requireAuth(a.handleSlugPreview))
 
 	// --- imports ------------------------------------------------------------
+	mux.HandleFunc("POST /api/imports/hytale", a.requirePerm(authorization.PermImportManage, a.handleHytaleDownload))
+	mux.HandleFunc("GET /api/imports/hytale/{id}", a.requirePerm(authorization.PermImportManage, a.handleHytaleDownload))
 	mux.HandleFunc("POST /api/imports/upload", a.requirePerm(authorization.PermImportManage, a.handleImportUpload))
 	mux.HandleFunc("POST /api/imports/url", a.requirePerm(authorization.PermImportManage, a.handleImportURL))
 	mux.HandleFunc("POST /api/imports/local-archive", a.requirePerm(authorization.PermImportManage, a.handleImportLocal))

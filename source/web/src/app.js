@@ -476,7 +476,7 @@ function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
       el("div", { class: "modal-heading" },
         el("h2", {}, title),
         el("button", { class: "modal-close", type: "button", "aria-label": "Close dialog", onclick: close },
-          el("span", { "aria-hidden": "true" }, "×"))),
+          solarIcon("close-linear"))),
       ...bodyNodes,
       el("div", { class: "actions" + (confirmActions ? " modal-confirm-actions" : "") },
         ...orderedActions.map(([label, cls, fn, icon]) => {
@@ -847,6 +847,7 @@ function demoBotRoute(method, botID, routeID, test, payload) {
 
 let demoBotRouteID = Math.max(...DEMO_BOTS.flatMap((bot) => bot.routes.map((route) => route.id)));
 const DEMO_PLAYIT = {
+  can_manage_tunnels: true,
   enabled: false, account_mode: "guest", management_mode: "none",
   secret_configured: false, agent_id: "", agent_name: "", guest_saved: false,
   claim_pending: false, claim_account_mode: "",
@@ -873,8 +874,8 @@ function demoPlayitConfig() {
     ...DEMO_PLAYIT,
     agent_online: DEMO_PLAYIT.enabled && DEMO_PLAYIT.secret_configured,
     servers: DEMO_SERVERS.map((server) => ({
-      id: server.id, name: server.display_name,
-      local_address: serverGameType(server).startsWith("minecraft-java-") ? `127.0.0.1:${25564 + server.id}` : "",
+      id: server.id, name: server.display_name, server_type: serverGameType(server),
+      local_address: serverGameType(server) === "hytale" ? "127.0.0.1:5520" : serverGameType(server).startsWith("minecraft-java-") ? `127.0.0.1:${25564 + server.id}` : "",
     })),
     connections,
     named_tunnels: [...demoPlayitNamed[DEMO_PLAYIT.account_mode].values()],
@@ -1355,7 +1356,7 @@ async function demoApi(path, opts = {}) {
         throw new Error("An unassigned tunnel already has that name");
       }
       const id = ++demoPlayitNamedID;
-      const draft = { id, name, reserved: true, public_address: `203.0.113.42:${32000 + id}` };
+      const draft = { id, name, tunnel_type: opts.json.tunnel_type || "minecraft-java", reserved: true, public_address: `203.0.113.42:${32000 + id}` };
       drafts.set(draft.id, draft);
       return draft;
     }
@@ -1376,9 +1377,14 @@ async function demoApi(path, opts = {}) {
       const source = draft || existing || discovered;
       if (!source) throw new Error("This tunnel is unavailable for assignment");
       const id = existingID || `demo-${mode}-named-${namedID}`;
-      const port = serverID ? 25564 + serverID : localPort;
+      const tunnelType = source.tunnel_type || "minecraft-java";
+      const selected = current.servers.find((entry) => entry.id === serverID);
+      if (serverID && (!selected?.local_address || (selected.server_type === "hytale") !== (tunnelType === "hytale"))) {
+        throw new Error("Choose a server matching this tunnel’s game type");
+      }
+      const port = serverID ? Number(selected.local_address.split(":").pop()) : localPort;
       if (current.connections.some((route) => route.tunnel_id !== id &&
-          ((serverID && route.server_id === serverID) || route.local_port === port))) {
+          ((serverID && route.server_id === serverID) || ((route.tunnel_type || "minecraft-java") === tunnelType && route.local_port === port)))) {
         throw new Error("This local port is reserved by another Playit tunnel");
       }
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Enter a local port from 1 to 65535");
@@ -1386,7 +1392,7 @@ async function demoApi(path, opts = {}) {
       if (existing?.server_id) servers.delete(existing.server_id);
       ports.delete(id);
       const paused = !!serverID && S.serverStates[serverID]?.state !== "running";
-      const route = { tunnel_id: id, name: source.name, public_address: source.public_address, local_port: port,
+      const route = { tunnel_id: id, tunnel_type: tunnelType, name: source.name, public_address: source.public_address, local_port: port,
         server_id: serverID || 0, status: paused ? "paused" : "configured", forwarding_paused: paused };
       if (serverID) servers.set(serverID, route);
       else ports.set(id, { ...route, target_mode: "port" });
@@ -1442,6 +1448,7 @@ async function demoApi(path, opts = {}) {
       else demoPlayitExternal.set(serverID, { server_id: serverID, external: true, ...opts.json });
       return null;
     }
+    if (method === "GET" && clean === "/playit/agent") return { agent_name: DEMO_PLAYIT.agent_name };
     if (method === "PUT" && clean === "/playit/agent") {
       const name = String(opts.json?.name || "").trim();
       if (!name) throw new Error("Enter a valid Playit agent name");
@@ -5936,6 +5943,80 @@ function validHytaleBindAddress(value) {
   catch { return false; }
 }
 
+function manageHytaleMods(server, directory) {
+  const endpoint = (suffix = "") => fileScopeEndpoint("/files" + suffix, { project: server });
+  const list = el("div", { class: "hytale-mod-list" });
+  const status = el("p", { class: "muted", role: "status" }, "Loading mods…");
+  const input = el("input", { type: "file", accept: ".jar,.zip", multiple: true, hidden: "" });
+  const upload = el("button", { class: "btn primary small", disabled: "", onclick: () => input.click() },
+    solarIcon("upload-linear"), "Upload mods");
+  let entries = [];
+  let busy = false;
+  modal("Hytale mods", [
+    el("div", { class: "hytale-mod-row" }, el("span", { class: "mono" }, directory), upload, input),
+    list, status,
+  ], [["Done", "ghost", (close) => close()]], () => clearScreenCaption(list));
+  async function refresh(action) {
+    if (busy) return;
+    busy = true;
+    upload.disabled = true;
+    list.inert = true;
+    const focused = document.activeElement?.dataset.mod;
+    try {
+      if (action) await action();
+      entries = await api(appendFileQuery(appendFileQuery(endpoint(), "path", directory), "view", "mods")) || [];
+      clearScreenCaption(list);
+      list.replaceChildren();
+      for (const entry of entries) {
+        if (entry.is_dir || !/\.(jar|zip)(\.disabled)?$/i.test(entry.name)) continue;
+        const name = entry.name.replace(/\.disabled$/i, "");
+        const enabled = entry.name === name;
+        const toggle = el("button", {
+          class: "bot-power" + (enabled ? " is-on" : ""), role: "switch", "aria-checked": String(enabled),
+          "aria-label": "Enable " + name, "data-mod": name,
+          onclick: () => refresh(() => api(endpoint("/rename"), { method: "POST", json: {
+            from: entry.path, to: directory + "/" + name + (enabled ? ".disabled" : ""),
+          } })),
+        }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
+        el("span", { class: "bot-power-label" }, enabled ? "On" : "Off"));
+        const remove = attachScreenCaption(el("button", {
+          class: "btn small danger icon-button", "aria-label": "Remove " + name,
+          onclick: () => confirmModal("Remove mod", "Delete " + name + " from " + server.display_name + "?", "Delete",
+            () => refresh(() => api(endpoint("/delete"), { method: "POST", json: { path: entry.path, confirm: true } }))),
+        }, solarIcon("trash-bin-trash-linear")), "Remove mod");
+        list.append(el("div", { class: "hytale-mod-row" }, el("strong", { title: name }, name), toggle, remove));
+      }
+      const hint = serverIsOnline(server) ? "Restart Hytale to apply changes." : "Changes apply on the next start.";
+      status.textContent = list.childElementCount ? hint : "No mods yet. Upload a trusted .jar or .zip file.";
+    } catch (error) { status.textContent = error.message; }
+    finally {
+      busy = false;
+      list.inert = false;
+      upload.disabled = false;
+      if (focused) list.querySelector('[data-mod="' + CSS.escape(focused) + '"]')?.focus();
+    }
+  }
+  input.onchange = () => {
+    const files = [...input.files];
+    input.value = "";
+    if (!files.length) return;
+    if (files.some((file) => !/\.(jar|zip)$/i.test(file.name))) return toast("Choose .jar or .zip mods.", "err");
+    const replace = files.some((file) => entries.some((entry) => entry.name === file.name));
+    if (files.some((file) => entries.some((entry) => entry.name === file.name + ".disabled"))) {
+      return toast("Enable the disabled mod before replacing it.", "err");
+    }
+    const send = () => refresh(async () => {
+      const body = new FormData();
+      for (const file of files) body.append("file", file);
+      status.textContent = "Uploading mods…";
+      await api(appendFileQuery(endpoint("/upload"), "path", directory), { method: "POST", body });
+    });
+    if (replace) confirmModal("Replace mods", "Replace existing mods with matching filenames?", "Replace", send);
+    else void send();
+  };
+  void refresh();
+}
+
 async function pageConfiguration(main) {
   const d = await api(serverScopedPath("/configuration?view=summary"));
   if (!main.isConnected) return;
@@ -6350,6 +6431,11 @@ async function pageConfiguration(main) {
     hytale ? el("div", { class: "grid cols-2 hytale-images" }, iconCard, hytaleDiscoveryCard(inst, d.discovery_configured)) : iconCard,
     el("h2", {}, hytale ? "Configuration files" : terraria ? "serverconfig.txt" : "server.properties"),
     serverPropertiesCard,
+    hytale && can("server.files.manage") ? el("div", { class: "hytale-mod-row" },
+      el("h2", {}, "Mods"),
+      el("button", { class: "btn small", onclick: () => manageHytaleMods(inst,
+        d.mods_path || (d.configuration_path?.startsWith("Server/") ? "Server/mods" : "mods")) },
+        solarIcon("folder-linear"), "Manage mods")) : null,
     el("h2", {}, "Automation"),
     automationCard,
     bottomActions);
@@ -6362,24 +6448,21 @@ async function pageConfiguration(main) {
     (control?.closest(".field-row") || control || serverPropertiesCard).scrollIntoView({ block: "center" });
   }
   if (!showJava) return;
-  api(configPath() + "&view=discovery").then(({ scripts, java }) => {
-    if (!javaSel.isConnected) return;
-    const scriptOptions = (scripts || []).map((script) => el("option", { value: script.path },
-      `${script.path} (${script.modloader || "unknown"}, score ${script.score})`));
-    if (!scriptOptions.some((option) => option.value === startupScript)) scriptOptions.unshift(scriptSel.options[0]);
-    const javaOptions = [el("option", { value: "auto" }, hytale ? "Automatic (Java 25)" : "Automatic"),
-      ...(java || []).filter((install) => !hytale || install.version === "25").map((install) => el("option", { value: install.path }, `${install.version} — ${install.path}`))];
-    if (!javaOptions.some((option) => option.value === javaSelection)) javaOptions.push(javaSel.options[0]);
-    scriptSel.replaceChildren(...scriptOptions);
-    javaSel.replaceChildren(...javaOptions);
-    scriptSel.value = startupScript;
-    javaSel.value = javaSelection;
-    scriptSel.disabled = !(scripts || []).length;
-    javaSel.disabled = false;
-    discoveryStatus.remove();
-  }).catch(() => {
-    if (discoveryStatus.isConnected) discoveryStatus.textContent = hytale ? "Java installations could not be loaded." : "Startup scripts and Java installations could not be loaded.";
-  });
+  const { scripts, java } = d;
+  const scriptOptions = (scripts || []).map((script) => el("option", { value: script.path },
+    `${script.path} (${script.modloader || "unknown"}, score ${script.score})`));
+  if (!scriptOptions.some((option) => option.value === startupScript)) scriptOptions.unshift(scriptSel.options[0]);
+  const javaOptions = [el("option", { value: "auto" }, hytale ? "Automatic (Java 25)" : "Automatic"),
+    ...(java || []).filter((install) => !hytale || install.version === "25").map((install) => el("option", { value: install.path }, `${install.version} — ${install.path}`))];
+  if (!javaOptions.some((option) => option.value === javaSelection)) javaOptions.push(javaSel.options[0]);
+  scriptSel.replaceChildren(...scriptOptions);
+  javaSel.replaceChildren(...javaOptions);
+  scriptSel.value = startupScript;
+  javaSel.value = javaSelection;
+  scriptSel.disabled = !(scripts || []).length;
+  javaSel.disabled = false;
+  if (hytale && javaOptions.length === 1) discoveryStatus.textContent = "Install Java 25 on the host before starting the server.";
+  else discoveryStatus.remove();
 }
 
 
@@ -6576,14 +6659,15 @@ async function pageBackups(main) {
       onclick: () => {
         closeActionMenus();
         trigger.focus({ preventScroll: true });
-        if (!java && serverIsOnline(server)) {
+        if (!java && game !== "hytale" && serverIsOnline(server)) {
           toast("Stop the server before creating a backup.", "err");
           return;
         }
         confirmArchive({
           title: label, previewPath: `/servers/${server.id}/backups/preview?type=${type}`,
           label: "Create", icon: "archive-linear",
-          message: java ? "Online backups briefly pause world saving." : "",
+          message: java ? "Online backups briefly pause world saving."
+            : game === "hytale" && serverIsOnline(server) && type !== "configuration" ? "Hytale will save all worlds and take a snapshot while players stay connected." : "",
           run: () => createBackup(server, type, label),
         });
       },
@@ -7094,7 +7178,8 @@ function scheduleForm(server, s = null, duplicate = false) {
   const action = el("select", {},
     ...[["restart_server", "Restart server"], ["stop_server", "Stop server"], ["start_server", "Start server"],
       ["send_console_command", "Run console command"], ["broadcast_message", "Broadcast message"],
-      ["save_all", "Save world"], ["create_backup", "Create backup"]]
+      ["save_all", serverGameType(server) === "hytale" ? "Save all worlds" : "Save world"], ["create_backup", "Create backup"]]
+      .filter(([value]) => value !== "save_all" || serverGameType(server) !== "minecraft-bedrock-vanilla")
       .map(([value, label]) => el("option", { value, selected: initialAction === value ? "" : null }, label)));
   const actionDetailHost = el("div", { class: "schedule-action-detail" });
   const command = el("input", { value: initialPayload.command || "", placeholder: "say Server restart in 5 minutes", spellcheck: "false" });
@@ -8676,8 +8761,9 @@ function openHytaleUpdate(server) {
   const message = el("p", { class: "muted", role: "status" }, "Checking for updates…");
   let details;
   let busy = false;
+  const maintenance = el("div", { class: "field-row", hidden: "" });
   const close = modal("Update Hytale", [
-    el("p", { class: "muted server-directory-path" }, server.display_name), message,
+    el("p", { class: "muted server-directory-path" }, server.display_name), message, maintenance,
   ], [
     ["Cancel", "ghost", (dismiss) => dismiss(), "close-circle-linear"],
     ["Download update", "primary", () => {
@@ -8699,8 +8785,28 @@ function openHytaleUpdate(server) {
     const available = details.stage === "available" && !!details.version;
     const needsAuth = !staged && details.hytale_auth === "required";
     const active = ["downloading", "applying_update", "starting_after_update"].includes(details.stage);
-    message.textContent = !details.running ? "Start the server to use Hytale’s updater."
-      : !details.supported ? "Hytale needs the Server folder, Assets.zip and its launcher. Run update setup in Console if the launcher is missing."
+    const repair = !details.supported;
+    const rollback = !repair && details.rollback_version;
+    maintenance.hidden = !can("server.import.manage") || !(repair || rollback) || active || staged;
+    if (!maintenance.hidden) {
+      const label = repair ? "Repair layout" : "Roll back to " + rollback;
+      const action = el("button", { type: "button", class: "btn", disabled: details.running ? "" : null,
+        onclick: () => confirmModal(label, repair
+          ? "Move game files into Server/ and restore missing launcher scripts? Your worlds and settings will be kept."
+          : "Replace the game files with Hytale " + rollback + "? Current saves and mods will be kept. Back up your world first in case it requires a newer version.",
+        label, async () => {
+          try {
+            await api(path + (repair ? "/repair-layout" : "/rollback"), { method: "POST", json: { confirm: true, version: rollback || "" } });
+            close();
+            navigate("servers");
+          } catch (error) { toast(error.message, "err"); }
+        }),
+      }, label);
+      maintenance.replaceChildren(action);
+      if (details.running) maintenance.append(el("span", { class: "hint" }, repair ? "Stop Hytale to repair the layout." : "Stop Hytale to roll back."));
+    }
+    message.textContent = repair ? "The Hytale updater needs a Server folder and launcher scripts."
+      : !details.running ? "Start the server to use Hytale’s updater."
       : staged && !details.can_apply ? "Stop and start the server once to load the new supervisor. The update will stay ready to apply."
       : needsAuth ? "Sign in to Hytale in Console before downloading updates."
       : details.error || (staged ? `Hytale ${details.version || ""} is ready to apply.`
@@ -9976,7 +10082,11 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
       });
     },
   }, solarIcon("check-linear")), "Apply update") : null;
-  const controls = el("div", { class: "operation-controls" }, pause, cancel, applyUpdate);
+  const signIn = op.kind === "install-hytale" ? attachScreenCaption(el("button", {
+    class: "btn primary icon-button", type: "button", "aria-label": "Sign in to download Hytale",
+    onclick: () => showHytaleDownload(op.id),
+  }, solarIcon("key-linear")), "Sign in to download Hytale") : null;
+  const controls = el("div", { class: "operation-controls" }, signIn, pause, cancel, applyUpdate);
   const card = el("div", { class: "card list-card operation-card transfer-pixels"
     + (updating ? " operation-update" : ""), "data-op": op.id },
     artwork, el("div", { class: "operation-body" },
@@ -9997,8 +10107,8 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
     const pct = knownTotal ? Math.max(0, Math.min(100, hytaleUpdate && Number.isFinite(next.percentage) ? next.percentage : done / total * 100)) : 0;
     const serverID = next.instance_id || op.instance_id;
     const server = serverID ? S.servers.find((entry) => entry.id === serverID) : null;
-    const kinds = { "install-vanilla-java": "Minecraft Java", "install-bedrock": "Minecraft Bedrock", "import-url": "Server archive" };
-    const gameTypes = { "install-vanilla-java": "minecraft-java-vanilla", "install-bedrock": "minecraft-bedrock-vanilla" };
+    const kinds = { "install-hytale": "Hytale", "install-vanilla-java": "Minecraft Java", "install-bedrock": "Minecraft Bedrock", "import-url": "Server archive" };
+    const gameTypes = { "install-hytale": "hytale", "install-vanilla-java": "minecraft-java-vanilla", "install-bedrock": "minecraft-bedrock-vanilla" };
     const fallbackType = next.detail?.server_type || op.detail?.server_type || gameTypes[next.kind] || "other";
     const nextIconSource = server
       ? `${server.id}:${server.icon_revision}:${server.demo_icon}:${serverGameType(server)}`
@@ -10007,7 +10117,7 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
       artwork.replaceChildren(serverCardIcon(server || { server_type: fallbackType }, { fallbackOnly: !server }));
       iconSource = nextIconSource;
     }
-    const titles = { receiving_upload: cancelUpload ? "Uploading" : "Receiving files", verifying_download: "Verifying",
+    const titles = { awaiting_authorization: "Sign in to Hytale", receiving_upload: cancelUpload ? "Uploading" : "Receiving files", verifying_download: "Verifying",
       validating_installation: "Checking files", moving_to_destination: next.kind === "duplicate-server" ? "Copying" : moving ? "Moving" : "Installing",
       detecting_server_root: "Finding files", detecting_startup_script: "Checking startup",
       detecting_java: "Checking Java", detecting_jvm_configuration: "Checking JVM",
@@ -10057,7 +10167,8 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
       applyUpdate.hidden = !staged || !running || !supported || next.supported === false
         || !can("server.console.use") || !can("server.restart");
     }
-    controls.hidden = pause.hidden && cancel.hidden && (!applyUpdate || applyUpdate.hidden);
+    if (signIn) signIn.hidden = next.stage !== "awaiting_authorization" || !canManage;
+    controls.hidden = pause.hidden && cancel.hidden && (!applyUpdate || applyUpdate.hidden) && (!signIn || signIn.hidden);
     const pauseLabel = paused ? "Resume download" : "Pause download";
     if (pause.getAttribute("aria-label") !== pauseLabel) {
       pause.setAttribute("aria-label", pauseLabel);
@@ -10112,6 +10223,10 @@ function updateOperation(op, type) {
   if (isUpdateOperation(op) && type === "server_operation_snapshot" && can("server.import.manage")) {
     if (op.stage === "completed") toast(op.kind === "update-server" ? "Server updated" : "Server rolled back", "ok");
     if (op.stage === "failed") toast(op.error || "Server update failed", "err");
+  }
+  if (["hytale-rollback", "hytale-repair-layout"].includes(op.kind) && op.stage === "completed") {
+    toast(op.kind === "hytale-rollback" ? "Hytale rolled back" : "Hytale layout repaired", "ok");
+    if (S.page === "servers") renderPage();
   }
   const host = $("#ops-host");
   if (!host) return;
@@ -10223,6 +10338,7 @@ function uploadCreateArchive(file, displayName, serverType, settings) {
 
 function serverSourceFields({ create = false, vanilla = false, onFile }) {
   const method = el("select", {},
+    create ? el("option", { value: "hytale-download", hidden: "", disabled: "" }, "Download from Hytale") : null,
     create || vanilla ? el("option", { value: "official" }, "Download from Minecraft") : null,
     el("option", { value: "url" }, "Download from URL"),
     create ? el("option", { value: "bedrock-zip", hidden: "" }, "Use a Bedrock ZIP on the host") : null,
@@ -10417,6 +10533,10 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     if (!hytale) return;
     const folder = method.value === "dir";
     hytalePortRow.hidden = folder && dirMode.value === "link";
+    if (method.value === "hytale-download") {
+      hytaleSourceHint.textContent = "Sign in with Hytale to download the latest release. The downloader’s credentials are discarded after installation.";
+      return;
+    }
     hytaleSourceHint.replaceChildren(...(folder
       ? ["Choose the folder containing ", el("code", {}, "Assets.zip"), " and ", el("code", {}, "Server/HytaleServer.jar"), ". Flat layouts also work."]
       : ["Use the server archive produced by the ",
@@ -10471,6 +10591,8 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     const bedrock = game.value === bedrockID;
     const hytale = game.value === hytaleID;
     const hasOfficialDownload = java || bedrock;
+    const downloader = method.querySelector('[value="hytale-download"]');
+    downloader.hidden = downloader.disabled = !hytale;
     officialChoice.hidden = !hasOfficialDownload;
     officialChoice.disabled = !hasOfficialDownload;
     bedrockZip.hidden = !bedrock;
@@ -10555,7 +10677,16 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
         if (modded && ![moddedPort, moddedPlayers].every((input) => input.checkValidity())) {
           throw new Error("Enter a valid game port and player limit.");
         }
-        if (["official", "bedrock-zip"].includes(method.value)) {
+        if (hytale && method.value === "hytale-download") {
+          if (DEMO_MODE) throw new Error("Hytale sign-in requires a real host.");
+          const submit = event.currentTarget;
+          submit.disabled = true;
+          try {
+            const op = await api("/imports/hytale", { method: "POST", json: { display_name: name.value, settings } });
+            c();
+            showHytaleDownload(op.operation_id);
+          } finally { submit.disabled = false; }
+        } else if (["official", "bedrock-zip"].includes(method.value)) {
           const local = method.value === "bedrock-zip";
           if (!local && version.disabled) throw new Error("Wait for the version list to load.");
           if (local && !zipPath.value.trim()) throw new Error("Enter the absolute path of the Bedrock ZIP.");
@@ -12234,10 +12365,9 @@ function playitSettingsSection(initialConfig) {
   let accountTab = config.claim_account_mode || config.account_mode || "guest";
   const expandedTunnels = new Set();
   let changingTunnel = null;
-  let advancedOpen = false;
-  let agentNameDraft = null;
   let tunnelFormOpen = false;
   let tunnelName = "";
+  let tunnelType = "minecraft-java";
   let requestPending = false;
   let pollRequest;
   let pollTimer;
@@ -12250,9 +12380,20 @@ function playitSettingsSection(initialConfig) {
   };
   const update = (next) => {
     config = next;
+    if (!config.can_manage_tunnels) {
+      tunnelFormOpen = false;
+      changingTunnel = null;
+    }
     render();
   };
   const refresh = async () => update(await hostRequest());
+  // Account and power mutations return a local snapshot. Fetch the linked
+  // agent's permissions before offering tunnel controls, even while offline.
+  const reloadAgent = async (next) => {
+    if (!next.secret_configured) return update(next);
+    const status = await hostRequest().catch(() => next);
+    update({ ...status, notice: status.notice || next.notice });
+  };
 
   const poll = async () => {
     try {
@@ -12260,9 +12401,8 @@ function playitSettingsSection(initialConfig) {
         const result = await hostRequest("/claim/poll", "POST", {});
         if (result.state === "complete") {
           accountTab = result.config.account_mode;
-          agentNameDraft = null;
           pollUntil = Date.now() + 90000;
-          update(result.config);
+          await reloadAgent(result.config);
           toast(accountTab === "guest" ? "Playit guest connected" : "Playit account linked", "ok");
         } else if (result.state === "rejected") {
           await refresh();
@@ -12303,7 +12443,10 @@ function playitSettingsSection(initialConfig) {
       await pollRequest;
       await task();
     }
-    catch (error) { toast(error.message, "err"); }
+    catch (error) {
+      if (error.status === 403 && config.can_manage_tunnels) await refresh().catch(() => {});
+      toast(error.message, "err");
+    }
     finally {
       requestPending = false;
       if (button?.isConnected) button.disabled = false;
@@ -12314,16 +12457,18 @@ function playitSettingsSection(initialConfig) {
     class: `btn ${classes}`, type: "button", onclick: (event) => action(event.currentTarget),
   }, label);
 
+  const iconButton = (label, icon, action, style = "ghost") => {
+    const control = button(solarIcon(icon), `${style} small icon-button`, action);
+    control.setAttribute("aria-label", label);
+    return attachScreenCaption(control, label);
+  };
+
   const savePower = async (enabled, managementMode = config.management_mode === "none" ? "bonghos" : config.management_mode) => {
     const next = await hostRequest("", "PUT", {
       enabled, account_mode: config.account_mode, management_mode: managementMode,
     });
     if (enabled) pollUntil = Date.now() + 90000;
-    if ((next.secret_configured && (!enabled || next.agent_online)) || next.named_tunnels?.some((tunnel) => tunnel.reserved)) {
-      update(await hostRequest().catch(() => next));
-    } else {
-      update(next);
-    }
+    await reloadAgent(next);
   };
 
   const powerButton = () => el("button", {
@@ -12334,9 +12479,10 @@ function playitSettingsSection(initialConfig) {
   }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
   el("span", { class: "bot-power-label" }, config.enabled ? "On" : "Off"));
 
-  const beginClaim = (mode, control) => run(async () => {
+  const beginClaim = (mode, control, onStarted) => run(async () => {
     const next = await hostRequest("/claim", "POST", { account_mode: mode });
     accountTab = mode;
+    onStarted?.();
     update({ ...config, ...next });
   }, control);
 
@@ -12348,12 +12494,16 @@ function playitSettingsSection(initialConfig) {
       "Log out", () => run(async () => {
         const next = await hostRequest("/account/logout", "POST", {});
         accountTab = "guest";
-        agentNameDraft = null;
         pollUntil = Date.now() + 90000;
-        update(next);
+        await reloadAgent(next);
         toast("Logged out of Playit", "ok");
       }));
   };
+
+  const openPlayitLink = (href, classes = "", action = "Open") => el("a", {
+    class: `btn ${classes}`, href, target: "_blank", rel: "noopener noreferrer",
+    "aria-label": `${action} Playit.gg in a new tab`,
+  }, el("span", {}, el("span", { class: "playit-link-action" }, action + " "), "Playit.gg"), solarIcon("square-arrow-right-up-linear"));
 
   const accountPanel = () => {
     const tabs = el("div", { class: "segmented-choice playit-choice", role: "group", "aria-label": "Playit account type" },
@@ -12361,42 +12511,36 @@ function playitSettingsSection(initialConfig) {
         type: "button", class: `btn${accountTab === mode ? " active" : ""}`, "aria-pressed": String(accountTab === mode),
         disabled: config.claim_pending ? "disabled" : null,
         "data-playit-focus": `account-${mode}`,
+        "aria-description": config.secret_configured && config.account_mode === mode ? "Linked on this host" : null,
         onclick: () => { accountTab = mode; renderEditor(); },
       }, label)));
     let content;
     if (config.claim_pending) {
       content = el("div", { class: "playit-account-state" },
-        el("p", { class: "muted" }, DEMO_MODE ? "The demo approves setup automatically." : "Approve the agent on Playit.gg using the account type you selected."),
+        el("p", { class: "muted" }, DEMO_MODE ? "The demo approves setup automatically." : "Approve this agent on Playit.gg to let Bonghos manage its tunnels."),
         el("div", { class: "playit-actions" },
-          DEMO_MODE ? null : el("a", { class: "btn primary", href: config.claim_url, target: "_blank", rel: "noopener noreferrer" }, "Open Playit.gg"),
+          DEMO_MODE ? null : openPlayitLink(config.claim_url, "primary"),
           button("Cancel setup", "ghost", (control) => run(async () => {
             await hostRequest("/claim", "DELETE");
             await refresh();
           }, control))));
     } else if (config.secret_configured && config.account_mode === accountTab) {
-      content = el("div", { class: "playit-account-state" },
-        accountTab === "guest"
-          ? el("p", { class: "muted" }, "Guest is linked on this host.")
-          : el("p", { class: "muted" }, "Your Playit account is linked on this host."),
-        el("div", { class: "playit-actions playit-account-actions" }, config.management_mode === "bonghos" ? button("Relink agent", "", () => confirmModal("Relink Playit agent",
-          "This replaces the current agent and disconnects its assigned addresses in Bonghos. Existing tunnels remain in Playit and can be reassigned from its dashboard.",
-          "Relink agent", () => beginClaim(config.account_mode))) : null, accountTab === "guest"
-          ? button("Manage guest account", "", (control) => run(async () => {
+      const manage = accountTab === "guest"
+        ? button("Manage guest account", "", (control) => run(async () => {
             const { url } = await hostRequest("/guest-login", "POST", {});
             if (!control.isConnected) return;
-            modal("Guest account", [el("p", {}, "You will be signed in to your guest account on ",
-              el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, "https://playit.gg"),
-              " outside of Bonghos. No Playit account login is needed. Would you like to continue?")], [
+            modal("Guest account", [el("p", {}, "Open Playit.gg and sign in as this guest?")], [
               ["Cancel", "ghost", (close) => close()],
               ["Visit", "primary", (close) => { window.open(url, "_blank", "noopener,noreferrer"); close(); }],
             ]);
           }, control))
-          : [el("a", { class: "btn", href: "https://playit.gg/account", target: "_blank", rel: "noopener noreferrer" }, "Open Playit.gg"),
-            button("Log out", "danger", logout)]));
+        : config.management_mode === "bonghos" ? null : openPlayitLink("https://playit.gg/account");
+      content = manage ? el("div", { class: "playit-account-state" },
+        el("div", { class: "playit-actions playit-account-actions" }, manage)) : null;
     } else if (accountTab === "guest" && config.secret_configured) {
       content = el("div", { class: "playit-account-state playit-account-message" }, el("p", { class: "muted" }, config.guest_saved
-        ? "Your guest profile is saved. Log out from the Playit account tab to resume it."
-        : "Log out from the Playit account tab to set up Guest."));
+        ? "Log out of Playit to resume your guest account."
+        : "Log out of Playit to set up a guest account."));
     } else {
       const guest = accountTab === "guest";
       const connect = button(guest ? "Set up guest" : "Link Playit account", "primary", (control) => {
@@ -12410,12 +12554,11 @@ function playitSettingsSection(initialConfig) {
       connect.disabled = !config.daemon_available;
       content = el("div", { class: "playit-account-state" },
         el("p", { class: "muted" }, guest
-          ? "Use a Playit guest account without creating a permanent login."
-          : "Connect your own Playit account to use its tunnels and plan features."),
+          ? "No sign-up needed."
+          : "Use your existing tunnels and plan."),
         el("div", { class: "playit-actions" }, connect));
     }
-    return el("section", { class: "playit-account-panel", "aria-labelledby": "playit-account-title" },
-      el("h3", { class: "playit-section-title", id: "playit-account-title" }, "Account"), tabs, content);
+    return el("section", { class: "playit-account-panel", "aria-label": "Account" }, tabs, content);
   };
 
   const removeRoute = (server, route) => {
@@ -12436,13 +12579,15 @@ function playitSettingsSection(initialConfig) {
     ]);
   };
 
-  const availableServers = (currentServerID) => (config.servers || []).filter((server) => {
+  const availableServers = (currentServerID, type) => (config.servers || []).filter((server) => {
     if (server.id !== currentServerID && config.connections?.some((route) => route.server_id === server.id)) return false;
     const project = S.servers.find((item) => item.id === server.id);
-    return serverGameType(project || server).startsWith("minecraft-java-");
+    const game = serverGameType(project || server);
+    return type === "hytale" ? game === "hytale" : game.startsWith("minecraft-java-");
   });
 
-  const canManageTunnels = () => config.enabled && config.agent_online && config.management_mode === "bonghos";
+  const canManageTunnels = () => config.management_mode === "bonghos" && config.secret_configured
+    && !!config.agent_id && config.can_manage_tunnels === true;
   const tunnelKey = (route) => route.named ? `named-${route.id}` : route.tunnel_id || route.id || `external-${route.server_id}`;
 
   function tunnelServerPicker(servers, actionLabel, action, selectedID, key) {
@@ -12462,7 +12607,7 @@ function playitSettingsSection(initialConfig) {
       add.disabled = !select.value;
       const address = servers.find((server) => String(server.id) === select.value)?.local_address;
       localAddress.hidden = !address;
-      localAddress.textContent = address ? `Server address ${address}` : "";
+      localAddress.textContent = address || "";
     };
     select.value = servers.some((server) => String(server.id) === selectedID) ? selectedID : "";
     select.addEventListener("change", updateSelection);
@@ -12516,12 +12661,11 @@ function playitSettingsSection(initialConfig) {
           },
         }, label)));
       if (mode === "server") {
-        const match = availableServers(server?.id).map((entry) => entry.id === server?.id && !entry.local_address && route.local_port
+        const match = availableServers(server?.id, route.tunnel_type).map((entry) => entry.id === server?.id && !entry.local_address && route.local_port
           ? { ...entry, local_address: `127.0.0.1:${route.local_port}` } : entry);
         const picker = tunnelServerPicker(match, assigned ? "Save game server target" : "Assign game server",
           (selected, control) => save({ server_id: selected.id }, control), selectedID, key);
-        form.replaceChildren(choices, picker,
-          el("p", { class: "muted" }, "Forwarding pauses when the assigned server stops."));
+        form.replaceChildren(choices, picker);
       } else {
         const port = el("input", {
           type: "number", inputmode: "numeric", min: 1, max: 65535, step: 1, required: "",
@@ -12539,7 +12683,7 @@ function playitSettingsSection(initialConfig) {
             event.preventDefault();
             save({ local_port: port.valueAsNumber }, add);
           },
-        }, port, add), el("p", { class: "muted" }, "Forwards TCP traffic to whichever service listens on this port at 127.0.0.1."));
+        }, port, add), el("p", { class: "muted" }, `Any ${route.tunnel_type === "hytale" ? "UDP" : "TCP"} service on this port will be public.`));
       }
       if (focus) choices.querySelector("[aria-pressed=true]").focus({ preventScroll: true });
     };
@@ -12553,21 +12697,26 @@ function playitSettingsSection(initialConfig) {
     const gameState = server && S.serverStates[server.id]?.state;
     const localAddress = server && !route.external && route.local_port ? `127.0.0.1:${route.local_port}` : "";
     const portTarget = route.target_mode === "port";
-    const status = route.named ? "No target assigned" : route.external ? "External address"
+    const game = route.tunnel_type === "hytale" ? "Hytale" : route.tunnel_type === "minecraft-java" ? "Minecraft Java" : "";
+    const editable = canManageTunnels();
+    const dashboardPort = !editable && !route.external && !route.server_id && route.local_port
+      ? `${route.tunnel_type === "hytale" ? "UDP" : route.tunnel_type === "minecraft-java" ? "TCP" : "Port"} ${route.local_port}` : "";
+    const status = route.external ? "External address"
+      : editable && (route.named || (!server && !portTarget && route.assignable)) ? "Unassigned"
       : route.status === "missing" ? "Tunnel missing"
-      : !config.enabled ? "Playit off"
+      : !config.enabled ? ""
       : route.forwarding_paused || route.status === "paused" ? "Forwarding paused"
       : route.status === "Forwarding mismatch" ? route.status
-      : route.public_address ? (config.agent_online ? "Tunnel ready" : "Agent offline")
+      : route.public_address && ["stopped", "crashed"].includes(gameState) ? "Server offline"
+      : route.public_address ? (config.agent_online ? "Ready" : "")
       : !route.status || ["configured", "pending"].includes(route.status) ? "Activating tunnel" : route.status;
     const title = route.name || route.public_address || (route.external ? "External address" : "Playit tunnel");
     const removeLabel = route.external ? "Remove address" : "Delete tunnel";
-    const repair = server && !route.external && canManageTunnels()
+    const repair = server && !route.external && editable && config.enabled && config.agent_online
       && (route.status === "missing" || route.status === "Forwarding mismatch");
-    const linkedAgent = config.secret_configured && config.management_mode === "bonghos";
     const hasTarget = !!server || portTarget;
-    const assignable = !hasTarget && linkedAgent && (route.named || route.assignable);
-    const canChangeTarget = hasTarget && linkedAgent && route.tunnel_id && !route.external && !route.pending
+    const assignable = !hasTarget && editable && (route.named || route.assignable);
+    const canChangeTarget = hasTarget && editable && route.tunnel_id && !route.external && !route.pending
       && route.status !== "missing";
     const changingTarget = canChangeTarget && changingTunnel === key;
     const prior = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"] [data-tunnel-target-picker]`);
@@ -12580,19 +12729,22 @@ function playitSettingsSection(initialConfig) {
         if (currentTarget.open) expandedTunnels.add(key);
         else {
           expandedTunnels.delete(key);
-          if (changingTunnel === key) changingTunnel = null;
+          if (changingTunnel === key) {
+            changingTunnel = null;
+            renderEditor();
+          }
         }
       },
     });
     const actions = el("div", { class: "bot-route-buttons playit-server-actions" },
-      repair ? button("Repair tunnel", "ghost small", (control) => saveTunnel(server, control)) : null,
+      repair && !changingTarget ? button("Repair tunnel", "ghost small", (control) => saveTunnel(server, control)) : null,
       canChangeTarget ? button(changingTarget ? "Cancel" : "Change target", "ghost small", () => {
         changingTunnel = changingTarget ? null : key;
         renderEditor();
         const row = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"]`);
         row?.querySelector(changingTarget ? ".playit-server-actions button" : "[data-target-mode][aria-pressed=true]")?.focus();
       }) : null,
-      hasTarget || route.named ? attachScreenCaption(el("button", {
+      !changingTarget && (route.external || editable) && (hasTarget || route.named) ? attachScreenCaption(el("button", {
         class: "btn danger small bot-route-remove", type: "button", "aria-label": removeLabel,
         onclick: () => removeRoute(server, route),
       }, solarIcon("trash-bin-trash-linear")), removeLabel) : null);
@@ -12600,23 +12752,24 @@ function playitSettingsSection(initialConfig) {
       el("summary", { class: "bot-container-heading", "data-playit-focus": `tunnel-${key}` },
         el("span", { class: "server-card-icon playit-tunnel-icon" }, solarIcon("cloud-bold")),
         el("span", { class: "bot-container-name" }, el("strong", { title }, title),
-          el("span", { class: "muted bot-container-date" }, status)),
+          el("span", { class: "muted bot-container-date" }, [game === title ? "" : game, dashboardPort, status].filter(Boolean).join(" · "))),
         solarIcon("alt-arrow-down-linear", "bot-container-chevron")),
       el("div", { class: "bot-channel-list playit-tunnel-thread" },
         route.public_address ? el("div", { class: "playit-tunnel-address" },
           el("span", { class: "muted" }, "Public address"), copyAddressButton(route.public_address, "Playit address")) : null,
-        route.reserved && !route.public_address ? el("p", { class: "muted", role: "status" }, "Waiting for Playit to allocate an address.") : null,
-        hasTarget ? el("div", { class: "playit-tunnel-target" },
-          el("span", { class: "muted" }, portTarget ? "Local port" : "Game server"),
+        route.reserved && !route.public_address ? el("p", { class: "muted", role: "status" }, "Waiting for an address…") : null,
+        hasTarget && !changingTarget ? el("div", { class: "playit-tunnel-target" },
+          portTarget ? el("span", { class: "muted" }, "Local port") : null,
           portTarget ? el("span", { class: "mono" }, `127.0.0.1:${route.local_port}`)
             : el("div", { class: "bot-route-identity playit-assigned-server" }, project ? serverCardIcon(project) : null,
-              el("span", { class: "bot-route-copy" }, el("strong", {}, server.name),
+              el("span", { class: "bot-route-copy" }, el("strong", { title: server.name }, server.name),
                 gameState || localAddress ? el("span", { class: "bot-route-meta" },
-                  gameState ? el("span", { class: "muted" }, `Server ${gameState}`) : null,
+                  gameState ? el("span", { class: "muted" }, capitalizeFirst(gameState)) : null,
                   localAddress ? el("span", { class: "muted mono", title: "Local server address" }, localAddress) : null) : null)))
           : null,
         assignable || changingTarget ? tunnelTargetPicker(route, server, key, prior)
-          : !hasTarget ? el("p", { class: "muted" }, "This tunnel is unavailable for managed assignment.") : null,
+          : !hasTarget && editable ? el("p", { class: "muted" }, "Manage this tunnel on Playit.gg.")
+          : !route.public_address && !editable && !hasTarget ? el("p", { class: "muted" }, "No public address available.") : null,
         actions));
     return panel;
   }
@@ -12642,7 +12795,7 @@ function playitSettingsSection(initialConfig) {
         const form = input.form;
         form.setAttribute("aria-busy", "true");
         try {
-          const draft = await hostRequest("/named-tunnels", "POST", { name });
+          const draft = await hostRequest("/named-tunnels", "POST", { name, tunnel_type: tunnelType });
           const key = tunnelKey({ ...draft, named: true });
           expandedTunnels.add(key);
           tunnelName = "";
@@ -12655,7 +12808,13 @@ function playitSettingsSection(initialConfig) {
         }
       }, add);
     } },
-    el("label", { for: input.id }, "Tunnel name"), el("div", { class: "bot-route-picker playit-tunnel-name" }, input, add));
+    el("div", { class: "field-row" },
+      el("label", { for: "playit-tunnel-type" }, "Tunnel type"),
+      el("select", { id: "playit-tunnel-type", "data-playit-focus": "tunnel-type", onchange: (event) => { tunnelType = event.target.value; } },
+        [["minecraft-java", "Minecraft Java (TCP)"], ["hytale", "Hytale (UDP)"]].map(([value, label]) =>
+          el("option", { value, selected: value === tunnelType ? "" : null }, label)))),
+    el("div", { class: "field-row" }, el("label", { for: input.id }, "Tunnel name"),
+      el("div", { class: "bot-route-picker playit-tunnel-name" }, input, add)));
   }
 
   function tunnelList() {
@@ -12664,7 +12823,7 @@ function playitSettingsSection(initialConfig) {
     const discovered = (config.tunnels || []).map((route) => tunnelRow(route));
     const named = (config.named_tunnels || []).map((route) => tunnelRow({ ...route, named: true }));
     const feedback = el("p", { class: "muted playit-tunnel-feedback", role: "status" });
-    const refreshButton = button("Refresh", "ghost small", (control) => run(async () => {
+    const refreshButton = button([solarIcon("refresh-linear"), "Refresh"], "ghost small", (control) => run(async () => {
       control.setAttribute("aria-busy", "true");
       feedback.textContent = "";
       feedback.classList.remove("error");
@@ -12679,28 +12838,92 @@ function playitSettingsSection(initialConfig) {
       }
     }, control));
     refreshButton.dataset.playitFocus = "refresh";
-    const canAdd = config.management_mode === "bonghos" && !!config.agent_id;
+    const canAdd = canManageTunnels();
+    const dashboard = config.management_mode === "bonghos" && !canAdd && config.account_mode === "account"
+      ? openPlayitLink("https://playit.gg/account/tunnels", "ghost small", "Edit on") : null;
+    const settings = config.management_mode === "bonghos"
+      ? iconButton("Agent settings", "settings-linear", openAgentSettings, "ghost") : null;
+    if (settings) {
+      settings.dataset.playitFocus = "agent-settings";
+      settings.setAttribute("aria-haspopup", "dialog");
+    }
+    const signOut = config.account_mode === "account"
+      ? iconButton("Log out", "logout-2-linear", logout, "danger") : null;
+    if (signOut) {
+      signOut.dataset.playitFocus = "logout";
+      signOut.setAttribute("aria-haspopup", "dialog");
+    }
     const showAdd = button(tunnelFormOpen ? "Cancel" : "Add tunnel", tunnelFormOpen ? "ghost small" : "primary small", () => {
       tunnelFormOpen = !tunnelFormOpen;
       renderEditor();
       editorRoot.querySelector(tunnelFormOpen ? "#playit-tunnel-name" : '[data-playit-focus="add-tunnel"]')?.focus();
     });
-    showAdd.disabled = !canAdd;
     showAdd.dataset.playitFocus = "add-tunnel";
     showAdd.setAttribute("aria-expanded", String(tunnelFormOpen));
     showAdd.setAttribute("aria-controls", "playit-tunnel-form");
     return el("section", { class: "playit-server-list bot-route-manager", "aria-labelledby": "playit-tunnels-title" },
       el("div", { class: "bot-group-heading playit-server-list-heading" },
-        el("h3", { class: "playit-section-title", id: "playit-tunnels-title" }, "Server tunnels"),
-        el("div", { class: "bot-group-heading-actions" }, refreshButton, config.management_mode === "bonghos" ? showAdd : null)),
+        el("h3", { class: "playit-section-title", id: "playit-tunnels-title" }, "Connected tunnels"),
+        el("div", { class: "bot-group-heading-actions" }, canAdd ? showAdd : dashboard, refreshButton, settings, signOut)),
       feedback,
-      config.management_mode === "bonghos" && !canAdd
-        ? el("p", { class: "muted playit-tunnel-feedback", role: "status" }, "Waiting for the Playit agent ID. Refresh to check again.") : null,
-      config.management_mode === "bonghos" ? tunnelNameForm() : null,
+      canAdd ? tunnelNameForm() : null,
       el("div", { class: "bot-containers" },
         named.length || assigned.length || discovered.length ? [...named, ...discovered, ...assigned]
           : el("div", { class: "bot-container playit-tunnel-row" },
             el("p", { class: "muted playit-tunnel-empty" }, "No tunnels yet."))));
+  }
+
+  function openAgentSettings(trigger) {
+    let savedName = config.agent_name || "";
+    let edited = false;
+    const save = attachScreenCaption(el("button", {
+      class: "btn icon-button playit-agent-name-save", type: "submit",
+      "aria-label": "Save agent name", disabled: "",
+    }, solarIcon("diskette-linear")), "Save agent name");
+    const refreshSave = () => {
+      const value = name.value.trim();
+      save.disabled = !value || value === savedName || requestPending;
+    };
+    const name = el("input", {
+      id: "playit-agent-name", required: "", maxlength: "100", spellcheck: "false",
+      value: savedName, placeholder: savedName ? "" : "Loading…",
+      oninput: () => { edited = true; refreshSave(); },
+    });
+    const rename = el("form", { class: "field-row playit-agent-name", onsubmit: async (event) => {
+      event.preventDefault();
+      const value = name.value.trim();
+      if (!value || save.disabled) return;
+      await run(async () => {
+        const result = await hostRequest("/agent", "PUT", { name: value });
+        savedName = result.agent_name || value;
+        config.agent_name = savedName;
+        if (name.value.trim() === value) name.value = savedName;
+        toast("Playit agent renamed", "ok");
+      }, save);
+      refreshSave();
+    } }, el("label", { for: name.id }, "Agent name"),
+    el("div", { class: "bot-route-picker" }, name, save));
+    const relink = button([solarIcon("link-linear"), "Relink agent"], "small", (control) => confirmModal("Relink Playit agent",
+      "This disconnects assigned addresses in Bonghos. Your tunnels stay on Playit.gg.",
+      "Relink agent", () => beginClaim(config.account_mode, control, close), true, "link-linear"));
+    const content = el("div", { class: "playit-agent-settings" }, rename,
+      el("div", { class: "playit-agent-details" },
+        config.agent_version ? el("span", { class: "muted" }, `Version ${config.agent_version}`) : null,
+        el("div", { class: "playit-agent-actions" }, relink,
+          config.account_mode === "account" ? openPlayitLink("https://playit.gg/account", "small") : null)));
+    const close = modal("Agent settings", [content], [], () => {
+      if (!trigger.isConnected) {
+        editorRoot?.querySelector('[data-playit-focus="agent-settings"]')?.focus({ preventScroll: true });
+      }
+    }, "playit-agent-modal");
+    hostRequest("/agent").then((result) => {
+      if (name.isConnected && !edited && result.agent_name) {
+        savedName = result.agent_name;
+        name.value = savedName;
+      }
+    }).catch(() => {}).finally(() => {
+      name.placeholder = savedName ? "" : "Name unavailable";
+    });
   }
 
   function renderEditor() {
@@ -12709,51 +12932,27 @@ function playitSettingsSection(initialConfig) {
     const managedAgent = config.secret_configured && config.management_mode === "bonghos" && !config.claim_pending;
     const externalAgents = (config.detections || []).filter((agent) => agent?.externally_managed);
     const switchToManaged = config.secret_configured && config.management_mode === "external" && !config.claim_pending;
-    const name = el("input", {
-      id: "playit-agent-name", "data-playit-focus": "agent-name",
-      value: agentNameDraft ?? config.agent_name ?? "", maxlength: "100", spellcheck: "false",
-      oninput: (event) => { agentNameDraft = event.currentTarget.value; },
-    });
-    const agentName = managedAgent ? el("form", { class: "field-row playit-agent-name", onsubmit: (event) => {
-      event.preventDefault();
-      const value = name.value.trim();
-      run(async () => {
-        await hostRequest("/agent", "PUT", { name: value });
-        if (agentNameDraft?.trim() === value) agentNameDraft = null;
-        await refresh();
-        toast("Playit agent renamed", "ok");
-      }, event.submitter);
-    } }, el("div", { class: "playit-agent-label-row" }, el("label", { for: name.id, class: "muted" }, "Agent name"),
-      config.agent_id ? el("span", { class: "muted playit-agent-id" }, `Agent ID: ${config.agent_id}`) : null),
-    el("div", { class: "bot-route-picker" }, name, attachScreenCaption(el("button", {
-      class: "btn icon-button playit-agent-name-save", type: "submit",
-      "aria-label": "Save agent name", "data-playit-focus": "save-agent-name",
-    }, solarIcon("diskette-linear")), "Save agent name"))) : null;
-    const showAgentDetails = managedAgent && (config.agent_version || (config.enabled && !config.agent_online));
-    const advanced = showAgentDetails || externalAgents.length || switchToManaged ? el("div", { class: "playit-advanced" },
-      el("div", { class: "playit-advanced-body" },
-        showAgentDetails ? el("div", { class: "playit-agent-details" },
-          el("dl", { class: "playit-agent-meta" },
-            config.agent_version ? [el("dt", { class: "muted" }, "Version"), el("dd", {}, config.agent_version)] : []),
-          el("div", { class: "playit-actions" },
-            config.enabled && !config.agent_online ? button("Restart agent", "ghost small", (control) => run(() => savePower(true), control)) : null)) : null,
-        externalAgents.length ? el("div", { class: "playit-external-detection" },
-          el("h4", {}, "Detected external agents"),
-          externalAgents.map((agent) => el("p", {}, [agent.name, agent.state].filter(Boolean).join(" · ") || "External Playit agent"))) : null,
-        switchToManaged ? el("div", { class: "playit-actions" },
-          button("Use Bonghos-managed agent", "ghost small", (control) => run(() => savePower(config.enabled, "bonghos"), control))) : null)) : null;
+    const offline = managedAgent && config.enabled && !config.agent_online;
+    const external = externalAgents.length || switchToManaged ? el("div", { class: "playit-external-detection" },
+      externalAgents.length ? el("p", { class: "muted" }, "External Playit agent detected.") : null,
+      switchToManaged ? button("Use Bonghos-managed agent", "ghost small",
+        (control) => run(() => savePower(config.enabled, "bonghos"), control))
+        : !managedAgent ? el("p", { class: "muted" }, "Set up the built-in agent to manage tunnels here.") : null) : null;
+    const notice = (config.daemon_available && config.agent_error) || config.notice;
     const status = powerButton();
     status.dataset.playitFocus = "power";
     clearScreenCaption(editorRoot);
     const content = [
-      el("div", { class: "bot-editor-status playit-editor-status" }, el("span", {}, "Playit status"), status),
+      el("div", { class: "bot-editor-status playit-editor-status" },
+        el("span", {}, config.enabled && config.secret_configured && !config.claim_pending ? playitState(config) : "Playit status"),
+        el("div", { class: "playit-actions" },
+          offline && config.daemon_available ? iconButton("Restart agent", "restart-linear", (control) => run(() => savePower(true), control)) : null,
+          status)),
       !config.daemon_available ? el("div", { class: "notice playit-inline-notice" },
-        "Install the official Playit agent to create managed tunnels. ",
+        "Playit agent required. ",
         el("a", { href: "https://packages.playit.gg/", target: "_blank", rel: "noopener noreferrer" }, "Installation guide")) : null,
-      config.agent_error || config.notice ? el("p", { class: "notice playit-inline-notice", role: "status" }, config.agent_error || config.notice) : null,
-      externalAgents.length ? el("p", { class: "muted playit-inline-notice" },
-        "External Playit agent detected. Use the Bonghos-managed agent to create and assign tunnels from this panel.") : null,
-      accountPanel(), agentName, advanced,
+      notice ? el("p", { class: "notice playit-inline-notice", role: "status" }, notice) : null,
+      external, accountPanel(),
       config.secret_configured && !config.claim_pending ? tunnelList() : null,
     ];
     editorRoot.replaceChildren(...content.filter(Boolean));
@@ -12786,10 +12985,9 @@ function playitSettingsSection(initialConfig) {
             "aria-label": "Edit Playit.gg", onclick: () => {
             expandedTunnels.clear();
             changingTunnel = null;
-            advancedOpen = false;
-            agentNameDraft = null;
             tunnelFormOpen = false;
             tunnelName = "";
+            tunnelType = "minecraft-java";
             openEditor();
           } }, solarIcon("pen-new-square-linear")), "Edit"), powerButton())))));
     if (editorRoot?.isConnected) renderEditor();
@@ -13399,6 +13597,57 @@ function completeHytaleDeviceFlow(serverId, auth) {
   }
 }
 
+function renderHytaleVerification(code, codeField, actions) {
+  const url = new URL(HYTALE_DEVICE_VERIFY);
+  url.searchParams.set("user_code", code);
+  const verifyLink = (href, label, accessibleLabel, cls) => el("a", {
+    href, class: cls, "aria-label": accessibleLabel, target: "_blank", rel: "noopener noreferrer",
+  }, label);
+  const copy = attachScreenCaption(el("button", {
+    class: "btn icon-button", type: "button", "aria-label": "Copy verification code",
+    onclick: () => copyText(code, "Verification code copied"),
+  }, solarIcon("copy-linear")), "Copy verification code");
+  codeField.append(el("span", { class: "field-label" }, "Verification code"),
+    el("div", { class: "hytale-device-code" }, el("code", {}, code), copy));
+  actions.append(verifyLink(HYTALE_DEVICE_VERIFY, "Manual", "Enter code manually", "btn"),
+    verifyLink(url.href, "Verify", "Verify on Hytale", "btn primary"));
+}
+
+function showHytaleDownload(id) {
+  const field = el("div", { class: "hytale-device-field" });
+  const status = el("p", { class: "muted", role: "status" }, "Preparing the Hytale Downloader…");
+  let timer, previous;
+  const body = el("div", { class: "hytale-dialog-content" }, field, status);
+  const close = modal("Download from Hytale", [
+    body,
+  ], [["Cancel", "ghost", async (dismiss) => {
+    try { await api("/operations/" + id + "/cancel", { method: "POST", json: {} }); dismiss(); }
+    catch (error) { toast(error.message, "err"); }
+  }]], () => { clearTimeout(timer); clearScreenCaption(field); }, "hytale-device-modal hytale-download-modal");
+  const poll = async () => {
+    try {
+      const result = await api("/imports/hytale/" + id, { cache: "no-store" });
+      if (!status.isConnected) return;
+      if (!["queued", "connecting", "awaiting_authorization"].includes(result.stage)) {
+        close();
+        if (result.error) toast(result.error, "err");
+        return;
+      }
+      if (result.code && result.code !== previous) {
+        previous = result.code;
+        status.textContent = "Approve this download in your browser. The server will ask for its own sign-in on first start.";
+        const actions = body.nextElementSibling;
+        clearScreenCaption(field);
+        field.replaceChildren();
+        actions.querySelectorAll("a").forEach(link => link.remove());
+        renderHytaleVerification(result.code, field, actions);
+      }
+    } catch (error) { status.textContent = error.message; }
+    if (status.isConnected) timer = setTimeout(poll, 1200);
+  };
+  void poll();
+}
+
 function showHytaleDeviceDialog(serverId) {
   if (serverId !== S.selectedServerId || !can("server.console.use")) return;
   const existing = hytaleDeviceFlow;
@@ -13433,19 +13682,7 @@ function showHytaleDeviceDialog(serverId) {
     if (flow.phase === "retry") {
       actions.append(el("button", { class: "btn primary", type: "button", onclick: requestCode }, "Request new code"));
     } else if (flow.phase === "waiting") {
-      const url = new URL(HYTALE_DEVICE_VERIFY);
-      url.searchParams.set("user_code", flow.code);
-      const verifyLink = (href, label, accessibleLabel, cls) => el("a", {
-        href, class: cls, "aria-label": accessibleLabel, target: "_blank", rel: "noopener noreferrer",
-      }, label);
-      const copy = attachScreenCaption(el("button", {
-        class: "btn icon-button", type: "button", "aria-label": "Copy verification code",
-        onclick: () => copyText(flow.code, "Verification code copied"),
-      }, solarIcon("copy-linear")), "Copy verification code");
-      codeField.append(el("span", { class: "field-label" }, "Verification code"),
-        el("div", { class: "hytale-device-code" }, el("code", {}, flow.code), copy));
-      actions.append(verifyLink(HYTALE_DEVICE_VERIFY, "Enter code", "Enter code manually", "btn"),
-        verifyLink(url.href, "Verify", "Verify on Hytale", "btn primary"));
+      renderHytaleVerification(flow.code, codeField, actions);
     } else if (flow.phase === "complete") {
       actions.append(el("button", { class: "btn", type: "button", onclick: flow.close }, "Done"));
     }

@@ -65,6 +65,8 @@ type Manager struct {
 	Home           string
 	DB             *sql.DB
 	RestoreReserve int64
+	// HytaleSnapshot replaces the live universe for one online backup.
+	HytaleSnapshot string
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
@@ -325,7 +327,21 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 		progress("archiving", 0, total)
 	}
 	var entries []files.ArchiveEntry
-	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, &entries, progress)
+	world := ""
+	if m.HytaleSnapshot != "" {
+		if p.ID != game.Hytale || mode != "online" || (t != TypeFull && t != TypeWorld) {
+			return nil, errors.New("invalid universe snapshot scope")
+		}
+		live, err := game.HytaleUniverseDirectory(serverDir)
+		if err != nil {
+			return nil, err
+		}
+		world, err = filepath.Rel(serverDir, live)
+		if err != nil {
+			return nil, err
+		}
+	}
+	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, &entries, progress, world, m.HytaleSnapshot)
 	if err != nil {
 		m.DB.Exec(`UPDATE backups SET verification_status='failed' WHERE backup_id=?`, backupID)
 		return nil, err
@@ -418,7 +434,7 @@ func (r cancelReader) Read(b []byte) (int, error) {
 }
 
 func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, total int64, included *[]files.ArchiveEntry,
-	progress func(string, int64, int64)) (uncompressed int64, count int64, err error) {
+	progress func(string, int64, int64), world, snapshot string) (uncompressed int64, count int64, err error) {
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, 0, err
@@ -443,71 +459,102 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, tota
 			}
 		}
 	}
+	// Skip live world files, then walk the verified snapshot under the same
+	// archive path. Full backups still list only their original top-level entries.
+	replaced := false
 	for _, p := range paths {
 		p = filepath.Clean(p)
 		full := filepath.Join(baseDir, p)
-		err := filepath.Walk(full, func(fp string, info os.FileInfo, werr error) error {
-			if werr != nil {
-				return werr
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(baseDir, fp)
-			if err != nil {
-				return err
-			}
-			if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-				return nil
-			}
-			var link string
-			if info.Mode()&os.ModeSymlink != 0 {
-				link, err = os.Readlink(fp)
+		var walk func(string, string) error
+		walk = func(root, prefix string) error {
+			return filepath.Walk(root, func(fp string, info os.FileInfo, werr error) error {
+				if werr != nil {
+					return werr
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				suffix, err := filepath.Rel(root, fp)
 				if err != nil {
 					return err
 				}
-				if err := files.ValidateLink(baseDir, rel); err != nil {
+				rel := filepath.Join(prefix, suffix)
+				if snapshot != "" && root != snapshot && rel == world {
+					if !info.IsDir() {
+						return errors.New("Hytale universe changed during backup")
+					}
+					if err := walk(snapshot, world); err != nil {
+						return err
+					}
+					replaced = true
+					return filepath.SkipDir
+				}
+				if snapshot != "" && (rel == "Server/logs" || rel == "Server/.cache") && info.IsDir() {
+					return filepath.SkipDir
+				}
+				if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 					return nil
 				}
-			}
-			hdr, err := tar.FileInfoHeader(info, link)
-			if err != nil {
-				return err
-			}
-			hdr.Name = filepath.ToSlash(rel)
-			if info.IsDir() {
-				hdr.Name += "/"
-			}
-			if err := tw.WriteHeader(hdr); err != nil {
-				return err
-			}
-			if rel == p {
-				isDir := info.IsDir()
-				*included = append(*included, files.ArchiveEntry{Path: filepath.ToSlash(rel), IsDir: &isDir})
-			}
-			if info.Mode().IsRegular() {
-				in, err := security.OpenRegular(baseDir, rel)
+				var link string
+				if info.Mode()&os.ModeSymlink != 0 {
+					if snapshot != "" && root == snapshot {
+						return files.ErrUnsafeLink
+					}
+					link, err = os.Readlink(fp)
+					if err != nil {
+						return err
+					}
+					if err := files.ValidateLink(baseDir, rel); err != nil {
+						return nil
+					}
+				}
+				hdr, err := tar.FileInfoHeader(info, link)
 				if err != nil {
 					return err
 				}
-				n, err := io.Copy(tw, cancelReader{ctx: ctx, source: in, onRead: onRead})
-				in.Close()
-				uncompressed += n
-				count++
-				if progress != nil && onRead == nil {
-					progress("archiving", uncompressed, 0)
+				hdr.Name = filepath.ToSlash(rel)
+				if info.IsDir() {
+					hdr.Name += "/"
 				}
-				if err != nil {
+				if err := tw.WriteHeader(hdr); err != nil {
 					return err
 				}
-			}
-			return nil
-		})
+				if rel == p {
+					isDir := info.IsDir()
+					*included = append(*included, files.ArchiveEntry{Path: filepath.ToSlash(rel), IsDir: &isDir})
+				}
+				if info.Mode().IsRegular() {
+					source, name := baseDir, rel
+					if snapshot != "" && root == snapshot {
+						source, name = snapshot, suffix
+					}
+					in, err := security.OpenRegular(source, name)
+					if err != nil {
+						return err
+					}
+					n, err := io.Copy(tw, cancelReader{ctx: ctx, source: in, onRead: onRead})
+					in.Close()
+					uncompressed += n
+					count++
+					if progress != nil && onRead == nil {
+						progress("archiving", uncompressed, 0)
+					}
+					if err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}
+		err := walk(full, p)
 		if err != nil {
 			tw.Close()
 			zw.Close()
 			return 0, 0, err
 		}
+	}
+	if snapshot != "" && !replaced {
+		return 0, 0, errors.New("Hytale snapshot was not included")
 	}
 	if err := tw.Close(); err != nil {
 		return 0, 0, err

@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"golang.org/x/sys/unix"
@@ -265,7 +266,14 @@ func (a *App) recoverServerUpdate(id int64) error {
 	if err != nil {
 		return err
 	}
-	if err := a.checkUpdateStorage(inst); err != nil {
+	if inst.ServerType == game.Hytale {
+		if err := a.checkStorage(inst); err != nil {
+			return err
+		}
+		if err := a.checkDirectoryOwnership(inst); err != nil {
+			return err
+		}
+	} else if err := a.checkUpdateStorage(inst); err != nil {
 		return err
 	}
 	data, err := os.ReadFile(config.ServerRuntimePath(a.Home, id, config.ServerUpdateJournal))

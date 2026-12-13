@@ -45,7 +45,13 @@ var webEmbed embed.FS
 var version = "0.1.1"
 
 func main() {
-	app.Version = version
+	// Makefile and release builds stamp app.Version. Keep the CLI fallback
+	// for local builds that only set main.version or omit linker flags.
+	if app.Version == app.DevelopmentVersion {
+		app.Version = version
+	} else {
+		version = app.Version
+	}
 
 	home := flag.String("home", defaultHome(), "Bonghos home directory (BONGHOS_HOME)")
 	flag.Usage = usage

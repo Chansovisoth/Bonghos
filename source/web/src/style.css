@@ -854,9 +854,10 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 #modal-host .overlay + .overlay{ background: rgba(3, 3, 3, 0.52)}
 .modal{ width: min(560px, 100%); max-height: 88vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border-strong); padding: var(--space-5); box-shadow: var(--shadow)}
 .modal h2{ margin-top: 0; font-family: "Projekt Blackbird", var(--font-display); font-size: 2rem; font-weight: 400; line-height: 1; letter-spacing: 0; text-transform: uppercase}
-.modal-heading{ display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2)}
-.modal-heading h2{ min-width: 0; overflow-wrap: anywhere}
-.modal-close{ display: grid; place-items: center; flex: 0 0 36px; height: 36px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 1.75rem; line-height: 1; cursor: pointer}
+.modal-heading{ display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); margin-bottom: 1.66rem}
+.modal-heading h2{ min-width: 0; margin-bottom: 0; overflow-wrap: anywhere}
+.modal-close{ display: grid; place-items: center; flex: 0 0 36px; height: 32px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 1.75rem; line-height: 1; cursor: pointer}
+.modal-close .icon{ width: 18px; height: 18px; transform: translateY(-3px)}
 .modal-close:hover{ color: var(--text)}
 .modal-control-note{ margin-top: var(--space-3)}
 .modal .actions{ justify-content: flex-end; margin-top: var(--space-5)}
@@ -902,54 +903,59 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .connection-actions > .btn{ height: 34px; min-height: 34px}
 .connection-actions > .icon-button, .bot-card-controls > .icon-button{ width: 34px; height: 34px; min-height: 34px; padding: 0}
 .playit-editor-modal{ width: min(720px, 100%)}
-.playit-editor{ display: grid; gap: var(--space-4); min-width: 0}
+.playit-editor{ display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4)}
+.playit-editor-status .playit-actions{ align-items: center}
 .playit-section-title{ margin: 0; color: var(--text); font-size: inherit; font-weight: 400}
-.playit-account-panel, .playit-advanced-body{ display: grid; gap: var(--space-2); min-width: 0}
-.playit-account-state, .playit-agent-details{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3)}
+.playit-account-panel{ display: grid; gap: var(--space-2); min-width: 0}
+.playit-account-state{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3)}
 .playit-account-message{ min-height: 36px}
-.playit-account-panel p, .playit-advanced-body p, .playit-external-detection h4, .playit-tunnel-thread p,
+.playit-account-panel p, .playit-external-detection p, .playit-tunnel-thread p,
 .playit-tunnel-empty, .playit-tunnel-feedback{ margin: 0}
-.playit-account-state > p{ flex: 1 1 15rem}
+.playit-account-state > p{ flex: 1 1 auto; overflow-wrap: anywhere}
 .playit-account-state .playit-actions{ margin-inline-start: auto}
+.playit-account-actions{ align-items: center}
 .segmented-choice{ display: grid; gap: 1px; padding: 1px; background: var(--border)}
 .segmented-choice > .btn{ width: 100%; min-height: 34px; min-width: 0; padding-inline: var(--space-3); border: 0; background: var(--inset); white-space: normal}
 .segmented-choice > .btn.active{ background: var(--surface-2); color: var(--text); box-shadow: inset 0 -2px var(--accent)}
 .segmented-choice > .btn:hover{ background: var(--surface-3)}
 .segmented-choice > .btn:focus-visible{ outline: 2px solid var(--accent); outline-offset: -2px}
 .playit-choice{ width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr))}
-.playit-agent-name, .playit-tunnel-form{ margin: 0}
-.playit-agent-label-row{ display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2)}
-.playit-agent-label-row > label{ font-weight: 400}
-.playit-agent-id{ min-width: 0; overflow-wrap: anywhere; text-align: right}
+.playit-agent-name, .playit-tunnel-form, .playit-tunnel-form > .field-row{ min-width: 0; margin: 0}
+.playit-tunnel-form{ grid-template-columns: minmax(12rem, 2fr) minmax(0, 3fr); gap: var(--space-3)}
+.playit-tunnel-form[hidden]{ display: none}
+.playit-tunnel-form select{ min-width: 0; width: 100%}
+.playit-agent-settings{ display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3)}
+.playit-agent-modal{ width: min(440px, 100%)}
+.playit-agent-modal > .actions:empty{ display: none}
+.playit-agent-details{ display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); font-size: 0.78rem}
+.playit-agent-actions{ display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-inline-start: auto}
 .playit-agent-name input, .playit-tunnel-name input{ min-width: 0}
 .playit-agent-name-save.btn{ width: 38px; height: 38px; padding: 0}
 .playit-agent-name-save .icon{ width: 18px; height: 18px}
 .playit-actions, .playit-server-actions{ display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2)}
 .playit-actions > .btn, .playit-server-actions > .btn{ min-height: 34px}
 .playit-actions > .btn{ max-width: 100%; white-space: normal}
-.playit-advanced > .bot-more-toggle{ min-height: 32px}
-.playit-advanced-body{ gap: var(--space-3)}
-.playit-advanced-body[hidden], .playit-tunnel-form[hidden]{ display: none}
-.playit-agent-meta{ display: grid; min-width: 0; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0}
-.playit-agent-meta:empty{ display: none}
-.playit-agent-meta dd{ margin: 0; overflow-wrap: anywhere}
-.playit-agent-details .playit-actions{ margin-inline-start: auto}
-.playit-external-detection{ display: grid; gap: var(--space-1)}
+.playit-external-detection{ display: grid; justify-items: start; gap: var(--space-2); overflow-wrap: anywhere}
 .playit-inline-notice{ margin: 0}
 .playit-inline-notice a{ color: inherit; text-decoration: underline; text-underline-offset: 3px}
 
-.playit-server-list.bot-route-manager{ grid-template-columns: minmax(0, 1fr); min-width: 0; margin-top: var(--space-2); gap: var(--space-3)}
+.playit-server-list.bot-route-manager{ grid-template-columns: minmax(0, 1fr); min-width: 0; margin-top: 0; padding-top: var(--space-4); border-top: 1px solid var(--border); gap: var(--space-3)}
+.playit-editor .playit-actions > .icon-button, .playit-server-list-heading .btn.icon-button{ width: 34px; height: 34px; padding: 0}
+.playit-editor .playit-account-actions > .icon-button{ flex: none; width: 38px; height: 38px}
+.playit-server-list-heading .btn:not(.icon-button){ padding-inline: var(--space-3)}
+.playit-server-list-heading .bot-group-heading-actions{ flex-wrap: wrap; max-width: 100%}
 .playit-tunnel-feedback:empty, .playit-server-actions:empty{ display: none}
 .playit-tunnel-row > summary:focus-visible{ outline: 2px solid var(--accent); outline-offset: 2px}
 .playit-tunnel-row .bot-container-name > strong{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
 .playit-tunnel-row .playit-tunnel-icon{ display: grid; place-items: center; width: 32px; height: 32px; flex: 0 0 32px; color: var(--muted)}
 .playit-tunnel-icon > .icon{ width: 18px; height: 18px}
 .playit-tunnel-empty{ display: flex; align-items: center; min-height: 44px}
-.playit-tunnel-row > .playit-tunnel-thread{ min-width: 0; margin: var(--space-2) calc(-1 * var(--space-3)) calc(-1 * var(--space-3)); padding: var(--space-3); border: 0; border-top: 1px solid var(--border)}
+.playit-tunnel-row > .playit-tunnel-thread{ min-width: 0; margin: var(--space-2) calc(-1 * var(--space-3)) calc(-1 * var(--space-3)); padding: var(--space-3); border: 0; border-top: 1px solid var(--border); background: var(--inset)}
 .playit-tunnel-address, .playit-tunnel-target{ display: grid; gap: var(--space-1); min-width: 0; font-size: 0.78rem}
 .playit-tunnel-address .copy-value{ justify-self: start; min-width: 0; max-width: 100%; white-space: normal; text-align: start}
 .playit-tunnel-address .copy-value span{ min-width: 0; overflow-wrap: anywhere}
 .playit-tunnel-address .copy-value .icon{ flex: 0 0 16px}
+.playit-assigned-server strong{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
 .playit-assigned-server{ padding: var(--space-2) var(--space-3); background: var(--inset)}
 .playit-server-preview{ grid-column: 1 / -1}
 .playit-port-picker input{ width: 100%; min-width: 0}
@@ -1688,6 +1694,8 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 
 @media (max-width: 520px){
   .hytale-device-modal > .actions{ flex-wrap: nowrap}
+  .hytale-download-modal .actions > .modal-bottom-action{ order: 0}
+  .hytale-download-modal > .actions > .btn .icon{ display: none}
   .hytale-device-modal > .actions > .btn{ flex: 1 1 0; min-width: 0; padding-inline: var(--space-2); text-align: center; white-space: normal}
   .login-wrap{ padding: var(--space-4)}
   .login-card{ padding: var(--space-5) var(--space-4)}
@@ -1740,6 +1748,11 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   .role-permission-option:last-child{ border-bottom: 0}
 }
 
+@media (max-width: 660px){
+  .playit-account-actions{ width: 100%; flex-wrap: nowrap}
+  .playit-account-actions > .btn:not(.icon-button){ flex: 1 1 auto; min-width: 0; padding-inline: var(--space-2)}
+}
+
 @media (max-width: 520px){
   .bot-event-grid, .bot-modal-events{ grid-template-columns: 1fr}
   .bot-event-option, .bot-modal-event{ border-right: 0; border-bottom: 1px solid var(--border)}
@@ -1750,22 +1763,38 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   .bot-group-heading-actions > .btn{ height: 36px; min-height: 36px}
   .bot-edit-modal .bot-channel-list{ --route-inset: var(--space-2); padding-inline-start: var(--space-2)}
   .bot-edit-modal .bot-channel-list, .bot-edit-modal .bot-route-items, .playit-tunnel-thread{ margin-inline-start: 0}
-  .playit-server-list-heading{ flex-direction: row; align-items: center; gap: var(--space-1)}
+  #modal-host .overlay:has(> :is(.playit-editor-modal, .playit-agent-modal)){ padding: var(--space-3)}
+  .playit-editor-modal, .playit-agent-modal{ padding: var(--space-4)}
+  .playit-editor-modal > .actions{ margin-top: var(--space-4)}
+  .playit-agent-actions:has(> .btn + .btn){ width: 100%; flex-wrap: nowrap; gap: var(--space-1)}
+  .playit-agent-actions:has(> .btn + .btn) > .btn{ flex: 1 1 auto; min-width: 0; gap: var(--space-1); padding-inline: var(--space-1)}
+  .playit-tunnel-form{ grid-template-columns: minmax(0, 1fr)}
+  .playit-server-list-heading{ flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-2)}
   .playit-server-list-heading .playit-section-title{ min-width: 0; overflow-wrap: anywhere}
-  .playit-server-list-heading .bot-group-heading-actions{ width: auto; flex: 0 0 auto; justify-content: flex-end; gap: var(--space-1)}
-  .playit-server-list-heading .bot-group-heading-actions > .btn{ gap: var(--space-1); padding-inline: var(--space-2); font-size: 0.75rem}
+  .playit-server-list-heading .bot-group-heading-actions{ width: auto; flex: 0 0 auto; margin-inline-start: auto; justify-content: flex-end}
+  .playit-server-list-heading .bot-group-heading-actions > .btn{ gap: var(--space-1)}
+  .playit-server-list-heading .playit-link-action{ display: none}
   .playit-tunnel-address .copy-value{ font-size: 0.75rem; padding-inline: var(--space-1)}
+  .playit-editor .playit-actions > .icon-button, .playit-server-list-heading .btn.icon-button{ width: 36px; height: 36px}
+  .playit-editor .playit-account-actions > .icon-button{ width: 36px; height: 36px}
   .playit-actions > .btn, .segmented-choice > .btn{ min-height: 36px}
   .playit-actions > .btn{ padding-inline: var(--space-2); font-size: 0.78rem}
-  .playit-account-actions{ width: 100%; flex-wrap: nowrap}
-  .playit-account-actions > .btn{ min-width: 0; flex: 1 1 0; padding-inline: var(--space-1)}
+}
+
+@media (max-width: 380px){
+  .playit-choice > .btn, .playit-server-list-heading .btn:not(.icon-button){ padding-inline: var(--space-2); font-size: 0.8rem}
+  .playit-server-list-heading .bot-group-heading-actions{ gap: var(--space-1)}
+  .playit-server-list-heading .playit-link-action{ display: none}
 }
 
 @media (max-width: 360px){
   .hytale-discovery-modal .modal-confirm-actions .btn{ padding-inline: var(--space-2)}
+  .playit-server-list-heading .btn:not(.icon-button){ padding-inline: var(--space-1)}
+  .playit-server-list-heading .bot-group-heading-actions{ gap: 2px}
   .hytale-discovery-modal .modal-confirm-actions .icon{ display: none}
-  #modal-host .overlay:has(> .playit-editor-modal){ padding: var(--space-2)}
-  .playit-editor-modal{ padding: var(--space-3)}
+  #modal-host .overlay:has(> :is(.playit-editor-modal, .playit-agent-modal)){ padding: var(--space-2)}
+  .playit-editor-modal, .playit-agent-modal{ padding: var(--space-3)}
+  .playit-agent-modal .modal-heading h2{ font-size: 1.65rem}
 }
 
 @media (prefers-reduced-motion: reduce){
@@ -1913,3 +1942,8 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   }
   .dropzone { padding: var(--space-3); }
 }
+
+.hytale-mod-row{ display: flex; align-items: center; gap: var(--space-2); min-width: 0}
+.hytale-mod-row > :first-child{ flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0}
+.hytale-mod-list + p{ margin-top: var(--space-2)}
+.hytale-mod-list > .hytale-mod-row{ padding-block: var(--space-2); border-bottom: 1px solid var(--border)}

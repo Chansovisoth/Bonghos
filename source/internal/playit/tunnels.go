@@ -36,9 +36,9 @@ func (s *Store) serverConfig(config Config) (Config, error) {
 	config.TunnelID, config.PublicAddress, config.LocalPort = "", "", 25565
 	var external string
 	var externalPort int
-	err = s.DB.QueryRow(`SELECT tunnel_id, public_address, local_port, external_address, external_port, external_selected, forwarding_paused
+	err = s.DB.QueryRow(`SELECT tunnel_id, public_address, local_port, external_address, external_port, external_selected, forwarding_paused, tunnel_type
 		FROM server_playit_tunnels WHERE instance_id=?`, id).Scan(
-		&config.TunnelID, &config.PublicAddress, &config.LocalPort, &external, &externalPort, &config.External, &config.ForwardingPaused)
+		&config.TunnelID, &config.PublicAddress, &config.LocalPort, &external, &externalPort, &config.External, &config.ForwardingPaused, &config.TunnelType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return config, nil
 	}
@@ -139,38 +139,11 @@ func (s *Store) saveServerTunnel(id int64, tunnelID, publicAddress string, local
 func saveServerTunnel(db interface {
 	Exec(string, ...any) (sql.Result, error)
 }, id int64, tunnelID, publicAddress string, localPort int) error {
-	_, err := db.Exec(`INSERT INTO server_playit_tunnels(instance_id,tunnel_id,public_address,local_port) VALUES(?,?,?,?)
+	_, err := db.Exec(`INSERT INTO server_playit_tunnels(instance_id,tunnel_id,public_address,local_port,tunnel_type)
+        VALUES(?,?,?,?,CASE WHEN (SELECT server_type FROM instances WHERE id=?)='hytale' THEN 'hytale' ELSE 'minecraft-java' END)
 		ON CONFLICT(instance_id) DO UPDATE SET tunnel_id=excluded.tunnel_id, public_address=excluded.public_address,
-		local_port=excluded.local_port,
-		forwarding_paused=CASE WHEN server_playit_tunnels.tunnel_id=excluded.tunnel_id THEN server_playit_tunnels.forwarding_paused ELSE 0 END`, id, strings.TrimSpace(tunnelID), strings.TrimSpace(publicAddress), localPort)
-	return err
-}
-
-// CheckLocalPort keeps two managed tunnel assignments from sharing one
-// local listener, which would direct them both to whichever server runs.
-func (s *Store) CheckLocalPort(serverID int64, port int) error {
-	return s.CheckLocalRange(serverID, port, port)
-}
-
-func (s *Store) CheckLocalRange(serverID int64, first, last int) error {
-	return s.checkLocalRange(serverID, 0, first, last)
-}
-
-func (s *Store) CheckReassignmentPort(sourceID, targetID int64, port int) error {
-	return s.checkLocalRange(targetID, sourceID, port, port)
-}
-
-func (s *Store) checkLocalRange(serverID, sourceID int64, first, last int) error {
-	var used bool
-	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM server_playit_tunnels
-		WHERE instance_id NOT IN (?,?) AND tunnel_id<>'' AND local_port BETWEEN ? AND ?
-		UNION ALL SELECT 1 FROM playit_saved_guest_tunnels
-		WHERE instance_id<>? AND local_port BETWEEN ? AND ?
-		UNION ALL SELECT 1 FROM playit_port_tunnels WHERE agent_id=(SELECT agent_id FROM playit_settings WHERE id=1)
-		AND local_port BETWEEN ? AND ?)`, serverID, sourceID, first, last, serverID, first, last, first, last).Scan(&used)
-	if err == nil && used {
-		return ErrReservedPort
-	}
+		local_port=excluded.local_port,tunnel_type=excluded.tunnel_type,
+		forwarding_paused=CASE WHEN server_playit_tunnels.tunnel_id=excluded.tunnel_id THEN server_playit_tunnels.forwarding_paused ELSE 0 END`, id, strings.TrimSpace(tunnelID), strings.TrimSpace(publicAddress), localPort, id)
 	return err
 }
 

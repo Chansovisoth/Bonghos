@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,7 +52,7 @@ func (a *App) activeFiles(r *http.Request) (*files.Manager, *instance.Instance, 
 // ---------------------------------------------------------------------------
 
 func (a *App) handleFileList(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.activeFiles(r)
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -65,7 +66,14 @@ func (a *App) handleFileList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, entries)
 		return
 	}
-	entries, err := fm.List(r.URL.Query().Get("path"))
+	path := r.URL.Query().Get("path")
+	entries, err := fm.List(path)
+	// Linked packs may not have a mods directory until first launch or upload.
+	if errors.Is(err, os.ErrNotExist) && r.URL.Query().Get("view") == "mods" &&
+		inst.ServerType == game.Hytale && (path == "mods" || path == "Server/mods") {
+		writeJSON(w, 200, []files.Entry{})
+		return
+	}
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -216,8 +224,12 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	var saved []string
 	for {
 		part, err := mr.NextPart()
-		if err != nil {
+		if err == io.EOF {
 			break
+		}
+		if err != nil {
+			writeErr(w, 400, errors.New("file upload interrupted"))
+			return
 		}
 		if part.FormName() != "file" || part.FileName() == "" {
 			continue
@@ -229,6 +241,10 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		saved = append(saved, rel)
+	}
+	if len(saved) == 0 {
+		writeErr(w, 400, errors.New("no files received"))
+		return
 	}
 	a.audit(u.ID, u.Username, "files_uploaded", inst.Slug, strings.Join(saved, ", "), remoteIP(r))
 	writeJSON(w, 200, map[string]any{"saved": saved})
@@ -305,7 +321,9 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		scripts, _ = minecraft.DetectStartupScripts(dir, 3)
 	}
 	var java []minecraft.JavaInstall
-	if p.Java {
+	if p.ID == game.Hytale {
+		java = a.hytaleJavaInstallations()
+	} else if p.Java {
 		java = minecraft.DiscoverJava()
 	}
 	var configurationFiles []string
@@ -328,6 +346,7 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.ID == game.Hytale {
 		response["discovery_configured"] = discovery
+		response["mods_path"] = filepath.ToSlash(filepath.Join(filepath.Dir(configurationPath), "mods"))
 	}
 	writeJSON(w, 200, response)
 }
@@ -619,20 +638,34 @@ func (a *App) runBackupLockedWithProgress(ctx context.Context, inst *instance.In
 	if online && state != "running" {
 		return nil, errors.New("wait for the server to finish its lifecycle operation before taking a backup")
 	}
+	manager := *a.Backups
 	mode := "offline"
 	if state == "running" {
 		p, _ := runner.profile()
-		if !p.MinecraftJava {
+		if p.ID == game.Hytale {
+			if t != backup.TypeConfig {
+				if before == nil || !before.HytaleBackups {
+					return nil, errHytaleBackupSupervisor
+				}
+				snapshot, cleanup, err := a.hytaleSnapshot(ctx, runner, inst)
+				if err != nil {
+					return nil, err
+				}
+				defer cleanup()
+				manager.HytaleSnapshot = snapshot
+			}
+		} else if p.MinecraftJava {
+			resume, err := a.pauseJavaSaves(runner)
+			if err != nil {
+				return nil, err
+			}
+			defer resume()
+		} else {
 			return nil, errors.New("stop this game server before making a consistent backup")
 		}
-		resume, err := a.pauseJavaSaves(runner)
-		if err != nil {
-			return nil, err
-		}
-		defer resume()
 		mode = "online"
 	}
-	rec, err := a.Backups.CreateChecked(ctx, inst, t, mode, trigger, by, nil, nil,
+	rec, err := manager.CreateChecked(ctx, inst, t, mode, trigger, by, nil, nil,
 		func(stage string, done, total int64) {
 			if progress != nil {
 				progress(stage, done, total)
@@ -682,8 +715,12 @@ func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode := "offline"
-	if a.RunnerFor(inst.ID).Online() {
-		if profile, err := game.Lookup(inst.ServerType); err != nil || !profile.MinecraftJava {
+	if state, ps := a.RunnerFor(inst.ID).State(); runtimeOnline(state) {
+		if inst.ServerType == game.Hytale && t != backup.TypeConfig && (ps == nil || !ps.HytaleBackups) {
+			writeErr(w, 409, errHytaleBackupSupervisor)
+			return
+		}
+		if profile, err := game.Lookup(inst.ServerType); err != nil || (!profile.MinecraftJava && profile.ID != game.Hytale) {
 			writeErr(w, 409, errors.New("stop this game server before making a consistent backup"))
 			return
 		}
