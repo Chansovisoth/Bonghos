@@ -1,85 +1,42 @@
-# Bonghos Web UI
+# Web interface
 
-The frontend is an intentionally dependency-free vanilla JavaScript single-page
-application: no framework, no bundler, no npm install. This keeps the single
-binary reproducible offline and keeps the default UI free of runtime frontend
-dependencies. When an Owner explicitly enables Cloudflare Turnstile, the login
-page alone loads Cloudflare's challenge script from `challenges.cloudflare.com`.
+Edit `source/web/src/`. The Go build embeds a copy of the HTML, CSS, JavaScript and local assets. Generated files in `source/cmd/bonghos/webdist/` are overwritten on build.
 
-Source files live in `web/src/`. "Building" the frontend is a copy:
+## Preview with sample data
 
-    cp web/src/* cmd/bonghos/webdist/
-
-The Go binary embeds `cmd/bonghos/webdist` via go:embed.
-
-## Local visual demo
-
-You can preview Web UI changes on a laptop without running Bonghos or a
-Minecraft server. Serve the static frontend directory and opt into mock data:
+Start the preview from the repository root.
 
 ```bash
 cd source/web/src
-python3 -m http.server 8000
+python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-Then open:
+Open [the local demo](http://127.0.0.1:8000/?demo). It uses sample data. Test authentication, persistence and server actions separately with a development installation.
 
-```text
-http://127.0.0.1:8000/?demo
+## Build and check
+
+Check JavaScript syntax and build from the repository root.
+
+```bash
+cd source
+node --check web/src/app.js
+make build
 ```
 
-`?demo` uses an in-browser mock API and sample server data. It is only for
-visual review of the dependency-free Web UI. Production builds and real
-installs keep using the Go REST API and WebSocket API.
+`make web` copies the files for embedding. `make build` performs that step and compiles `bin/bonghos`. No npm installation or bundler is needed.
 
-## Local notification debugging without WSL
+Check keyboard focus, narrow screens, light and dark themes and loading or empty states. Keep local asset credits up to date in the [font](FONT-LICENSES.md) and [icon](ICON-LICENSES.md) records.
 
-The repository includes a dependency-free Node development relay for testing
-one Telegram bot and one Discord bot from Windows. Provider tokens remain on
-the Node side and are never returned to browser JavaScript.
+## Optional notification testing
 
-From the repository root, copy the tracked placeholder file and fill in only
-the providers you want to test:
+Use a test bot and a private destination. This mode contacts real providers and can send messages. From the repository root, copy the sample file once.
 
-```powershell
-Copy-Item .env.development.example .env.development
+```bash
+cp -n .env.development.example .env.development
 ```
 
-`.env.development` is ignored by Git. Configure the Telegram and/or Discord bot
-token, then run:
+Add test credentials only to the ignored `.env.development` file, then run `node scripts/dev-web.js`. Open [the bot preview](http://127.0.0.1:8000/?demo&debug-bots) and use **Settings**. An administrator can run `/bonghos here` in the destination, `/bonghos where` to verify it and `/bonghos disconnect` to remove it. **Send test** reaches all linked destinations.
 
-```powershell
-node scripts/dev-web.js
-```
+Restart the relay after changing credentials. Temporary relay settings reset on restart. Keep tokens out of source, URLs, screenshots and fixtures. The standard demo stays mocked.
 
-Open:
-
-```text
-http://127.0.0.1:8000/?demo&debug-bots
-```
-
-The Settings page shows sanitized provider entries sourced from the environment
-file. For Telegram, add the bot to a group and have a group administrator run
-`/bonghos here` inside the topic that should receive broadcasts. For Discord, invite the bot
-with the `bot` and `applications.commands` scopes and allow it to view the target
-channel and send messages there (plus send messages in threads when applicable).
-The relay registers an instant guild command, and a server administrator runs
-`/bonghos here` in the target channel. Repeat this in up to three destinations. Use `/bonghos where`
-to check one, `/bonghos disconnect` to remove it, and `/bonghos help` to list commands. **Send
-test** sends to every connected destination. **Invite Bot** opens Telegram's
-group picker or Discord's server installation screen with only the required
-permissions. The edit dialog refreshes connected destinations automatically.
-It also lists groups and servers detected from provider membership events as
-**Not configured** until `/bonghos here` selects their broadcast destination.
-Discord backfills every server when the relay connects. Telegram has no API to
-enumerate historical memberships: a newly added bot is detected immediately,
-while a bot that was already in a group before the relay started may need one
-visible group interaction such as `/bonghos help` to be detected without
-configuring a destination.
-Enable, destination, and notification toggles are temporary
-relay-process debugging state; edit credentials in `.env.development` and
-restart the relay to restore its configured values.
-
-Never put real tokens in `.env.development.example`, frontend source, demo
-fixtures, or a URL. The normal `?demo` mode remains fully mocked and never
-sends messages.
+When an Owner enables Cloudflare Turnstile in a live installation, the login page loads the provider’s challenge script.

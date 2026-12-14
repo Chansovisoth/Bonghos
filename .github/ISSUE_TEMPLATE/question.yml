@@ -1,42 +1,32 @@
-name: Question / help
-description: Ask how to do something
-title: "[Question]: "
+name: Get help
+description: Ask about setup, game servers or maintenance.
+title: "[Question] "
 labels: ["question"]
 body:
   - type: markdown
     attributes:
       value: |
-        Before asking, please check `Tutorial.txt` in the project root — it
-        covers installation, server creation, console access, autostart,
-        schedules, backups, migration, updating and troubleshooting in detail.
-
-        **Never paste `secret.key`, session cookies or recovery codes here.**
-
-  - type: checkboxes
-    attributes:
-      label: Preflight
-      options:
-        - label: I checked Tutorial.txt and the README
-          required: true
-        - label: I searched existing issues
-          required: true
-
+        [Read the setup guide](https://github.com/Chansovisoth/Bonghos#install-rc4) or [search existing issues](https://github.com/Chansovisoth/Bonghos/issues).
+        This form is public. Remove credentials, invite links, QR codes and personal data.
+        [Report security concerns privately](https://github.com/Chansovisoth/Bonghos/security/policy).
   - type: textarea
+    id: goal
     attributes:
-      label: What are you trying to do?
+      label: What do you need help with?
+      description: Describe your goal and the step where you got stuck.
     validations:
       required: true
-
+  - type: input
+    id: environment
+    attributes:
+      label: Your setup
+      description: Include the Bonghos version, Linux distribution and game if known.
+    validations:
+      required: false
   - type: textarea
+    id: tried
     attributes:
-      label: What have you tried so far?
-
-  - type: input
-    attributes:
-      label: Bonghos version
-      placeholder: bonghos 0.1.0
-
-  - type: input
-    attributes:
-      label: Linux distribution
-      placeholder: Ubuntu 24.04 LTS
+      label: What have you tried?
+      description: Share relevant steps or a short redacted message.
+    validations:
+      required: false

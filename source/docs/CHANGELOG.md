@@ -1,11 +1,15 @@
 # Changelog
 
-All notable changes to Bonghos are documented here.
+These notes follow this branch. See [GitHub Releases](https://github.com/Chansovisoth/Bonghos/releases) for all published versions.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Documentation
+
+- Shortened setup and added separate [RC4 instructions](RC4.md) for game requirements, first login, upgrades and recovery.
 
 ### Added
 
@@ -638,7 +642,7 @@ Docker or any container runtime; billing or subscriptions; public registration;
 browser shell access; automatic router, firewall, port-forwarding or tunnel
 configuration; required telemetry.
 
-[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.1...HEAD
+[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.1...main
 [0.3.0-rc.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.2.0...v0.3.0-rc.1
 [0.2.0]: https://github.com/Chansovisoth/Bonghos/compare/v0.2.0-rc.1...v0.2.0
 [0.2.0-rc.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.1.1...v0.2.0-rc.1

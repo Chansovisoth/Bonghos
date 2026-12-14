@@ -1,28 +1,18 @@
-# Bonghos Product Context
+# What Bonghos is for
 
-## Product
+Bonghos gives people who host games on Linux a browser panel for managing one active Minecraft Java server from a collection of projects. Owners control access and storage. Their team can handle routine maintenance without a Linux login.
 
-Bonghos is a native-Linux, self-hosted Minecraft Java Edition server control panel for modded server owners and administrators.
+## What an operator should be able to do
 
-It imports, configures, runs, monitors, schedules, backs up, restores, and manages Minecraft servers directly on a Linux host. It is local-first, free, open source, and does not require a cloud account, subscription, telemetry service, external database, Docker, or a separate frontend runtime.
+- **Get started.** Locate game files, check requirements and see when the first startup succeeds.
+- **Keep a game running.** Find the current server, connected players, recent logs, resource use and next scheduled action quickly.
+- **Resolve an incident.** Identify the affected server, read the original error and understand the impact of stopping or restoring it.
+- **Recover data.** Verify a backup, restore a world or move the installation while retaining ordinary game files.
 
-## Users
+## Product principles
 
-Bonghos users are server owners and administrators who may operate the panel during normal maintenance, restarts, player moderation, imports, restore operations, backup checks, configuration changes, and incidents. They need to scan quickly, act safely, and read technical output for long sessions.
+Bonghos runs locally as a regular Linux user with an embedded web interface and SQLite. It stays free to use, without mandatory telemetry, subscriptions, containers or an external account for the panel.
 
-## Product Priorities
+Show real data and label missing or stale information. Enforce permissions on the server. Keep the game console limited to game operations. Require clear confirmation for destructive actions.
 
-- Reliability and status clarity outrank decoration.
-- Server lifecycle controls must be visible and predictable.
-- Destructive actions must have clear confirmation language.
-- Console output, paths, commands, JVM values, ports, checksums, sizes, and timestamps must be highly legible.
-- The UI must be usable in dark environments and complete in light mode.
-- Every displayed operational value must come from the real API or an honest unavailable state.
-- The Web UI must never expose an unrestricted Linux shell.
-
-## Platform Constraints
-
-The frontend is dependency-free vanilla HTML, CSS, and JavaScript under `source/web/src/`. The production binary embeds copied frontend files from `source/cmd/bonghos/webdist` via Go `embed`.
-
-No JavaScript package manager, bundler, framework, remote font service, or runtime third-party asset dependency should be added unless the production embedding path remains intact and the operational value clearly justifies the supply-chain cost.
-
+[Installation](README.md) · [Interface guidelines](DESIGN.md) · [Contributing](.github/CONTRIBUTING.md)
