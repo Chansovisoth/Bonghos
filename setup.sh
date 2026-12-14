@@ -24,7 +24,7 @@ BONGHOS_VERSION="0.3.0-rc.1"
 
 # Some minimal environments (containers, cron) do not export USER.
 USER="${USER:-$(id -un)}"
-MIN_GO_VERSION="1.26.6" # patched toolchain selected by source/go.mod
+MIN_GO_VERSION="1.26.12" # patched toolchain selected by source/go.mod
 MIN_DISK_MB=1024
 
 # ---------------------------------------------------------------------------
@@ -239,9 +239,14 @@ EOF
   major="${major:-0}"; minor="${minor:-0}"; patch="${patch:-0}"
   if [ "$major" -lt 1 ] || \
      { [ "$major" -eq 1 ] && [ "$minor" -lt 26 ]; } || \
-     { [ "$major" -eq 1 ] && [ "$minor" -eq 26 ] && [ "$patch" -lt 5 ]; }; then
+     { [ "$major" -eq 1 ] && [ "$minor" -eq 26 ] && [ "$patch" -lt "${MIN_GO_VERSION##*.}" ]; }; then
     die "Go $MIN_GO_VERSION or newer is required (selected ${v:-unknown}). Enable Go's automatic toolchain selection or install a patched Go release."
   fi
+  # Go may keep an installed 1.27 toolchain above the module's 1.26 minimum.
+  case "$v" in
+    go1.27|go1.27rc*|go1.27beta*|go1.27.[0-4]|go1.27.[0-4]-*)
+      die "Go 1.27 builds need 1.27.5 or newer for security fixes (selected $v)." ;;
+  esac
   ok "Go $v"
 }
 

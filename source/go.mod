@@ -1,6 +1,6 @@
 module github.com/Chansovisoth/Bonghos
 
-go 1.26.6
+go 1.26.12
 
 replace golang.org/x/crypto => ./third_party/crypto
 
@@ -16,7 +16,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/go-webauthn/webauthn v0.10.2
 	github.com/gorilla/websocket v1.5.0
-	github.com/klauspost/compress v1.18.7
+	github.com/klauspost/compress v1.20.2
 	github.com/mattn/go-sqlite3 v1.14.22
 	golang.org/x/crypto v0.21.0
 	golang.org/x/image v0.0.0-00010101000000-000000000000

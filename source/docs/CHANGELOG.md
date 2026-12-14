@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Updated Go to 1.26.12 and `klauspost/compress` to 1.20.2 for security fixes. If you use Go 1.27, use 1.27.5 or later. Rebuild to apply the fixes.
+
 ### Documentation
 
 - Shortened setup and added separate [RC4 instructions](RC4.md) for game requirements, first login, upgrades and recovery.
