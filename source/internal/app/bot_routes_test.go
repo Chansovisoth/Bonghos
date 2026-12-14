@@ -78,7 +78,7 @@ func TestBotRoutesFourServersAndSharedOperations(t *testing.T) {
 	}
 	for i, channel := range channels {
 		route := create(channel, ids[i])
-		if games[i] == game.Bedrock || games[i] == game.Terraria {
+		if games[i] == game.Bedrock {
 			if route.NotifyPlayerJoined {
 				t.Fatalf("unsupported event enabled on %s", games[i])
 			}

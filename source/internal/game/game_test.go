@@ -28,9 +28,9 @@ func TestBedrockLANPortsAndCustomIPv6(t *testing.T) {
 
 func TestHytaleLaunchUsesItsOwnAssetsAndUDPBind(t *testing.T) {
 	dir := t.TempDir()
-	java := filepath.Join(dir, "fixture-java")
+	java := hostJavaFixture(t)
 	for name, contents := range map[string]string{
-		"fixture-java": "#!/bin/sh\nexit 0\n", "HytaleServer.jar": "fixture", "Assets.zip": "fixture",
+		"HytaleServer.jar": "fixture", "Assets.zip": "fixture",
 		"hytale-network.properties": "port=25591\nbind-address=127.0.0.1\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o700); err != nil {
@@ -76,9 +76,8 @@ func TestHytaleLaunchKeepsOfficialAndExistingStateLayouts(t *testing.T) {
 	if err := os.Mkdir(server, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	java := filepath.Join(dir, "fixture-java")
+	java := hostJavaFixture(t)
 	for name, content := range map[string]string{
-		java: "#!/bin/sh\nexit 0\n",
 		filepath.Join(server, "HytaleServer.jar"): "fixture",
 		filepath.Join(server, "config.json"):      "{}",
 		filepath.Join(dir, "Assets.zip"):          "fixture",

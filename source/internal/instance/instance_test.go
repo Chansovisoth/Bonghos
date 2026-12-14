@@ -34,3 +34,13 @@ func TestValidateSlug(t *testing.T) {
 		}
 	}
 }
+
+func TestTerrariaServerDirectory(t *testing.T) {
+	if got := DirectoryFor("terraria-vanilla", "friends"); got != "servers/terraria/vanilla/friends" {
+		t.Fatalf("new Terraria directory = %q", got)
+	}
+	existing := Instance{ServerType: "terraria-vanilla", Slug: "legacy", ServerDirectory: "servers/terraria-vanilla/legacy"}
+	if got := existing.AbsoluteDir("/bonghos"); got != "/bonghos/servers/terraria-vanilla/legacy" {
+		t.Fatalf("existing Terraria directory = %q", got)
+	}
+}

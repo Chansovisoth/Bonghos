@@ -212,7 +212,7 @@ func assignablePlayitTunnel(remote remotePlayitTunnel) bool {
 
 func remoteTunnelType(data playit.TunnelData) playit.TunnelType {
 	if data.TunnelType == "" {
-		for _, kind := range []playit.TunnelType{playit.Java, playit.Hytale} {
+		for _, kind := range []playit.TunnelType{playit.Java, playit.Hytale, playit.Terraria} {
 			if strings.EqualFold(strings.TrimSpace(data.Name), kind.DefaultName()) {
 				return kind
 			}
@@ -863,6 +863,9 @@ func playitGameType(profile game.Profile) playit.TunnelType {
 	if profile.MinecraftJava {
 		return playit.Java
 	}
+	if profile.ID == game.Terraria {
+		return playit.Terraria
+	}
 	if profile.ID == game.Hytale {
 		return playit.Hytale
 	}
@@ -898,7 +901,7 @@ func (a *App) playitListenerPort(serverID int64) (int, error) {
 	}
 	profile, err := game.Lookup(inst.ServerType)
 	if err != nil || !playitGameType(profile).Valid() {
-		return 0, errors.New("managed Playit tunnels require Minecraft Java or Hytale")
+		return 0, errors.New("managed Playit tunnels require Minecraft Java, Terraria or Hytale")
 	}
 	if err := a.checkStorage(inst); err != nil {
 		return 0, err
@@ -907,7 +910,7 @@ func (a *App) playitListenerPort(serverID int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if len(endpoints) == 0 || !playitLoopback(endpoints[0]) || playitEndpointType(endpoints[0]) != playitGameType(profile) {
+	if len(endpoints) == 0 || !playitLoopback(endpoints[0]) || endpoints[0].Protocol != playitGameType(profile).Protocol() {
 		return 0, errors.New("the game listener must accept connections on 127.0.0.1 for the managed tunnel")
 	}
 	return endpoints[0].Port, nil
@@ -951,7 +954,7 @@ func (a *App) checkPlayitRunningListener(serverID int64, port int) error {
 			return err
 		}
 		for _, endpoint := range endpoints {
-			if playitLoopback(endpoint) && playitEndpointType(endpoint) == kind && endpoint.Port <= port && port <= endpoint.LastPort() {
+			if playitLoopback(endpoint) && endpoint.Protocol == kind.Protocol() && endpoint.Port <= port && port <= endpoint.LastPort() {
 				return fmt.Errorf("running server %s is using port %d", server.DisplayName, port)
 			}
 		}

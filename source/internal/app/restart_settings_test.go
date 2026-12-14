@@ -41,6 +41,7 @@ func TestHytaleRestartReloadsSavedNetworkSettings(t *testing.T) {
 		"hytale-network.properties": settings(originalPort),
 	})
 	inst.JavaSelection = filepath.Join(t.TempDir(), "java")
+	t.Setenv("PATH", filepath.Dir(inst.JavaSelection)+":"+os.Getenv("PATH"))
 	const launcher = `#!/bin/sh
 for argument in "$@"; do bind="$argument"; done
 printf 'Fixture bound %s\n' "$bind"

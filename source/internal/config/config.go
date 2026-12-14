@@ -40,9 +40,10 @@ const (
 	FileOpLock          = "system/runtime/operation.lock"
 	FileSupSocket       = "system/runtime/supervisor.sock"
 
-	ServersJavaModded  = "servers/minecraft-java/modded"
-	ServersJavaVanilla = "servers/minecraft-java/vanilla"
-	BackupsJavaModded  = "backups/minecraft-java/modded"
+	ServersJavaModded      = "servers/minecraft-java/modded"
+	ServersJavaVanilla     = "servers/minecraft-java/vanilla"
+	ServersTerrariaVanilla = "servers/terraria/vanilla"
+	BackupsJavaModded      = "backups/minecraft-java/modded"
 )
 
 // ServerRuntimePath returns the private path for a runtime artifact.
@@ -100,7 +101,7 @@ func absClean(p string) (string, error) {
 // Layout returns all directories that must exist inside the runtime root.
 func Layout() []string {
 	return []string{
-		DirServers, ServersJavaModded, ServersJavaVanilla,
+		DirServers, ServersJavaModded, ServersJavaVanilla, ServersTerrariaVanilla,
 		"servers/minecraft-bedrock/vanilla",
 		DirBackups, BackupsJavaModded, "backups/minecraft-java/vanilla",
 		"backups/minecraft-bedrock/vanilla",
@@ -141,6 +142,7 @@ type Config struct {
 	LANTrustedSubnet     netip.Prefix
 	BindAddress          string
 	Port                 int
+	WebMonitorOnly       bool
 	AllowInsecureHTTPURL bool
 	TrustedDownloadHosts []string
 	MaxUploadBytes       int64
@@ -182,6 +184,7 @@ func Load(home string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	monitorConfigured := false
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
@@ -209,6 +212,12 @@ func Load(home string) (*Config, error) {
 			}
 		case "port":
 			c.Port = atoi(v, c.Port)
+		case "web_monitor_only":
+			if monitorConfigured || (v != "true" && v != "false") {
+				return nil, errors.New("web_monitor_only must be specified once as true or false")
+			}
+			monitorConfigured = true
+			c.WebMonitorOnly = v == "true"
 		case "allow_insecure_http_url":
 			c.AllowInsecureHTTPURL = v == "true"
 		case "trusted_download_hosts":
@@ -273,6 +282,7 @@ func Save(home string, c *Config) error {
 		fmt.Fprintf(&b, "lan_trusted_subnet = %q\n", c.LANTrustedSubnet)
 	}
 	fmt.Fprintf(&b, "port = %d\n", c.Port)
+	fmt.Fprintf(&b, "web_monitor_only = %t\n", c.WebMonitorOnly)
 	fmt.Fprintf(&b, "session_hours = %d\n\n", c.SessionHours)
 	b.WriteString("[downloads]\n")
 	fmt.Fprintf(&b, "allow_insecure_http_url = %t\n", c.AllowInsecureHTTPURL)

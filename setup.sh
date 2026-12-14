@@ -20,7 +20,7 @@ PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="$PROJECT_ROOT/source"
 OFFICIAL_REPO="https://github.com/Chansovisoth/Bonghos"
 
-BONGHOS_VERSION="0.1.1"
+BONGHOS_VERSION="0.3.0-rc.4"
 
 # Some minimal environments (containers, cron) do not export USER.
 USER="${USER:-$(id -un)}"
@@ -529,7 +529,7 @@ mode_dev() {
   check_dependencies
   check_java
   info "Downloading Go module dependencies ..."
-  ( cd "$SOURCE_DIR" && go mod download ) || warn "go mod download failed (dependencies are vendored under source/third_party)"
+  ( cd "$SOURCE_DIR" && go mod download ) || warn "Go module download failed. Check network access and the module cache."
   run_tests
   cat <<EOF
 

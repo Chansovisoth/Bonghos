@@ -288,3 +288,32 @@ func TestDelegatedUserManagementFollowsRoleHierarchy(t *testing.T) {
 		t.Fatalf("Member inviting peer Member = %d (%s), want 403", status, body)
 	}
 }
+
+func TestHostDetailsUseHostViewPermission(t *testing.T) {
+	env := newTestEnv(t)
+	owner := updateOwner(t, env)
+	env.app.Cfg.LANBindAddress = "192.168.1.42"
+
+	permissions := permissionList(defaultRolePermissionState(authorization.RoleViewer))
+	permissions = append(permissions, string(authorization.PermHostView))
+	if status, body := putRolePermissions(owner, "viewer", permissions, 0, nil); status != 200 {
+		t.Fatalf("grant host view: %d %s", status, body)
+	}
+
+	secret := env.createUser("host-viewer", "correct horse battery", authorization.RoleViewer)
+	viewer := env.newClient()
+	viewer.mustLogin("host-viewer", "correct horse battery", secret)
+	var host map[string]any
+	if status, body := viewer.do("GET", "/api/host?check_lan=1", nil, &host); status != 200 {
+		t.Fatalf("get host details: %d %s", status, body)
+	}
+	if host["lan_bind_address"] != "192.168.1.42" || host["direct_lan_address"] != "" {
+		t.Fatal("a configured but unbound LAN listener was advertised as reachable")
+	}
+	if host["service_bonghos_name"] != "bonghos.service" || host["service_bonghos_state"] == nil || host["version"] == nil {
+		t.Fatal("host details are missing the panel service, state, or version")
+	}
+	if _, ok := host["service_bonghos"]; ok {
+		t.Fatal("host-only access returned raw systemd output")
+	}
+}

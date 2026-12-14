@@ -12,17 +12,13 @@
 BINARY      := bonghos
 BIN_DIR     := bin
 OUT         := $(BIN_DIR)/$(BINARY)
-VERSION     ?= 0.1.1
+VERSION     ?= 0.3.0-rc.4
 DEV_HOME    ?= $(CURDIR)/devhome
 
 WEB_SRC     := web/src
 WEB_DIST    := cmd/bonghos/webdist
 
 LDFLAGS     := -s -w -X github.com/Chansovisoth/Bonghos/internal/app.Version=$(VERSION)
-
-# Dependencies are vendored under third_party/, so builds work offline.
-export GOPROXY ?= direct
-export GOSUMDB ?= off
 
 .PHONY: all build web test vet fmt fmt-check run clean tidy install-local help
 

@@ -140,7 +140,7 @@ func saveServerTunnel(db interface {
 	Exec(string, ...any) (sql.Result, error)
 }, id int64, tunnelID, publicAddress string, localPort int) error {
 	_, err := db.Exec(`INSERT INTO server_playit_tunnels(instance_id,tunnel_id,public_address,local_port,tunnel_type)
-        VALUES(?,?,?,?,CASE WHEN (SELECT server_type FROM instances WHERE id=?)='hytale' THEN 'hytale' ELSE 'minecraft-java' END)
+        VALUES(?,?,?,?,CASE (SELECT server_type FROM instances WHERE id=?) WHEN 'hytale' THEN 'hytale' WHEN 'terraria-vanilla' THEN 'terraria' ELSE 'minecraft-java' END)
 		ON CONFLICT(instance_id) DO UPDATE SET tunnel_id=excluded.tunnel_id, public_address=excluded.public_address,
 		local_port=excluded.local_port,tunnel_type=excluded.tunnel_type,
 		forwarding_paused=CASE WHEN server_playit_tunnels.tunnel_id=excluded.tunnel_id THEN server_playit_tunnels.forwarding_paused ELSE 0 END`, id, strings.TrimSpace(tunnelID), strings.TrimSpace(publicAddress), localPort, id)

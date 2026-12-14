@@ -130,7 +130,57 @@ func parseBedrockURL(u *url.URL) (id, channel string, ok bool) {
 	return id, channel, bedrockVersion.MatchString(id) && u.RawQuery == ""
 }
 
+const terrariaAPI = "https://terraria.org/api/"
+
+var terrariaRelease = regexp.MustCompile(`^terraria-server-([0-9]{4,8})\.zip$`)
+
+func fetchTerraria(ctx context.Context, raw string) (*http.Response, error) {
+	if raw != terrariaAPI+"get/dedicated-servers-names" && !(strings.HasPrefix(raw, terrariaAPI+"download/pc-dedicated-server/") && terrariaRelease.MatchString(strings.TrimPrefix(raw, terrariaAPI+"download/pc-dedicated-server/"))) {
+		return nil, errors.New("invalid Terraria download URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	client := http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode != http.StatusOK {
+		res.Body.Close()
+		return nil, fmt.Errorf("Terraria returned HTTP %d", res.StatusCode)
+	}
+	return res, nil
+}
+
+func terrariaCatalog(r io.Reader) (officialCatalog, error) {
+	// The site's first filename is the PC release. The second is mobile.
+	var names []string
+	if json.NewDecoder(io.LimitReader(r, 4096)).Decode(&names) != nil || len(names) == 0 {
+		return officialCatalog{}, errors.New("Terraria did not publish a PC release")
+	}
+	m := terrariaRelease.FindStringSubmatch(names[0])
+	if m == nil {
+		return officialCatalog{}, errors.New("unexpected Terraria PC release filename")
+	}
+	digits := m[1]
+	version := strings.Join([]string{digits[:1], digits[1:2], digits[2:3], digits[3:]}, ".")
+	return officialCatalog{Latest: version, Versions: []officialVersion{{ID: version, Channel: "release", url: terrariaAPI + "download/pc-dedicated-server/" + names[0]}}}, nil
+}
+
 func loadOfficialCatalog(ctx context.Context, edition string) (officialCatalog, error) {
+	if edition == game.Terraria {
+		if runtime.GOARCH != "amd64" {
+			return officialCatalog{}, errors.New("official Linux Terraria requires an x86-64 host")
+		}
+		res, err := fetchTerraria(ctx, terrariaAPI+"get/dedicated-servers-names")
+		if err != nil {
+			return officialCatalog{}, err
+		}
+		defer res.Body.Close()
+		return terrariaCatalog(res.Body)
+	}
 	if edition == game.VanillaJava {
 		var manifest struct {
 			Latest   struct{ Release string }
@@ -148,7 +198,7 @@ func loadOfficialCatalog(ctx context.Context, edition string) (officialCatalog, 
 		return result, nil
 	}
 	if edition != game.Bedrock {
-		return officialCatalog{}, errors.New("choose Minecraft Vanilla Java or Bedrock")
+		return officialCatalog{}, errors.New("choose Minecraft Vanilla Java, Bedrock or Terraria")
 	}
 	if runtime.GOARCH != "amd64" {
 		return officialCatalog{}, errors.New("official Linux Bedrock requires an x86-64 host")
@@ -186,8 +236,8 @@ func loadOfficialCatalog(ctx context.Context, edition string) (officialCatalog, 
 
 func (a *App) handleOfficialVersions(w http.ResponseWriter, r *http.Request) {
 	edition := r.URL.Query().Get("server_type")
-	if edition != game.VanillaJava && edition != game.Bedrock {
-		writeErr(w, 400, errors.New("choose Minecraft Vanilla Java or Bedrock"))
+	if edition != game.VanillaJava && edition != game.Bedrock && edition != game.Terraria {
+		writeErr(w, 400, errors.New("choose Minecraft Vanilla Java, Bedrock or Terraria"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -215,6 +265,9 @@ type officialSetup struct {
 	ServerType  string `json:"server_type"`
 	Version     string `json:"version"`
 	World       string `json:"world_name"`
+	WorldSize   string `json:"world_size"`
+	Seed        string `json:"seed"`
+	Password    string `json:"password"`
 	Message     string `json:"server_message"`
 	Mode        string `json:"game_mode"`
 	Difficulty  string `json:"difficulty"`
@@ -226,14 +279,18 @@ type officialSetup struct {
 	ArchivePath string `json:"archive_path"`
 }
 
+func (setup officialSetup) terrariaSettings() map[string]string {
+	return map[string]string{"world": "Worlds/" + setup.World + ".wld", "worldname": setup.World, "autocreate": setup.WorldSize, "difficulty": setup.Difficulty, "seed": setup.Seed, "motd": setup.Message, "maxplayers": strconv.Itoa(setup.MaxPlayers), "password": setup.Password, "port": strconv.Itoa(setup.Port)}
+}
+
 func (setup *officialSetup) defaults() error {
 	setup.DisplayName = strings.TrimSpace(setup.DisplayName)
 	setup.ServerPath = strings.TrimSpace(setup.ServerPath)
 	setup.World = strings.TrimSpace(setup.World)
 	setup.Message = strings.TrimSpace(setup.Message)
 	setup.Version = strings.TrimSpace(setup.Version)
-	if setup.ServerType != game.VanillaJava && setup.ServerType != game.Bedrock {
-		return errors.New("choose Minecraft Vanilla Java or Bedrock")
+	if setup.ServerType != game.VanillaJava && setup.ServerType != game.Bedrock && setup.ServerType != game.Terraria {
+		return errors.New("choose Minecraft Vanilla Java, Bedrock or Terraria")
 	}
 	if len(setup.DisplayName) == 0 || len(setup.DisplayName) > 100 || len(setup.ServerPath) > 4096 || len(setup.Message) > 160 || len(setup.Version) > 42 ||
 		strings.ContainsAny(setup.DisplayName+setup.ServerPath+setup.Message+setup.Version, "\r\n\x00") {
@@ -247,6 +304,26 @@ func (setup *officialSetup) defaults() error {
 	}
 	if setup.Message == "" {
 		setup.Message = setup.DisplayName
+	}
+	if setup.ServerType == game.Terraria {
+		if setup.WorldSize == "" {
+			setup.WorldSize = "1"
+		}
+		if setup.Difficulty == "" {
+			setup.Difficulty = "0"
+		}
+		if setup.MaxPlayers == 0 {
+			setup.MaxPlayers = 8
+		}
+		if setup.Port == 0 {
+			setup.Port = 7777
+		}
+		for key, value := range setup.terrariaSettings() {
+			if err := game.ValidateTerrariaValue(key, value); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if setup.Mode == "" {
 		setup.Mode = "survival"
@@ -349,7 +426,7 @@ func resolveOfficialArtifact(ctx context.Context, setup officialSetup, legacy bo
 		if entry.ID != version {
 			continue
 		}
-		if setup.ServerType == game.Bedrock {
+		if setup.ServerType == game.Bedrock || setup.ServerType == game.Terraria {
 			return officialArtifact{URL: entry.url, Version: version}, nil
 		}
 		server, err := loadJavaArtifact(ctx, entry, maximum)
@@ -365,6 +442,9 @@ func resolveOfficialArtifact(ctx context.Context, setup officialSetup, legacy bo
 	}
 	if setup.ServerType == game.Bedrock && bedrockVersion.MatchString(version) {
 		return officialArtifact{Version: version, URL: "https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-" + version + ".zip"}, nil
+	}
+	if setup.ServerType == game.Terraria {
+		return officialArtifact{}, fmt.Errorf("Terraria %s is no longer the current PC release. Refresh the version list", version)
 	}
 	return officialArtifact{}, fmt.Errorf("Minecraft has no published server matching %q", version)
 }
@@ -390,7 +470,7 @@ func (a *App) queueOfficialInstall(w http.ResponseWriter, r *http.Request, legac
 		writeErr(w, 400, err)
 		return
 	}
-	if !legacy && !setup.AcceptEULA {
+	if !legacy && setup.ServerType != game.Terraria && !setup.AcceptEULA {
 		writeErr(w, 400, errors.New("accept the Minecraft EULA before creating a server"))
 		return
 	}
@@ -403,6 +483,8 @@ func (a *App) queueOfficialInstall(w http.ResponseWriter, r *http.Request, legac
 	sourceType, host, kind := "official-release", "piston-data.mojang.com", "install-vanilla-java"
 	if setup.ServerType == game.Bedrock {
 		host, kind = "www.minecraft.net", "install-bedrock"
+	} else if setup.ServerType == game.Terraria {
+		host, kind = "terraria.org", "install-terraria"
 	}
 	if setup.ArchivePath != "" {
 		artifact, err = a.localBedrockArtifact(&setup)
@@ -470,7 +552,11 @@ func (a *App) queueOfficialInstall(w http.ResponseWriter, r *http.Request, legac
 		return
 	}
 	queued := *inst
-	queued.MinecraftVersion = artifact.Version
+	if setup.ServerType == game.Terraria {
+		queued.GameVersion = artifact.Version
+	} else {
+		queued.MinecraftVersion = artifact.Version
+	}
 	runCtx, stop := context.WithTimeout(context.Background(), 10*time.Minute)
 	unregister := a.Operations.RegisterCancel(op.ID, stop)
 	go func() {
@@ -539,7 +625,7 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 		return err
 	}
 	defer slot()
-	staging, err := os.MkdirTemp(filepath.Join(a.Home, config.DirStaging), "minecraft-")
+	staging, err := os.MkdirTemp(filepath.Join(a.Home, config.DirStaging), "official-")
 	if err != nil {
 		return err
 	}
@@ -550,11 +636,11 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 	}
 	filename := filepath.Join(root, "server.jar")
 	p, _ := game.Lookup(inst.ServerType)
-	if p.ID == game.Bedrock {
-		filename = filepath.Join(staging, "bedrock.zip")
+	if p.ID == game.Bedrock || p.ID == game.Terraria {
+		filename = filepath.Join(staging, "server.zip")
 	}
 	if setup.ArchivePath != "" {
-		a.Operations.SetStage(opID, "receiving_upload", "Copying the Bedrock ZIP")
+		a.Operations.SetStage(opID, "receiving_upload", "Copying the server ZIP")
 		if err := copyFileProgress(ctx, setup.ArchivePath, filename, a.Cfg.MaxArchiveBytes, a.Cfg.FreeSpaceReserveMB<<20, func(done, total int64) {
 			a.Operations.Progress(opID, done, total)
 		}); err != nil {
@@ -563,12 +649,18 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 	} else if err := a.downloadOfficial(ctx, opID, artifact, filename); err != nil {
 		return err
 	}
-	if p.ID == game.Bedrock {
-		a.Operations.SetStage(opID, "extracting", "Extracting the Bedrock dedicated server")
+	if p.ID == game.Bedrock || p.ID == game.Terraria {
+		a.Operations.SetStage(opID, "extracting", "Extracting the "+p.Name+" dedicated server")
 		if err := files.ExtractContext(ctx, filename, root, files.Limits{
 			MaxBytes: a.Cfg.MaxArchiveBytes, MaxFiles: a.Cfg.MaxArchiveFiles, FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20,
 		}, nil); err != nil {
 			return err
+		}
+	}
+	if p.ID == game.Terraria {
+		root = filepath.Join(p.Root(root), "Linux")
+		if v := game.TerrariaVersion(root); v == "" || v != artifact.Version {
+			return errors.New("Terraria Linux version does not match the selected release")
 		}
 	}
 	if err := p.Prepare(root); err != nil {
@@ -597,7 +689,9 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 			return errors.New("server destination already exists")
 		}
 	}
-	inst.MinecraftVersion = artifact.Version
+	if p.ID != game.Terraria {
+		inst.MinecraftVersion = artifact.Version
+	}
 	if artifact.JavaMajor > 0 {
 		inst.JavaSelection = fmt.Sprintf("java-%d", artifact.JavaMajor)
 		inst.JVMXms, inst.JVMXmx = "512M", "2G"
@@ -629,10 +723,14 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 }
 
 func (a *App) downloadOfficial(ctx context.Context, opID string, artifact officialArtifact, filename string) error {
-	a.Operations.SetStage(opID, operations.StageConnecting, "Connecting to Minecraft")
-	response, err := fetchMojang(ctx, artifact.URL)
+	fetch, provider := fetchMojang, "Minecraft"
+	if strings.HasPrefix(artifact.URL, terrariaAPI) {
+		fetch, provider = fetchTerraria, "Terraria"
+	}
+	a.Operations.SetStage(opID, operations.StageConnecting, "Connecting to "+provider)
+	response, err := fetch(ctx, artifact.URL)
 	if err != nil {
-		return fmt.Errorf("could not download Minecraft %s: %w", artifact.Version, err)
+		return fmt.Errorf("could not download %s %s: %w", provider, artifact.Version, err)
 	}
 	defer response.Body.Close()
 	limit := a.Cfg.MaxArchiveBytes
@@ -640,7 +738,7 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 		limit = artifact.Size
 	}
 	if response.ContentLength > limit {
-		return errors.New("Minecraft download exceeds the configured size limit")
+		return errors.New(provider + " download exceeds the configured size limit")
 	}
 	total := response.ContentLength
 	if artifact.Size > 0 {
@@ -654,7 +752,7 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 		return err
 	}
 	defer file.Close()
-	endDownload := a.Operations.BeginDownload(opID, "Downloading Minecraft "+artifact.Version)
+	endDownload := a.Operations.BeginDownload(opID, "Downloading "+provider+" "+artifact.Version)
 	defer endDownload()
 	a.Operations.Progress(opID, 0, total)
 	hash := sha1.New() // Minecraft supplies SHA-1 for the official Java archive.
@@ -668,7 +766,7 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 	for {
 		n, readErr := reader.Read(buffer)
 		if received+int64(n) > limit {
-			return errors.New("Minecraft download exceeds the configured size limit")
+			return errors.New(provider + " download exceeds the configured size limit")
 		}
 		if n > 0 {
 			if err := files.CheckSpace(filepath.Dir(filename), int64(n), a.Cfg.FreeSpaceReserveMB<<20); err != nil {
@@ -698,6 +796,12 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 }
 
 func writeOfficialSettings(root string, setup officialSetup) error {
+	if setup.ServerType == game.Terraria {
+		if err := os.MkdirAll(filepath.Join(root, "Worlds"), 0750); err != nil {
+			return err
+		}
+		return game.WriteTerrariaSettings(root, setup.terrariaSettings())
+	}
 	properties := map[string]string{
 		"level-name": setup.World, "gamemode": setup.Mode, "difficulty": setup.Difficulty,
 		"server-port": strconv.Itoa(setup.Port), "max-players": strconv.Itoa(setup.MaxPlayers), "online-mode": "true",

@@ -439,9 +439,10 @@ func (r *Runner) pollPlayers() {
 	}
 }
 
-func (r *Runner) SendCommand(cmd string) error {
-	if len(cmd) > 1024 {
-		return errors.New("console command exceeds 1024 characters")
+func (r *Runner) SendCommand(raw string) error {
+	cmd, err := game.ConsoleCommand(raw)
+	if err != nil {
+		return err
 	}
 	release, err := r.acquire()
 	if err != nil {
@@ -596,6 +597,26 @@ func (r *Runner) handleConsoleLine(line string, live bool) {
 		return
 	}
 	if !p.MinecraftJava {
+		if p.ID == game.Terraria && live {
+			if name, joined := game.TerrariaPlayerEvent(line); name != "" {
+				var online bool
+				err := a.DB.QueryRow("SELECT is_online FROM players WHERE instance_id=? AND username=?", r.id, name).Scan(&online)
+				if (err == nil || errors.Is(err, sql.ErrNoRows)) && online != joined {
+					if joined {
+						a.recordPlayerJoin(r.id, name)
+						a.notifyBotEvent(bot.EventPlayerJoined, r.id, name)
+						a.broadcastServer(r.id, "players", "joined", map[string]any{"username": name})
+					} else {
+						a.recordPlayerLeave(r.id, name)
+						a.notifyBotEvent(bot.EventPlayerLeft, r.id, name)
+						a.broadcastServer(r.id, "players", "left", map[string]any{"username": name})
+					}
+				}
+			}
+			if p.Ready(line) {
+				a.reconcileOnline(r.id, nil)
+			}
+		}
 		if p.ID == game.Hytale {
 			// A running supervisor may predate discovery token redaction.
 			line = p.RedactConsoleLine(line)

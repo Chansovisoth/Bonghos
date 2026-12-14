@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/auth"
@@ -45,6 +46,8 @@ type App struct {
 	Home string
 	Cfg  *config.Config
 	DB   *sql.DB
+
+	lanListening atomic.Bool
 
 	SecretKey           []byte
 	Auth                *auth.Store
@@ -217,6 +220,8 @@ func (a *App) Serve(ctx context.Context) error {
 		Addr:              addr,
 		Handler:           a.routes(),
 		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	defer srv.Close()
 	if lan := a.Cfg.LANBindAddress; lan != "" && lan != a.Cfg.BindAddress {
@@ -249,7 +254,9 @@ func (a *App) serveLAN(ctx context.Context, srv *http.Server, addr string) {
 			loggedFailure = false
 			a.Logf("bonghos %s serving on LAN at http://%s", Version, addr)
 			fmt.Printf("Bonghos %s — LAN Web UI: http://%s\n", Version, addr)
+			a.lanListening.Store(true)
 			err = srv.Serve(listener)
+			a.lanListening.Store(false)
 			if errors.Is(err, http.ErrServerClosed) {
 				return
 			}
@@ -643,6 +650,10 @@ func (a *App) status(id int64) map[string]any {
 	if inst, err := a.Instances.ByID(id); err == nil {
 		payload["eula"] = a.eulaAccepted(inst)
 		storageErr := a.checkStorage(inst)
+		if inst.ServerType == game.Terraria && storageErr == nil {
+			_, err := game.TerrariaWorld(inst.AbsoluteDir(a.Home))
+			payload["terraria_world_available"] = err == nil
+		}
 		if inst.ServerType == game.Hytale {
 			runner := a.RunnerFor(id)
 			payload["hytale_auth"] = runner.hytaleAuthForRun(ps)

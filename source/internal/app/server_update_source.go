@@ -28,6 +28,9 @@ type updateSource struct {
 
 func readUpdateSource(r *http.Request, edition string) (updateSource, error) {
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if edition == game.Terraria && mediaType == "multipart/form-data" {
+		return updateSource{}, errors.New("select the official Terraria release")
+	}
 	if mediaType == "multipart/form-data" {
 		return updateSource{Method: "upload"}, nil
 	}
@@ -39,10 +42,13 @@ func readUpdateSource(r *http.Request, edition string) (updateSource, error) {
 	if source.Method == "" && source.Version != "" {
 		source.Method = "official"
 	}
+	if edition == game.Terraria && source.Method != "official" {
+		return source, errors.New("select the official Terraria release")
+	}
 	switch source.Method {
 	case "official":
-		if edition != game.VanillaJava || source.Version == "" || source.URL != "" || source.Path != "" {
-			return source, errors.New("select a Minecraft release for a Vanilla server")
+		if (edition != game.VanillaJava && edition != game.Terraria) || source.Version == "" || source.URL != "" || source.Path != "" {
+			return source, errors.New("select a published server release")
 		}
 	case "url":
 		if source.URL == "" || source.Version != "" || source.Path != "" {
@@ -67,6 +73,20 @@ func (a *App) prepareUpdateSource(ctx context.Context, p *preparedServerUpdate, 
 	limits := files.Limits{MaxBytes: a.Cfg.MaxArchiveBytes, MaxFiles: a.Cfg.MaxArchiveFiles, FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20}
 	switch source.Method {
 	case "official":
+		if inst.ServerType == game.Terraria {
+			if !newerTerrariaVersion(inst.GameVersion, source.Version) {
+				return errors.New("select a newer Terraria PC release")
+			}
+			artifact, err := resolveOfficialArtifact(ctx, officialSetup{ServerType: game.Terraria, Version: source.Version}, false, limits.MaxBytes)
+			if err != nil {
+				return err
+			}
+			if err := a.downloadOfficial(ctx, id, artifact, archive); err != nil {
+				return err
+			}
+			p.Review.Target.GameVersion = artifact.Version
+			break
+		}
 		return a.prepareVanillaUpdate(ctx, p, inst, source.Version, "")
 	case "upload":
 		if err := a.receiveUpdateUpload(ctx, p, archive, w, r); err != nil {
@@ -128,6 +148,19 @@ func (a *App) prepareUpdateSource(ctx context.Context, p *preparedServerUpdate, 
 	}
 	a.Operations.SetStage(id, operations.StageValidating, "Checking the server files")
 	a.Operations.Progress(id, 0, 0)
+	if inst.ServerType == game.Terraria {
+		profile, _ := game.Lookup(game.Terraria)
+		source := filepath.Join(profile.Root(extracted), "Linux")
+		if game.TerrariaVersion(source) != p.Review.Target.GameVersion {
+			return errors.New("unexpected Terraria update version")
+		}
+		if err := files.ValidateTree(source); err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(stage, source)
+		p.PackRoot = rel
+		return err
+	}
 	root, err := files.FindServerRoot(extracted)
 	if err != nil {
 		return err

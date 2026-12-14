@@ -37,6 +37,7 @@ type updateVersions struct {
 }
 
 type serverUpdateMetadata struct {
+	GameVersion      string `json:"game_version,omitempty"`
 	MinecraftVersion string `json:"minecraft_version,omitempty"`
 	Modloader        string `json:"modloader,omitempty"`
 	ModloaderVersion string `json:"modloader_version,omitempty"`
@@ -47,12 +48,13 @@ type serverUpdateMetadata struct {
 
 func updateMetadata(inst *instance.Instance) serverUpdateMetadata {
 	return serverUpdateMetadata{
-		MinecraftVersion: inst.MinecraftVersion, Modloader: inst.Modloader, ModloaderVersion: inst.ModloaderVersion,
+		GameVersion: inst.GameVersion, MinecraftVersion: inst.MinecraftVersion, Modloader: inst.Modloader, ModloaderVersion: inst.ModloaderVersion,
 		StartupScript: inst.StartupScript, JavaSelection: inst.JavaSelection, JVMSource: inst.JVMConfigurationSource,
 	}
 }
 
 func (m serverUpdateMetadata) apply(inst *instance.Instance) {
+	inst.GameVersion = m.GameVersion
 	inst.MinecraftVersion, inst.Modloader, inst.ModloaderVersion = m.MinecraftVersion, m.Modloader, m.ModloaderVersion
 	inst.StartupScript, inst.JavaSelection, inst.JVMConfigurationSource = m.StartupScript, m.JavaSelection, m.JVMSource
 }
@@ -85,13 +87,9 @@ func (a *App) updateStage(id string) string {
 	return filepath.Join(a.Home, config.DirStaging, "server-update-"+id)
 }
 
-func isJavaUpdate(inst *instance.Instance) bool {
-	return inst.ServerType == game.VanillaJava || inst.ServerType == game.ModdedJava
-}
-
 func (a *App) checkUpdateStorage(inst *instance.Instance) error {
-	if !isJavaUpdate(inst) {
-		return errors.New("server updates are available for Minecraft Java servers")
+	if inst.ServerType != game.VanillaJava && inst.ServerType != game.ModdedJava && inst.ServerType != game.Terraria {
+		return errors.New("this server type does not support package updates")
 	}
 	if err := a.checkStorage(inst); err != nil {
 		return err
@@ -105,7 +103,11 @@ func (a *App) resolveUpdateServer(inst *instance.Instance) error {
 	if err := a.checkUpdateStorage(inst); err != nil {
 		return err
 	}
-	a.fillModpackVersions(inst)
+	if inst.ServerType == game.Terraria {
+		a.fillServerVersions(inst)
+	} else {
+		a.fillModpackVersions(inst)
+	}
 	return nil
 }
 
@@ -181,7 +183,19 @@ func (a *App) handleServerUpdateOptions(w http.ResponseWriter, r *http.Request) 
 		}
 		response.Review = &p.Review
 	}
-	if inst.ServerType == game.VanillaJava {
+	if inst.ServerType == game.Terraria {
+		response.Installed = inst.GameVersion
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		catalog, err := loadOfficialCatalog(ctx, game.Terraria)
+		if err != nil {
+			response.CatalogError = "Could not load Terraria releases. " + err.Error()
+		} else if inst.GameVersion == "" {
+			response.CatalogError = "Could not identify the installed Terraria version. Check changelog.txt."
+		} else if newerTerrariaVersion(inst.GameVersion, catalog.Latest) {
+			response.Releases = []string{catalog.Latest}
+		}
+	} else if inst.ServerType == game.VanillaJava {
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		_, options, err := vanillaUpdateReleases(ctx, inst, a.Home)
@@ -697,7 +711,11 @@ func (a *App) runServerUpdate(id string, inst *instance.Instance, p preparedServ
 		a.Operations.Finish(id, operations.StageFailed, err.Error())
 		return
 	}
-	a.audit(0, "system", "server_update_applied", inst.Slug, inst.MinecraftVersion, "")
+	version := inst.MinecraftVersion
+	if inst.ServerType == game.Terraria {
+		version = inst.GameVersion
+	}
+	a.audit(0, "system", "server_update_applied", inst.Slug, version, "")
 	a.broadcastStatus(inst.ID)
 	if req.StartAfter {
 		a.Operations.SetStage(id, "starting_after_update", "Starting the updated server")
@@ -713,6 +731,11 @@ func (a *App) runServerUpdate(id string, inst *instance.Instance, p preparedServ
 			a.Operations.Finish(id, operations.StageFailed, "Files were applied, but startup could not be confirmed. Check the server console.")
 			return
 		}
+	}
+	// A client can request rollback as soon as completion is published.
+	if unlock != nil {
+		unlock()
+		unlock = nil
 	}
 	a.Operations.Finish(id, operations.StageCompleted, "")
 }
@@ -733,6 +756,9 @@ func (a *App) preflightServerUpdate(inst *instance.Instance, p preparedServerUpd
 		return a.Backups.Verify(restore.BackupID)
 	}
 	stage := a.updateStage(p.Review.OperationID)
+	if inst.ServerType == game.Terraria {
+		return files.CheckSpace(root, files.DirSize(root)+files.DirSize(filepath.Join(stage, p.PackRoot)), reserve)
+	}
 	if inst.ServerType == game.VanillaJava {
 		if _, err := updateIdentity(filepath.Join(root, "server.jar")); err != nil {
 			return err
@@ -836,6 +862,9 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 	}
 	record := &serverUpdateRollback{BackupID: rec.BackupID, CreatedAt: rec.CreatedAt,
 		Previous: previous, InstalledVersion: p.Review.Target.MinecraftVersion}
+	if inst.ServerType == game.Terraria {
+		record.InstalledVersion = p.Review.Target.GameVersion
+	}
 	if restore != nil {
 		record = nil
 	}
@@ -859,6 +888,10 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 	switch {
 	case restore != nil:
 		if err := a.extractUpdateBackup(ctx, id, restore.BackupID, inst.ID, candidate); err != nil {
+			return err
+		}
+	case inst.ServerType == game.Terraria:
+		if err := a.stageTerrariaUpdate(id, root, filepath.Join(a.updateStage(id), p.PackRoot), candidate, p.Review.Target.GameVersion); err != nil {
 			return err
 		}
 	case jarOnly:

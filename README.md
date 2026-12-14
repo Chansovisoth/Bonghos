@@ -6,7 +6,7 @@
 
 - Repository: <https://github.com/Chansovisoth/Bonghos>
 - License: AGPL-3.0-only
-- Status: v0.1.1 — early, actively developed. See [Known limitations](#known-limitations).
+- Status: v0.3.0-rc.4 — early, actively developed. See [Known limitations](#known-limitations).
 
 Bonghos imports, configures, runs, monitors, schedules, backs up, restores and manages
 game servers directly on Linux. The panel runs natively with no Docker, cloud account,
@@ -17,7 +17,7 @@ subscription, or telemetry.
 ## Quick start
 
 ```bash
-git clone https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
+git clone --branch v0.3.0-rc.4 https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
 cd ~/bonghos-source
 ./setup.sh
 ```
@@ -152,13 +152,13 @@ on Playit.gg, choose **Edit on Playit.gg** (or **Manage guest account** for gues
 change the tunnel’s local port there, then refresh the tunnel list in Bonghos.
 
 For agents with tunnel management enabled, expand an existing tunnel or choose
-**Add tunnel**. Select **Minecraft Java (TCP)** or **Hytale (UDP)**. A **Game server**
+**Add tunnel**. Select **Minecraft Java (TCP)**, **Terraria (TCP)** or **Hytale (UDP)**. A **Game server**
 target follows the server’s listening port and pauses forwarding while it is stopped.
 A **Local port** target forwards to whichever service listens on that loopback port.
 TCP and UDP can use the same port number.
 
 Under **Settings → Bots**, expand a Discord or Telegram group and a channel or topic.
-Choose a game server and set its notifications. Minecraft Java and Hytale support
+Choose a game server and set its notifications. Minecraft Java, Terraria and Hytale support
 player join and leave alerts alongside server start and stop alerts.
 
 | Game | Installation |
@@ -166,7 +166,7 @@ player join and leave alerts alongside server start and stop alerts.
 | Modded Minecraft Java | Import a server pack or directory and choose its startup script. |
 | Vanilla Minecraft Java | Select **Download from Minecraft** and choose a version. |
 | Minecraft Bedrock | Select **Download from Minecraft** or **Use a Bedrock ZIP on the host**. The official Linux package requires x86-64. |
-| Terraria | Import the Linux x86-64 dedicated server. Set `world` and `port` in `serverconfig.txt`. |
+| Terraria | Choose **Download from Terraria** for the latest PC release or import a vanilla Linux x86-64 server package. |
 | Hytale | Install Java 25. On Linux x86-64 choose **Download from Hytale** and authorize the download, or import an official server archive or folder. Use Overview or Console to authenticate the running server separately. |
 
 Hytale **Configuration** edits the active `config.json` and `hytale-network.properties`.
@@ -181,10 +181,21 @@ Hytale world and full backups use the game's own snapshot while it is running.
 Servers started with an older supervisor need a stop and start to enable online snapshots.
 Restore requires a stopped server. Use **Players** to manage Hytale players.
 
-Bedrock and Terraria use their game consoles for player management and require a
-stopped server for backups. Bonghos applies resource
+Use the game console to manage Bedrock players. Stop Bedrock and Terraria before taking backups. Bonghos applies resource
 limits to its own concurrent disk-heavy jobs. Game processes run under the
 Bonghos Linux account, so install game files and mods from sources you trust.
+
+### Terraria dedicated servers
+
+1. Open **Servers → Create Server → Terraria**. **Download from Terraria** uses the PC entry from [Re-Logic’s release list](https://terraria.org/api/get/dedicated-servers-names). The installer keeps the Linux x86-64 files and their bundled runtime. You can also import a vanilla server archive or directory with the Linux files in the root or in `Linux/`.
+2. Set the world name, size, difficulty, optional seed, password and player limit. The first start generates the world. Large worlds can take several minutes. Size, seed and difficulty affect generation only. Journey worlds require Journey characters.
+3. To use an existing world, upload the `.wld` file in **Files → Worlds** while stopped. Set **Configuration → World file** to its relative path and choose **Use existing file only** to prevent accidental generation. Absolute paths from another host must be changed. World files and the ban list must stay inside the project.
+4. Start the server. On the LAN, connect using the host address and the configured TCP port, initially `7777`. Use a different free port for each simultaneous listener. With [Playit’s Terraria preset](https://playit.gg/support/terraria-dedicated-server-linux/), forward TCP to `127.0.0.1` on the server’s port and give friends the public hostname and port. The server must accept loopback connections. Bonghos disables automatic router port mapping.
+5. Edit `serverconfig.txt` through **Configuration** or **Files**, then restart. The supervisor uses a private runtime copy with English console output for readiness and [player events](https://loafhosts.com/guides/terraria-server-logs/). **Console** supports `playing`, `save`, `say` and `exit`. **Players** tracks observed character names and allows kicking and banning connected players. Vanilla bans are IP-based. Manage removals through `banlist.txt` while stopped.
+6. **Download world** exports the active `.wld` in a ZIP. **World backup** includes server world files and their rollback copies. Characters and inventories live on players’ devices. **Config backup** includes `serverconfig.txt`, the configured ban list, and the Bonghos icon when present. New archives use `backups/terraria/vanilla/`. Stop the server before a backup, download or restore. Schedule backups for a stopped window.
+7. **Update** checks the installed `changelog.txt` against the official PC release, creates a verified protected backup, and replaces the Linux runtime. **Roll back previous update** restores the complete saved state, including worlds. Back up newer progress first.
+
+These instructions cover vanilla Terraria. tModLoader and TShock have different launchers, configurations and permission models.
 
 ## Architecture: no Docker, no containers
 
@@ -230,7 +241,7 @@ Bonghos and Minecraft run as a **normal Linux user**. Root is never required.
 
 | Layer | Choice |
 |---|---|
-| Backend, CLI, supervisor | Go 1.27.4+ |
+| Backend, CLI, supervisor | Go 1.27.5+ |
 | Database | SQLite (WAL, foreign keys, versioned migrations) |
 | Frontend | Dependency-free HTML/CSS/JavaScript, embedded via Go `embed` |
 | Process management | systemd **user** services |
@@ -284,7 +295,7 @@ Normal users never need to look inside `source/`.
 ### From Git (recommended)
 
 ```bash
-git clone https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
+git clone --branch v0.3.0-rc.4 https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
 cd ~/bonghos-source
 ./setup.sh
 ```
@@ -292,7 +303,7 @@ cd ~/bonghos-source
 ### From an extracted source archive
 
 ```bash
-cd ~/Downloads/Bonghos-0.1.1
+cd ~/Downloads/Bonghos-0.3.0-rc.4
 chmod +x setup.sh
 ./setup.sh
 ```
@@ -449,18 +460,21 @@ invited by an Owner or Admin.
 |---|:--:|:--:|:--:|:--:|
 | View status, players | ✓ | ✓ | ✓ | ✓ |
 | Start / stop / restart | ✓ | ✓ | ✓ | |
-| Console (view / use) | ✓ | ✓ | | view |
+| Console (view / use) | ✓ | view | | view |
 | Force stop | ✓ | ✓ | | |
 | Manage players | ✓ | ✓ | | |
-| Files, configuration, JVM | ✓ | ✓ | | |
-| Import / upload / download | ✓ | ✓ | | |
-| Backups, restore, schedules | ✓ | ✓ | | |
+| Files, configuration, JVM | ✓ | | | |
+| Import / upload / download | ✓ | | | |
+| View and create backups | ✓ | ✓ | | |
+| Restore backups and manage schedules | ✓ | | | |
 | Manage users | ✓ | partial | | |
 | Security, host, portability | ✓ | | | |
 
-Admins cannot modify, demote, delete or create Owners, and nobody can raise their own
-role. The last active Owner can never be deleted or demoted. **All of this is enforced
-in the backend, not merely hidden in the interface.**
+These are the default permissions. Existing customized roles keep their explicit
+grants on upgrade. Review them before exposing a panel. Reserve files, project
+management, configuration, restore, console input and schedules for operators
+trusted with the host. Admins cannot manage Owners. The last active Owner cannot
+be deleted or demoted.
 
 TOTP is mandatory for every account, with its own secret and one-use recovery codes.
 Login errors are identical whether the username, password or code was wrong.
@@ -494,10 +508,36 @@ locally — but local listening never proves public reachability.
   decompression bombs, file-count and size limits
 - SSRF protection on URL downloads: HTTPS by default, blocked loopback/private/
   link-local/metadata addresses, redirect revalidation, size and disk-space limits
-- Argument arrays instead of shell string concatenation; **no arbitrary shell execution
-  anywhere**, and the Web UI console is never a Linux shell
+- The supervisor accepts one console command at a time while the game is running.
+  The command limit is 1,024 bytes. Game plugins determine what commands can do.
 - Audit logging that never records passwords, TOTP codes or secrets, session cookies,
   encryption keys or sensitive URL parameters
+
+### Game software and host access
+
+Treat servers, mods, native binaries, plugins and restored backups as executable
+software. Modded Java servers run their selected in-project `.sh` script with
+Bash. A trusted operator can still install code with the service account's
+access. Use a dedicated unprivileged account. Isolate untrusted workloads on a
+separate host or VM. File validation and a limited child environment provide no
+OS-level isolation.
+
+Java must be discoverable on the host through an absolute service `PATH` entry
+or a supported JDK location under `/usr/lib/jvm`, `/opt/java` or `/opt/jdk*`.
+Keep these directories outside writable projects. Configure custom JDKs for both
+the panel and the supervisor before upgrading. Games receive a minimal environment.
+Check launchers that previously relied on inherited variables or custom tools.
+
+### Monitoring without web control
+
+For a monitoring panel, set `web_monitor_only = true` under `[web]` in
+`$BONGHOS_HOME/system/config/bonghos.toml` and restart the panel. Update an
+existing key in place. This setting defaults to `false`. It limits every web
+role, including Owner, to its permitted views of servers, performance, console,
+players, backups, activity and host information. Console input, server lifecycle
+actions, installs, file changes, restores, schedule changes and role editing are
+blocked. Account self-service remains available. Existing schedules, local CLI
+actions, running games and automatic starts are independent of this setting.
 
 Report vulnerabilities privately — see [`.github/SECURITY.md`](.github/SECURITY.md).
 
@@ -517,8 +557,8 @@ make fmt       # gofmt
 Or verify your environment first with `./setup.sh --dev`.
 
 The frontend has no JavaScript build step: edit `source/web/src/` and rebuild to
-re-embed. Dependencies are vendored under `source/third_party/`, so the project builds
-offline (`GOPROXY=direct`).
+re-embed. Run `go mod download` in `source/` with network access before building
+offline. Keep Go's module checksum verification enabled.
 
 Contributions welcome — see [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md).
 
@@ -526,7 +566,7 @@ Contributions welcome — see [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.m
 
 ## Known limitations
 
-This is v0.1.1. Being honest about what is and is not proven:
+This release candidate is still undergoing compatibility testing.
 
 - **Covered by unit tests** (`source/internal/*/`): canonical path containment,
   archive-extraction safety, authenticated encryption, TOTP against the RFC 6238

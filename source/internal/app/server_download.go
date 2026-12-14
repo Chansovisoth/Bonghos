@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
@@ -33,6 +34,9 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		preview := files.ArchivePreview{Root: inst.ServerDirectory, Entries: make([]files.ArchiveEntry, 0, len(entries))}
 		for _, entry := range entries {
+			if backup.IsRestoreWorkspace(entry.Name()) {
+				continue
+			}
 			isDir := entry.IsDir()
 			preview.Entries = append(preview.Entries, files.ArchiveEntry{Path: entry.Name(), IsDir: &isDir})
 		}
@@ -72,6 +76,10 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("could not create server archive: %w", err))
 		return
 	}
+	if err := a.checkStorage(inst); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	if err := tmp.Sync(); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -82,6 +90,7 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", inst.Slug+"-server.zip"))
 	http.ServeContent(w, r, inst.Slug+"-server.zip", info.ModTime(), tmp)
 }
@@ -100,8 +109,14 @@ func writeProjectZip(r *http.Request, dest *os.File, root, prefix string) error 
 			return err
 		}
 		rel, err := filepath.Rel(root, path)
-		if err != nil || rel == "." {
+		if err != nil || (rel == "." && info.IsDir()) {
 			return err
+		}
+		if prefix == "" && filepath.Dir(rel) == "." && backup.IsRestoreWorkspace(rel) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("server contains a symbolic link: %s", rel)
@@ -123,7 +138,11 @@ func writeProjectZip(r *http.Request, dest *os.File, root, prefix string) error 
 		if err != nil || info.IsDir() {
 			return err
 		}
-		file, err := security.OpenRegular(root, rel)
+		base := root
+		if rel == "." {
+			base, rel = filepath.Dir(root), filepath.Base(root)
+		}
+		file, err := security.OpenRegular(base, rel)
 		if err != nil {
 			return err
 		}

@@ -268,7 +268,7 @@ func TestModdedServerUpdateFromHostFolder(t *testing.T) {
 	writeUpdateFixture(t, src, map[string]string{"run.sh": strings.ReplaceAll(script, "21.1.224", "21.1.267"), "mods/new.jar": "reviewed"})
 	// Linked servers can have only a startup script and a loader hint on file.
 	inst.StartupScript, inst.MinecraftVersion, inst.ModloaderVersion = "run.sh", "", ""
-	inst.JavaSelection = "/bin/true"
+	inst.JavaSelection = fixtureUpdateJava(t)
 	if err := env.app.Instances.Update(inst); err != nil {
 		t.Fatal(err)
 	}
@@ -330,14 +330,20 @@ func TestModdedServerUpdateFromHostFolder(t *testing.T) {
 	assertUpdatedFile(t, src, "mods/new.jar", "changed after review")
 }
 
-func TestModdedServerUpdateReplacesPackAndPreservesServerData(t *testing.T) {
-	env := newTestEnv(t)
-	inst, root, path := updateFixture(t, env, game.ModdedJava)
+func fixtureUpdateJava(t *testing.T) string {
+	t.Helper()
 	java := filepath.Join(t.TempDir(), "java")
 	if err := os.WriteFile(java, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	inst.JavaSelection = java
+	t.Setenv("PATH", filepath.Dir(java)+":"+os.Getenv("PATH"))
+	return java
+}
+
+func TestModdedServerUpdateReplacesPackAndPreservesServerData(t *testing.T) {
+	env := newTestEnv(t)
+	inst, root, path := updateFixture(t, env, game.ModdedJava)
+	inst.JavaSelection = fixtureUpdateJava(t)
 	if err := env.app.Instances.Update(inst); err != nil {
 		t.Fatal(err)
 	}

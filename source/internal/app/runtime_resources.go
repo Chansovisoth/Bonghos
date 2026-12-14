@@ -423,7 +423,7 @@ func (a *App) checkLaunchEndpoints(inst *instance.Instance, p game.Profile, endp
 	for i, e := range endpoints {
 		if playitLoopback(e) {
 			var owner int64
-			if i == 0 && playitGameType(p) == playitEndpointType(e) {
+			if i == 0 && playitGameType(p).Protocol() == e.Protocol {
 				owner = inst.ID
 			}
 			if err := tunnels.CheckForwardingRange(owner, e.Port, e.LastPort(), playitEndpointType(e)); err != nil {
@@ -525,18 +525,18 @@ func (a *App) workSlot(ctx context.Context) (func(), error) {
 	}
 }
 
-func (a *App) publicEndpoint(id int64) string {
-	var address string
+func (a *App) publicEndpoints(id int64) (address, playitAddress string) {
 	_ = a.DB.QueryRow(`SELECT public_address FROM server_connections WHERE instance_id=?`, id).Scan(&address)
-	if address != "" {
-		return address
+	playitAddress = a.playitAddress(id)
+	if address == "" {
+		address = playitAddress
 	}
-	return a.playitAddress(id)
+	return address, playitAddress
 }
 
 func (a *App) playitAddress(id int64) string {
 	cfg, err := a.Playit.ForServer(id).Config()
-	if err == nil && cfg.Enabled {
+	if err == nil && cfg.Enabled && !cfg.ForwardingPaused {
 		return cfg.PublicAddress
 	}
 	return ""

@@ -35,6 +35,10 @@ jobs:
         working-directory: source
         run: go vet ./cmd/... ./internal/...
 
+      - name: Check reachable Go advisories
+        working-directory: source
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./cmd/... ./internal/...
+
       - name: Test
         working-directory: source
         run: go test -race ./internal/...

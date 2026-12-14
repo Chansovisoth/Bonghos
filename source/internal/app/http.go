@@ -67,7 +67,8 @@ func (a *App) secureHeaders(next http.Handler) http.Handler {
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; img-src 'self' data: https://cdn.discordapp.com; style-src 'self' 'unsafe-inline'; "+
 				"script-src 'self' https://challenges.cloudflare.com; connect-src 'self' ws: wss: https://challenges.cloudflare.com; "+
-				"frame-src https://challenges.cloudflare.com; frame-ancestors 'none'")
+				"frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; "+
+				"object-src 'none'; base-uri 'none'; form-action 'self'")
 		next.ServeHTTP(w, r)
 	})
 }

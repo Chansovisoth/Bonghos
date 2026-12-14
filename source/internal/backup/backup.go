@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -806,7 +807,7 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 		}
 		worlds := worldNames(stagingDir, root)
 		for _, entry := range entries {
-			if !restoreReserved(entry.Name()) && scopeWants(scope, entry.Name(), worlds) {
+			if !IsRestoreWorkspace(entry.Name()) && scopeWants(scope, entry.Name(), worlds) {
 				names = append(names, entry.Name())
 			}
 		}
@@ -846,7 +847,7 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 		}
 	}
 	for _, name := range names {
-		if err := checkRestoreParent(root, name); err != nil {
+		if err := ensureRestoreParent(root, name, profile.ID == game.Terraria); err != nil {
 			return nil, err
 		}
 		if err := os.MkdirAll(filepath.Join(work, "original", filepath.Dir(name)), 0o700); err != nil {
@@ -897,7 +898,44 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 	return result, syncDirectory(filepath.Dir(journalPath))
 }
 
+// Restore individual .wld files and rollback copies, never an entire folder
+// that might also contain other worlds or unrelated files.
+func terrariaWorldFiles(root string) ([]string, error) {
+	var names []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == root {
+			return nil
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			if IsRestoreWorkspace(name) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		if !terrariaSaveName(name) {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		names = append(names, rel)
+		return nil
+	})
+	return names, err
+}
+
 func gameScopePaths(root string, profile game.Profile, scope string) ([]string, error) {
+	if profile.ID == game.Terraria && scope == ScopeWorld {
+		return terrariaWorldFiles(root)
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, err
@@ -905,7 +943,7 @@ func gameScopePaths(root string, profile game.Profile, scope string) ([]string, 
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if !restoreReserved(name) && gameScope(profile, scope, name) {
+		if !IsRestoreWorkspace(name) && gameScope(profile, scope, name) {
 			names = append(names, name)
 		}
 		if profile.ID != game.Hytale || scope == ScopeFull || name != "Server" || !entry.IsDir() {
@@ -918,6 +956,18 @@ func gameScopePaths(root string, profile game.Profile, scope string) ([]string, 
 		for _, child := range nested {
 			if hytaleStateEntry(scope, child.Name()) {
 				names = append(names, filepath.Join(name, child.Name()))
+			}
+		}
+	}
+	if profile.ID == game.Terraria && scope == ScopeConfig {
+		props, _ := game.ReadSettings(root, profile)
+		if ban, err := game.TerrariaBanlist(root, props); err == nil && !slices.Contains(names, ban) {
+			reserved := false
+			for _, part := range strings.Split(ban, string(filepath.Separator)) {
+				reserved = reserved || IsRestoreWorkspace(part)
+			}
+			if !reserved {
+				names = append(names, ban)
 			}
 		}
 	}
@@ -986,10 +1036,7 @@ func gameScope(p game.Profile, scope, name string) bool {
 		return name == "server.properties" || name == "permissions.json" || name == "allowlist.json" ||
 			name == "behavior_packs" || name == "resource_packs"
 	case game.Terraria:
-		if scope == ScopeWorld {
-			return name == "Worlds" || name == "worlds" || strings.HasSuffix(name, ".wld") || strings.HasSuffix(name, ".wld.bak")
-		}
-		return name == "serverconfig.txt" || name == "banlist.txt"
+		return name == "serverconfig.txt" || name == "server-icon.png"
 	case game.Hytale:
 		return hytaleStateEntry(scope, name) ||
 			(scope == ScopeConfig && (name == "hytale-network.properties" || name == "jvm.options"))

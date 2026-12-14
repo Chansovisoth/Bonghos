@@ -590,16 +590,16 @@ const DEMO_PERMISSION_CATALOG = [
   ["server.restart", "Lifecycle", "Restart server", "Stop and start the active server.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.force_stop", "Lifecycle", "Force stop server", "Immediately terminate a stuck server process.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.console.view", "Console and players", "View console", "Read server console output.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
-  ["server.console.use", "Console and players", "Use console", "Send unrestricted Minecraft server commands.", ["server.console.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.console.use", "Console and players", "Use console", "Send unrestricted game commands, including commands added by plugins. Grant only to trusted operators.", ["server.console.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.players.view", "Console and players", "View players", "See online and known players.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
   ["server.players.manage", "Console and players", "Manage players", "Kick, ban, whitelist, or grant operator access to players.", ["server.players.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.files.manage", "Server files and configuration", "Manage files", "Read, upload, edit, move, and delete project files.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.configuration.manage", "Server files and configuration", "Manage configuration", "Change launch settings and server properties.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.files.manage", "Server files and configuration", "Manage files", "Change project files, including software that runs as the service account.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.configuration.manage", "Server files and configuration", "Manage configuration", "Change server properties and select which project startup script runs.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.icon.manage", "Server files and configuration", "Manage server icons", "Upload or remove project icons.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.import.manage", "Server files and configuration", "Manage projects", "Import, duplicate, reset, or delete server projects.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.import.manage", "Server files and configuration", "Manage projects", "Install software that runs as the service account, or duplicate, reset and delete projects.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.backups.view", "Backups and automation", "View backups", "See backups and their storage location.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
   ["server.backups.create", "Backups and automation", "Manage backups", "Create, verify, protect, and delete backups.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.backups.restore", "Backups and automation", "Restore backups", "Replace server data from a backup.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.backups.restore", "Backups and automation", "Restore backups", "Replace project data and executable software from a backup.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.schedules.manage", "Backups and automation", "Manage schedules", "Create and run lifecycle, console, and backup automation.", ["server.view", "server.start", "server.stop", "server.restart", "server.console.use", "server.backups.create"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["activity.view", "People and integrations", "View activity", "Review account and server administration history.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
   ["users.manage", "People and integrations", "Manage users", "Invite users and manage lower-role accounts and sessions.", [], ["admin", "member"]],
@@ -612,7 +612,11 @@ const DEMO_PERMISSION_CATALOG = [
 const DEMO_PERMS = DEMO_PERMISSION_CATALOG.map(({ id }) => id);
 const DEMO_ROLE_DEFAULTS = {
   owner: [...DEMO_PERMS],
-  admin: DEMO_PERMS.filter((permission) => !["roles.manage", "playit.manage", "security.manage"].includes(permission)),
+  admin: DEMO_PERMS.filter((permission) => ![
+    "roles.manage", "playit.manage", "security.manage", "server.console.use",
+    "server.files.manage", "server.configuration.manage", "server.import.manage",
+    "server.backups.restore", "server.schedules.manage",
+  ].includes(permission)),
   member: ["server.view", "server.start", "server.stop", "server.restart", "server.players.view"],
   viewer: ["server.view", "server.players.view", "server.console.view"],
 };
@@ -634,7 +638,7 @@ const DEMO_SERVERS = [
   { id: 3, slug: "vanilla-survival", display_name: "Vanilla Survival", server_type: "minecraft-java-vanilla", minecraft_version: "1.21.8", server_directory: "servers/minecraft-java/vanilla/vanilla-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 3 * 86400000).toISOString() },
   { id: 4, slug: "bedrock-friends", display_name: "Bedrock Friends", server_type: "minecraft-bedrock-vanilla", minecraft_version: "1.26.66.1", server_directory: "servers/minecraft-bedrock-vanilla/bedrock-friends", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 5 * 86400000).toISOString() },
   { id: 5, slug: "hytale-adventure", display_name: "Hytale Adventure", server_type: "hytale", server_directory: "servers/hytale/hytale-adventure", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 6 * 86400000).toISOString() },
-  { id: 6, slug: "terraria-world", display_name: "Terraria World", server_type: "terraria-vanilla", server_directory: "servers/terraria-vanilla/terraria-world", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 7 * 86400000).toISOString() },
+  { id: 6, slug: "terraria-world", display_name: "Terraria World", game_version: "1.4.6.2", server_type: "terraria-vanilla", server_directory: "servers/terraria/vanilla/terraria-world", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 7 * 86400000).toISOString() },
   { id: 7, slug: "example-server", display_name: "Example Server", server_type: "demo-placeholder", server_directory: "servers/demo-placeholder/example-server", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 8 * 86400000).toISOString() },
   { id: 8, slug: "linked-survival", display_name: "Linked Survival", server_type: "minecraft-java-modded", modloader: "neoforge", minecraft_version: "1.21.1", external_directory: true, server_directory_id: 1, demo_folder: "linked-survival", server_directory: "/mnt/hdd/servers/linked-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 4 * 86400000).toISOString() },
 ];
@@ -660,10 +664,21 @@ const demoBedrockProperties = {
 };
 const demoBedrockSettings = new Map();
 const demoHytaleFileContents = new Map();
+const demoTerrariaSettings = new Map();
 
 function demoBedrockConfig(serverId) {
   if (!demoBedrockSettings.has(serverId)) demoBedrockSettings.set(serverId, { ...demoBedrockProperties });
   return demoBedrockSettings.get(serverId);
+}
+
+function demoTerrariaConfig(serverId) {
+  if (!demoTerrariaSettings.has(serverId)) {
+    demoTerrariaSettings.set(serverId, {
+      world: "Worlds/world.wld", worldname: "Terraria World", autocreate: "1", motd: "Terraria World",
+      port: "7777", maxplayers: "8", banlist: "banlist.txt",
+    });
+  }
+  return demoTerrariaSettings.get(serverId);
 }
 
 function demoProjectFiles(serverId) {
@@ -684,6 +699,14 @@ function demoProjectFiles(serverId) {
       ["Server/universe", true, 0, 3600],
       ["Server/config.json", false, 128, 7200],
       ["hytale-network.properties", false, 30, 7200],
+    ] : gameType === "terraria-vanilla" ? [
+      ["Worlds", true, 0, 3600],
+      ["Worlds/world.wld", false, 3000000, 7200],
+      ["Worlds/world.wld.bak", false, 2900000, 10800],
+      ["serverconfig.txt", false, 151, 7200],
+      ["banlist.txt", false, 0, 7200],
+      ["TerrariaServer.bin.x86_64", false, 82000, 7200],
+      ["changelog.txt", false, 12800, 7200],
     ] : [
       ["world", true, 0, 3600],
       ["mods", true, 0, 4200],
@@ -705,12 +728,15 @@ function demoProjectFiles(serverId) {
 function demoArchivePreview(server, kind, root = server.server_directory, directWorld = false) {
   const game = serverGameType(server);
   const entries = demoProjectFiles(server.id);
-  const world = game === "hytale" ? "Server/universe" : game === "minecraft-bedrock-vanilla" ? "worlds" : "world";
+  const terraria = game === "terraria-vanilla";
+  const world = terraria ? demoTerrariaConfig(server.id).world : game === "hytale" ? "Server/universe" : game === "minecraft-bedrock-vanilla" ? "worlds" : "world";
   const configs = game === "hytale"
     ? ["Server/config.json", "Server/mods", "hytale-network.properties"]
+    : terraria ? ["serverconfig.txt", demoTerrariaConfig(server.id).banlist, "server-icon.png"]
     : ["server.properties", "ops.json", "whitelist.json", "allowlist.json", "permissions.json", "user_jvm_args.txt", "config", "eula.txt", "run.sh"];
   const paths = kind === "world"
-    ? [world, ...(!directWorld && game.startsWith("minecraft-java-") ? ["server.properties", "ops.json", "whitelist.json"] : [])]
+    ? [world, ...(!directWorld && terraria ? entries.filter(({ path }) => path.startsWith(world + ".bak")).map(({ path }) => path) : []),
+      ...(!directWorld && game.startsWith("minecraft-java-") ? ["server.properties", "ops.json", "whitelist.json"] : [])]
     : configs;
   return { root, entries: entries.filter((entry) => kind === "full" ? !entry.path.includes("/") : paths.includes(entry.path)) };
 }
@@ -725,7 +751,7 @@ function demoRouteServerOptions() {
     .map((server) => ({
       id: server.id, name: server.display_name, server_type: server.server_type, demo_icon: server.demo_icon,
       created_at: server.created_at || "2026-11-28T03:12:00Z",
-      events: !server.server_type || server.server_type === "hytale" || server.server_type.startsWith("minecraft-java")
+      events: !server.server_type || ["hytale", "terraria-vanilla"].includes(server.server_type) || server.server_type.startsWith("minecraft-java")
         ? ["server_started", "server_stopped", "player_joined", "player_left"] : ["server_started", "server_stopped"],
     }));
 }
@@ -875,7 +901,7 @@ function demoPlayitConfig() {
     agent_online: DEMO_PLAYIT.enabled && DEMO_PLAYIT.secret_configured,
     servers: DEMO_SERVERS.map((server) => ({
       id: server.id, name: server.display_name, server_type: serverGameType(server),
-      local_address: serverGameType(server) === "hytale" ? "127.0.0.1:5520" : serverGameType(server).startsWith("minecraft-java-") ? `127.0.0.1:${25564 + server.id}` : "",
+      local_address: serverGameType(server) === "terraria-vanilla" ? "127.0.0.1:7777" : serverGameType(server) === "hytale" ? "127.0.0.1:5520" : serverGameType(server).startsWith("minecraft-java-") ? `127.0.0.1:${25564 + server.id}` : "",
     })),
     connections,
     named_tunnels: [...demoPlayitNamed[DEMO_PLAYIT.account_mode].values()],
@@ -1025,10 +1051,10 @@ async function demoApi(path, opts = {}) {
     const review = demoUpdateReviews.get(id);
     const rollback = demoUpdateBackups.get(id);
     if (!server) throw new Error("Server not found.");
-    const releases = ["1.21.11", "1.21.8"];
+    const releases = server.server_type === "terraria-vanilla" ? [] : ["1.21.11", "1.21.8"];
     const installed = releases.indexOf(server.minecraft_version);
     if (method === "GET") return {
-      installed_version: server.minecraft_version,
+      installed_version: server.game_version || server.minecraft_version,
       versions: installed < 0 ? releases : releases.slice(0, installed),
       review, rollback,
     };
@@ -1133,7 +1159,7 @@ async function demoApi(path, opts = {}) {
     { id: "terraria-vanilla", name: "Terraria" }, { id: "hytale", name: "Hytale" },
   ];
   if (method === "GET" && clean === "/official-versions") {
-    const versions = query.get("server_type") === "minecraft-bedrock-vanilla"
+    const versions = query.get("server_type") === "terraria-vanilla" ? ["1.4.6.2"] : query.get("server_type") === "minecraft-bedrock-vanilla"
       ? ["1.26.66.1", "1.26.63.1"] : ["1.21.11", "1.21.8", "1.21.1"];
     return { latest: versions[0], recommended: versions[0], versions: versions.map((id) => ({ id, channel: "release" })) };
   }
@@ -1250,6 +1276,10 @@ async function demoApi(path, opts = {}) {
       if (server && serverGameType(server) === "minecraft-bedrock-vanilla") {
         const { key, value } = opts.json;
         demoBedrockConfig(serverId)[key] = value;
+        return { ok: true, restart_required: true };
+      }
+      if (server && serverGameType(server) === "terraria-vanilla") {
+        Object.assign(demoTerrariaConfig(serverId), opts.json.properties);
         return { ok: true, restart_required: true };
       }
     }
@@ -1384,7 +1414,7 @@ async function demoApi(path, opts = {}) {
       }
       const port = serverID ? Number(selected.local_address.split(":").pop()) : localPort;
       if (current.connections.some((route) => route.tunnel_id !== id &&
-          ((serverID && route.server_id === serverID) || ((route.tunnel_type || "minecraft-java") === tunnelType && route.local_port === port)))) {
+          ((serverID && route.server_id === serverID) || ((route.tunnel_type === "hytale") === (tunnelType === "hytale") && route.local_port === port)))) {
         throw new Error("This local port is reserved by another Playit tunnel");
       }
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Enter a local port from 1 to 65535");
@@ -1666,15 +1696,16 @@ async function demoApi(path, opts = {}) {
     case "/bots": return structuredClone(DEMO_BOTS);
     case "/bots/options": return { servers: demoRouteServerOptions() };
     case "/playit": return demoPlayitConfig();
-    case "/version": return { version: "0.3.0-rc.1-demo" };
+    case "/version": return { version: "0.3.0-rc.4-demo" };
     case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
       states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped",
-        ...(id === 5 ? { hytale_update: demoHytaleUpdate } : {}) }])) };
+        ...(id === 5 ? { hytale_update: demoHytaleUpdate } : {}),
+        ...(id === 6 ? { terraria_world_available: demoProjectFiles(id).some(({ path }) => path === demoTerrariaConfig(id).world) } : {}) }])) };
     case "/server/status": return { server_id: demoOverviewServerId, state: demoServerState[demoOverviewServerId] || "stopped" };
     case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
     case "/overview": return {
       state: demoServerState[demoOverviewServerId] || "stopped",
-      version: "0.3.0-rc.1-demo",
+      version: "0.3.0-rc.4-demo",
       instance: [...DEMO_SERVERS, ...DEMO_RECENT_SERVERS].find((server) => server.id === demoOverviewServerId) || DEMO_SERVERS[0],
       motd: "A precise Bonghos local demo",
       playit_address: DEMO_PLAYIT.enabled ? demoPlayitConfig().connections.find((row) => row.server_id === demoOverviewServerId)?.public_address : "",
@@ -1682,8 +1713,8 @@ async function demoApi(path, opts = {}) {
       port: serverGameType(DEMO_SERVERS.find((server) => server.id === demoOverviewServerId) || {}) === "minecraft-bedrock-vanilla"
         ? demoBedrockConfig(demoOverviewServerId)["server-port"] : "25565",
       endpoints: serverGameType(DEMO_SERVERS.find((server) => server.id === demoOverviewServerId) || {}) === "terraria-vanilla"
-        ? [{ protocol: "tcp", port: 7777 }] : [],
-      max_players: "20",
+        ? [{ protocol: "tcp", port: Number(demoTerrariaConfig(demoOverviewServerId).port) }] : [],
+      max_players: demoOverviewServerId === 6 ? demoTerrariaConfig(demoOverviewServerId).maxplayers : "20",
       last_backup: { created_at: new Date(Date.now() - 5 * 3600000).toISOString() },
       next_schedule_at: new Date(Date.now() + 3 * 3600000).toISOString(),
       sample: demoServerState[demoOverviewServerId] !== "running"
@@ -1691,13 +1722,15 @@ async function demoApi(path, opts = {}) {
         : DEMO_METRICS[DEMO_METRICS.length - 1],
     };
     case "/host": return {
-      bind_address: "127.0.0.1", lan_ip: "192.168.1.42", port: 8080, home: "/home/demo/bonghos",
+      bind_address: "127.0.0.1", lan_bind_address: "192.168.1.42", lan_ip: "192.168.1.42",
+      port: 8080, direct_lan_address: "192.168.1.42:8080", home: "/home/demo/bonghos",
       session_hours: 72,
       metrics_interval_seconds: 10,
       mem_total: 32 * 1024 * 1024 * 1024, mem_available: 18 * 1024 * 1024 * 1024,
       disk_total: 512 * 1024 * 1024 * 1024, disk_free: 186 * 1024 * 1024 * 1024,
-      load1: 0.82, systemd: true, service_bonghos: "active", service_minecraft: "running",
-      version: "0.3.0-rc.1-demo",
+      load1: 0.82, systemd: true, service_bonghos_name: "bonghos.service", service_bonghos_state: "active",
+      running_servers: Object.values(demoServerState).filter((state) => state === "running").length,
+      version: "0.3.0-rc.4-demo",
       note: "Demo data only. Local listening does not prove public accessibility.",
     };
     case "/events": return { events: [
@@ -1785,14 +1818,23 @@ async function demoApi(path, opts = {}) {
         }, null, 2) + "\n" };
         if (path === "hytale-network.properties") return { content: "port=" + (server.demo_hytale_port || "5520") + "\nbind-address=0.0.0.0\n" };
       }
-      if (server && serverGameType(server) === "terraria-vanilla" && query.get("path") === "serverconfig.txt") {
-        return { content: "world=world.wld\nautocreate=1\nport=7777\nmaxplayers=8\n" };
+      if (server && serverGameType(server) === "terraria-vanilla") {
+        if (query.get("path") === "serverconfig.txt") {
+          return { content: Object.entries(demoTerrariaConfig(serverId)).map(([key, value]) => `${key}=${value}\n`).join("") };
+        }
+        if (query.get("path") === "banlist.txt") return { content: "" };
       }
       if (["ops.json", "whitelist.json"].includes(query.get("path"))) return { content: "[]\n" };
       return { content: "motd=A precise Bonghos local demo\nserver-port=25565\nmax-players=20\n" };
     }
     case "/configuration": {
       const instance = DEMO_SERVERS.find((server) => server.id === Number(query.get("server_id"))) || DEMO_SERVERS[0];
+      if (serverGameType(instance) === "terraria-vanilla") {
+        const properties = { ...demoTerrariaConfig(instance.id) };
+        return { instance, eula: true, has_java: false, properties,
+          configuration_files: ["serverconfig.txt", "banlist.txt"],
+          world_files: demoProjectFiles(instance.id).filter(({ path }) => path.endsWith(".wld")).map(({ path }) => path) };
+      }
       if (serverGameType(instance) === "minecraft-bedrock-vanilla") {
         return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id) };
       }
@@ -2017,16 +2059,24 @@ function changeDemoUserRole(role) {
 $("#demo-role-select")?.addEventListener("change", (event) =>
   changeDemoUserRole(event.currentTarget.value));
 
+function currentGameType() {
+  return serverGameType(S.servers.find((server) => server.id === S.selectedServerId) || {});
+}
+
+function nativeServer() {
+  return ["terraria-vanilla", "minecraft-bedrock-vanilla"].includes(currentGameType());
+}
+
 function setUptimeBaseline(sample) {
   const seconds = Number(sample?.uptime_seconds);
-  if (!Number.isFinite(seconds) || seconds < 0 || !sample?.java_pid) {
+  if (!Number.isFinite(seconds) || seconds < 0 || !(sample?.process_pid || sample?.java_pid)) {
     S.uptimeBase = null;
     return;
   }
   S.uptimeBase = {
     seconds: Math.floor(seconds),
     at: Date.now(),
-    pid: sample.java_pid,
+    pid: sample.process_pid || sample.java_pid,
   };
 }
 
@@ -2228,7 +2278,10 @@ function handleEvent(m) {
     renderStatusPill();
     refreshEULANotice();
     refreshHytaleAuthNotice();
-    if (S.page === "console") refreshDiagnostics();
+    if (S.page === "console") {
+      syncConsoleControls();
+      refreshDiagnostics();
+    }
     if (S.page === "overview" && !S.lifecyclePending) renderPage();
     if (S.page === "players") $(".players-table tbody")?.dispatchEvent(new Event("refresh"));
   } else if (topic === "overview" && type === "event") {
@@ -3049,7 +3102,10 @@ async function refreshServers() {
     applyServerCardSnapshot(d.states, previous);
     const selectedId = S.selectedServerId;
     const st = selectedId ? await api("/server/status").catch(() => null) : null;
-    if (st && selectedId === S.selectedServerId) S.status = st;
+    if (st && selectedId === S.selectedServerId) {
+      S.status = st;
+      if (S.page === "console") syncConsoleControls();
+    }
     renderServerPicker();
   } catch (e) { /* server list may 403 for some roles */ }
 }
@@ -3356,7 +3412,7 @@ async function pageOverview(main) {
   const statusCard = serverStatusCard(d.state, inst, d.endpoints || []);
   const uptime = currentUptimeSeconds();
   const uptimeCard = showPerformance
-    ? statCard("Uptime", uptime === null ? "—" : fmtDur(uptime), s.java_pid ? "Java PID " + s.java_pid : "not running", "uptime-value")
+    ? statCard("Uptime", uptime === null ? "—" : fmtDur(uptime), s.java_pid ? "Java PID " + s.java_pid : s.process_pid ? "Server PID " + s.process_pid : "not running", "uptime-value")
     : null;
   const gameType = serverGameType(inst || {});
   const liveEndpoint = ["running", "stopping", "restarting", "orphaned"].includes(d.state)
@@ -3372,16 +3428,14 @@ async function pageOverview(main) {
     const port = Number(network?.content?.match(/^\s*port\s*[=:]\s*(\d{1,5})\s*$/m)?.[1]);
     if (port >= 1 && port <= 65535) overviewPort = port;
   }
+  const publicAddress = d.public_address || d.playit_address;
+  const publicAddressLabel = publicAddress === d.playit_address ? "Playit address" : "Public address";
   const projectDetails = [
-    ...(gameType === "hytale" || gameType === "terraria-vanilla" ? [] : [
+    ...(gameType === "hytale" ? [] : [
       el("dt", {}, "MOTD"), el("dd", {}, d.motd || "—"),
     ]),
-    ...(d.playit_address ? [
-      el("dt", {}, "Playit IP"), el("dd", {}, el("button", {
-        class: "copy-value mono", type: "button", title: "Copy Playit IP",
-        "aria-label": `Copy Playit IP ${d.playit_address}`,
-        onclick: () => copyText(d.playit_address, "Playit IP copied"),
-      }, el("span", {}, d.playit_address), solarIcon("copy-linear"))),
+    ...(publicAddress ? [
+      el("dt", {}, publicAddressLabel), el("dd", {}, copyAddressButton(publicAddress, publicAddressLabel)),
     ] : []),
     el("dt", {}, "LAN IP"), el("dd", {},
       overviewLanIP ? el("button", {
@@ -3412,7 +3466,7 @@ async function pageOverview(main) {
     "whole-machine average", "overview-live-cpu", "performance-host-cpu-card") : null;
   const temperatureCard = showPerformance ? statCard("CPU temperature", formatCPUTemperature(s.cpu_temp_celsius),
     "Avg of CPU sensors", "overview-live-cpu-temp", "performance-chart-cpu-temp") : null;
-  const processCard = showPerformance ? statCard("Process memory", fmtBytes(s.rss_bytes), "resident set (not Java heap)",
+  const processCard = showPerformance ? statCard("Process memory", fmtBytes(s.rss_bytes), nativeServer() ? "Resident memory" : "resident set (not Java heap)",
     "overview-live-rss", "allocated-memory-card") : null;
   const trends = showPerformance ? el("div", { class: "grid cols-2 flow-section" },
     overviewCPUTrendCard(), overviewMemoryTrendCard()) : null;
@@ -3504,17 +3558,27 @@ async function pageOverview(main) {
 }
 
 async function copyText(value, successMessage) {
+  let copied = false;
   try {
     await navigator.clipboard.writeText(value);
+    copied = true;
   } catch {
-    const input = el("textarea", { style: "position:fixed;opacity:0;pointer-events:none" });
+    const focus = document.activeElement;
+    const input = el("textarea", { style: "position:fixed;opacity:0;pointer-events:none", readonly: "" });
     input.value = value;
     document.body.append(input);
-    input.select();
-    document.execCommand("copy");
-    input.remove();
+    try {
+      input.select();
+      copied = document.execCommand("copy");
+    } catch {
+      // Some browsers restrict clipboard access on non-HTTPS origins.
+    } finally {
+      input.remove();
+      focus?.focus({ preventScroll: true });
+    }
   }
-  toast(successMessage, "ok", "copy-linear");
+  if (copied) toast(successMessage, "ok", "copy-linear");
+  else toast("Couldn’t copy to the clipboard.", "err");
 }
 
 
@@ -3633,7 +3697,7 @@ function overviewCPUTrendCard() {
       axisFormat: (value) => value.toFixed(0) + "%",
       headerControl: overviewTrendSelect("CPU graph source", S.overviewCPUTrend, [
         ["machine", "Machine Usage"],
-        ["java", "Java Process"],
+        ["java", nativeServer() ? "Server process" : "Java Process"],
       ], (value) => { S.overviewCPUTrend = value; }, "overview-trend-cpu"),
     });
 }
@@ -3653,7 +3717,7 @@ function overviewMemoryTrendCard() {
       axisFormat: fmtBytes,
       headerControl: overviewTrendSelect("Memory graph source", S.overviewMemoryTrend, [
         ["machine", "Machine"],
-        ["java", "Java memory"],
+        ["java", nativeServer() ? "Server memory" : "Java memory"],
       ], (value) => { S.overviewMemoryTrend = value; }, "overview-trend-memory"),
     });
 }
@@ -3695,7 +3759,7 @@ function overviewPlayerFace(player, moreCount = 0) {
   const username = player?.username || "MHF_Steve";
   const fallback = el("span", { class: "overview-player-face-fallback", "aria-hidden": "true" },
     String(username).charAt(0).toUpperCase());
-  const image = playerFaceImage(player?.username, player?.hytale, fallback, 36);
+  const image = player?.terraria ? fallback : playerFaceImage(player?.username, player?.hytale, fallback, 36);
   return el("span", {
     class: "overview-player-face" + (moreCount ? " is-more" : ""),
     title: moreCount ? `${moreCount} more online` : username,
@@ -3833,7 +3897,7 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
   };
   const forceStop = () => confirmModal(
     "Force stop",
-    "Force stop kills the Java process immediately. Unsaved world data may be lost. Continue?",
+    "Force stop ends the server process immediately. Unsaved world data may be lost. Continue?",
     "Force stop",
     async () => {
       try { await api("/server/force-stop", { method: "POST", json: { confirm: true } }); toast("Force stop sent", "ok"); }
@@ -3911,10 +3975,23 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
 }
 
 
+function syncConsoleControls() {
+  const input = $(".console-input input");
+  if (!input) return;
+  const permitted = can("server.console.use");
+  const ready = S.status.state === "running";
+  input.disabled = !permitted || !ready;
+  input.placeholder = !permitted ? "Read-only console"
+    : ready ? "Command, for example: say hello"
+    : S.status.state === "stopped" ? "Start the server to send commands"
+    : "Commands available when the server is running";
+  for (const button of $$(".console-quick-commands button")) button.disabled = input.disabled;
+}
+
 async function pageConsole(main) {
+  const quickCommands = currentGameType() === "terraria-vanilla" ? ["playing", "save"] : ["list", "save-all"];
   clearScreenCaption(main);
   main.innerHTML = "";
-  const stopped = (S.status.state || "stopped") === "stopped";
   const box = el("div", { class: "console" + (S.consolePaused ? " paused" : "") + (S.consoleWrap ? " is-wrapped" : ""), id: "console-box", role: "log", tabindex: "0", "aria-label": "Console output", "aria-live": S.consolePaused ? "off" : "polite" });
   const jumpToLatest = el("button", {
     class: "btn console-jump-latest",
@@ -3931,8 +4008,7 @@ async function pageConsole(main) {
   const viewport = el("div", { class: "console-viewport" }, box, jumpToLatest);
   box.addEventListener("scroll", () => updateConsoleJump(box), { passive: true });
   const search = el("input", { class: "page-search", type: "search", value: S.consoleSearch, placeholder: "Search buffer", "aria-label": "Search console buffer" });
-  const input = el("input", { placeholder: can("server.console.use") ? (stopped ? "Start the server to send commands" : "Command, for example: say hello") : "Read-only console", spellcheck: "false", autocomplete: "off" });
-  if (!can("server.console.use") || stopped) input.disabled = true;
+  const input = el("input", { "aria-label": "Console command", spellcheck: "false", autocomplete: "off" });
   search.addEventListener("input", () => { S.consoleSearch = search.value; renderConsoleLines(box); });
   const filter = pageFilterMenu("Filter console", [
     ["all", "All lines"],
@@ -3962,7 +4038,7 @@ async function pageConsole(main) {
     }
     if (e.key !== "Enter" || !input.value.trim()) return;
     const cmd = input.value.trim(); input.value = "";
-    if (!/^\/?discovery\s+link\b/i.test(cmd)) S.commandHistory.push(cmd);
+    if (!/^\/?(?:discovery\s+link|password)\b/i.test(cmd)) S.commandHistory.push(cmd);
     S.commandHistoryAt = -1;
     try { await api("/server/command", { method: "POST", json: { command: cmd } }); }
     catch (err) { toast(err.message, "err"); }
@@ -4028,10 +4104,10 @@ async function pageConsole(main) {
       viewport,
       el("div", { class: "console-input" },
         input,
-        can("server.console.use") && !stopped ? el("div", { class: "console-quick-commands" },
-          el("button", { class: "btn ghost", onclick: () => sendQuick("list") }, "list"),
-          el("button", { class: "btn ghost", onclick: () => sendQuick("save-all") }, "save-all"),
+        can("server.console.use") ? el("div", { class: "console-quick-commands" },
+          quickCommands.map((cmd) => el("button", { class: "btn ghost", onclick: () => sendQuick(cmd) }, cmd)),
         ) : null)));
+  syncConsoleControls();
   box.scrollTop = box.scrollHeight;
   updateConsoleJump(box);
   loadConsoleHistory(box);
@@ -4096,7 +4172,10 @@ function consoleLineMatchesFilter(line, query = (S.consoleSearch || "").toLowerC
   if (S.consoleFilterMode === "errors") return /ERROR|SEVERE|FATAL/i.test(text);
   if (S.consoleFilterMode === "warnings") return /WARN(?:ING)?/i.test(text);
   if (S.consoleFilterMode === "info") return /(?:\[|\/)INFO(?:\]|:)/i.test(text);
-  if (S.consoleFilterMode === "players") return /joined the game|left the game|logged in with entity id|lost connection:|\[World\|[^\]]+\] Player '.+' joined world |\[Universe\|P\] Removing player '/i.test(text);
+  if (S.consoleFilterMode === "players") {
+    if (currentGameType() === "terraria-vanilla") return /^(?:: )?[^<>\[\]:\p{C}]{1,20} has (joined|left)\.$/u.test(text);
+    return /joined the game|left the game|logged in with entity id|lost connection:|\[World\|[^\]]+\] Player '.+' joined world |\[Universe\|P\] Removing player '/i.test(text);
+  }
   if (S.consoleFilterMode === "chat") {
     return /(?:\]:|\[CHAT\])\s*(?:\[Not Secure\]\s*)?(?:<[^>]+>|\[Server\])\s+/i.test(text)
       || /^(?:\[[^\]]*\bINFO\]\s+)?\[Server\]\s+/i.test(text);
@@ -4128,6 +4207,7 @@ async function pagePlayers(main) {
   if (!main.isConnected || S.page !== "players" || S.selectedServerId !== serverId) return;
   const server = S.servers.find((entry) => entry.id === serverId);
   const hytale = server && serverGameType(server) === "hytale";
+  const terraria = server && serverGameType(server) === "terraria-vanilla";
   const manageByUsername = server && (hytale || serverGameType(server).startsWith("minecraft-java-")) && can("server.players.manage");
   let players = [];
   const counts = el("div", { class: "toolbar" });
@@ -4148,7 +4228,7 @@ async function pagePlayers(main) {
   };
   tbody.addEventListener("refresh", refresh);
   const afterAction = (result) => {
-    if (!hytale) return draw();
+    if (!hytale && !terraria) return draw();
     // A running Hytale server persists commands asynchronously. Only show
     // badges reported by the server, including when profile lookup fails.
     if (result.saved_for_next_start || DEMO_MODE) return refresh();
@@ -4202,14 +4282,14 @@ async function pagePlayers(main) {
     ["whitelisted-only", "Whitelisted only"],
     ["banned-only", "BANNED only"],
   ];
-  const filterControl = pageFilterMenu("Filter players", filterModes, (value) => {
+  const filterControl = pageFilterMenu("Filter players", terraria ? filterModes.slice(0, -3) : filterModes, (value) => {
     filterMode = value;
     draw();
   }, filterMode);
   search.addEventListener("input", draw);
   main.innerHTML = "";
   main.append(
-    pageHeader("Players", "Observed online and recent players with their server access state.", [
+    pageHeader("Players", terraria ? "Online and recent Terraria characters." : "Observed online and recent players with their server access state.", [
       el("div", { class: "page-search-filter-controls players-search-controls" }, search, filterControl,
         manageByUsername ? attachScreenCaption(el("button", {
           class: "btn small icon-button player-name-action", type: "button",
@@ -4288,8 +4368,9 @@ function playerRow(p, server, onUpdated) {
   const hytale = p.hytale || (server && serverGameType(server) === "hytale");
   const fallback = el("span", { class: "player-avatar player-avatar-fallback", "aria-hidden": "true" },
     String(p.username || "?").charAt(0).toUpperCase());
-  const avatar = playerFaceImage(p.username, hytale, fallback, 32, "player-avatar");
-  const profileURL = hytale ? "" : playerNameMCProfileURL(p.uuid, p.username);
+  const terraria = p.terraria || (server && serverGameType(server) === "terraria-vanilla");
+  const avatar = terraria ? fallback : playerFaceImage(p.username, hytale, fallback, 32, "player-avatar");
+  const profileURL = hytale || terraria ? "" : playerNameMCProfileURL(p.uuid, p.username);
   const playerSkin = profileURL
     ? el("a", {
       class: "player-avatar-link",
@@ -4413,6 +4494,8 @@ function playerFaceImage(username, hytale, fallback, displaySize, className = ""
 }
 
 function playerActions(p, server, hytale, onUpdated) {
+  const terraria = p.terraria || (server && serverGameType(server) === "terraria-vanilla");
+  if (terraria && !p.online) return null;
   const act = (label, apiAction, needsReason, onSuccess = null, buttonStyle = "danger") => () => {
     const reason = el("input", { placeholder: "Reason (optional)" });
     modal(`${label} ${p.username}`,
@@ -4423,13 +4506,16 @@ function playerActions(p, server, hytale, onUpdated) {
          try {
            const path = server ? `/servers/${server.id}/players/action` : "/players/action";
            const result = await api(path, { method: "POST", json: { action: apiAction, username: hytale && p.uuid ? p.uuid : p.username, reason: reason.value || "" } });
-           if (hytale) onUpdated(result);
+           if (hytale || terraria) onUpdated(result);
            else if (onSuccess) onSuccess();
            toast(result.saved_for_next_start ? `${label} saved for ${p.username}` : `${label} sent for ${p.username}`, "ok");
          } catch (e) { toast(e.message, "err"); }
        }]]);
   };
-  const actions = [
+  const actions = terraria ? [
+    { slot: "kick", label: "Kick", icon: "sport-shoe-bold", danger: true, run: act("Kick", "kick", false) },
+    { slot: "ban", label: "Ban", icon: "sledgehammer-bold", danger: true, run: act("Ban", "ban", false) },
+  ] : [
     p.online ? { slot: "kick", label: "Kick", icon: "sport-shoe-bold", danger: true, run: act("Kick", "kick", !hytale) } : null,
     {
       slot: "ban",
@@ -4461,7 +4547,7 @@ function playerActions(p, server, hytale, onUpdated) {
       }, p.op ? "danger" : "primary"),
     },
   ];
-  const desktop = el("div", { class: "desktop-row-actions player-action-grid" },
+  const desktop = el("div", { class: terraria ? "desktop-row-actions" : "desktop-row-actions player-action-grid" },
     ...actions.map((action) => action
       ? el("button", { class: `btn ghost player-action-${action.slot}`, onclick: action.run },
         action.slot === "whitelist" ? solarIcon(action.icon) : null, action.label)
@@ -5517,10 +5603,10 @@ function deleteEntry(main, path, name) {
 
 
 function jvmSourceNote(jvm) {
-  if (!jvm || !jvm.source_file) {
+  if (!configurationValue(jvm?.source_file)) {
     return el("p", { class: "muted" }, "No JVM configuration detected.");
   }
-  const where = jvm.variable
+  const where = configurationValue(jvm.variable)
     ? `${jvm.variable} in ${jvm.source_file}`
     : jvm.source_file;
 
@@ -5532,9 +5618,10 @@ function jvmSourceNote(jvm) {
 
   return el("div", { class: "jvm-source" },
     el("p", { class: "muted" },
-      `Controlled by ${where} (${(jvm.source_kind || "").replace(/_/g, " ")})`,
+      `Controlled by ${where}`,
+      configurationValue(jvm.source_kind) ? ` (${jvm.source_kind.replace(/_/g, " ")})` : "",
       jvm.editable ? "" : " — not safely editable here"),
-    jvm.note ? el("p", { class: "notice" }, jvm.note) : null,
+    configurationValue(jvm.note) ? el("p", { class: "notice" }, jvm.note) : null,
     can("server.files.manage") ? openBtn : null);
 }
 
@@ -5728,8 +5815,8 @@ function serverIconConfigurationCard(server, onChange) {
   const card = el("div", { class: "card configuration-server-icon-card" },
     preview,
     el("div", { class: "configuration-server-icon-copy" },
-      el("strong", {}, hytale ? "Bonghos icon" : "Minecraft server icon"),
-      el("p", { class: "muted" }, hytale
+      el("strong", {}, hytale || serverGameType(server) === "terraria-vanilla" ? "Bonghos icon" : "Minecraft server icon"),
+      el("p", { class: "muted" }, hytale || serverGameType(server) === "terraria-vanilla"
         ? "Shown only in Bonghos. Choose a PNG, JPEG, or WebP to crop to 64×64."
         : "Upload a PNG, JPEG, or WebP image. This will be converted to a 64×64 PNG."),
       can("server.icon.manage") ? el("div", { class: "actions" }, changeButton, download, input) :
@@ -5914,9 +6001,19 @@ function hytaleSettingsDocument(content, network) {
   return config;
 }
 
+// Older configuration data can contain the string "null" as a missing value.
+function configurationValue(value) {
+  return value == null || (typeof value === "string" && value.trim() === "null") ? undefined : value;
+}
+
+function configurationPaths(paths) {
+  return (Array.isArray(paths) ? paths : []).filter((path) =>
+    typeof path === "string" && path.trim() && configurationValue(path) !== undefined);
+}
+
 function hytaleSettingValue(document, field) {
   const data = field.group ? document[field.group] : document;
-  return data?.[field.key] ?? field.fallback ?? field.options?.[0] ?? (field.kind === "checkbox" ? false : "");
+  return configurationValue(data?.[field.key]) ?? field.fallback ?? field.options?.[0] ?? (field.kind === "checkbox" ? false : "");
 }
 
 function setHytaleNetworkProperties(content, changes) {
@@ -6017,6 +6114,62 @@ function manageHytaleMods(server, directory) {
   void refresh();
 }
 
+const TERRARIA_SIZES = [["1", "Small"], ["2", "Medium"], ["3", "Large"]];
+const TERRARIA_DIFFICULTY = [["0", "Classic"], ["1", "Expert"], ["2", "Master"], ["3", "Journey"]];
+
+function terrariaConfiguration(settings) {
+  const labels = {
+    world: "World file (.wld)", motd: "Message of the day", password: "Server password", maxplayers: "Maximum players",
+    port: "Port (TCP)", ip: "Bind address", autocreate: "Create missing world", difficulty: "Difficulty",
+    worldname: "World name", seed: "Seed", worldrollbackstokeep: "World rollbacks", secure: "Cheat protection",
+    npcstream: "NPC updates", slowliquids: "Slow liquids",
+  };
+  const values = {
+    world: "Worlds/world.wld", motd: "", password: "", maxplayers: "8", port: "7777", ip: "",
+    autocreate: settings ? "" : "1", difficulty: "0", worldname: "Terraria", seed: "",
+    worldrollbackstokeep: "2", secure: "0", npcstream: "60", slowliquids: "0",
+  };
+  const toggle = [["0", "Off"], ["1", "On"]];
+  const options = {
+    difficulty: TERRARIA_DIFFICULTY, autocreate: [["", "Use existing file only"], ...TERRARIA_SIZES],
+    secure: toggle, slowliquids: toggle,
+  };
+  const numbers = {
+    maxplayers: { min: "1", max: "255" }, port: { min: "1", max: "65535" },
+    worldrollbackstokeep: { min: "0", max: "99" }, npcstream: { min: "0", max: "60" },
+  };
+  const groups = [
+    ["Game settings", ["world", "maxplayers", "motd", "password"]],
+    ["Network", ["port", "ip"]],
+    ["New worlds only", ["autocreate", "difficulty", "worldname", "seed"]],
+    ["Advanced settings", ["worldrollbackstokeep", "secure", "npcstream", "slowliquids"], true],
+  ];
+  const special = {
+    celebration: "Celebration", theconstant: "The Constant", notthebees: "Not the Bees", notraps: "No Traps",
+    fortheworthy: "For the Worthy", remix: "Remix", drunk: "Drunk World", zenith: "Zenith",
+  };
+  const powers = {
+    time_setfrozen: "Freeze time", time_setdawn: "Dawn", time_setnoon: "Noon", time_setdusk: "Dusk",
+    time_setmidnight: "Midnight", time_setspeed: "Time speed", godmode: "Godmode", wind_setstrength: "Wind strength",
+    rain_setstrength: "Rain intensity", rain_setfrozen: "Freeze rain", wind_setfrozen: "Freeze wind",
+    increaseplacementrange: "Placement range", setdifficulty: "Difficulty", biomespread_setfrozen: "Freeze biome spread",
+    setspawnrate: "Enemy spawn rate",
+  };
+  for (const [title, prefix, names] of [["Special seeds", "seed_", special], ["Journey permissions", "journeypermission_", powers]]) {
+    const keys = [];
+    for (const [suffix, label] of Object.entries(names)) {
+      const key = prefix + suffix;
+      keys.push(key);
+      labels[key] = label;
+      values[key] = names === special ? "0" : "2";
+      options[key] = names === special ? toggle : [["0", "Locked"], ["1", "Host only"], ["2", "Everyone"]];
+    }
+    groups.push([title, keys, true]);
+  }
+  for (const key of Object.keys(values)) values[key] = configurationValue(settings?.[key]) ?? values[key];
+  return { groups, labels, numbers, options, values };
+}
+
 async function pageConfiguration(main) {
   const d = await api(serverScopedPath("/configuration?view=summary"));
   if (!main.isConnected) return;
@@ -6024,7 +6177,8 @@ async function pageConfiguration(main) {
   const bedrock = serverGameType(inst) === "minecraft-bedrock-vanilla";
   const hytale = serverGameType(inst) === "hytale";
   const terraria = serverGameType(inst) === "terraria-vanilla";
-  const hytaleFiles = Array.isArray(d.configuration_files) ? [...d.configuration_files] : [];
+  const suppliedFiles = configurationPaths(d.configuration_files);
+  const hytaleFiles = [...suppliedFiles];
   const hasHytaleConfig = hytaleFiles.some((path) => path.split("/").pop() === "config.json");
   const hasHytaleNetwork = hytaleFiles.includes("hytale-network.properties");
   if (hytale && can("server.files.manage") && (!hasHytaleConfig || !hasHytaleNetwork)) {
@@ -6093,10 +6247,10 @@ async function pageConfiguration(main) {
     disabled: jvmEditable ? null : "disabled",
     title: jvmEditable ? "" : "Open the detected JVM source to change this value",
   };
-  const xms = el("input", { ...memoryInputAttrs, value: (d.jvm && d.jvm.xms) || inst.jvm_xms || "", placeholder: "e.g. 2G" });
-  const xmx = el("input", { ...memoryInputAttrs, value: (d.jvm && d.jvm.xmx) || inst.jvm_xmx || "", placeholder: "e.g. 6G" });
-  const startupScript = inst.startup_script || "";
-  const javaSelection = inst.java_selection || "auto";
+  const xms = el("input", { ...memoryInputAttrs, value: configurationValue(d.jvm?.xms) || configurationValue(inst.jvm_xms) || "", placeholder: "e.g. 2G" });
+  const xmx = el("input", { ...memoryInputAttrs, value: configurationValue(d.jvm?.xmx) || configurationValue(inst.jvm_xmx) || "", placeholder: "e.g. 6G" });
+  const startupScript = configurationValue(inst.startup_script) || "";
+  const javaSelection = configurationValue(inst.java_selection) || "auto";
   const scriptSel = el("select", { disabled: "" },
     el("option", { value: startupScript, disabled: startupScript ? null : "" }, startupScript || "No script selected"));
   const javaSel = el("select", { disabled: "" },
@@ -6104,14 +6258,16 @@ async function pageConfiguration(main) {
   const discoveryStatus = el("p", { class: "hint", role: "status" }, hytale ? "Finding Java 25 installations…" : "Finding startup scripts and Java installations…");
   scriptSel.value = startupScript;
 
-  const props = d.properties || {};
-  const commonProps = hytale || terraria ? [] : bedrock ? [
+  const terra = terraria ? terrariaConfiguration(d.properties) : null;
+  const props = terra?.values || d.properties || {};
+  const commonProps = hytale ? [] : terraria ? Object.keys(terra.values) : bedrock ? [
     "server-name", "level-name", "level-seed", "gamemode", "force-gamemode", "difficulty",
     "allow-cheats", "max-players", "allow-list", "online-mode", "default-player-permission-level",
     "server-port", "server-portv6", "enable-lan-visibility", "transport", "server-udp-ports",
     "view-distance", "tick-distance", "player-idle-timeout", "max-threads", "texturepack-required",
   ] : ["motd", "server-port", "max-players", "difficulty", "gamemode", "white-list", "pvp", "view-distance", "simulation-distance", "online-mode"];
   const numericPropertyRules = {
+    ...terra?.numbers,
     "server-port": { min: "1", max: "65535" },
     "server-portv6": { min: "1", max: "65535" },
     "max-players": { min: bedrock ? "1" : "0" },
@@ -6128,13 +6284,14 @@ async function pageConfiguration(main) {
     "white-list": [["true", "True"], ["false", "False"]],
     pvp: [["true", "True"], ["false", "False"]],
     "online-mode": [["true", "True"], ["false", "False"]],
+    ...terra?.options,
   };
   for (const key of ["allow-list", "allow-cheats", "force-gamemode", "enable-lan-visibility", "texturepack-required"]) {
     propertyOptions[key] = propertyOptions["online-mode"];
   }
   const propInputs = {};
   const propRows = commonProps.filter((k) => k in props).map((k) => {
-    const current = esc(props[k]);
+    const current = esc(configurationValue(props[k]));
     let v;
     if (propertyOptions[k]) {
       const options = [...propertyOptions[k]];
@@ -6147,10 +6304,17 @@ async function pageConfiguration(main) {
         ...numericPropertyRules[k],
       });
     } else {
-      v = el("input", { value: current });
+      v = el("input", { value: current, ...(k === "password" ? { type: "password", autocomplete: "new-password" } : {}) });
     }
     propInputs[k] = v;
-    return el("div", { class: "field-row" }, el("label", {}, k, v));
+    if (terraria && k === "ip") v.placeholder = "0.0.0.0";
+    if (terraria && k === "world") {
+      v.required = true;
+      v.setAttribute("list", "terraria-world-files");
+      return el("div", { class: "field-row" }, el("label", {}, terra.labels[k], v),
+        el("datalist", { id: "terraria-world-files" }, configurationPaths(d.world_files).map((path) => el("option", { value: path }))));
+    }
+    return el("div", { class: "field-row" }, el("label", {}, terra?.labels[k] || k, v));
   });
 
   const auto = el("input", { type: "checkbox" }); auto.checked = !!inst.autostart_enabled;
@@ -6238,6 +6402,8 @@ async function pageConfiguration(main) {
     bindInput?.setCustomValidity(validHytaleBindAddress(bindInput?.value.trim()) ? "" : "Enter an IPv4 or IPv6 address.");
     const invalidProperty = [...Object.values(propInputs), ...hytaleControls.map(({ input }) => input)].find((input) => !input.checkValidity());
     if (invalidProperty) {
+      const group = invalidProperty.closest("details");
+      if (group) group.open = true;
       invalidProperty.reportValidity();
       invalidProperty.focus();
       return;
@@ -6314,8 +6480,11 @@ async function pageConfiguration(main) {
         await api(`/servers/${inst.id}`, { method: "PATCH", json: instanceChanges });
       }
 
-      for (const [key, value] of Object.entries(next.properties)) {
-        if (value === baseline.properties[key]) continue;
+      const changedProperties = Object.entries(next.properties).filter(([key, value]) => value !== baseline.properties[key]);
+      if (terraria && changedProperties.length) {
+        await api(configPath("/property"), { method: "POST", json: { properties: Object.fromEntries(changedProperties) } });
+        restartRequired = true;
+      } else for (const [key, value] of changedProperties) {
         await api(configPath("/property"), { method: "POST", json: { key, value } });
         restartRequired = true;
       }
@@ -6383,7 +6552,7 @@ async function pageConfiguration(main) {
   };
 
   const configurationFiles = hytale ? hytaleFiles
-    : terraria ? ["serverconfig.txt"]
+    : terraria ? (suppliedFiles.length ? suppliedFiles : ["serverconfig.txt"])
     : ["server.properties", ...(bedrock ? ["allowlist.json", "permissions.json"] : showJava ? ["whitelist.json", "ops.json"] : [])];
   const portFile = hytale ? "hytale-network.properties" : terraria ? "serverconfig.txt" : "server.properties";
   let portShortcut;
@@ -6407,7 +6576,11 @@ async function pageConfiguration(main) {
               : el("label", {}, label, input)))))),
       can("server.files.manage") && !hytaleDocuments.some(({ network }) => network === false)
         ? el("p", { class: "muted" }, "Hytale creates its game settings on first start.") : null,
-    ] : terraria ? null : propRows.length
+    ] : terraria ? terra.groups.map(([title, keys, advanced]) =>
+      el(advanced ? "details" : "section", { class: "flow-section hytale-configuration-file terraria-section" },
+        el(advanced ? "summary" : "h3", {}, title),
+        el("div", { class: "server-properties-fields" }, keys.map((key) => propInputs[key].closest(".field-row")))))
+      : propRows.length
       ? el("div", { class: "server-properties-fields" }, ...propRows)
       : el("p", { class: "muted" }, "No server.properties found yet (it is created on first start)."));
 
@@ -6429,13 +6602,13 @@ async function pageConfiguration(main) {
         discoveryStatus))] : []),
     el("h2", {}, hytale ? "Server images" : "Server icon"),
     hytale ? el("div", { class: "grid cols-2 hytale-images" }, iconCard, hytaleDiscoveryCard(inst, d.discovery_configured)) : iconCard,
-    el("h2", {}, hytale ? "Configuration files" : terraria ? "serverconfig.txt" : "server.properties"),
+    el("h2", {}, hytale || terraria ? "Configuration files" : "server.properties"),
     serverPropertiesCard,
-    hytale && can("server.files.manage") ? el("div", { class: "hytale-mod-row" },
+    ...(hytale && can("server.files.manage") ? [el("div", { class: "hytale-mod-row" },
       el("h2", {}, "Mods"),
       el("button", { class: "btn small", onclick: () => manageHytaleMods(inst,
         d.mods_path || (d.configuration_path?.startsWith("Server/") ? "Server/mods" : "mods")) },
-        solarIcon("folder-linear"), "Manage mods")) : null,
+        solarIcon("folder-linear"), "Manage mods"))] : []),
     el("h2", {}, "Automation"),
     automationCard,
     bottomActions);
@@ -6443,23 +6616,31 @@ async function pageConfiguration(main) {
   updateActions();
   if (S.configurationTarget === "port") {
     S.configurationTarget = "";
-    const control = hytaleControls.find(({ key }) => key === "port")?.input || propInputs["server-port"] || portShortcut;
+    const control = hytaleControls.find(({ key }) => key === "port")?.input || propInputs["server-port"] || propInputs.port || portShortcut;
     control?.focus({ preventScroll: true });
     (control?.closest(".field-row") || control || serverPropertiesCard).scrollIntoView({ block: "center" });
   }
   if (!showJava) return;
   const { scripts, java } = d;
-  const scriptOptions = (scripts || []).map((script) => el("option", { value: script.path },
-    `${script.path} (${script.modloader || "unknown"}, score ${script.score})`));
+  const availableScripts = (scripts || []).filter((script) => configurationValue(script?.path));
+  const scriptOptions = availableScripts.map((script) => {
+    const loader = configurationValue(script.modloader) || "unknown";
+    const score = Number.isFinite(script.score) ? `, score ${script.score}` : "";
+    return el("option", { value: script.path }, `${script.path} (${loader}${score})`);
+  });
   if (!scriptOptions.some((option) => option.value === startupScript)) scriptOptions.unshift(scriptSel.options[0]);
   const javaOptions = [el("option", { value: "auto" }, hytale ? "Automatic (Java 25)" : "Automatic"),
-    ...(java || []).filter((install) => !hytale || install.version === "25").map((install) => el("option", { value: install.path }, `${install.version} — ${install.path}`))];
+    ...(java || []).filter((install) => configurationValue(install?.path) && (!hytale || install.version === "25"))
+      .map((install) => {
+        const version = configurationValue(install.version);
+        return el("option", { value: install.path }, version ? `${version} — ${install.path}` : install.path);
+      })];
   if (!javaOptions.some((option) => option.value === javaSelection)) javaOptions.push(javaSel.options[0]);
   scriptSel.replaceChildren(...scriptOptions);
   javaSel.replaceChildren(...javaOptions);
   scriptSel.value = startupScript;
   javaSel.value = javaSelection;
-  scriptSel.disabled = !(scripts || []).length;
+  scriptSel.disabled = !availableScripts.length;
   javaSel.disabled = false;
   if (hytale && javaOptions.length === 1) discoveryStatus.textContent = "Install Java 25 on the host before starting the server.";
   else discoveryStatus.remove();
@@ -6649,7 +6830,7 @@ async function pageBackups(main) {
     const configDescription = game === "hytale" ? "Settings, access lists, and mods."
       : game === "minecraft-bedrock-vanilla" ? "Settings, access lists, and packs." : "Settings and configuration files.";
     const options = [
-      ["world_and_player_data", "world", "World backup", "Worlds and player saves.", "mountains-bold"],
+      ["world_and_player_data", "world", "World backup", game === "terraria-vanilla" ? "World files and their rollbacks." : "Worlds and player saves.", "mountains-bold"],
       ["full_server", "full", "Server backup", "Complete server files.", "server-square-linear"],
       ["configuration_only", "configuration", "Config backup", configDescription, "tuning-2-linear"],
     ].filter(([kind]) => availableTypes?.includes(kind));
@@ -6728,7 +6909,11 @@ async function pageBackups(main) {
     const gameGroups = scopedServer
       ? results.filter(({ server }) => server.id === scopedServer.id).map(serverGroup)
       : serverRecordGameSections(types, results, gameType, {
-        pathFor: (type) => `${backupRoot}/${type.id === "minecraft-java-modded" ? "minecraft-java/modded" : type.id}`,
+        pathFor: (type) => {
+          const folder = type.id === "terraria-vanilla" || type.id === "minecraft-java-modded"
+            ? defaultServerStoragePath(type.id).slice("servers/".length) : type.id;
+          return `${backupRoot}/${folder}`;
+        },
         renderCard: serverGroup,
         empty: "No backups yet.",
       });
@@ -6888,7 +7073,7 @@ function restoreBackup(b, server) {
 
   const scopes = [
     ["full_server", "Full server — everything in the archive"],
-    ["world_only", "World only — worlds and player saves"],
+    ["world_only", serverGameType(server) === "terraria-vanilla" ? "World only — world files and rollbacks" : "World only — worlds and player saves"],
     ["configuration_only", "Configuration only — server settings and related files"],
   ];
   const scopeSel = el("select", { class: "input" },
@@ -7187,7 +7372,7 @@ function scheduleForm(server, s = null, duplicate = false) {
   const backupAliases = { world: "world_and_player_data", configuration: "configuration_only", full: "full_server" };
   const initialBackupType = backupAliases[initialPayload.backup_type || initialPayload.type] || initialPayload.backup_type || "full_server";
   const backupType = el("select", {},
-    ...[["full_server", "Full server"], ["world_and_player_data", "World and player data"], ["configuration_only", "Configuration only"]]
+    ...[["full_server", "Server backup"], ["world_and_player_data", "World backup"], ["configuration_only", "Config backup"]]
       .map(([value, label]) => el("option", { value, selected: initialBackupType === value ? "" : null }, label)));
   const offline = el("select", {},
     ...[["skip_when_offline", "Skip when server is offline"], ["start_then_execute", "Start server, then run"], ["wait_until_online", "Wait up to 10 minutes"]]
@@ -7197,7 +7382,10 @@ function scheduleForm(server, s = null, duplicate = false) {
     actionDetailHost.innerHTML = "";
     if (action.value === "send_console_command") actionDetailHost.append(el("div", { class: "field-row" }, el("label", {}, "Command", command)));
     if (action.value === "broadcast_message") actionDetailHost.append(el("div", { class: "field-row" }, el("label", {}, "Message", message)));
-    if (action.value === "create_backup") actionDetailHost.append(el("div", { class: "field-row" }, el("label", {}, "Backup scope", backupType)));
+    if (action.value === "create_backup") {
+      actionDetailHost.append(el("div", { class: "field-row" }, el("label", {}, "Backup scope", backupType),
+        serverGameType(server) === "terraria-vanilla" ? el("p", { class: "muted" }, "The server must be stopped when the backup runs.") : null));
+    }
     offlineRow.classList.toggle("hidden", !["send_console_command", "broadcast_message", "save_all"].includes(action.value));
   };
   action.addEventListener("change", renderActionDetail);
@@ -7284,7 +7472,7 @@ async function pagePerformance(main) {
 
   main.innerHTML = "";
   main.append(
-    pageHeader("Performance", "Live Java process and Linux host telemetry for the active server. History covers the last hour.", [
+    pageHeader("Performance", "Live server process and Linux host telemetry for the active server. History covers the last hour.", [
       el("div", { class: "performance-interval-control" },
         el("label", { for: "performance-interval" }, "Update interval"),
         el("span", { class: "performance-interval-row" },
@@ -7309,11 +7497,11 @@ async function pagePerformance(main) {
     el("section", { class: "performance-domain performance-cpu-domain", "aria-labelledby": "performance-cpu-title" },
       el("div", { class: "performance-section-heading" },
         performanceSectionTitle("performance-cpu-title", "CPU",
-          "Whole-machine load, Java process usage, temperatures, and every logical CPU.", "cpu-bold")),
+          "Whole-machine load, server process usage, temperatures, and every logical CPU.", "cpu-bold")),
       el("div", { class: "performance-domain-readouts" },
         performanceReadout("Machine usage", "performance-host-cpu", "Average across all logical CPUs"),
         performanceReadout("Average temperature", "performance-cpu-temp", "Best available Linux CPU sensors"),
-        performanceReadout("Java process", "performance-process-cpu", "100% = one full CPU core"),
+        performanceReadout(nativeServer() ? "Server process" : "Java process", "performance-process-cpu", "100% = one full CPU core"),
         performanceReadout("Load average", "performance-load", "1 minute")),
       el("div", { class: "grid cols-2 performance-domain-charts" },
         performanceChartPanel("Machine CPU usage", "Average utilization across all logical CPUs", "performance-chart-host-cpu"),
@@ -7326,13 +7514,13 @@ async function pagePerformance(main) {
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-memory-title" },
       el("div", { class: "performance-section-heading" },
         performanceSectionTitle("performance-memory-title", "Memory",
-          "Host physical memory, Java process RSS, and configured Java heap limits.", "server-2-linear")),
+          nativeServer() ? "Host memory and server resident memory." : "Host physical memory, Java process RSS, and configured Java heap limits.", "server-2-linear")),
       el("div", { class: "performance-meter-grid" },
         performanceMeter("Machine memory", "host-memory"),
-        performanceMeter("Java process memory (RSS / machine)", "allocated-memory")),
+        performanceMeter(nativeServer() ? "Server memory (RSS / machine)" : "Java process memory (RSS / machine)", "allocated-memory")),
       el("div", { class: "grid cols-2 performance-domain-charts" },
         performanceChartPanel("Machine memory", "Physical memory used by the host", "performance-chart-host-memory"),
-        performanceChartPanel("Java resident memory", "RSS includes heap and native memory; -Xmx limits only the heap", "performance-chart-rss"))),
+        performanceChartPanel(nativeServer() ? "Server resident memory" : "Java resident memory", nativeServer() ? "Physical memory used by the server process" : "RSS includes heap and native memory; -Xmx limits only the heap", "performance-chart-rss"))),
 
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-storage-title" },
       el("div", { class: "performance-section-heading has-action" },
@@ -7579,7 +7767,7 @@ function updatePerformanceView(sample = latestPerformanceSample()) {
   if (xms > 0) heapLimits.push(`${fmtBytes(xms)} min heap (-Xms)`);
   if (xmx > 0) heapLimits.push(`${fmtBytes(xmx)} max heap (-Xmx)`);
   updatePerformanceMeter("allocated-memory", rss, hostTotal,
-    `${fmtBytes(rss)} resident · ${heapLimits.length ? heapLimits.join(" · ") : "configured heap limits not detected"}`);
+    nativeServer() ? `${fmtBytes(rss)} resident` : `${fmtBytes(rss)} resident · ${heapLimits.length ? heapLimits.join(" · ") : "configured heap limits not detected"}`);
 
   renderCPUCoreGrid(sample);
   renderPerformanceCharts();
@@ -7603,10 +7791,10 @@ function renderPerformanceCharts() {
       series: [{ label: "Machine used", tone: "accent", area: true, value: (s) => Number(s.host_mem_total) - Number(s.host_mem_avail), format: fmtBytes }],
     }],
     ["#performance-chart-rss", samples, {
-      label: "Java resident memory and configured maximum over the last hour", min: 0, axisFormat: fmtBytes,
+      label: nativeServer() ? "Server resident memory over the last hour" : "Java resident memory and configured maximum over the last hour", min: 0, axisFormat: fmtBytes,
       series: [
-        { label: "Java RSS", tone: "info", area: true, value: (s) => Number(s.rss_bytes), format: fmtBytes },
-        { label: "Max heap (-Xmx)", tone: "warning", value: (s) => Number(s.jvm_xmx_bytes) || configuredXmx, format: fmtBytes },
+        { label: nativeServer() ? "Server RSS" : "Java RSS", tone: "info", area: true, value: (s) => Number(s.rss_bytes), format: fmtBytes },
+        ...(nativeServer() ? [] : [{ label: "Max heap (-Xmx)", tone: "warning", value: (s) => Number(s.jvm_xmx_bytes) || configuredXmx, format: fmtBytes }]),
       ],
     }],
   ];
@@ -8243,7 +8431,8 @@ function updatePerformanceFreshness() {
   state.className = "performance-feed-state " + (connected && fresh ? "is-live" : connected ? "is-waiting" : "is-offline");
   label.textContent = DEMO_MODE ? "Demo live" : !connected ? "Reconnecting" : fresh ? "Live" : "Waiting for sample";
   if (detail) {
-    const process = latest?.java_pid ? `PID ${latest.java_pid} · uptime ${fmtDur(currentUptimeSeconds() ?? latest.uptime_seconds)}` : "Java process stopped";
+    const pid = latest?.process_pid || latest?.java_pid;
+    const process = pid ? `PID ${pid} · uptime ${fmtDur(currentUptimeSeconds() ?? latest.uptime_seconds)}` : "Server process stopped";
     detail.textContent = latest
       ? `Last sample ${relativeSampleAge(age)} · ${fmtTime(latest.collected_at || latest.at)} · ${process}`
       : "No sample received yet";
@@ -8538,14 +8727,14 @@ function serverIsOnline(server) {
 }
 
 function worldDownloadMenuItem(server) {
-  const hytale = serverGameType(server) === "hytale";
+  const offlineOnly = ["hytale", "terraria-vanilla"].includes(serverGameType(server));
   const path = `/servers/${server.id}/world.zip`;
   return el("button", { class: "action-menu-item", role: "menuitem", type: "button", onclick: () => {
-    if (hytale && serverIsOnline(server)) {
+    if (offlineOnly && serverIsOnline(server)) {
       toast("Stop the server before downloading its world.", "err");
       return;
     }
-    const href = DEMO_MODE ? (!hytale ? "/demo-world.zip" : null) : `/api${path}`;
+    const href = DEMO_MODE ? (!offlineOnly ? "/demo-world.zip" : null) : `/api${path}`;
     confirmArchiveDownload("Download world", path, href, `${server.slug}-world.zip`);
   } }, solarIcon("download-linear"), "Download world");
 }
@@ -8650,7 +8839,7 @@ function serverRenameMenuItem(server) {
 function serverUpdateMenuItem(server) {
   const hytale = serverGameType(server) === "hytale";
   const java = serverGameType(server).startsWith("minecraft-java-");
-  if (server.directory_missing || !(hytale && can("server.console.use") || java && can("server.import.manage"))) return null;
+  if (server.directory_missing || !(hytale && can("server.console.use") || (java || serverGameType(server) === "terraria-vanilla") && can("server.import.manage"))) return null;
   return el("button", { class: "action-menu-item", type: "button", role: "menuitem",
     onclick: () => hytale ? openHytaleUpdate(server) : updateProject(server) },
     solarIcon("upload-linear"), "Update");
@@ -8693,7 +8882,8 @@ function serverActionsMenu(server) {
   const backup = serverBackupMenuItem(server);
   if (backup) items.push(backup);
   const hytaleWorld = serverGameType(server) === "hytale" && (DEMO_MODE || S.serverStates[server.id]?.hytale_world_available);
-  if ((javaWorld || hytaleWorld) && !server.directory_missing && can("server.files.manage")) {
+  const terrariaWorld = serverGameType(server) === "terraria-vanilla" && S.serverStates[server.id]?.terraria_world_available;
+  if ((javaWorld || hytaleWorld || terrariaWorld) && !server.directory_missing && can("server.files.manage")) {
     items.push(worldDownloadMenuItem(server));
   }
   const download = serverDownloadMenuItem(server);
@@ -8884,6 +9074,8 @@ function showHytaleUpdate(id, progress, reveal = false) {
 }
 
 function updateProject(server) {
+  const terraria = serverGameType(server) === "terraria-vanilla";
+  const gameName = terraria ? "Terraria" : "Minecraft";
   const path = `/servers/${server.id}/update`;
   const modded = serverGameType(server) === "minecraft-java-modded";
   const content = el("div", { class: "server-update-content" });
@@ -8894,6 +9086,7 @@ function updateProject(server) {
   const { method, url, localPath, dirPath, rows, selectedFile } = serverSourceFields({
     vanilla: !modded, onFile: () => sourceChanged(),
   });
+  if (terraria) method.replaceChildren(el("option", { value: "official" }, "Download from Terraria"));
   const releaseRow = el("div", { class: "field-row" }, el("label", {}, "Target release", versions));
   const sourceHint = el("span", { class: "hint" });
   const startAfter = el("input", { type: "checkbox" });
@@ -8975,20 +9168,20 @@ function updateProject(server) {
   const render = () => {
     if (!content.isConnected) return;
     const rollback = rollbackButton();
-    const installed = [options?.installed_version, server.minecraft_version]
+    const installed = [options?.installed_version, terraria ? server.game_version : server.minecraft_version]
       .map((value) => String(value ?? "").trim())
       .find((value) => value && !/^(unknown|null|undefined|—)$/i.test(value));
     if (review) {
       const target = review.target;
       const stopLabel = can("server.start") ? el("label", { class: "check-row" }, startAfter, " Start after update") : null;
       content.replaceChildren(el("div", { class: "field-row" },
-        el("p", {}, modded ? review.archive : `Minecraft ${installed || "—"} → ${target.minecraft_version}`),
+        el("p", {}, modded ? review.archive : `${gameName} ${installed || "—"} → ${terraria ? target.game_version : target.minecraft_version}`),
         ...(review.java_major ? [el("p", { class: "muted" }, `Java ${review.java_major} will be used.`)] : []),
         ...(modded ? [
           el("p", { class: "muted" }, [target.minecraft_version, [target.modloader, target.modloader_version].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || "Version details are unavailable for this pack."),
           el("p", { class: "muted" }, "The update replaces the installed mods, scripts, and pack files. Bonghos carries forward the configured world, server settings, access lists, icon, and user JVM arguments."),
           el("label", { class: "check-row" }, keepConfig, " Keep the existing config folder"),
-        ] : [el("p", { class: "muted" }, "Bonghos replaces the server JAR and keeps your world and settings.")]),
+        ] : [el("p", { class: "muted" }, terraria ? "The Linux server files will be updated. Worlds, settings and bans stay in place." : "Bonghos replaces the server JAR and keeps your world and settings.")]),
         el("p", { class: "muted" }, "Bonghos stops the server if it is running and creates a protected backup before applying the update."),
         ...(stopLabel ? [stopLabel] : [])),
       ...[diffSection("Mods added", review.added_mods), diffSection("Mods removed", review.removed_mods)].filter(Boolean),
@@ -9013,8 +9206,8 @@ function updateProject(server) {
       } }, "Discard prepared update"));
     } else if (options) {
       content.replaceChildren(
-        el("p", { class: "muted" }, installed ? `Installed Minecraft version · ${installed}`
-          : "Couldn’t detect the installed Minecraft version from the server files."),
+        el("p", { class: "muted" }, installed ? `Installed ${gameName} version · ${installed}`
+          : `Couldn’t detect the installed ${gameName} version from the server files.`),
         el("div", { class: "field-row" }, el("label", {}, "Method", method), sourceHint),
         releaseRow, ...Object.values(rows),
         ...(rollback ? [rollback] : []));
@@ -9084,6 +9277,7 @@ function updateProject(server) {
 
 function defaultServerStoragePath(serverType) {
   if (serverType === "minecraft-java-vanilla") return "servers/minecraft-java/vanilla";
+  if (serverType === "terraria-vanilla") return "servers/terraria/vanilla";
   return serverType === "minecraft-java-modded" || !serverType
     ? "servers/minecraft-java/modded" : `servers/${serverType}`;
 }
@@ -9755,16 +9949,35 @@ async function pageServers(main, createServerIfEmpty = false) {
     };
     const filtered = !!query || filterMode.endsWith("-only");
     const showStorage = selected.id === "minecraft-java-modded" || selected.id === "all";
+    const addBuiltInGroups = (type, showEmpty = false) => {
+      const defaultPath = defaultServerStoragePath(type.id);
+      const folder = (server) => type.id === "terraria-vanilla"
+        ? server.server_directory?.replace(/\/[^/]+$/, "") || defaultPath
+        : defaultPath;
+      const members = S.servers.filter((server) => !server.external_directory && serverGameType(server) === type.id);
+      const byFolder = new Map();
+      for (const server of builtIn) {
+        if (serverGameType(server) !== type.id) continue;
+        const path = folder(server);
+        if (!byFolder.has(path)) byFolder.set(path, []);
+        byFolder.get(path).push(server);
+      }
+      for (const [path, servers] of byFolder) {
+        groups.push(section(type.name, path, servers, "", null,
+          members.filter((server) => folder(server) === path)));
+      }
+      if (showEmpty && !byFolder.size) {
+        groups.push(section(type.name, defaultPath, [], `No ${type.name} servers yet.`));
+      }
+    };
     if (selected.id === "all") {
-      for (const type of types.filter((item) => item.id !== "all")) {
-        const servers = builtIn.filter((server) => serverGameType(server) === type.id);
-        if (servers.length) groups.push(section(type.name, defaultServerStoragePath(type.id), servers, "", null,
-          S.servers.filter((server) => !server.external_directory && serverGameType(server) === type.id)));
+      for (const type of types) {
+        if (type.id !== "all") addBuiltInGroups(type);
       }
       if (!groups.length && !filtered && !visible.length) groups.push(section("Servers", "", [], "No servers yet."));
-    } else if (builtIn.length || !filtered) groups.push(section(selected.name, defaultServerStoragePath(selected.id), builtIn,
-      filtered ? "No matching servers." : `No ${selected.name} servers yet.`, null,
-      S.servers.filter((server) => !server.external_directory && serverGameType(server) === selected.id)));
+    } else {
+      addBuiltInGroups(selected, !filtered);
+    }
     for (const dir of directories) {
       const servers = visible.filter((server) => server.server_directory_id === dir.id);
       if (!servers.length && (!showStorage || (filtered && !(query && dir.path.toLowerCase().includes(query))))) continue;
@@ -9901,7 +10114,7 @@ async function pageServers(main, createServerIfEmpty = false) {
   const refreshPlayerCounts = async () => {
     if (!cardsHost.isConnected || S.page !== "servers" || !can("server.players.view")) return;
     const running = S.servers.filter((server) => stateFor(server) === "running" &&
-      ["minecraft-java-modded", "minecraft-java-vanilla", "hytale"].includes(serverGameType(server)));
+      ["minecraft-java-modded", "minecraft-java-vanilla", "hytale", "terraria-vanilla"].includes(serverGameType(server)));
     await Promise.all(running.map(async (server) => {
       const [result, overview] = await Promise.all([
         api(`/servers/${server.id}/players`).catch(() => null),
@@ -10107,8 +10320,8 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
     const pct = knownTotal ? Math.max(0, Math.min(100, hytaleUpdate && Number.isFinite(next.percentage) ? next.percentage : done / total * 100)) : 0;
     const serverID = next.instance_id || op.instance_id;
     const server = serverID ? S.servers.find((entry) => entry.id === serverID) : null;
-    const kinds = { "install-hytale": "Hytale", "install-vanilla-java": "Minecraft Java", "install-bedrock": "Minecraft Bedrock", "import-url": "Server archive" };
-    const gameTypes = { "install-hytale": "hytale", "install-vanilla-java": "minecraft-java-vanilla", "install-bedrock": "minecraft-bedrock-vanilla" };
+    const kinds = { "install-hytale": "Hytale", "install-vanilla-java": "Minecraft Java", "install-bedrock": "Minecraft Bedrock", "install-terraria": "Terraria", "import-url": "Server archive" };
+    const gameTypes = { "install-hytale": "hytale", "install-vanilla-java": "minecraft-java-vanilla", "install-bedrock": "minecraft-bedrock-vanilla", "install-terraria": "terraria-vanilla" };
     const fallbackType = next.detail?.server_type || op.detail?.server_type || gameTypes[next.kind] || "other";
     const nextIconSource = server
       ? `${server.id}:${server.icon_revision}:${server.demo_icon}:${serverGameType(server)}`
@@ -10465,6 +10678,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       el("label", {}, "Game port", moddedPort), el("label", {}, "Max players", moddedPlayers)));
   const javaID = "minecraft-java-vanilla";
   const bedrockID = "minecraft-bedrock-vanilla";
+  const terrariaID = "terraria-vanilla";
   const hytaleID = "hytale";
   const officialChoice = method.querySelector('[value="official"]');
   const version = el("select");
@@ -10488,12 +10702,19 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   const allowList = el("input", { type: "checkbox" });
   const license = el("input", { type: "checkbox" });
   const versionRow = el("label", {}, "Minecraft version", version);
+  const terrariaChoice = (items) => el("select", {}, items.map(([value, title]) => el("option", { value }, title)));
+  const worldSize = terrariaChoice(TERRARIA_SIZES);
+  const worldDifficulty = terrariaChoice(TERRARIA_DIFFICULTY);
+  const worldSeed = el("input", { maxlength: "512", placeholder: "Random" });
+  const joinPassword = el("input", { type: "password", autocomplete: "new-password", placeholder: "Optional" });
   const rowVersion = el("div", { class: "field-row official-install hidden" },
     versionRow, zipRow, olderRow, versionStatus,
     el("label", {}, "World name", world),
     el("label", {}, "MOTD", message),
     el("div", { class: "grid cols-2" },
       el("label", {}, "Game mode", mode), el("label", {}, "Difficulty", difficulty),
+      el("label", {}, "World size", worldSize), el("label", {}, "Difficulty", worldDifficulty),
+      el("label", {}, "Seed", worldSeed), el("label", {}, "Server password", joinPassword),
       el("label", {}, "Game port", port), ipv6Row,
       el("label", {}, "Max players", players)),
     el("label", { class: "inline-option check-row" }, allowList, "Require an allowlist"),
@@ -10590,21 +10811,29 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     const java = game.value === javaID;
     const bedrock = game.value === bedrockID;
     const hytale = game.value === hytaleID;
-    const hasOfficialDownload = java || bedrock;
+    const terraria = game.value === terrariaID;
+    const hasOfficialDownload = java || bedrock || terraria;
+    officialChoice.textContent = terraria ? "Download from Terraria" : "Download from Minecraft";
+    versionRow.firstChild.nodeValue = terraria ? "Terraria version" : "Minecraft version";
+    for (const input of [mode, difficulty, allowList, license]) input.closest("label").hidden = terraria;
+    for (const input of [worldSize, worldDifficulty, worldSeed, joinPassword]) input.closest("label").hidden = !terraria;
+    port.closest("label").firstChild.nodeValue = terraria ? "Game port (TCP)" : "Game port";
+    players.max = terraria ? "255" : "10000";
+    message.placeholder = terraria ? "Optional" : "Uses the server folder name by default";
     const downloader = method.querySelector('[value="hytale-download"]');
     downloader.hidden = downloader.disabled = !hytale;
     officialChoice.hidden = !hasOfficialDownload;
     officialChoice.disabled = !hasOfficialDownload;
     bedrockZip.hidden = !bedrock;
     bedrockZip.disabled = !bedrock;
-    name.placeholder = hytale ? "My Hytale Server" : "My Minecraft Server";
+    name.placeholder = terraria ? "My Terraria Server" : hytale ? "My Hytale Server" : "My Minecraft Server";
     method.querySelector('[value="local"]').textContent = "Existing archive on host";
     localPath.placeholder = hytale ? "/path/to/game.zip" : "/home/user/Downloads/pack.tar.gz";
     dirPath.placeholder = hytale ? "/path/to/hytale-server" : "/home/user/existing-server";
     method.value = hasOfficialDownload?"official":hytale?"upload":"url";
     if (hytale) loadHytaleJava();
-    port.value = bedrock ? "19132" : "25565";
-    players.value = bedrock ? "10" : "20";
+    port.value = terraria ? "7777" : bedrock ? "19132" : "25565";
+    players.value = terraria ? "8" : bedrock ? "10" : "20";
     ipv6Row.hidden = !bedrock;
     mode.querySelector('[value="spectator"]').hidden = !java;
     if (!java && mode.value === "spectator") mode.value = "survival";
@@ -10690,9 +10919,9 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
           const local = method.value === "bedrock-zip";
           if (!local && version.disabled) throw new Error("Wait for the version list to load.");
           if (local && !zipPath.value.trim()) throw new Error("Enter the absolute path of the Bedrock ZIP.");
-          if (!license.checked) throw new Error("Accept the Minecraft EULA to continue.");
+          if (game.value !== terrariaID && !license.checked) throw new Error("Accept the Minecraft EULA to continue.");
           const selectedVersion = local || version.value === "older" ? older.value.trim() : version.value;
-          if (!local && !selectedVersion) throw new Error("Choose a Minecraft version.");
+          if (!local && !selectedVersion) throw new Error("Choose a server version.");
           if (![port, players, ...(game.value === bedrockID ? [ipv6Port] : [])].every(input => input.value && input.checkValidity())) {
             throw new Error("Enter valid listener ports and a player limit.");
           }
@@ -10702,9 +10931,10 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
             await api("/servers/official", { method: "POST", json: {
               display_name: name.value, server_type: game.value, version: selectedVersion,
               ...(serverPath.value.trim() && serverPath.value.trim() !== defaultServerPath ? { server_path: serverPath.value.trim() } : {}),
-              world_name: world.value, server_message: message.value, game_mode: mode.value, difficulty: difficulty.value,
-              port: Number(port.value), ipv6_port: Number(ipv6Port.value), max_players: Number(players.value),
-              allow_list: allowList.checked, accept_eula: true,
+              world_name: world.value, server_message: message.value, port: Number(port.value), max_players: Number(players.value),
+              ...(game.value === terrariaID
+                ? { world_size: worldSize.value, difficulty: worldDifficulty.value, seed: worldSeed.value, password: joinPassword.value }
+                : { game_mode: mode.value, difficulty: difficulty.value, ipv6_port: Number(ipv6Port.value), allow_list: allowList.checked, accept_eula: true }),
               ...(local ? { archive_path: zipPath.value.trim() } : {}),
             }});
           } finally { button.disabled = false; }
@@ -12316,34 +12546,6 @@ function settingsSectionHeading(id, title, subtitle, action = null) {
     action);
 }
 
-function systemdServiceState(rawState, systemdAvailable) {
-  if (!systemdAvailable) return { label: "Not managed", tone: "" };
-  const state = String(rawState || "").trim().toLowerCase();
-  if (/\bactivating\b|\bstarting\b/.test(state)) return { label: "Starting", tone: "starting" };
-  if (/\bdeactivating\b|\bstopping\b/.test(state)) return { label: "Stopping", tone: "stopping" };
-  if (/\bfailed\b|\bcrashed\b/.test(state)) return { label: "Failed", tone: "crashed" };
-  if (/\binactive\b|\bdead\b|\bstopped\b/.test(state)) return { label: "Stopped", tone: "" };
-  if (/\bactive\b|\brunning\b/.test(state)) return { label: "Active", tone: "running" };
-  return { label: "Unknown", tone: "" };
-}
-
-function settingsStatusPill(label, tone = "") {
-  return el("span", { class: `status-label ${tone}`.trim() },
-    el("span", { class: "status-square", "aria-hidden": "true" }), label);
-}
-
-function settingsServiceCard(title, unit, description, rawState, systemdAvailable) {
-  const state = systemdServiceState(rawState, systemdAvailable);
-  return el("div", { class: "settings-service-card" },
-    el("div", { class: "settings-service-card-head" },
-      el("div", { class: "settings-service-name" },
-        el("strong", {}, title),
-        el("span", { class: "mono muted" }, unit)),
-      state.label !== "Not managed" && state.label !== "Unknown"
-        ? serverStatusBadge(state.tone || "stopped", { label: state.label }) : settingsStatusPill(state.label, state.tone)),
-    el("p", { class: "muted" }, description));
-}
-
 function playitHostPath(path = "") {
   return `/playit${path}?scope=host`;
 }
@@ -12583,7 +12785,7 @@ function playitSettingsSection(initialConfig) {
     if (server.id !== currentServerID && config.connections?.some((route) => route.server_id === server.id)) return false;
     const project = S.servers.find((item) => item.id === server.id);
     const game = serverGameType(project || server);
-    return type === "hytale" ? game === "hytale" : game.startsWith("minecraft-java-");
+    return type === "terraria" ? game === "terraria-vanilla" : type === "hytale" ? game === "hytale" : game.startsWith("minecraft-java-");
   });
 
   const canManageTunnels = () => config.management_mode === "bonghos" && config.secret_configured
@@ -12697,10 +12899,10 @@ function playitSettingsSection(initialConfig) {
     const gameState = server && S.serverStates[server.id]?.state;
     const localAddress = server && !route.external && route.local_port ? `127.0.0.1:${route.local_port}` : "";
     const portTarget = route.target_mode === "port";
-    const game = route.tunnel_type === "hytale" ? "Hytale" : route.tunnel_type === "minecraft-java" ? "Minecraft Java" : "";
+    const game = route.tunnel_type === "terraria" ? "Terraria" : route.tunnel_type === "hytale" ? "Hytale" : route.tunnel_type === "minecraft-java" ? "Minecraft Java" : "";
     const editable = canManageTunnels();
     const dashboardPort = !editable && !route.external && !route.server_id && route.local_port
-      ? `${route.tunnel_type === "hytale" ? "UDP" : route.tunnel_type === "minecraft-java" ? "TCP" : "Port"} ${route.local_port}` : "";
+      ? `${route.tunnel_type === "hytale" ? "UDP" : game ? "TCP" : "Port"} ${route.local_port}` : "";
     const status = route.external ? "External address"
       : editable && (route.named || (!server && !portTarget && route.assignable)) ? "Unassigned"
       : route.status === "missing" ? "Tunnel missing"
@@ -12811,7 +13013,7 @@ function playitSettingsSection(initialConfig) {
     el("div", { class: "field-row" },
       el("label", { for: "playit-tunnel-type" }, "Tunnel type"),
       el("select", { id: "playit-tunnel-type", "data-playit-focus": "tunnel-type", onchange: (event) => { tunnelType = event.target.value; } },
-        [["minecraft-java", "Minecraft Java (TCP)"], ["hytale", "Hytale (UDP)"]].map(([value, label]) =>
+        [["minecraft-java", "Minecraft Java (TCP)"], ["hytale", "Hytale (UDP)"], ["terraria", "Terraria (TCP)"]].map(([value, label]) =>
           el("option", { value, selected: value === tunnelType ? "" : null }, label)))),
     el("div", { class: "field-row" }, el("label", { for: input.id }, "Tunnel name"),
       el("div", { class: "bot-route-picker playit-tunnel-name" }, input, add)));
@@ -13128,12 +13330,6 @@ function turnstileSettingsSection(config) {
               "aria-label": "Edit Cloudflare Turnstile", onclick: openEditor }, solarIcon("pen-new-square-linear")), "Edit"), enabled)))));
 }
 
-function panelListenAddressList(host) {
-  const addresses = [host.bind_address || "0.0.0.0", host.lan_bind_address].filter(Boolean);
-  return [...new Set(addresses)]
-    .map((address) => `${address.includes(":") ? `[${address}]` : address}:${host.port}`);
-}
-
 function copyAddressButton(address, label) {
   return el("button", {
     class: "copy-value mono", type: "button", title: `Copy ${label}`,
@@ -13163,77 +13359,96 @@ function pageAppearance(main) {
           makeThemeButton("light", "Light")))));
 }
 
+function aboutSettingsSection(versionResponse, host, canViewHost) {
+  const repository = "https://github.com/Chansovisoth/Bonghos";
+  const version = configurationValue(versionResponse?.version) || configurationValue(host?.version);
+  const release = version?.split("+", 1)[0];
+  const port = Number(host?.port);
+  const bind = configurationValue(host?.bind_address);
+  const listenAddress = bind && Number.isInteger(port) && port > 0 && port <= 65535
+    ? `${bind.includes(":") ? "[" + bind + "]" : bind}:${port}` : "";
+  const loopbackOnly = !configurationValue(host?.lan_bind_address)
+    && (bind === "localhost" || bind === "::1" || bind?.startsWith("127."));
+  const gameCount = Number.isInteger(host?.running_servers) && host.running_servers >= 0 ? host.running_servers : null;
+  const services = {
+    active: ["Active", "running"], activating: ["Starting", "starting"],
+    deactivating: ["Stopping", "stopping"], inactive: ["Inactive", "stopped"], failed: ["Failed", "crashed"],
+  };
+  const [serviceLabel, serviceTone] = host?.systemd === false ? ["Unmanaged"]
+    : services[host?.service_bonghos_state] || ["Unavailable"];
+  const serviceStatus = (summary = false) => {
+    const label = summary ? `Panel ${serviceLabel.toLowerCase()}` : serviceLabel;
+    return serviceTone ? serverStatusBadge(serviceTone, { label }) : el("span", { class: "muted" }, label);
+  };
+
+  const fact = (label, value, action = null) => el("div", { class: "about-fact" },
+    el("dt", {}, label), el("dd", {}, value ?? el("span", { class: "muted" }, "Unavailable"), action));
+  const technicalFact = (label, raw, fallback = "Unavailable") => {
+    const value = configurationValue(raw);
+    if (!value) return fact(label, el("span", { class: "muted" }, fallback));
+    const action = "Copy " + label[0].toLowerCase() + label.slice(1);
+    // Prefer breaks between path and build components without changing copied text.
+    const parts = value.split(/(?<=[/.+])/).flatMap((part, i) => i ? [el("wbr"), part] : [part]);
+    return fact(label, el("span", { class: "mono" }, parts),
+      attachScreenCaption(el("button", {
+        class: "btn ghost small icon-button about-copy", type: "button", "aria-label": action,
+        onclick: () => copyText(value, label + " copied"),
+      }, solarIcon("copy-linear")), action));
+  };
+  const group = (title, ...rows) => el("section", { class: "about-group" },
+    el("h3", {}, title), el("dl", { class: "about-facts" }, rows));
+  const external = (label, href) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, label);
+
+  return el("section", { class: "settings-page-section", "aria-labelledby": "about-settings-title" },
+    settingsSectionHeading("about-settings-title", "About"),
+    el("div", { class: "about-panel" },
+      el("header", { class: "about-intro" },
+        el("div", { class: "about-brand" }, authBrandLogo(),
+          release ? el("span", { class: "mono muted" }, release) : null),
+        el("p", { class: "muted" }, "Self-hosted game server panel"),
+        host ? el("div", { class: "about-summary" }, serviceStatus(true),
+          gameCount !== null ? el("span", {}, `${gameCount} server${gameCount === 1 ? "" : "s"} running`) : null) : null),
+      el("div", { class: "about-columns" },
+        group("Installation", technicalFact("Build version", version),
+          host ? technicalFact("Data directory", host.home) : null),
+        host ? group("Network", technicalFact("Listen address", listenAddress),
+          technicalFact("Direct LAN address", host.direct_lan_address, loopbackOnly ? "Loopback only" : "Unavailable")) : null),
+      host ? group("Runtime",
+        fact("Panel service", host.systemd === false ? el("span", { class: "muted" }, "None")
+          : configurationValue(host.service_bonghos_name) ? el("span", { class: "mono" }, host.service_bonghos_name) : null),
+        fact("Service status", serviceStatus()),
+        fact("Active game servers", gameCount === null ? null : el("span", { class: "mono" }, gameCount)))
+        : canViewHost ? el("p", { class: "muted about-unavailable" }, "Host details couldn’t be loaded.") : null),
+    el("footer", { class: "settings-footer" },
+      el("div", { class: "settings-footer-line" },
+        external("Release notes", repository + "/releases"), " · ",
+        external("Source", repository), " · ",
+        external("Issues", repository + "/issues"), " · ",
+        external("License", repository + "/blob/main/LICENSE")),
+      el("div", { class: "settings-footer-line settings-footer-author" },
+        el("i", { class: "fa fa-github", "aria-hidden": "true" }), "Made by ",
+        external("Chansovisoth", "https://github.com/Chansovisoth")),
+      el("div", { class: "settings-footer-line" }, `Bonghos © ${new Date().getFullYear()} · GNU AGPL v3`)));
+}
+
 async function pageSettings(main) {
+  const canViewHost = can("host.view");
   const [version, rawPlayit, rawBots, host, turnstile] = await Promise.all([
-    api("/version").catch(() => ({ version: "unknown" })),
+    api("/version").catch(() => null),
     can("playit.manage") ? api(playitHostPath()).catch(() => null) : Promise.resolve(null),
     can("bots.manage") ? api("/bots") : Promise.resolve([]),
-    can("host.view") ? api("/host").catch(() => null) : Promise.resolve(null),
+    canViewHost ? api("/host?check_lan=1").catch(() => null) : Promise.resolve(null),
     can("security.manage") ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
   ]);
+  if (!main.isConnected || S.page !== "settings") return;
   const bots = Array.isArray(rawBots) ? rawBots : [];
-  main.innerHTML = "";
-  main.append(
+  main.replaceChildren(
     pageHeader("Settings", "Manage connectivity, integrations, and security for this Bonghos installation."),
     ...(can("playit.manage") && rawPlayit ? [playitSettingsSection(rawPlayit)] : []),
     ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
     ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
-    el("section", { class: "settings-page-section", "aria-labelledby": "about-settings-title" },
-      settingsSectionHeading("about-settings-title", "About", "Installation details and service status."),
-      el("div", { class: "card" },
-      el("div", { class: "settings-row" },
-        el("div", {},
-          el("h3", {}, "Installation"),
-          el("p", { class: "muted" }, "Version and local paths for this Bonghos installation.")),
-        el("dl", { class: "kv installation-details" },
-          el("dt", {}, "Version"), el("dd", { class: "mono" }, version.version),
-          host ? el("dt", {}, "Listen address") : null,
-          host ? el("dd", {}, ...panelListenAddressList(host).map((address) => copyAddressButton(address, "listen address"))) : null,
-          host ? el("dt", {}, "LAN IP") : null,
-          host ? el("dd", {}, host.lan_ip ? copyAddressButton(`${host.lan_ip}:${host.port}`, "LAN address") : "—") : null,
-          host ? el("dt", {}, "Data directory") : null,
-          host ? el("dd", { class: "mono" }, host.home) : null)),
-      host ? el("div", { class: "settings-row" },
-        el("div", {},
-          el("h3", {}, "Services"),
-          el("p", { class: "muted" }, host.systemd
-            ? "The panel and Minecraft run as separate services."
-            : "Bonghos is running without systemd user services.")),
-        el("div", { class: "settings-services" },
-          settingsServiceCard("Bonghos panel", "bonghos.service",
-            "Web UI, API, notification bots, schedules, backups, and monitoring.",
-            host.service_bonghos, host.systemd),
-          settingsServiceCard("Minecraft server", "bonghos-minecraft.service",
-            "Active server pack and Java process.",
-            host.service_minecraft, host.systemd))) : null)),
-    el("footer", { class: "settings-footer" },
-      el("div", { class: "settings-footer-line" }, "Made by ",
-        el("a", {
-          class: "settings-footer-author",
-          href: "https://github.com/Chansovisoth",
-          target: "_blank",
-          rel: "noopener noreferrer",
-        },
-          el("i", { class: "fa fa-github", "aria-hidden": "true" }),
-          "Chansovisoth"),
-        " · Bonghos © 2026."),
-      el("div", { class: "settings-footer-line" },
-        "Open-source software · ",
-        el("a", {
-          href: "https://github.com/Chansovisoth/Bonghos/blob/main/LICENSE",
-          target: "_blank",
-          rel: "noopener noreferrer",
-        }, "GNU AGPL v3 or later"),
-        " · No warranty · ",
-        el("a", {
-          href: "https://github.com/Chansovisoth/Bonghos",
-          target: "_blank",
-          rel: "noopener noreferrer",
-        }, "Source"))));
+    aboutSettingsSection(version, host, canViewHost));
 }
-
-
-
 
 function authBrandLogo() {
   const symbol = document.createElementNS("http://www.w3.org/2000/svg", "svg");

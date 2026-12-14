@@ -121,7 +121,7 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, errors.New("world path must be inside the server directory"))
 			return
 		}
-		isDir := true
+		isDir := inst.ServerType != game.Terraria
 		writeJSON(w, http.StatusOK, files.ArchivePreview{
 			Root: inst.ServerDirectory, Entries: []files.ArchiveEntry{{Path: filepath.ToSlash(path), IsDir: &isDir}},
 		})
@@ -144,6 +144,12 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) worldDownloadDirectory(inst *instance.Instance) (string, error) {
+	if inst.ServerType == game.Terraria {
+		if err := a.checkStorage(inst); err != nil {
+			return "", err
+		}
+		return game.TerrariaWorld(inst.AbsoluteDir(a.Home))
+	}
 	if inst.ServerType != game.Hytale {
 		return a.javaWorld(inst)
 	}
@@ -167,6 +173,9 @@ func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File
 	runner := a.RunnerFor(inst.ID)
 	state, before := runner.State()
 	live := state == "running"
+	if inst.ServerType == game.Terraria && runtimeOnline(state) {
+		return nil, errors.New("stop the Terraria server before downloading its world")
+	}
 	if inst.ServerType == game.Hytale && runtimeOnline(state) {
 		return nil, errors.New("stop the Hytale server before downloading its world")
 	}

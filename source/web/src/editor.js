@@ -20,7 +20,7 @@ window.BonghosEditor = (() => {
     swift: "swift", graphql: "graphql", gql: "graphql", diff: "diff", patch: "diff",
     groovy: "groovy", gradle: "groovy", dockerfile: "dockerfile", mk: "makefile",
   };
-  const configLabels = new Map([["variables.txt", "Server variables"], ["eula.txt", "EULA settings"]]);
+  const configLabels = new Map([["variables.txt", "Server variables"], ["eula.txt", "EULA settings"], ["serverconfig.txt", "Terraria settings"]]);
   const shellFiles = new Set([
     ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
     ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".kshrc",
@@ -28,7 +28,7 @@ window.BonghosEditor = (() => {
 
   function detectLanguage(path, content) {
     const name = path.split("/").pop().toLowerCase();
-    // These Minecraft .txt files contain settings, so distinguish their keys,
+    // These server .txt files contain settings, so distinguish their keys,
     // strings, numbers and booleans without guessing for arbitrary text files.
     if (configLabels.has(name)) return "ini";
     if (shellFiles.has(name)) return "bash";

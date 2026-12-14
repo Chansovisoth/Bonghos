@@ -112,6 +112,8 @@ func DirectoryFor(serverType, slug string) string {
 		return RelativeDirFor(slug)
 	case "minecraft-java-vanilla":
 		return path.Join(config.ServersJavaVanilla, slug)
+	case "terraria-vanilla":
+		return path.Join(config.ServersTerrariaVanilla, slug)
 	default:
 		return path.Join(config.DirServers, serverType, slug)
 	}
@@ -120,6 +122,9 @@ func DirectoryFor(serverType, slug string) string {
 func (i *Instance) BackupDirectory() string {
 	if i.ServerType == "" || i.ServerType == "minecraft-java-modded" {
 		return BackupDirFor(i.Slug)
+	}
+	if i.ServerType == "terraria-vanilla" {
+		return path.Join(config.DirBackups, "terraria", "vanilla", i.Slug)
 	}
 	return path.Join(config.DirBackups, i.ServerType, i.Slug)
 }
@@ -237,6 +242,18 @@ func (s *Store) BySlug(serverType, slug string) (*Instance, error) {
 
 func (s *Store) List() ([]*Instance, error) {
 	return s.list(` WHERE ` + attachedProject)
+}
+
+// ListReady omits projects reserved by operations that are still setting
+// them up. The operations list exposes their progress until setup finishes.
+func (s *Store) ListReady() ([]*Instance, error) {
+	return s.list(` WHERE ` + attachedProject + `
+		AND id NOT IN (
+			SELECT instance_id FROM operations
+			WHERE instance_id IS NOT NULL
+				AND (kind LIKE 'install-%' OR kind LIKE 'import-%' OR kind = 'duplicate-server')
+				AND stage NOT IN ('completed', 'failed', 'cancelled')
+		)`)
 }
 
 func (s *Store) ListIncludingUnlinked() ([]*Instance, error) {

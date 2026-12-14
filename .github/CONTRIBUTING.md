@@ -27,8 +27,9 @@ make fmt       # gofmt the tree
 make run       # run with BONGHOS_HOME=./devhome
 ```
 
-Dependencies are vendored under `source/third_party/`, so the project builds
-offline with `GOPROXY=direct`.
+Run `go mod download` in `source/` to populate the module cache for offline
+builds. Keep checksum verification enabled. The pinned versions in
+`go.mod` and `go.sum` determine which upstream packages ship.
 
 **cgo is required.** The SQLite driver is a cgo package, so a `CGO_ENABLED=0`
 build links and starts but fails at the first database access. Keep cgo enabled;

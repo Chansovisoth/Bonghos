@@ -42,7 +42,7 @@ import (
 //go:embed all:webdist
 var webEmbed embed.FS
 
-var version = "0.1.1"
+var version = "0.3.0-rc.4"
 
 func main() {
 	// Makefile and release builds stamp app.Version. Keep the CLI fallback

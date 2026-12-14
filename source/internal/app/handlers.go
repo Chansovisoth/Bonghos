@@ -221,12 +221,12 @@ func (a *App) routes() http.Handler {
 	a.serverRoute(mux, "GET", "/api/schedules/{id}/history", "schedules/{id}/history", authorization.PermSchedulesManage, a.handleScheduleHistory)
 
 	// --- activity / host ----------------------------------------------------
-	a.serverRoute(mux, "GET", "/api/activity", "activity", authorization.PermConfigManage, a.handleActivity)
+	a.serverRoute(mux, "GET", "/api/activity", "activity", authorization.PermActivityView, a.handleActivity)
 	// The server's own timeline. Unlike the audit trail this is what the
 	// server did rather than what a person did, so anyone who can see the
 	// dashboard can see it.
 	a.serverRoute(mux, "GET", "/api/events", "events", authorization.PermServerView, a.handleEvents)
-	mux.HandleFunc("GET /api/host", a.requirePerm(authorization.PermConfigManage, a.handleHost))
+	mux.HandleFunc("GET /api/host", a.requirePerm(authorization.PermHostView, a.handleHost))
 	mux.HandleFunc("GET /api/version", a.handleVersion)
 
 	// --- websocket ----------------------------------------------------------
@@ -517,7 +517,7 @@ func (a *App) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleServerList(w http.ResponseWriter, r *http.Request) {
-	list, err := a.Instances.List()
+	list, err := a.Instances.ListReady()
 	if err != nil {
 		writeErr(w, 500, err)
 		return
@@ -543,6 +543,8 @@ func (a *App) fillServerVersions(inst *instance.Instance) {
 	}
 	if inst.ServerType == game.Hytale && a.checkStorage(inst) == nil {
 		inst.GameVersion = game.HytaleVersion(inst.AbsoluteDir(a.Home))
+	} else if inst.ServerType == game.Terraria && a.checkStorage(inst) == nil {
+		inst.GameVersion = game.TerrariaVersion(inst.AbsoluteDir(a.Home))
 	}
 }
 
@@ -656,12 +658,11 @@ func (a *App) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 		inst.DisplayName = strings.TrimSpace(*req.DisplayName)
 	}
 	if req.StartupScript != nil {
-		rel := filepath.ToSlash(filepath.Clean(*req.StartupScript))
-		if strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-			writeErr(w, 400, errors.New("startup script must be inside the project"))
+		if _, err := game.StartupScript(inst.AbsoluteDir(a.Home), *req.StartupScript); err != nil {
+			writeErr(w, 400, err)
 			return
 		}
-		inst.StartupScript = rel
+		inst.StartupScript = filepath.ToSlash(filepath.Clean(*req.StartupScript))
 	}
 	if req.JavaSelection != nil {
 		if _, err := minecraft.ResolveJava(*req.JavaSelection); err != nil {
@@ -886,8 +887,8 @@ func (a *App) handleCommand(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	cmd := strings.TrimSpace(req.Command)
-	if cmd == "" || len(cmd) > 1024 || strings.ContainsAny(cmd, "\n\r") {
+	cmd, err := game.ConsoleCommand(req.Command)
+	if err != nil {
 		writeErr(w, 400, errors.New("invalid console command"))
 		return
 	}
@@ -922,6 +923,13 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 			}
 			out["port"] = props["server-port"]
 			out["max_players"] = props["max-players"]
+			if p.ID == game.Terraria {
+				out["port"] = props["port"]
+				out["max_players"] = props["maxplayers"]
+				if props["maxplayers"] == "" {
+					out["max_players"] = "8"
+				}
+			}
 		}
 		if p.ID == game.Hytale {
 			out["hytale_auth"] = a.RunnerFor(id).hytaleAuthForRun(ps)
@@ -939,8 +947,8 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 		if ps != nil && a.RunnerFor(id).Online() && len(ps.Endpoints) > 0 {
 			out["endpoints"] = ps.Endpoints
 		}
-		out["player_management"] = p.MinecraftJava || p.ID == game.Hytale
-		out["public_address"] = a.publicEndpoint(inst.ID)
+		out["player_management"] = p.MinecraftJava || p.ID == game.Hytale || p.ID == game.Terraria
+		out["public_address"], out["playit_address"] = a.publicEndpoints(inst.ID)
 		if ip := localLANIPv4(a.Cfg.BindAddress); ip != "" {
 			out["lan_ip"] = ip
 		}
@@ -1042,25 +1050,71 @@ func (a *App) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, samples)
 }
 
+// directLANAddress only reports a private endpoint served by this panel.
+// A configured secondary listener may still be retrying its bind at startup.
+func (a *App) directLANAddress(ctx context.Context, lanIP string) string {
+	local, _ := ctx.Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	if local != nil && local.Port == a.Cfg.Port && local.IP.IsPrivate() {
+		// This request itself reached the panel over that interface.
+		return local.String()
+	}
+	ip := net.ParseIP(a.Cfg.BindAddress)
+	switch {
+	case a.lanListening.Load():
+		ip = net.ParseIP(a.Cfg.LANBindAddress)
+	case ip.IsUnspecified():
+		ip = net.ParseIP(lanIP)
+	}
+	if !ip.IsPrivate() {
+		return ""
+	}
+	// For a localhost or proxy request, verify the socket from the host.
+	// Binding the source to the same IP also checks that it is still local.
+	addr := net.JoinHostPort(ip.String(), strconv.Itoa(a.Cfg.Port))
+	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: ip}, Timeout: 350 * time.Millisecond}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return ""
+	}
+	conn.Close()
+	return addr
+}
+
 func (a *App) handleHost(w http.ResponseWriter, r *http.Request) {
 	memT, memA := monitoring.HostMemory()
 	diskT, diskF := monitoring.DiskUsage(a.Home)
+	lanIP := localLANIPv4(a.Cfg.BindAddress)
+	systemdAvailable := systemd.Available()
+	panelServiceState := ""
+	if systemdAvailable {
+		panelServiceState = systemd.State(systemd.ServiceControlPlane)
+	}
 	out := map[string]any{
-		"bind_address":      a.Cfg.BindAddress,
-		"lan_ip":            localLANIPv4(a.Cfg.BindAddress),
-		"port":              a.Cfg.Port,
-		"home":              a.Home,
-		"mem_total":         memT,
-		"mem_available":     memA,
-		"disk_total":        diskT,
-		"disk_free":         diskF,
-		"load1":             monitoring.LoadAvg(),
-		"systemd":           systemd.Available(),
-		"service_bonghos":   systemd.Status(systemd.ServiceControlPlane),
-		"service_minecraft": systemd.Status(systemd.ServiceMinecraft),
-		"running_servers":   a.runningServerCount(),
-		"version":           Version,
-		"note":              "Local listening does not prove public accessibility. Port forwarding, firewalls and tunnels remain your responsibility.",
+		"bind_address":          a.Cfg.BindAddress,
+		"lan_bind_address":      a.Cfg.LANBindAddress,
+		"lan_ip":                lanIP,
+		"port":                  a.Cfg.Port,
+		"home":                  a.Home,
+		"mem_total":             memT,
+		"mem_available":         memA,
+		"disk_total":            diskT,
+		"disk_free":             diskF,
+		"load1":                 monitoring.LoadAvg(),
+		"systemd":               systemdAvailable,
+		"service_bonghos_name":  systemd.ServiceControlPlane,
+		"service_bonghos_state": panelServiceState,
+		"running_servers":       a.runningServerCount(),
+		"version":               Version,
+		"note":                  "Local listening does not prove public accessibility. Port forwarding, firewalls and tunnels remain your responsibility.",
+	}
+	if r.URL.Query().Get("check_lan") == "1" {
+		out["direct_lan_address"] = a.directLANAddress(r.Context(), lanIP)
+	}
+	// Keep legacy status text for callers already allowed to read it. The
+	// About section uses the short state, which never includes journal logs.
+	if a.hasPermission(currentUser(r).Role, authorization.PermConfigManage) {
+		out["service_bonghos"] = systemd.Status(systemd.ServiceControlPlane)
+		out["service_minecraft"] = systemd.Status(systemd.ServiceMinecraft)
 	}
 	writeJSON(w, 200, out)
 }
@@ -1139,7 +1193,7 @@ func (a *App) websocketTopicAllowed(role authorization.Role, topic string) bool 
 	case "backups":
 		return a.hasPermission(role, authorization.PermBackupsView)
 	case "activity":
-		return a.hasPermission(role, authorization.PermConfigManage)
+		return a.hasPermission(role, authorization.PermActivityView)
 	case "schedules":
 		return a.hasPermission(role, authorization.PermSchedulesManage)
 	case "operations":
@@ -1183,9 +1237,9 @@ func (a *App) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		return a.websocketTopicAllowed(role, topic)
 	}
-	onCommand := func(cmd string) {
-		cmd = strings.TrimSpace(cmd)
-		if cmd == "" || len(cmd) > 1024 || strings.ContainsAny(cmd, "\n\r") {
+	onCommand := func(raw string) {
+		cmd, err := game.ConsoleCommand(raw)
+		if err != nil {
 			return
 		}
 		if err := runner.SendCommand(cmd); err == nil {

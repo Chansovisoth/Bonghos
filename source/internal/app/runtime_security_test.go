@@ -52,6 +52,12 @@ func TestServerStreamUsesCurrentRole(t *testing.T) {
 	server := createScopedFixture(t, e.app, "socket-roles")
 	u := "operator"
 	password := "correct horse battery"
+	owner := e.newClient()
+	owner.mustLogin("owner", password, e.createUser("owner", password, authorization.RoleOwner))
+	grants := append(authorization.Permissions(authorization.RoleAdmin), string(authorization.PermConsoleUse))
+	if status, body := putRolePermissions(owner, "admin", grants, 0, nil); status != http.StatusOK {
+		t.Fatalf("grant console access: %d %s", status, body)
+	}
 	secret := e.createUser(u, password, authorization.RoleAdmin)
 	c := e.newClient()
 	c.mustLogin(u, password, secret)

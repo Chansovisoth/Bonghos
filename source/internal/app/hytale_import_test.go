@@ -90,6 +90,15 @@ func TestHytaleImportConfiguresSelectedRuntimeAndPort(t *testing.T) {
 	if status, body := client.do(http.MethodGet, "/api/java?server_type=hytale", nil, &installs); status != http.StatusOK {
 		t.Fatalf("Java runtimes: %d %s", status, body)
 	}
+	for _, java := range installs {
+		if java.Path == javaPath {
+			t.Fatal("saved project metadata must not authorize an extra JDK")
+		}
+	}
+	t.Setenv("PATH", filepath.Dir(javaPath)+":"+os.Getenv("PATH"))
+	if status, body := client.do(http.MethodGet, "/api/java?server_type=hytale", nil, &installs); status != http.StatusOK {
+		t.Fatalf("Java runtimes: %d %s", status, body)
+	}
 	found := false
 	for _, java := range installs {
 		if java.Path == javaPath && java.Version == "25" {
@@ -97,7 +106,7 @@ func TestHytaleImportConfiguresSelectedRuntimeAndPort(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("the Java runtime used by the existing Hytale server was omitted")
+		t.Fatal("the JDK on the host PATH was omitted")
 	}
 
 	var jarData bytes.Buffer

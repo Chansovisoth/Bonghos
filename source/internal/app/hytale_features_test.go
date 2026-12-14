@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,10 +36,18 @@ func TestPanelExitPreservesServicePlayitSocket(t *testing.T) {
 }
 
 func TestPlayitHytaleTargets(t *testing.T) {
+	testGameTunnel(t, game.Hytale, playit.Hytale, 5520, playit.Java, map[string]string{"Server/HytaleServer.jar": "jar", "Assets.zip": "assets", "hytale-network.properties": "port=5520\nbind-address=0.0.0.0\n"})
+}
+
+func TestPlayitTerrariaTargets(t *testing.T) {
+	testGameTunnel(t, game.Terraria, playit.Terraria, 7777, playit.Hytale, map[string]string{"serverconfig.txt": "port=7777\nworld=Island.wld\nautocreate=1\n"})
+}
+
+func testGameTunnel(t *testing.T, serverType string, kind playit.TunnelType, port int, otherProtocol playit.TunnelType, fixtures map[string]string) {
 	env := newTestEnv(t)
 	owner := updateOwner(t, env)
-	inst, dir, _ := updateFixture(t, env, game.Hytale)
-	writeUpdateFixture(t, dir, map[string]string{"Server/HytaleServer.jar": "jar", "Assets.zip": "assets", "hytale-network.properties": "port=5520\nbind-address=0.0.0.0\n"})
+	inst, dir, _ := updateFixture(t, env, serverType)
+	writeUpdateFixture(t, dir, fixtures)
 	java := env.newServerProject(t, "java")
 	store := env.app.Playit
 	if _, err := store.BeginClaim(playit.AccountModeGuest, "0123456789", 0); err != nil {
@@ -54,12 +63,12 @@ func TestPlayitHytaleTargets(t *testing.T) {
 		switch r.URL.Path {
 		case "/tunnels/create":
 			var req map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["tunnel_type"] != "hytale" || req["port_type"] != "udp" || req["enabled"] != false {
-				t.Errorf("invalid UDP request: %v", req)
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["tunnel_type"] != string(kind) || req["port_type"] != kind.Protocol() || req["enabled"] != false {
+				t.Errorf("invalid game request: %v", req)
 			}
-			data = map[string]string{"id": "udp-route"}
+			data = map[string]string{"id": "test-route"}
 		case "/tunnels/list":
-			data = map[string]any{"tunnels": []any{map[string]any{"id": "udp-route", "active": false}}}
+			data = map[string]any{"tunnels": []any{map[string]any{"id": "test-route", "active": false}}}
 		case "/v1/agents/rundata":
 			data = map[string]any{"agent_id": "agent-id", "permissions": map[string]bool{"is_self_managed": true}, "tunnels": []any{}}
 		case "/v1/tunnels/config":
@@ -68,8 +77,8 @@ func TestPlayitHytaleTargets(t *testing.T) {
 					Fields []struct{ Name, Value string }
 				} `json:"new_config"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Config.Fields) != 2 || req.Config.Fields[1].Value != "5520" {
-				t.Errorf("invalid UDP origin: %v", req)
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Config.Fields) != 2 || req.Config.Fields[1].Value != strconv.Itoa(port) {
+				t.Errorf("invalid game origin: %v", req)
 			}
 			changed.Add(1)
 		case "/tunnels/enable":
@@ -82,7 +91,7 @@ func TestPlayitHytaleTargets(t *testing.T) {
 	defer provider.Close()
 	env.app.PlayitAPI = &playit.Client{BaseURL: provider.URL, HTTP: provider.Client()}
 	var draft playit.NamedTunnel
-	if code, body := owner.do("POST", "/api/playit/named-tunnels?scope=host", map[string]string{"name": "Friends", "tunnel_type": "hytale"}, &draft); code != 201 || draft.TunnelType != playit.Hytale || !draft.Reserved {
+	if code, body := owner.do("POST", "/api/playit/named-tunnels?scope=host", map[string]string{"name": "Friends", "tunnel_type": string(kind)}, &draft); code != 201 || draft.TunnelType != kind || !draft.Reserved {
 		t.Fatalf("draft %d %s", code, body)
 	}
 	target := func(req map[string]any, want int) {
@@ -97,21 +106,21 @@ func TestPlayitHytaleTargets(t *testing.T) {
 	}
 	target(map[string]any{"named_tunnel_id": draft.ID, "server_id": inst.ID}, 200)
 	route, err := store.ForServer(inst.ID).Config()
-	if err != nil || route.TunnelID != "udp-route" || route.LocalPort != 5520 || !route.ForwardingPaused {
+	if err != nil || route.TunnelID != "test-route" || route.LocalPort != port || !route.ForwardingPaused {
 		t.Fatalf("expected paused server route, got port %d paused %t, %v", route.LocalPort, route.ForwardingPaused, err)
 	}
-	if err := store.CheckTargetPort("agent-id", "new", 0, 5520, playit.Java); err != nil {
+	if err := store.CheckTargetPort("agent-id", "new", 0, port, otherProtocol); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CheckTargetPort("agent-id", "new", 0, 5520, playit.Hytale); !errors.Is(err, playit.ErrReservedPort) {
-		t.Fatal("UDP duplicate allowed")
+	if err := store.CheckTargetPort("agent-id", "new", 0, port, kind); !errors.Is(err, playit.ErrReservedPort) {
+		t.Fatal("game duplicate allowed")
 	}
-	target(map[string]any{"tunnel_id": "udp-route", "local_port": 5520}, 200)
-	got, err := store.FindTarget("agent-id", "udp-route")
-	if err != nil || got.ServerID != 0 || got.TunnelType != playit.Hytale || got.Port != 5520 {
+	target(map[string]any{"tunnel_id": "test-route", "local_port": port}, 200)
+	got, err := store.FindTarget("agent-id", "test-route")
+	if err != nil || got.ServerID != 0 || got.TunnelType != kind || got.Port != port {
 		t.Fatalf("port route %+v %v", got, err)
 	}
-	target(map[string]any{"tunnel_id": "udp-route", "server_id": inst.ID}, 200)
+	target(map[string]any{"tunnel_id": "test-route", "server_id": inst.ID}, 200)
 	if _, err := store.BeginClaim(playit.AccountModeAccount, "1234567890", 0); err != nil {
 		t.Fatal(err)
 	}
@@ -121,8 +130,8 @@ func TestPlayitHytaleTargets(t *testing.T) {
 	if _, err := store.LogoutAccount(0); err != nil {
 		t.Fatal(err)
 	}
-	got, err = store.FindTarget("agent-id", "udp-route")
-	if err != nil || got.ServerID != inst.ID || got.TunnelType != playit.Hytale || got.Port != 5520 {
+	got, err = store.FindTarget("agent-id", "test-route")
+	if err != nil || got.ServerID != inst.ID || got.TunnelType != kind || got.Port != port {
 		t.Fatalf("restored guest target %+v %v", got, err)
 	}
 }

@@ -311,7 +311,7 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"discovery_configured": discovery, "state": state})
 		return
 	}
-	props, _ := game.ReadSettings(dir, p)
+	props, settingsErr := game.ReadSettings(dir, p)
 	var jvm *minecraft.JVMConfig
 	var scripts []minecraft.StartupCandidate
 	if p.ID == game.ModdedJava {
@@ -327,6 +327,12 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		java = minecraft.DiscoverJava()
 	}
 	var configurationFiles []string
+	if p.ID == game.Terraria {
+		configurationFiles = []string{configurationPath}
+		if ban, err := game.TerrariaBanlist(dir, props); err == nil && ban != configurationPath {
+			configurationFiles = append(configurationFiles, ban)
+		}
+	}
 	if p.ID == game.Hytale {
 		for _, name := range []string{"config.json", "whitelist.json", "permissions.json", "bans.json"} {
 			path := filepath.Join(filepath.Dir(configurationPath), name)
@@ -347,6 +353,17 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	if p.ID == game.Hytale {
 		response["discovery_configured"] = discovery
 		response["mods_path"] = filepath.ToSlash(filepath.Join(filepath.Dir(configurationPath), "mods"))
+	} else if p.ID == game.Terraria {
+		worlds := game.TerrariaWorlds(dir)
+		response["world_files"] = worlds
+		// Match first-start behavior for linked directories without a config.
+		if errors.Is(settingsErr, os.ErrNotExist) {
+			if len(worlds) > 0 {
+				props["world"] = worlds[0]
+			} else {
+				props["autocreate"] = "1"
+			}
+		}
 	}
 	writeJSON(w, 200, response)
 }
@@ -424,14 +441,29 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Key   string `json:"key"`
-		Value string `json:"value"`
+		Key        string            `json:"key"`
+		Value      string            `json:"value"`
+		Properties map[string]string `json:"properties"`
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if err := minecraft.WriteProperty(inst.AbsoluteDir(a.Home), req.Key, req.Value); err != nil {
+	if inst.ServerType == game.Terraria {
+		if req.Key != "" {
+			req.Properties = map[string]string{req.Key: req.Value}
+		}
+		if len(req.Properties) == 0 {
+			writeErr(w, 400, errors.New("select a Terraria setting to change"))
+			return
+		}
+		// serverRoute holds the per-server write lock for this submission.
+		if err := game.WriteTerrariaSettings(inst.AbsoluteDir(a.Home), req.Properties); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		req.Key = "serverconfig.txt"
+	} else if err := minecraft.WriteProperty(inst.AbsoluteDir(a.Home), req.Key, req.Value); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -487,25 +519,9 @@ func (a *App) handleJavaList(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) hytaleJavaInstallations() []minecraft.JavaInstall {
 	installs := make([]minecraft.JavaInstall, 0)
-	seen := make(map[string]bool)
-	add := func(java minecraft.JavaInstall) {
-		if java.Version == "25" && !seen[java.Path] {
-			installs = append(installs, java)
-			seen[java.Path] = true
-		}
-	}
 	for _, java := range minecraft.DiscoverJava() {
-		add(java)
-	}
-	projects, err := a.Instances.List()
-	if err != nil {
-		return installs
-	}
-	for _, project := range projects {
-		if project.ServerType == game.Hytale {
-			if java, ok := minecraft.JavaInstallAt(project.JavaSelection); ok {
-				add(java)
-			}
+		if java.Version == "25" {
+			installs = append(installs, java)
 		}
 	}
 	return installs
@@ -1101,6 +1117,7 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	type player struct {
 		game.HytaleAccess
 		Hytale           bool   `json:"hytale,omitempty"`
+		Terraria         bool   `json:"terraria,omitempty"`
 		Username         string `json:"username"`
 		UUID             string `json:"uuid,omitempty"`
 		Online           bool   `json:"online"`
@@ -1121,6 +1138,7 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		p.Online = online != 0
+		p.Terraria = inst.ServerType == game.Terraria
 		if uuid != nil {
 			p.UUID = *uuid
 		}
@@ -1137,6 +1155,8 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 			p.Hytale = true
 			p.HytaleAccess = access[p.UUID]
 			delete(access, p.UUID)
+		}
+		if hytale || p.Terraria {
 			if started, err := time.Parse(time.RFC3339, p.SessionStart); err == nil && p.Online {
 				p.ObservedPlaytime += max(0, int64(time.Since(started).Seconds()))
 			}
@@ -1174,7 +1194,7 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
 	p, _ := runner.profile()
-	if !p.MinecraftJava && p.ID != game.Hytale {
+	if !p.MinecraftJava && p.ID != game.Hytale && p.ID != game.Terraria {
 		writeErr(w, 409, errors.New("use the game console for player actions on this server"))
 		return
 	}
@@ -1205,7 +1225,18 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 	var cmd string
 	state, _ := runner.State()
 	savedOffline := !runtimeOnline(state) && (req.Action == "ban" || req.Action == "whitelist_add" || req.Action == "op")
-	if p.ID == game.Hytale {
+	if p.ID == game.Terraria {
+		if req.Action != "kick" && req.Action != "ban" || extra != "" {
+			writeErr(w, 400, errors.New("Terraria supports kick and ban for connected players"))
+			return
+		}
+		var online bool
+		if state != "running" || a.DB.QueryRow("SELECT is_online FROM players WHERE instance_id=? AND username=?", inst.ID, target).Scan(&online) != nil || !online {
+			writeErr(w, 409, errors.New("the Terraria player must be connected"))
+			return
+		}
+		cmd = req.Action + " " + target
+	} else if p.ID == game.Hytale {
 		if runtimeOnline(state) && state != "running" {
 			writeErr(w, 409, errors.New("wait for the Hytale server to finish starting or stopping"))
 			return

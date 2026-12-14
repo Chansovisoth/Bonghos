@@ -4,6 +4,7 @@ package minecraft
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -526,21 +527,16 @@ func DiscoverJava() []JavaInstall {
 	seen := map[string]bool{}
 	var out []JavaInstall
 	add := func(p string) {
-		resolved, err := filepath.EvalSymlinks(p)
-		if err != nil || seen[resolved] {
+		java, ok := javaInstallAt(p)
+		if !ok || seen[java.Path] {
 			return
 		}
-		seen[resolved] = true
-		v := javaVersionOf(resolved)
-		if v == "" {
-			return
-		}
-		out = append(out, JavaInstall{Path: resolved, Version: v})
+		seen[java.Path] = true
+		out = append(out, java)
 	}
-	for _, dir := range strings.Split(os.Getenv("PATH"), ":") {
-		p := filepath.Join(dir, "java")
-		if st, err := os.Stat(p); err == nil && st.Mode()&0o111 != 0 {
-			add(p)
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if filepath.IsAbs(dir) {
+			add(filepath.Join(dir, "java"))
 		}
 	}
 	for _, glob := range []string{
@@ -579,13 +575,13 @@ func javaVersionOf(bin string) string {
 	return "unknown"
 }
 
-// JavaInstallAt reads the version of a configured JDK without running it.
-func JavaInstallAt(path string) (JavaInstall, bool) {
+// javaInstallAt reads a host-discovered JDK's version without running it.
+func javaInstallAt(path string) (JavaInstall, bool) {
 	if !filepath.IsAbs(path) || filepath.Base(path) != "java" {
 		return JavaInstall{}, false
 	}
 	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
+	if err != nil || strings.ContainsRune(resolved, os.PathListSeparator) {
 		return JavaInstall{}, false
 	}
 	info, err := os.Stat(resolved)
@@ -595,8 +591,8 @@ func JavaInstallAt(path string) (JavaInstall, bool) {
 	return JavaInstall{Path: resolved, Version: javaVersionOf(resolved)}, true
 }
 
-// ResolveJava maps a java_selection (auto | java | java-17 | /path) to an
-// executable path, or an error listing the discovered options.
+// ResolveJava accepts only host-discovered installations, even for a saved
+// absolute path. Project metadata must never expand the set of executables.
 func ResolveJava(selection string) (string, error) {
 	installs := DiscoverJava()
 	switch {
@@ -631,10 +627,16 @@ func ResolveJava(selection string) (string, error) {
 		}
 		return "", fmt.Errorf("Java %s not found; installed: %v", want, installs)
 	default:
-		if st, err := os.Stat(selection); err == nil && st.Mode()&0o111 != 0 {
-			return selection, nil
+		if filepath.IsAbs(selection) {
+			if resolved, err := filepath.EvalSymlinks(selection); err == nil {
+				for _, j := range installs {
+					if resolved == j.Path {
+						return j.Path, nil
+					}
+				}
+			}
 		}
-		return "", fmt.Errorf("java executable %q not found or not executable", selection)
+		return "", errors.New("select a Java installation discovered on the host")
 	}
 }
 

@@ -16,8 +16,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
@@ -364,23 +362,37 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 		return errors.New("server launch configuration is missing")
 	}
 	cmd := exec.Command(args[0], args[1:]...)
+	if launch.TerrariaConfig != "" {
+		// Inherit a private, unlinked config. Do not leave passwords in runtime
+		// files, process arguments or the panel's console history.
+		file, err := os.CreateTemp("", "bonghos-terraria-*")
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		if err := os.Remove(file.Name()); err != nil {
+			return err
+		}
+		if _, err := file.WriteString(launch.TerrariaConfig); err != nil {
+			return err
+		}
+		if _, err := file.Seek(0, 0); err != nil {
+			return err
+		}
+		cmd.ExtraFiles = []*os.File{file}
+		cmd.Args[2] = "/proc/self/fd/3"
+	}
 	cmd.Dir = launch.Dir
 	if cmd.Dir == "" {
 		cmd.Dir = s.cfg.ServerDir
 	}
-	cmd.Env = append(append(os.Environ(), "TERM=xterm-256color"), launch.Env...)
+	cmd.Env = launch.Environment()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // own session+pgid; pty gives controlling terminal
 
-	tty, err := pty.Start(cmd)
+	tty, output, err := startConsole(cmd, s.cfg.Profile.ID == game.Terraria)
 	if err != nil {
-		return fmt.Errorf("starting under pty: %w", err)
+		return fmt.Errorf("starting server console: %w", err)
 	}
-	_ = pty.Setsize(tty, &pty.Winsize{Rows: 40, Cols: 160})
-	if terminal, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS); err == nil {
-		terminal.Lflag &^= unix.ECHO | unix.ECHONL
-		_ = unix.IoctlSetTermios(int(tty.Fd()), unix.TCSETS, terminal)
-	}
-
 	s.mu.Lock()
 	s.cmd = cmd
 	s.endpoints = launch.Endpoints
@@ -393,7 +405,13 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	s.mu.Unlock()
 	s.persist()
 
-	go func() { defer close(done); s.readConsole(tty) }()
+	go func() {
+		defer close(done)
+		if output != tty {
+			defer output.Close()
+		}
+		s.readConsole(output)
+	}()
 	select {
 	case <-s.stopCh:
 		_ = s.Stop(true)
@@ -402,7 +420,42 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	return nil
 }
 
-// readConsole streams PTY output to subscribers, history and log files.
+// Mono's interactive terminal driver waits for cursor responses on a PTY.
+// Use plain streams for Terraria so save, playing and exit work unattended.
+func startConsole(cmd *exec.Cmd, pipes bool) (*os.File, *os.File, error) {
+	if pipes {
+		stdin, writer, err := os.Pipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		defer stdin.Close()
+		reader, stdout, err := os.Pipe()
+		if err != nil {
+			writer.Close()
+			return nil, nil, err
+		}
+		defer stdout.Close()
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stdout
+		if err := cmd.Start(); err != nil {
+			writer.Close()
+			reader.Close()
+			return nil, nil, err
+		}
+		return writer, reader, nil
+	}
+	tty, err := pty.Start(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = pty.Setsize(tty, &pty.Winsize{Rows: 40, Cols: 160})
+	if terminal, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS); err == nil {
+		terminal.Lflag &^= unix.ECHO | unix.ECHONL
+		_ = unix.IoctlSetTermios(int(tty.Fd()), unix.TCSETS, terminal)
+	}
+	return tty, tty, nil
+}
+
+// readConsole streams server output to subscribers, history and log files.
 func (s *Supervisor) readConsole(tty *os.File) {
 	logPath := filepath.Join(s.cfg.ServerDir, "logs", "bonghos-console.log")
 	os.MkdirAll(filepath.Dir(logPath), 0o755)
@@ -412,8 +465,16 @@ func (s *Supervisor) readConsole(tty *os.File) {
 	}
 	sc := bufio.NewScanner(tty)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	var lastProgress time.Time
 	for sc.Scan() {
 		raw := sc.Text()
+		// World generation emits tens of thousands of incremental updates.
+		if s.cfg.Profile.ID == game.Terraria && game.IsTerrariaProgress(raw) {
+			if time.Since(lastProgress) < 250*time.Millisecond {
+				continue
+			}
+			lastProgress = time.Now()
+		}
 		line := s.cfg.Profile.RedactConsoleLine(SanitizeLine(raw))
 		if logFile != nil {
 			fmt.Fprintln(logFile, line)
@@ -541,35 +602,33 @@ func (s *Supervisor) suppressed(line string) bool {
 	return false
 }
 
-// SendCommand forwards a Minecraft console command. Input is rejected while
-// the server is not running/starting; a Linux shell is never reachable.
-func (s *Supervisor) SendCommand(cmd string) error {
-	if len(cmd) > 1024 || !utf8.ValidString(cmd) || strings.IndexFunc(cmd, unicode.IsControl) >= 0 {
-		return errors.New("command must be at most 1024 bytes of printable text")
-	}
-	cmd = strings.TrimSpace(cmd)
-	if cmd == "" {
-		return errors.New("empty command")
+// SendCommand accepts input only during the game's ready phase. A launcher
+// can own the same terminal while the server is starting or stopping.
+func (s *Supervisor) SendCommand(raw string) error {
+	cmd, err := game.ConsoleCommand(raw)
+	if err != nil {
+		return err
 	}
 	s.commandMu.Lock()
 	defer s.commandMu.Unlock()
 	s.mu.Lock()
 	state, tty := s.state, s.tty
 	s.mu.Unlock()
-	if state != StateRunning && state != StateStarting && state != StateStopping {
+	if state != StateRunning {
 		return errors.New("server is not running; command rejected")
 	}
 	if tty == nil {
 		return errors.New("console not attached")
 	}
 	_ = tty.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	defer tty.SetWriteDeadline(time.Time{})
 	// A typed stop is intentional even when the launch wrapper exits with
 	// a non-zero status. Record it before wait can classify that exit.
 	verb := strings.ToLower(strings.TrimPrefix(cmd, "/"))
 	if verb == s.cfg.Profile.Stop || (s.cfg.Profile.MinecraftJava && verb == "minecraft:stop") ||
 		(s.cfg.Profile.ID == game.Terraria && verb == "exit-nosave") {
 		s.mu.Lock()
-		if s.tty != tty {
+		if s.tty != tty || s.state != StateRunning {
 			s.mu.Unlock()
 			return errors.New("server console changed")
 		}
@@ -585,7 +644,12 @@ func (s *Supervisor) SendCommand(cmd string) error {
 		}
 		return err
 	}
-	_, err := tty.WriteString(cmd + "\n")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tty != tty || s.state != StateRunning {
+		return errors.New("server console changed")
+	}
+	_, err = tty.WriteString(cmd + "\n")
 	return err
 }
 
@@ -670,7 +734,11 @@ func (s *Supervisor) stop(graceful bool, reason string) error {
 	s.persist()
 
 	if graceful && tty != nil {
+		s.commandMu.Lock()
+		_ = tty.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_, _ = tty.WriteString(s.cfg.Profile.Stop + "\n")
+		_ = tty.SetWriteDeadline(time.Time{})
+		s.commandMu.Unlock()
 		deadline := time.Now().Add(time.Duration(s.cfg.GracefulStopSeconds) * time.Second)
 		for time.Now().Before(deadline) {
 			if !processAlive(pid) {

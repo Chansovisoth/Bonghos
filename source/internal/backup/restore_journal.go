@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 )
 
@@ -36,7 +37,8 @@ func saveRestoreJournal(path string, j restoreJournal) error {
 	return config.AtomicWrite(path, data, 0o600)
 }
 
-func restoreReserved(name string) bool {
+// IsRestoreWorkspace reports whether a path component is reserved for restoring backups.
+func IsRestoreWorkspace(name string) bool {
 	return name == restoreWorkDir || strings.HasPrefix(name, restoreWorkDir+"-")
 }
 
@@ -86,7 +88,7 @@ func (m *Manager) RecoverRestore(target *instance.Instance) error {
 		return errors.New("restore staging directory is missing or invalid")
 	}
 	if !journal.Committed {
-		if err := rollbackRestore(root, work, journal.Entries); err != nil {
+		if err := rollbackRestore(root, work, journal.Entries, target.ServerType == game.Terraria); err != nil {
 			return err
 		}
 		journal.Committed = true
@@ -106,21 +108,42 @@ func (m *Manager) RecoverRestore(target *instance.Instance) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
-// Restore names are either top-level entries or scoped Hytale state in
-// Server/. A symlink can be replaced as an entry but cannot be its parent.
-func checkRestoreParent(root, name string) error {
-	base := filepath.Base(name)
-	parent := filepath.Dir(name)
-	if name == "" || base == "." || base == ".." || restoreReserved(base) ||
-		filepath.Clean(name) != name || (parent != "." && parent != "Server") {
+func terrariaSaveName(name string) bool {
+	if strings.HasSuffix(name, ".wld") {
+		return true
+	}
+	_, suffix, ok := strings.Cut(name, ".wld.bak")
+	return ok && strings.Trim(suffix, "0123456789") == ""
+}
+
+// Terraria can store worlds and ban lists below custom directories.
+// Validate every ancestor before creating, replacing or rolling back files.
+func ensureRestoreParent(root, name string, allowCreate bool) error {
+	if !filepath.IsLocal(name) || filepath.Clean(name) != name || name == "." {
 		return errors.New("invalid restore journal entry")
 	}
-	info, err := os.Lstat(filepath.Join(root, parent))
-	if err != nil {
-		return err
+	parent := root
+	parts := strings.Split(name, string(filepath.Separator))
+	for _, part := range parts {
+		if IsRestoreWorkspace(part) {
+			return errors.New("reserved restore path")
+		}
 	}
-	if !info.IsDir() {
-		return errors.New("restore entry parent must be a directory")
+	for _, part := range parts[:len(parts)-1] {
+		parent = filepath.Join(parent, part)
+		info, err := os.Lstat(parent)
+		if allowCreate && errors.Is(err, os.ErrNotExist) {
+			if err := os.Mkdir(parent, 0750); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return errors.New("restore entry parent must be a directory without symbolic links")
+		}
 	}
 	return nil
 }
@@ -131,28 +154,37 @@ func createStagedRestoreParent(root, name string) error {
 			return err
 		}
 	}
-	return checkRestoreParent(root, name)
+	return ensureRestoreParent(root, name, false)
 }
 
 func syncRestoreDirectories(root string, entries []restoreEntry) error {
 	if err := syncDirectory(root); err != nil {
 		return err
 	}
+	synced := map[string]bool{}
 	for _, entry := range entries {
-		if filepath.Dir(entry.Name) == "Server" {
-			return syncDirectory(filepath.Join(root, "Server"))
+		parent := filepath.Dir(entry.Name)
+		for parent != "." && !synced[parent] {
+			if err := syncDirectory(filepath.Join(root, parent)); err != nil {
+				return err
+			}
+			synced[parent] = true
+			parent = filepath.Dir(parent)
 		}
 	}
 	return nil
 }
 
-func rollbackRestore(root, work string, entries []restoreEntry) error {
+func rollbackRestore(root, work string, entries []restoreEntry, terraria bool) error {
 	original := filepath.Join(work, "original")
 	for _, entry := range entries {
-		if err := checkRestoreParent(root, entry.Name); err != nil {
+		if filepath.Dir(entry.Name) != "." && filepath.Dir(entry.Name) != "Server" && !terraria {
+			return errors.New("invalid nested restore journal entry")
+		}
+		if err := ensureRestoreParent(root, entry.Name, false); err != nil {
 			return err
 		}
-		if err := checkRestoreParent(original, entry.Name); err != nil {
+		if err := ensureRestoreParent(original, entry.Name, false); err != nil {
 			return err
 		}
 	}

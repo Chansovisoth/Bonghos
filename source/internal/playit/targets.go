@@ -44,9 +44,9 @@ func (s *Store) FindTarget(agentID, tunnelID string) (TunnelTarget, error) {
 
 func (s *Store) CheckTargetPort(agentID, tunnelID string, serverID int64, port int, kind TunnelType) error {
 	var used bool
-	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM server_playit_tunnels WHERE tunnel_id<>'' AND tunnel_id<>? AND tunnel_type=? AND local_port=?
-		UNION ALL SELECT 1 FROM playit_saved_guest_tunnels WHERE instance_id<>? AND tunnel_type=? AND local_port=?
-		UNION ALL SELECT 1 FROM playit_port_tunnels WHERE agent_id=? AND tunnel_id<>? AND tunnel_type=? AND local_port=?)`,
+	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM server_playit_tunnels WHERE tunnel_id<>'' AND tunnel_id<>? AND (tunnel_type='hytale')=(?='hytale') AND local_port=?
+		UNION ALL SELECT 1 FROM playit_saved_guest_tunnels WHERE instance_id<>? AND (tunnel_type='hytale')=(?='hytale') AND local_port=?
+		UNION ALL SELECT 1 FROM playit_port_tunnels WHERE agent_id=? AND tunnel_id<>? AND (tunnel_type='hytale')=(?='hytale') AND local_port=?)`,
 		tunnelID, kind, port, serverID, kind, port, agentID, tunnelID, kind, port).Scan(&used)
 	if err == nil && used {
 		return ErrReservedPort
@@ -58,7 +58,7 @@ func (s *Store) CheckTargetPort(agentID, tunnelID string, serverID int64, port i
 // disabled in Playit. Explicit port targets never reserve a game listener.
 func (s *Store) ActiveServerRoutes(exclude int64, first, last int, kind TunnelType) ([]TunnelTarget, error) {
 	rows, err := s.DB.Query(`SELECT instance_id,tunnel_id,public_address,local_port,tunnel_type FROM server_playit_tunnels
-		WHERE instance_id<>? AND tunnel_id<>'' AND forwarding_paused=0 AND tunnel_type=? AND local_port BETWEEN ? AND ?`, exclude, kind, first, last)
+		WHERE instance_id<>? AND tunnel_id<>'' AND forwarding_paused=0 AND (tunnel_type='hytale')=(?='hytale') AND local_port BETWEEN ? AND ?`, exclude, kind, first, last)
 	if err != nil {
 		return nil, err
 	}
@@ -77,9 +77,9 @@ func (s *Store) ActiveServerRoutes(exclude int64, first, last int, kind TunnelTy
 func (s *Store) CheckForwardingRange(serverID int64, first, last int, kind TunnelType) error {
 	var used bool
 	err := s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM server_playit_tunnels
-		WHERE instance_id<>? AND tunnel_id<>'' AND forwarding_paused=0 AND tunnel_type=? AND local_port BETWEEN ? AND ?
+		WHERE instance_id<>? AND tunnel_id<>'' AND forwarding_paused=0 AND (tunnel_type='hytale')=(?='hytale') AND local_port BETWEEN ? AND ?
 		UNION ALL SELECT 1 FROM playit_saved_guest_tunnels
-		WHERE instance_id<>? AND forwarding_paused=0 AND tunnel_type=? AND local_port BETWEEN ? AND ?)`, serverID, kind, first, last, serverID, kind, first, last).Scan(&used)
+		WHERE instance_id<>? AND forwarding_paused=0 AND (tunnel_type='hytale')=(?='hytale') AND local_port BETWEEN ? AND ?)`, serverID, kind, first, last, serverID, kind, first, last).Scan(&used)
 	if err == nil && used {
 		return ErrReservedPort
 	}

@@ -3,9 +3,9 @@
 ===============================================================================
 
  Official repository: https://github.com/Chansovisoth/Bonghos
- Bonghos version:     0.1.1
+ Bonghos version:     0.3.0-rc.4
  Tutorial format:     1
- Last updated:        2026-08-03
+ Last updated:        2026-12-14
  License:             AGPL-3.0-only
 
 -------------------------------------------------------------------------------
@@ -198,7 +198,7 @@
  5. INSTALLING FROM GIT (RECOMMENDED)
 ===============================================================================
 
-     git clone https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
+     git clone --branch v0.3.0-rc.4 https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
      cd ~/bonghos-source
      ./setup.sh
 
@@ -212,8 +212,8 @@
  If you downloaded a source ZIP or tar archive instead of using Git:
 
      cd ~/Downloads
-     unzip Bonghos-0.1.1.zip          # or: tar -xf Bonghos-0.1.1.tar.gz
-     cd Bonghos-0.1.1
+     tar -xf Bonghos-0.3.0-rc.4-source.tar.gz
+     cd Bonghos-0.3.0-rc.4
      chmod +x setup.sh
      ./setup.sh
 
@@ -921,15 +921,20 @@
  another Owner. There must ALWAYS be at least one active Owner — Bonghos
  refuses to delete or demote the last one.
 
- ADMIN — everything about running servers: projects, imports and downloads,
- start/stop/restart/force stop, console, players, files, Java and JVM
- settings, configuration, icons, backups, restores, schedules, and managing
- Members and Viewers.
+ ADMIN — default permissions include start, stop, restart, force stop,
+ console viewing, players, icons, backup management and managing Members
+ and Viewers. Console input, schedules, files, configuration, project
+ management and restore require explicit grants to trusted operators.
+
+ Customized roles keep their grants on upgrade. Review these before enabling
+ remote access. For monitoring only, set web_monitor_only = true under [web]
+ in system/config/bonghos.toml and restart the panel. This limits all web
+ roles, including Owners. Existing schedules and automatic starts continue.
 
  An Admin cannot modify, delete, demote or create an Owner, and cannot raise
  their own role.
 
- MEMBER — exactly five things, nothing more:
+ MEMBER — default actions include the following and viewing performance.
 
      view server status
      start server
@@ -963,7 +968,7 @@
      Action:    start, stop, restart, console command, broadcast,
                 save-all, or create backup
 
- Only Owners and Admins can manage schedules.
+ Managing schedules requires the schedule permission. Owners have it by default.
 
  A typical nightly restart with warnings:
 
@@ -1070,7 +1075,7 @@
  for a new display name, generates a new slug, and never overwrites the
  existing project.
 
- Only Owners and Admins can restore.
+ Restoring requires the restore permission. Owners have it by default.
 
 
 ===============================================================================
@@ -1142,7 +1147,7 @@
 
      ~/bonghos/system/bin/bonghos export --include-secrets --output ...
 
-   In v0.1.1 this requires a typed confirmation but is not separately
+   This requires a typed confirmation but is not separately
    passphrase-encrypted. It produces an archive containing your accounts and
    local secret key — treat it like a password file.
 
@@ -1510,7 +1515,7 @@
 
  INSTALL
 
-     git clone https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
+     git clone --branch v0.3.0-rc.4 https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
      cd ~/bonghos-source
      ./setup.sh
 

@@ -20,14 +20,15 @@ const ManagedTunnelName = "Bonghos Minecraft"
 type TunnelType string
 
 const (
-	Java   TunnelType = "minecraft-java"
-	Hytale TunnelType = "hytale"
+	Java     TunnelType = "minecraft-java"
+	Hytale   TunnelType = "hytale"
+	Terraria TunnelType = "terraria"
 )
 
-func (k TunnelType) Valid() bool { return k == Java || k == Hytale }
+func (k TunnelType) Valid() bool { return k == Java || k == Hytale || k == Terraria }
 func (k TunnelType) Protocol() string {
 	switch k {
-	case Java:
+	case Java, Terraria:
 		return "tcp"
 	case Hytale:
 		return "udp"
@@ -35,6 +36,9 @@ func (k TunnelType) Protocol() string {
 	return ""
 }
 func (k TunnelType) DefaultName() string {
+	if k == Terraria {
+		return "Bonghos Terraria"
+	}
 	if k == Hytale {
 		return "Bonghos Hytale"
 	}

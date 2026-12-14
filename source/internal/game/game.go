@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/security"
@@ -58,7 +60,7 @@ func (p Profile) Ready(line string) bool {
 	case Bedrock:
 		return strings.Contains(line, "server started.")
 	case Terraria:
-		return strings.Contains(line, "server started")
+		return terrariaReady.MatchString(strings.TrimSpace(line))
 	case Hytale:
 		return strings.Contains(line, "hytale server booted")
 	default:
@@ -71,6 +73,9 @@ var discoveryLink = regexp.MustCompile(`(?i)(\bdiscovery\s+link\s+)\S+`)
 // RedactConsoleLine removes credentials from echoed Hytale commands, even
 // for operators. The server still receives the original command.
 func (p Profile) RedactConsoleLine(line string) string {
+	if p.ID == Terraria && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(line, ": ")), "password:") {
+		return "Password: [redacted]"
+	}
 	if p.ID != Hytale || !discoveryLink.MatchString(line) {
 		return line
 	}
@@ -113,7 +118,11 @@ func (p Profile) Root(staging string) string {
 }
 
 func regular(dir, name string) (string, error) {
-	full, err := security.EvalWithinRoot(dir, filepath.Join(dir, name))
+	return regularPath(dir, filepath.Join(dir, name))
+}
+
+func regularPath(dir, path string) (string, error) {
+	full, err := security.EvalWithinRoot(dir, path)
 	if err != nil {
 		return "", err
 	}
@@ -236,10 +245,53 @@ func terrariaExecutable(dir string) (string, error) {
 }
 
 type Launch struct {
-	Dir       string
-	Args      []string
-	Env       []string
-	Endpoints []Endpoint
+	TerrariaConfig string `json:"-"`
+	Dir            string
+	Args           []string
+	Env            []string
+	Endpoints      []Endpoint
+}
+
+// StartupScript applies the same file-type rule as modpack discovery at
+// selection and again at launch, including after a restore or project move.
+func StartupScript(dir, name string) (string, error) {
+	if !filepath.IsLocal(name) || filepath.Ext(name) != ".sh" {
+		return "", errors.New("select a .sh startup script inside the project")
+	}
+	path, err := filepath.EvalSymlinks(filepath.Join(dir, name))
+	if err != nil {
+		return "", err
+	}
+	if filepath.Ext(path) != ".sh" {
+		return "", errors.New("the startup script must resolve to a .sh file")
+	}
+	return regularPath(dir, path)
+}
+
+const runtimePath = "/usr/local/bin:/usr/bin:/bin"
+
+// Environment starts clean so panel credentials and interpreter startup
+// variables do not pass to a game. Env contains only profile-built overrides.
+func (l Launch) Environment() []string {
+	env := []string{"PATH=" + runtimePath, "TERM=xterm-256color", "LANG=C.UTF-8"}
+	if home := os.Getenv("HOME"); filepath.IsAbs(home) {
+		env = append(env, "HOME="+home)
+	}
+	return append(env, l.Env...)
+}
+
+// ConsoleCommand validates before trimming so controls cannot become valid
+// input through normalization. The terminal adds its own single newline.
+func ConsoleCommand(raw string) (string, error) {
+	if len(raw) > 1024 || !utf8.ValidString(raw) || strings.IndexFunc(raw, unicode.IsControl) >= 0 ||
+		strings.ContainsAny(raw, "\u2028\u2029") {
+		return "", errors.New("command must be one line of at most 1024 bytes")
+	}
+	cmd := strings.TrimSpace(raw)
+	if cmd == "" {
+		return "", errors.New("empty command")
+	}
+	return cmd, nil
 }
 
 func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
@@ -267,13 +319,13 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 		if script == "" {
 			return Launch{}, errors.New("no startup script selected for this project")
 		}
-		path, err := regular(dir, script)
+		path, err := StartupScript(dir, script)
 		if err != nil {
 			return Launch{}, fmt.Errorf("startup script: %w", err)
 		}
-		return Launch{Args: []string{"/bin/bash", path}, Env: []string{
+		return Launch{Args: []string{"/bin/bash", "--noprofile", "--norc", "--", path}, Env: []string{
 			"JAVA=" + javaPath, "JAVA_HOME=" + filepath.Dir(filepath.Dir(javaPath)),
-			"PATH=" + filepath.Dir(javaPath) + ":" + os.Getenv("PATH"),
+			"PATH=" + filepath.Dir(javaPath) + ":" + runtimePath,
 		}}, nil
 	case VanillaJava, Hytale:
 		jar := hytaleBinary
@@ -318,32 +370,7 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 		if runtime.GOARCH != "amd64" {
 			return Launch{}, errors.New("the supported Linux Terraria distribution requires x86-64")
 		}
-		bin, err := terrariaExecutable(dir)
-		if err != nil {
-			return Launch{}, err
-		}
-		cfg, err := regular(dir, "serverconfig.txt")
-		if err != nil {
-			return Launch{}, fmt.Errorf("Terraria needs serverconfig.txt with an explicit world: %w", err)
-		}
-		props, err := ReadSettings(dir, p)
-		if err != nil || strings.TrimSpace(props["world"]) == "" {
-			return Launch{}, errors.New("set world in serverconfig.txt for unattended startup")
-		}
-		world := props["world"]
-		if !filepath.IsAbs(world) {
-			world = filepath.Join(dir, world)
-		}
-		if _, err := security.EvalWithinRoot(dir, world); err != nil {
-			return Launch{}, err
-		}
-		if _, err := os.Stat(world); err != nil {
-			_, parentErr := security.EvalWithinRoot(dir, filepath.Dir(world))
-			if parentErr != nil || props["autocreate"] == "" {
-				return Launch{}, errors.New("the Terraria world must exist inside the server directory or have autocreate configured")
-			}
-		}
-		return Launch{Args: []string{bin, "-config", cfg, "-savedirectory", dir, "-noupnp"}, Env: []string{"LD_LIBRARY_PATH=" + filepath.Dir(bin), "MONO_IOMAP=all", "XDG_DATA_HOME=" + dir}, Dir: dir}, nil
+		return p.terrariaLaunch(dir)
 	}
 	return Launch{}, errors.New("unsupported launch type")
 }
@@ -366,6 +393,9 @@ func ReadSettings(dir string, p Profile) (map[string]string, error) {
 		line = strings.TrimSpace(line)
 		key, value, ok := strings.Cut(line, "=")
 		if ok && !strings.HasPrefix(line, "#") {
+			if p.ID == Terraria {
+				key = strings.ToLower(strings.TrimPrefix(key, "\ufeff"))
+			}
 			out[strings.TrimSpace(key)] = strings.TrimSpace(value)
 		}
 	}
@@ -434,7 +464,7 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 			}
 		}
 	case Terraria:
-		err = add("tcp", "", "port", 7777)
+		err = add("tcp", props["ip"], "port", 7777)
 	case Hytale:
 		err = add("udp", props["bind-address"], "port", 5520)
 	default:
@@ -467,11 +497,8 @@ func (p Profile) Prepare(dir string) error {
 	var err error
 	switch p.ID {
 	case Terraria:
-		path := filepath.Join(dir, "serverconfig.txt")
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			if err := os.WriteFile(path, []byte("world=world.wld\nautocreate=1\nport=7777\n"), 0o640); err != nil {
-				return err
-			}
+		if err := prepareTerraria(dir); err != nil {
+			return err
 		}
 		executable, err = terrariaExecutable(dir)
 	case Bedrock:
@@ -555,7 +582,7 @@ func (p Profile) SupportsNotification(event string) bool {
 	case "server_started", "server_stopped":
 		return true
 	case "player_joined", "player_left":
-		return p.MinecraftJava || p.ID == Hytale
+		return p.MinecraftJava || p.ID == Hytale || p.ID == Terraria
 	default:
 		return false
 	}
