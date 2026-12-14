@@ -3,3 +3,10 @@
 # weakening the Discord rules or excluding the affected source files.
 5f0ded01158ed8e4bc5a63afc6a7c269e8758c97:.env.development.example:discord-client-secret:10
 5f0ded01158ed8e4bc5a63afc6a7c269e8758c97:scripts/dev-web.test.js:discord-client-id:28
+
+# Historical fixtures on the multi-server branch. Limit each exception to
+# its original commit and line so future changes still get scanned.
+# Dummy Discord bot token in TestHytalePlayerNotifications.
+9069a483803dc709d456ea875c6aa4f310195b1c:source/internal/app/bot_routes_test.go:discord-client-secret:215
+# Sample guild ID in the browser demo.
+e2337dbc58018b9506656272573931502c02beab:source/web/src/app.js:discord-client-id:633
