@@ -1,74 +1,32 @@
 name: Feature request
-description: Suggest an improvement or new capability
-title: "[Feature]: "
+description: Suggest a change to the panel or installer.
+title: "[Feature] "
 labels: ["enhancement", "needs triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the suggestion.
-
-        Please check the README roadmap first — some things are deliberately
-        deferred (CurseForge integration, vanilla and Bedrock servers, multiple
-        simultaneous servers) and some are permanently out of scope (Docker or
-        containers, billing, public registration, browser shell access,
-        automatic network configuration, required telemetry).
-
-  - type: checkboxes
-    attributes:
-      label: Preflight
-      options:
-        - label: I searched existing issues and this is not a duplicate
-          required: true
-        - label: I checked the roadmap and out-of-scope list in the README
-          required: true
-
+        [Read the setup guide](https://github.com/Chansovisoth/Bonghos#install-rc4) or [search existing issues](https://github.com/Chansovisoth/Bonghos/issues).
+        This form is public. Remove credentials, invite links, QR codes and personal data.
+        [Report security concerns privately](https://github.com/Chansovisoth/Bonghos/security/policy).
   - type: textarea
+    id: problem
     attributes:
-      label: What problem does this solve?
-      description: Describe the situation you are actually in, not just the feature.
+      label: What are you trying to do?
+      description: Describe the task and where the current workflow gets in the way.
     validations:
       required: true
-
   - type: textarea
+    id: suggestion
     attributes:
-      label: What would you like to happen?
+      label: What would help?
+      description: Describe your preferred outcome and any workarounds you have tried.
     validations:
       required: true
-
-  - type: textarea
+  - type: input
+    id: context
     attributes:
-      label: Alternatives you have considered
-
-  - type: dropdown
-    attributes:
-      label: Which area?
-      options:
-        - Installation / updating
-        - Accounts / roles / security
-        - Server import
-        - Server lifecycle
-        - Console
-        - Configuration / Java
-        - Files
-        - Players
-        - Schedules
-        - Backups / restore
-        - Monitoring
-        - Portability
-        - Web UI / design
-        - CLI
-        - Documentation
-        - Other
+      label: Where would you use it?
+      description: Include the game, platform or version if relevant.
     validations:
-      required: true
-
-  - type: checkboxes
-    attributes:
-      label: Compatibility
-      description: Would this require breaking any project rule?
-      options:
-        - label: This does not require Docker or any container runtime
-        - label: This does not require running as root
-        - label: This does not require shell access from the browser
-        - label: This does not require Bonghos to configure networking
+      required: false

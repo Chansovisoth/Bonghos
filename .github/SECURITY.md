@@ -1,74 +1,24 @@
-# Security Policy
+# Security policy
 
-## Supported versions
+## Report a concern privately
 
-Bonghos is early software. Security fixes land on the latest release.
+Use the contact options on [the maintainer’s profile](https://github.com/Chansovisoth) to request a private channel. Keep security details out of public issues, discussions and pull requests.
 
-| Version | Supported |
-|---|---|
-| 0.1.x | ✅ |
-| < 0.1 | ❌ |
+Include the Bonghos version, Linux distribution, affected feature, expected behavior, observed impact and a minimal example using test data. Remove passwords, keys, enrollment links, QR codes, session cookies, tokens and recovery codes from every attachment.
 
-## Reporting a vulnerability
+Expect an acknowledgement within a few days and an assessment shortly afterward. Reporters receive credit in the advisory unless they request anonymity.
 
-**Please do not open a public issue for a security vulnerability.**
+## Versions and scope
 
-Report it privately through GitHub's
-[private vulnerability reporting](https://github.com/Chansovisoth/Bonghos/security/advisories/new),
-or contact the maintainer directly.
+Security fixes land on the latest release. Check the [release list](https://github.com/Chansovisoth/Bonghos/releases) and specify the exact tag or commit, especially when testing a prerelease.
 
-Please include:
+[Supported versions on the default branch](https://github.com/Chansovisoth/Bonghos/security/policy)
 
-- What kind of issue it is (authentication bypass, path traversal, SSRF, etc.)
-- Affected files or components
-- Steps to reproduce, ideally with a proof of concept
-- The impact you believe it has
-- Your Bonghos version and Linux distribution
+Reports about sign-in, role enforcement, file access, archives, server downloads, game controls and the supervisor are welcome. Issues in game software, Java or mods belong with their respective maintainers. Existing root or service-account access, resource exhaustion from operator settings and deliberate public exposure without firewall protection fall outside the panel’s security boundary.
 
-**Never include `secret.key`, session cookies, recovery codes or passwords in a
-report.**
+## Protect an installation
 
-You can expect an acknowledgement within a few days, an assessment shortly
-after, and credit in the advisory unless you prefer to stay anonymous.
-
-## Areas of particular concern
-
-If you are looking for somewhere to dig, these are the highest-risk surfaces:
-
-- Authentication, TOTP verification, session handling and CSRF
-- Role and permission enforcement (especially Member and Viewer limits)
-- Archive extraction: traversal, symlinks, hard links, decompression bombs
-- Path containment across the file manager, backups, restore, imports and icons
-- SSRF protection on server-side URL downloads, including redirect handling
-  and DNS rebinding
-- Command construction for Minecraft console and player actions
-- The supervisor's local Unix socket
-- Anything that could reach a Linux shell
-
-## Threat model
-
-Bonghos assumes:
-
-- It runs as a **normal, non-root** Linux user
-- It binds to `127.0.0.1` by default; exposing it is the operator's decision
-- Anyone with a valid session is at most as privileged as their role allows
-- Anyone with filesystem access as the Bonghos user has effectively full
-  control — this is by design; Bonghos is not a sandbox against its own owner
-
-Out of scope:
-
-- Attacks requiring existing root or Bonghos-user shell access
-- Vulnerabilities in Minecraft, Java, mods or modpacks themselves
-- Denial of service from an operator's own misconfiguration (for example
-  setting `Xmx` higher than the machine's RAM)
-- Consequences of the operator deliberately binding to a public address
-  without a firewall
-
-## Good practice for operators
-
-- Keep the Web UI on `127.0.0.1` and reach it through an SSH tunnel
-- Keep Bonghos updated with `./setup.sh --update --pull`
-- Back up `system/config/secret.key` somewhere safe and private
-- Give people the lowest role that does the job — Member and Viewer exist for
-  a reason
-- Review the audit log at `system/logs/audit.log` periodically
+- Run Bonghos under a dedicated, unprivileged Linux account. Treat games, mods, startup scripts and restored files as executable software.
+- Keep the panel on loopback and use [SSH for administration](../README.md#open-the-panel). Publish only the intended game ports.
+- Grant the minimum permissions needed. Review customized roles after updates and check `system/logs/audit.log` periodically.
+- Protect `system/config/secret.key` with the database and test recovery from a private backup.

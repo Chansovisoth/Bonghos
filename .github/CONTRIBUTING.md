@@ -1,128 +1,35 @@
 # Contributing to Bonghos
 
-Thanks for wanting to help. Bonghos is free-forever open-source software and
-contributions of all sizes are welcome.
+[Search existing issues](https://github.com/Chansovisoth/Bonghos/issues) before opening a new one. Discuss larger changes first. For security concerns, [contact the maintainer privately](SECURITY.md).
 
-## Before you start
+## Set up a development checkout
 
-- Search [existing issues](https://github.com/Chansovisoth/Bonghos/issues) first.
-- For anything substantial, open an issue to discuss it before writing code.
-- For security vulnerabilities, **do not open an issue** — see [SECURITY.md](SECURITY.md).
-
-## Development setup
+Fork the repository and branch from `main` for normal contributions. For a change specific to a prerelease, check the target branch first. From the root of your checkout, run the following as a regular Linux user.
 
 ```bash
-git clone https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
-cd ~/bonghos-source
 ./setup.sh --dev
+cd source
+make web
+make fmt-check
+make vet
+make test
+make build
 ```
 
-Then from `source/`:
+Use Go with automatic toolchain selection, GCC and Make. SQLite requires cgo. Keep module checksums enabled. For ARM64 cross-builds install `gcc-aarch64-linux-gnu` and run `make cross` and `make verify-binaries`.
 
-```bash
-make build     # build ./bin/bonghos
-make test      # run the test suite
-make vet       # go vet
-make fmt       # gofmt the tree
-make run       # run with BONGHOS_HOME=./devhome
-```
+For a local test install, use `make setup-dev` once in `source/` and then `make run`. Use a separate account or host if you already operate Bonghos. Skip service installation for a temporary test. [Preview the UI with sample data](../source/web/README.md#preview-with-sample-data).
 
-Run `go mod download` in `source/` to populate the module cache for offline
-builds. Keep checksum verification enabled. The pinned versions in
-`go.mod` and `go.sum` determine which upstream packages ship.
+## Keep changes focused
 
-**cgo is required.** The SQLite driver is a cgo package, so a `CGO_ENABLED=0`
-build links and starts but fails at the first database access. Keep cgo enabled;
-cross-compiling for ARM64 also needs `gcc-aarch64-linux-gnu`. `make cross`
-handles this and `make verify-binaries` proves each binary can open a database.
+- Keep deployment native, unprivileged and free of required telemetry. Use systemd and the supervisor for process lifecycle. Use tmux only as a console client.
+- Keep game files on disk and archives portable. Store managed paths relative to `BONGHOS_HOME` and check canonical path containment.
+- Enforce permissions in the backend. Pass executable arguments separately. Keep shell access out of the panel, schedules and console. Exclude secrets from logs and test fixtures.
+- Format Go with `gofmt`. Bound operations with timeouts, wrap errors with context, use structured logs and replace files atomically. Preserve user data and local Git changes.
+- Keep the frontend in plain HTML, CSS and JavaScript. Test keyboard navigation, visible focus, contrast and reduced motion on desktop and mobile.
 
-## Project rules
+## Send a pull request
 
-These are not style preferences — they are architectural commitments. Pull
-requests that break them will not be merged.
+Cover the change with tests, including failure cases for permissions, files, archives, downloads and lifecycle actions. Update the relevant guides, `Tutorial.txt` and [changelog](../source/docs/CHANGELOG.md) when behavior changes.
 
-1. **No Docker or containers.** No Dockerfile, Compose file, Kubernetes
-   manifest, or container-based deployment path. Bonghos runs natively.
-2. **No root.** Bonghos and Minecraft run as a normal Linux user.
-3. **systemd owns Minecraft's lifecycle, not tmux.** tmux is an optional
-   console client created lazily by `bonghos console`. Never treat tmux session
-   existence as authoritative process state, and never use `send-keys` or pane
-   scraping for lifecycle control.
-4. **Never expose a shell.** Not through the Web UI, not through the console
-   protocol, not through schedules. Use argument arrays, never concatenated
-   shell strings.
-5. **The filesystem is the source of truth** for Minecraft files. SQLite holds
-   only Bonghos metadata. Never hide worlds, mods, configs or scripts in the
-   database.
-6. **Backups stay portable** — plain archives extractable without Bonghos.
-7. **Store paths relative to `BONGHOS_HOME`.** Never hardcode the root.
-8. **Validate containment canonically.** Never trust a string prefix.
-9. **Enforce permissions in the backend.** Hiding a button is not security.
-10. **Never log secrets** — passwords, TOTP codes or secrets, recovery codes,
-    session cookies, encryption keys, export passphrases, sensitive URL
-    parameters.
-11. **No required telemetry.** Any future telemetry is opt-in and off by default.
-
-## Code standards
-
-**Go**
-- `gofmt` everything; `go vet` must pass.
-- Use contexts with explicit timeouts. No unbounded operations.
-- Use structured logging. No `fmt.Println` debugging left in.
-- Wrap errors with context (`fmt.Errorf("...: %w", err)`).
-- Filesystem writes must be atomic (temp file in the same directory + rename).
-- Keep packages focused; avoid circular dependencies.
-
-**Frontend**
-- Dependency-free HTML/CSS/JavaScript by design. Please do not introduce a
-  JavaScript build pipeline or npm dependencies — see `source/web/README.md`
-  for the reasoning.
-- Keep it accessible: keyboard navigation, visible focus states, sufficient
-  contrast, and respect `prefers-reduced-motion`.
-
-**Shell**
-- `setup.sh` uses `set -Eeuo pipefail`, resolves its own directory, and never
-  assumes the caller's working directory.
-- Never destroy the user's Git work.
-
-## Tests
-
-New code needs tests, and security-relevant code needs them especially:
-
-```bash
-cd source && make test
-```
-
-Anything touching path handling, archive extraction, URL fetching,
-authentication, authorization, or process lifecycle must come with tests for
-the failure cases, not just the happy path.
-
-## Pull requests
-
-1. Fork and branch from `main`.
-2. Keep the change focused — one concern per PR.
-3. Run `make fmt vet test` before pushing.
-4. Update `Tutorial.txt`, `README.md` and `source/docs/CHANGELOG.md` if
-   behaviour, commands or options change. These must stay synchronized with
-   what the code actually does.
-5. Fill in the pull-request template.
-
-Write commit messages in the imperative mood:
-
-```
-Add crash-loop backoff to the supervisor
-
-The supervisor now applies exponential backoff between restart attempts
-and gives up after the configured limit.
-```
-
-## Reporting bugs
-
-Use the issue templates. Include your distribution, `bonghos version` and
-relevant output from `bonghos doctor`.
-
-**Never paste `secret.key`, session cookies or recovery codes into an issue.**
-
-## License
-
-Contributions are licensed under AGPL-3.0-only, the same as the project.
+Use an imperative commit subject, describe the user impact and list the checks you ran. Redact logs and screenshots. Contributions follow the [code of conduct](CODE_OF_CONDUCT.md) and [AGPL-3.0-only license](../LICENSE).

@@ -1,37 +1,42 @@
-# Bonghos Web UI
+# Web interface
 
-The frontend is a vanilla JavaScript single-page application: no framework,
-bundler, npm install, or runtime CDN. All assets are embedded in the single
-binary and work offline.
+Edit `source/web/src/`. The Go build embeds a copy of the HTML, CSS, JavaScript and local assets. Generated files in `source/cmd/bonghos/webdist/` are overwritten on build.
 
-Source files live in `web/src/`. "Building" the frontend is a copy:
+## Preview with sample data
 
-    cp web/src/* cmd/bonghos/webdist/
+Start the preview from the repository root.
 
-The Go binary embeds `cmd/bonghos/webdist` via go:embed.
+```bash
+cd source/web/src
+python3 -m http.server 8000 --bind 127.0.0.1
+```
 
-## File syntax highlighting
+Open [the local demo](http://127.0.0.1:8000/?demo). It uses sample data. Test authentication, persistence and server actions separately with a development installation.
 
-`editor.js` adds a highlighted layer behind the native file-editing textarea.
-Filename extensions and script shebangs select the initial language; users can
-override it or select Plain text. Saving always reads the textarea value.
-Files over 200,000 characters use plain text to keep typing responsive.
-`server.properties` uses the Properties grammar. `variables.txt` and `eula.txt`
-are recognized by filename and use key/value highlighting for comments, setting
-names, quoted strings, numbers and boolean values. Other `.txt` files keep their
-plain-text default.
+## Build and check
 
-Startup scripts include `.sh`, `.bash`, `.zsh`, `.ksh`, `.command`, Windows
-`.bat`/`.cmd`, PowerShell `.ps1`/`.psm1`/`.psd1`/`.pssc`/`.psrc`, `.vbs` and
-`.awk`. Shell startup dotfiles such as `.bashrc`, `.profile` and `.zshrc` are
-recognized too. Extensionless scripts can use their interpreter shebang,
-including Bash, Python, PowerShell, AWK, Node.js and TypeScript runners.
+Check JavaScript syntax and build from the repository root.
 
-`src/highlight.min.js` vendors Highlight.js **11.11.1**, with its common-language
-browser build followed by the Properties, PowerShell, Dockerfile, Groovy, DOS,
-VBScript and AWK grammars from the same version (43 registered languages).
-No code is fetched at runtime. The BSD-3-Clause
-license is included in `src/highlight.LICENSE.txt` and embedded with the UI.
+```bash
+cd source
+node --check web/src/app.js
+make build
+```
+
+`make web` copies the files for embedding. `make build` performs that step and compiles `bin/bonghos`. No npm installation or bundler is needed.
+
+Check keyboard focus, narrow screens, light and dark themes and loading or empty states. Keep local asset credits up to date in the [font](FONT-LICENSES.md) and [icon](ICON-LICENSES.md) records.
+
+## File editor
+
+`editor.js` highlights a display layer behind the native textarea. Reading, saving, copying and undo use the textarea value. Files over 200,000 characters use plain text.
+
+Extensions and script shebangs select the initial language. Users can override the choice. The editor recognizes `server.properties`, `variables.txt` and `eula.txt` by name. Other text files default to plain text.
+
+The bundled [Highlight.js](src/highlight.min.js) 11.11.1 build includes 43 languages. It runs locally under the [BSD-3-Clause license](src/highlight.LICENSE.txt).
+
+<details>
+<summary>Reproduce the vendored Highlight.js bundle</summary>
 
 Upstream sources (concatenated in this order with `\n;\n` separators):
 
@@ -47,3 +52,5 @@ Upstream sources (concatenated in this order with `\n;\n` separators):
 
 SHA-256 of the combined `highlight.min.js`:
 `83c827a98da743e99e0c4f7e4fedd41e2a753a4239c389689dd970baafc911f8`.
+
+</details>

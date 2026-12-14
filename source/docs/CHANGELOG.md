@@ -1,11 +1,26 @@
 # Changelog
 
-All notable changes to Bonghos are documented here.
+These notes follow this branch. See [GitHub Releases](https://github.com/Chansovisoth/Bonghos/releases) for all published versions.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Documentation
+
+- Shortened setup and added separate [RC4 instructions](RC4.md) for game requirements, first login, upgrades and recovery.
+
+## [0.3.0-rc.4](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.4) — 14 December 2026
+
+- Added Terraria support, including worlds, backups, updates and Playit tunnels.
+- Added the LAN address to About, improved Hytale runtime selection and hid incomplete projects.
+- Updated Go and SQLite, tightened game launch and console permissions, and corrected access to Activity.
+- Review existing role grants and Java paths before upgrading. [Read the upgrade notes](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.4).
+
+## Earlier development notes
+
+See [GitHub Releases](https://github.com/Chansovisoth/Bonghos/releases) for the intervening versions.
 
 ### Fixed (reported from a live modded server)
 
@@ -307,6 +322,6 @@ Docker or any container runtime; billing or subscriptions; public registration;
 browser shell access; automatic router, firewall, port-forwarding or tunnel
 configuration; required telemetry.
 
-[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.4...codex/bonghos-ui-checkpoint-20261201
 [0.1.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Chansovisoth/Bonghos/releases/tag/v0.1.0

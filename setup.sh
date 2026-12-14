@@ -5,9 +5,9 @@
 #   https://github.com/Chansovisoth/Bonghos
 #
 # Normal users only ever need this script. Development commands live in
-# source/Makefile. See Tutorial.txt for complete copyable instructions.
+# source/Makefile. See Tutorial.txt for setup and maintenance.
 #
-# This script never installs Docker, never runs Bonghos or Minecraft as root,
+# This script never installs Docker, never runs Bonghos or games as root,
 # never touches firewall/router/tunnel configuration, and never destroys local
 # Git work.
 
@@ -87,36 +87,24 @@ ASSUME_YES=0
 
 usage() {
   cat <<EOF
-${C_BOLD}Bonghos setup${C_RESET} — $OFFICIAL_REPO
+${C_BOLD}Bonghos $BONGHOS_VERSION setup${C_RESET} — $OFFICIAL_REPO
 
-Usage: ./setup.sh [options]
+Run ./setup.sh as a regular Linux user for guided installation.
+Have an authenticator app ready for your Owner account.
 
-  (no option)         Guided production build and installation.
-  --dev               Prepare and verify development dependencies.
-  --build             Build and test without installing.
-  --update            Build and install the source currently present here.
-  --update --pull     Fast-forward a clean Git checkout first, then update.
-  --repair            Run Bonghos repair, service repair and portability checks.
-  --uninstall         Remove services and executable, preserving data.
-  --home DIR          Use a custom BONGHOS_HOME (default: \$HOME/bonghos).
-  --yes               Assume yes for prompts (non-interactive).
-  --help              Show this message.
+  ./setup.sh --update         Install the version in this source folder
+  ./setup.sh --update --pull  Fast-forward a clean tracking branch, then update
+  ./setup.sh --repair         Check paths and repair user services
+  ./setup.sh --uninstall      Remove services and executable, keep data
+  ./setup.sh --dev            Check dependencies and run tests
+  ./setup.sh --build          Test and build without installing
+  ./setup.sh --help           Show this help
 
-Valid combinations:
-  ./setup.sh
-  ./setup.sh --dev
-  ./setup.sh --build
-  ./setup.sh --update
-  ./setup.sh --update --pull        (same as --pull --update)
-  ./setup.sh --repair
-  ./setup.sh --uninstall
-  ./setup.sh --home /mnt/storage/bonghos
-  ./setup.sh --update --pull --home /mnt/storage/bonghos
+  --home DIR   Set the data directory (default \$HOME/bonghos)
+  --yes        Answer yes to installer confirmations, including removal.
+               Account setup still requires input.
 
-Notes:
-  --pull is only valid together with --update.
-  --pull requires a clean Git worktree and fast-forward-only history.
-  An extracted ZIP or tar archive has no Git metadata; use --update instead.
+For a release tag or archive, run --update from the new source folder.
 EOF
 }
 
@@ -173,11 +161,11 @@ refuse_root() {
     if [ "${BONGHOS_ALLOW_ROOT:-0}" = "1" ]; then
       warn "Running as root because BONGHOS_ALLOW_ROOT=1 is set."
       warn "This is intended for CI and container builds only."
-      warn "Do NOT run Bonghos or Minecraft as root on a real system."
+      warn "Run Bonghos and games under a regular account on a live host."
       return 0
     fi
     err "Do not run this installer as root."
-    err "Bonghos and Minecraft are designed to run as a normal Linux user."
+    err "Run Bonghos and your games under a regular Linux account."
     err "Run it again as your own user, without sudo."
     err ""
     err "(For CI or container images without a normal user, set BONGHOS_ALLOW_ROOT=1.)"
@@ -199,7 +187,7 @@ detect_system() {
     *)       GOARCH_EXPECT="$arch" ;;
   esac
   DISTRO="$distro"; DISTRO_VERSION="$version"; HOST_ARCH="$arch"
-  info "System: ${distro} ${version} (${arch})"
+  info "System: ${DISTRO} ${DISTRO_VERSION} (${HOST_ARCH}, linux/${GOARCH_EXPECT})"
   case "$distro" in
     ubuntu|debian|linuxmint|pop|elementary|raspbian) ;;
     *) warn "Primary support is Ubuntu 24.04 LTS. Other distributions may work but are untested." ;;
@@ -270,7 +258,7 @@ check_java() {
     warn "No Java installation detected."
     warn "Modded Minecraft usually needs Java 17 or 21:"
     warn "  sudo apt install openjdk-21-jre-headless"
-    warn "Bonghos will still install; select Java later in the Web UI."
+    warn "You can finish setup now and select Java in the panel later."
   fi
 }
 
@@ -297,7 +285,7 @@ check_dependencies() {
     SYSTEMD_OK=1
   else
     warn "systemd user services unavailable in this environment."
-    warn "Bonghos will still run with: $BIN_PATH serve"
+    warn "You can run the panel in the foreground after setup."
     SYSTEMD_OK=0
   fi
 
@@ -482,14 +470,11 @@ mode_install() {
   check_dependencies
   check_java
 
-  head1 "Installation location"
-  say "Bonghos keeps everything portable inside one runtime directory:"
-  say "  ${C_DIM}<BONGHOS_HOME>/servers   real Minecraft server files${C_RESET}"
-  say "  ${C_DIM}<BONGHOS_HOME>/backups   portable backups${C_RESET}"
-  say "  ${C_DIM}<BONGHOS_HOME>/system    Bonghos internals${C_RESET}"
-  say ""
+  head1 "Choose a data folder"
+  say "This folder holds your games, backups and panel settings."
+  say "Keep it separate from the source folder."
   if [ -z "$BONGHOS_HOME_ARG" ]; then
-    BONGHOS_HOME="$(ask "Install Bonghos runtime to" "$BONGHOS_HOME")"
+    BONGHOS_HOME="$(ask "Data folder (Enter to accept)" "$BONGHOS_HOME")"
     BONGHOS_HOME="${BONGHOS_HOME/#\~/$HOME}"
     case "$BONGHOS_HOME" in /*) ;; *) BONGHOS_HOME="$PWD/$BONGHOS_HOME" ;; esac
     BIN_DIR="$BONGHOS_HOME/system/bin"; BIN_PATH="$BIN_DIR/bonghos"
@@ -512,10 +497,8 @@ mode_install() {
   install_binary "$TMP_ROOT/bonghos"
 
   head1 "First-run setup"
-  say "You will now create the first Owner account and enrol two-factor"
-  say "authentication. Have an authenticator app ready (Aegis, Ente Auth,"
-  say "Google Authenticator, 1Password, Bitwarden ...)."
-  say ""
+  say "Have your authenticator app ready to create the Owner account."
+  say "Save the recovery codes somewhere private."
   "$BIN_PATH" --home "$BONGHOS_HOME" setup
 
   print_next_steps
@@ -715,9 +698,9 @@ mode_update() {
   say ""
   say "Safety copies (remove when you are satisfied): $safety"
   say ""
-  say "Verify with:"
-  say "  $BIN_PATH version"
-  say "  $BIN_PATH doctor"
+  say "Check the installed version and panel health"
+  printf '  %q --home %q version\n' "$BIN_PATH" "$BONGHOS_HOME"
+  printf '  %q --home %q doctor\n' "$BIN_PATH" "$BONGHOS_HOME"
   [ "${SYSTEMD_OK:-0}" = "1" ] && say "  systemctl --user status bonghos.service"
   return 0
 }
@@ -775,59 +758,42 @@ mode_uninstall() {
   say "Bonghos is uninstalled. Your servers, backups and database remain at:"
   say "  $BONGHOS_HOME"
   say ""
-  say "To remove everything permanently, delete that directory yourself:"
-  say "  ${C_DIM}rm -rf \"$BONGHOS_HOME\"${C_RESET}"
-  warn "That also deletes system/config/secret.key. Encrypted data (including"
-  warn "TOTP secrets) becomes permanently unrecoverable without it."
+  warn "Keep system/config/secret.key with your database backup."
+  warn "Losing this key makes encrypted credentials unreadable."
 }
 
 print_next_steps() {
+  local cli
+  printf -v cli '%q --home %q' "$BIN_PATH" "$BONGHOS_HOME"
   cat <<EOF
 
 ${C_BOLD}Bonghos is installed.${C_RESET}
-
-  Executable:  $BIN_PATH
-  Runtime:     $BONGHOS_HOME
-  Web UI:      http://127.0.0.1:8080
-
-${C_BOLD}Start it${C_RESET}
+  Data: $BONGHOS_HOME
+  Executable: $BIN_PATH
 EOF
+
   if [ "${SYSTEMD_OK:-0}" = "1" ]; then
     cat <<EOF
-  systemctl --user enable --now bonghos.service
-  systemctl --user status bonghos.service
 
-  To let Bonghos start at boot without an interactive login, enable lingering
-  for your user (this needs sudo once, and Bonghos will not do it for you):
-      sudo loginctl enable-linger $USER
+If you installed the user services, start the panel with
+  systemctl --user enable --now bonghos.service
+
+If you skipped services, keep this command running instead
 EOF
   else
-    cat <<EOF
-  $BIN_PATH --home "$BONGHOS_HOME" serve
-EOF
+    say "Start the panel and leave this command running"
   fi
   cat <<EOF
+  $cli serve
 
-${C_BOLD}Remote access${C_RESET}
-  Bonghos listens on 127.0.0.1 only. It does not configure port forwarding,
-  firewalls or tunnels — that stays your responsibility. For remote access,
-  tunnel over SSH from your own computer:
+Open http://127.0.0.1:8080 on this server.
+For remote access, replace your-server and run this on your computer
+  ssh -N -L 18080:127.0.0.1:8080 ${USER:-user}@your-server
+Keep SSH open and visit http://127.0.0.1:18080 on your computer.
 
-      ssh -L 8080:127.0.0.1:8080 $USER@this-host
-
-  then open http://127.0.0.1:8080 locally.
-
-${C_BOLD}Next steps${C_RESET}
-  1. Open the Web UI and sign in with your Owner account.
-  2. Add a server project (upload an archive, download from a URL, or import
-     an existing directory).
-  3. Choose the startup script and Java, set RAM, accept the Minecraft EULA.
-  4. Start the server.
-
-  Optional console session:  $BIN_PATH console
-  Diagnostics:               $BIN_PATH doctor
-
-Full instructions: $PROJECT_ROOT/Tutorial.txt
+Sign in and choose Servers > Create Server.
+  Diagnostics: $cli doctor
+  Guide: $PROJECT_ROOT/Tutorial.txt
 EOF
 }
 
