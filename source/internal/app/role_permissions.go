@@ -28,6 +28,8 @@ func defaultRolePermissionState(role authorization.Role) rolePermissionState {
 	for _, permission := range authorization.AllPermissions() {
 		permissions[permission] = authorization.Has(role, permission)
 	}
+	// Before roles were customizable, any server viewer could see metrics.
+	permissions[authorization.PermPerformanceView] = permissions[authorization.PermServerView]
 	return rolePermissionState{Permissions: permissions}
 }
 
@@ -117,8 +119,23 @@ func permissionList(state rolePermissionState) []string {
 	return out
 }
 
+// webPermissionAllowed is a host-level ceiling, including for Owner. Only
+// explicitly listed capabilities survive in monitoring mode.
+func (a *App) webPermissionAllowed(permission authorization.Permission) bool {
+	if !a.Cfg.WebMonitorOnly {
+		return true
+	}
+	switch permission {
+	case authorization.PermServerView, authorization.PermPerformanceView,
+		authorization.PermConsoleView, authorization.PermPlayersView,
+		authorization.PermBackupsView, authorization.PermActivityView, authorization.PermHostView:
+		return true
+	}
+	return false
+}
+
 func (a *App) hasPermission(role authorization.Role, permission authorization.Permission) bool {
-	if !authorization.ValidPermission(permission) {
+	if !authorization.ValidPermission(permission) || !a.webPermissionAllowed(permission) {
 		return false
 	}
 	state, err := loadRolePermissionState(a.DB, role)
@@ -129,6 +146,11 @@ func (a *App) permissions(role authorization.Role) []string {
 	state, err := loadRolePermissionState(a.DB, role)
 	if err != nil {
 		return nil
+	}
+	for p := range state.Permissions {
+		if !a.webPermissionAllowed(p) {
+			delete(state.Permissions, p)
+		}
 	}
 	return permissionList(state)
 }

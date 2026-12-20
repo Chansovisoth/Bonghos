@@ -13,6 +13,7 @@ import (
 )
 
 type botRequest struct {
+	ServerID               int64             `json:"server_id"`
 	Name                   string            `json:"name"`
 	Provider               string            `json:"provider"`
 	Token                  *string           `json:"token"`
@@ -43,6 +44,36 @@ func (a *App) handleBotList(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, configs)
 }
 
+type integrationServer struct {
+	ServerType   string `json:"server_type"`
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	LocalAddress string `json:"local_address,omitempty"`
+}
+
+func (a *App) integrationServers() ([]integrationServer, error) {
+	instances, err := a.Instances.List()
+	if err != nil {
+		return nil, err
+	}
+	servers := make([]integrationServer, 0, len(instances))
+	for _, inst := range instances {
+		servers = append(servers, integrationServer{ID: inst.ID, Name: inst.DisplayName, ServerType: inst.ServerType})
+	}
+	return servers, nil
+}
+
+func (a *App) handleBotOptions(w http.ResponseWriter, _ *http.Request) {
+	servers, err := a.Bots.RouteServers()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"max_bots": bot.MaxBots, "max_per_provider": bot.MaxPerProvider, "servers": servers,
+	})
+}
+
 func (a *App) handleBotCreate(w http.ResponseWriter, r *http.Request) {
 	var request botRequest
 	if err := readJSON(r, &request, 1<<16); err != nil {
@@ -54,7 +85,7 @@ func (a *App) handleBotCreate(w http.ResponseWriter, r *http.Request) {
 		token = *request.Token
 	}
 	config, err := a.Bots.Create(bot.CreateInput{
-		Name: request.Name, Provider: request.Provider, Token: token,
+		Name: request.Name, Provider: request.Provider, Token: token, ServerID: request.ServerID,
 		DNSServer:              request.DNSServer,
 		DestinationID:          request.DestinationID,
 		Destinations:           request.Destinations,
@@ -89,6 +120,7 @@ func (a *App) handleBotUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
+		ServerID            *int64             `json:"server_id"`
 		Name                *string            `json:"name"`
 		Provider            *string            `json:"provider"`
 		Token               *string            `json:"token"`
@@ -106,7 +138,7 @@ func (a *App) handleBotUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	config, err := a.Bots.Patch(id, bot.Patch{
-		Name: request.Name, Provider: request.Provider, Token: request.Token,
+		Name: request.Name, Provider: request.Provider, Token: request.Token, ServerID: request.ServerID,
 		DNSServer:     request.DNSServer,
 		DestinationID: request.DestinationID, Destinations: request.Destinations, Enabled: request.Enabled,
 		NotifyServerStarted: request.NotifyServerStarted,
@@ -256,6 +288,31 @@ func (a *App) handleBotDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (a *App) handleBotDestinationEvents(w http.ResponseWriter, r *http.Request) {
+	id, err := botID(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var events bot.DestinationEvents
+	if err := readJSON(r, &events, 4096); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid request"))
+		return
+	}
+	destination := r.PathValue("destination")
+	if err := a.Bots.PatchDestinationEvents(id, destination, events); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, bot.ErrDestinationNotFound) {
+			status = http.StatusNotFound
+		}
+		writeErr(w, status, err)
+		return
+	}
+	user := currentUser(r)
+	a.audit(user.ID, user.Username, "notification_destination_updated", strconv.FormatInt(id, 10), destination, remoteIP(r))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (a *App) handleBotTest(w http.ResponseWriter, r *http.Request) {
 	id, err := botID(r)
 	if err != nil {
@@ -264,9 +321,10 @@ func (a *App) handleBotTest(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	if err := a.BotNotify.Test(ctx, id); err != nil {
+	destination := r.URL.Query().Get("destination_id")
+	if err := a.BotNotify.TestDestination(ctx, id, destination); err != nil {
 		status := http.StatusBadGateway
-		if errors.Is(err, bot.ErrNotFound) {
+		if errors.Is(err, bot.ErrNotFound) || errors.Is(err, bot.ErrDestinationNotFound) {
 			status = http.StatusNotFound
 		} else if errors.Is(err, bot.ErrDisabled) || errors.Is(err, bot.ErrNoDestinations) {
 			status = http.StatusConflict
@@ -280,7 +338,7 @@ func (a *App) handleBotTest(w http.ResponseWriter, r *http.Request) {
 	if config != nil {
 		target = config.Name
 	}
-	a.audit(user.ID, user.Username, "notification_bot_tested", target, "", remoteIP(r))
+	a.audit(user.ID, user.Username, "notification_bot_tested", target, destination, remoteIP(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -341,51 +399,58 @@ func (a *App) notifyBotEvent(event string, instanceID int64, subject string) {
 	default:
 		return
 	}
-	a.BotNotify.Notify(event, message)
+	a.BotNotify.Notify(event, instanceID, message)
+}
+
+type botServerLifecycle struct {
+	sawOnline, readySent, stoppedSent bool
 }
 
 func (a *App) markBotReady(instanceID int64) {
+	if instanceID <= 0 {
+		return
+	}
 	a.botLifecycleMu.Lock()
-	if a.botReadySent {
+	state := a.botLifecycle[instanceID]
+	if state.readySent {
 		a.botLifecycleMu.Unlock()
 		return
 	}
-	a.botSawOnline = true
-	a.botReadySent = true
-	a.botStoppedSent = false
+	if a.botLifecycle == nil {
+		a.botLifecycle = make(map[int64]botServerLifecycle)
+	}
+	a.botLifecycle[instanceID] = botServerLifecycle{sawOnline: true, readySent: true}
 	a.botLifecycleMu.Unlock()
 	a.notifyBotEvent(bot.EventServerStarted, instanceID, "")
 }
 
-func (a *App) observeBotLifecycle(state string) {
-	instanceID := a.activeInstanceIDQuiet()
-	notifyStopped := false
-	stopState := ""
+func (a *App) observeBotLifecycle(instanceID int64, phase string) {
+	if instanceID <= 0 {
+		return
+	}
 	a.botLifecycleMu.Lock()
-	switch state {
+	state := a.botLifecycle[instanceID]
+	if a.botLifecycle == nil {
+		a.botLifecycle = make(map[int64]botServerLifecycle)
+	}
+	sendStopped := false
+	switch phase {
 	case "starting", "running":
-		if !a.botSawOnline {
-			a.botReadySent = false
-			a.botStoppedSent = false
+		if !state.sawOnline {
+			state = botServerLifecycle{sawOnline: true}
 		}
-		a.botSawOnline = true
-	case "stopping", "restarting":
-		if a.botSawOnline && !a.botStoppedSent {
-			a.botStoppedSent = true
-			notifyStopped = true
-			stopState = state
-		}
-		a.botSawOnline = false
-	case "stopped", "crashed":
-		if a.botSawOnline && !a.botStoppedSent {
-			a.botStoppedSent = true
-			notifyStopped = true
-			stopState = state
-		}
-		a.botSawOnline = false
+	case "stopping", "restarting", "stopped", "crashed":
+		sendStopped = state.sawOnline && !state.stoppedSent
+		state.stoppedSent = state.stoppedSent || sendStopped
+		state.sawOnline = false
+	}
+	if phase == "stopped" || phase == "crashed" {
+		delete(a.botLifecycle, instanceID)
+	} else {
+		a.botLifecycle[instanceID] = state
 	}
 	a.botLifecycleMu.Unlock()
-	if notifyStopped {
-		a.notifyBotEvent(bot.EventServerStopped, instanceID, stopState)
+	if sendStopped {
+		a.notifyBotEvent(bot.EventServerStopped, instanceID, phase)
 	}
 }

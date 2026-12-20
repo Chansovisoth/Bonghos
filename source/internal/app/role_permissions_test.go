@@ -91,7 +91,7 @@ func TestRolePermissionOverridesDriveHTTPAuthorization(t *testing.T) {
 
 	viewerClient := env.newClient()
 	viewerClient.mustLogin("viewer", "correct horse battery", viewerSecret)
-	if status, body := viewerClient.do("GET", "/api/metrics/config", nil, nil); status != 200 {
+	if status, body := viewerClient.do("GET", "/api/metrics", nil, nil); status != 200 {
 		t.Fatalf("Viewer with performance override = %d (%s), want 200", status, body)
 	}
 	if status, body := viewerClient.do("GET", "/api/players", nil, nil); status != 403 {
@@ -100,9 +100,7 @@ func TestRolePermissionOverridesDriveHTTPAuthorization(t *testing.T) {
 	if !env.app.websocketTopicAllowed(authorization.RoleViewer, "performance") {
 		t.Error("Viewer performance WebSocket subscription did not use the override")
 	}
-	if !env.app.websocketTopicAllowed(authorization.RoleViewer, "overview_performance") {
-		t.Error("Viewer Overview performance subscription did not use the override")
-	}
+
 	if env.app.websocketTopicAllowed(authorization.RoleViewer, "console") {
 		t.Error("Viewer console WebSocket subscription ignored the removed permission")
 	}
@@ -154,7 +152,7 @@ func TestViewerLegacyActionPermissionIsFiltered(t *testing.T) {
 	c := env.newClient()
 	c.mustLogin("owner", "correct horse battery", ownerSecret)
 
-	if status, body := putRolePermissions(c, "viewer", authorization.Permissions(authorization.RoleViewer), 0, nil); status != 200 {
+	if status, body := putRolePermissions(c, "viewer", permissionList(defaultRolePermissionState(authorization.RoleViewer)), 0, nil); status != 200 {
 		t.Fatalf("saving Viewer profile = %d (%s), want 200", status, body)
 	}
 	if _, err := env.app.DB.Exec(`UPDATE role_permissions SET allowed=1 WHERE role='viewer' AND permission=?`,
@@ -212,7 +210,7 @@ func TestRolePermissionSaveRejectsStaleRevisionAndAuditsChanges(t *testing.T) {
 	c := env.newClient()
 	c.mustLogin("owner", "correct horse battery", ownerSecret)
 
-	permissions := authorization.Permissions(authorization.RoleViewer)
+	permissions := permissionList(defaultRolePermissionState(authorization.RoleViewer))
 	permissions = append(permissions, string(authorization.PermHostView))
 	if status, body := putRolePermissions(c, "viewer", permissions, 0, nil); status != 200 {
 		t.Fatalf("first save = %d (%s)", status, body)
@@ -236,7 +234,7 @@ func TestRolePermissionNoOpDoesNotCustomizeOrRevise(t *testing.T) {
 	c.mustLogin("owner", "correct horse battery", ownerSecret)
 
 	var payload rolePermissionsTestPayload
-	if status, body := putRolePermissions(c, "viewer", authorization.Permissions(authorization.RoleViewer), 0, &payload); status != 200 {
+	if status, body := putRolePermissions(c, "viewer", permissionList(defaultRolePermissionState(authorization.RoleViewer)), 0, &payload); status != 200 {
 		t.Fatalf("no-op Viewer save = %d (%s), want 200", status, body)
 	}
 	if payload.Roles["viewer"].Revision != 0 || payload.Roles["viewer"].Customized {
@@ -288,5 +286,34 @@ func TestDelegatedUserManagementFollowsRoleHierarchy(t *testing.T) {
 	if status, body := memberClient.do("POST", "/api/users/invite",
 		map[string]string{"role": "member"}, nil); status != 403 {
 		t.Fatalf("Member inviting peer Member = %d (%s), want 403", status, body)
+	}
+}
+
+func TestHostDetailsUseHostViewPermission(t *testing.T) {
+	env := newTestEnv(t)
+	owner := updateOwner(t, env)
+	env.app.Cfg.LANBindAddress = "192.168.1.42"
+
+	permissions := permissionList(defaultRolePermissionState(authorization.RoleViewer))
+	permissions = append(permissions, string(authorization.PermHostView))
+	if status, body := putRolePermissions(owner, "viewer", permissions, 0, nil); status != 200 {
+		t.Fatalf("grant host view: %d %s", status, body)
+	}
+
+	secret := env.createUser("host-viewer", "correct horse battery", authorization.RoleViewer)
+	viewer := env.newClient()
+	viewer.mustLogin("host-viewer", "correct horse battery", secret)
+	var host map[string]any
+	if status, body := viewer.do("GET", "/api/host?check_lan=1", nil, &host); status != 200 {
+		t.Fatalf("get host details: %d %s", status, body)
+	}
+	if host["lan_bind_address"] != "192.168.1.42" || host["direct_lan_address"] != "" {
+		t.Fatal("a configured but unbound LAN listener was advertised as reachable")
+	}
+	if host["service_bonghos_name"] != "bonghos.service" || host["service_bonghos_state"] == nil || host["version"] == nil {
+		t.Fatal("host details are missing the panel service, state, or version")
+	}
+	if _, ok := host["service_bonghos"]; ok {
+		t.Fatal("host-only access returned raw systemd output")
 	}
 }

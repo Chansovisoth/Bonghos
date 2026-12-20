@@ -39,6 +39,7 @@ type Options struct {
 	IdleTimeout       time.Duration
 	TotalTimeout      time.Duration
 	MaxRedirects      int
+	WaitForTransfer   func(context.Context) error
 }
 
 func DefaultOptions() Options {
@@ -194,6 +195,34 @@ func RedactURL(raw string) string {
 	return u.String()
 }
 
+type controlledReader struct {
+	ctx  context.Context
+	body io.Reader
+	wait func(context.Context) error
+}
+
+// ControlledReader waits before reading and before handing over a chunk that
+// arrived while a pause request was in flight.
+func ControlledReader(ctx context.Context, body io.Reader, wait func(context.Context) error) io.Reader {
+	if wait == nil {
+		return body
+	}
+	return controlledReader{ctx: ctx, body: body, wait: wait}
+}
+
+func (r controlledReader) Read(buffer []byte) (int, error) {
+	if err := r.wait(r.ctx); err != nil {
+		return 0, err
+	}
+	n, err := r.body.Read(buffer)
+	if n > 0 {
+		if waitErr := r.wait(r.ctx); waitErr != nil {
+			return 0, waitErr
+		}
+	}
+	return n, err
+}
+
 // Fetch streams the URL to destDir/download.partial then renames it to
 // download.complete. progress receives (downloaded, total|-1).
 func Fetch(ctx context.Context, rawURL, destDir string, o Options,
@@ -241,6 +270,10 @@ func Fetch(ctx context.Context, rawURL, destDir string, o Options,
 	}
 
 	var done int64
+	reader := ControlledReader(ctx, resp.Body, o.WaitForTransfer)
+	if progress != nil {
+		progress(0, total)
+	}
 	buf := make([]byte, 1<<20)
 	lastSpaceCheck := time.Now()
 	for {
@@ -251,7 +284,7 @@ func Fetch(ctx context.Context, rawURL, destDir string, o Options,
 			return nil, ctx.Err()
 		default:
 		}
-		n, rerr := resp.Body.Read(buf)
+		n, rerr := reader.Read(buf)
 		if n > 0 {
 			if o.MaxBytes > 0 && done+int64(n) > o.MaxBytes {
 				f.Close()
@@ -299,6 +332,9 @@ func Fetch(ctx context.Context, rawURL, destDir string, o Options,
 	final := filepath.Join(destDir, "download.complete")
 	if err := os.Rename(partial, final); err != nil {
 		return nil, err
+	}
+	if progress != nil {
+		progress(done, total)
 	}
 	finalHost := u.Hostname()
 	if resp.Request != nil && resp.Request.URL != nil {

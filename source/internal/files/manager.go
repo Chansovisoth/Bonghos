@@ -2,7 +2,6 @@ package files
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -72,21 +71,8 @@ func (m *Manager) List(rel string) ([]Entry, error) {
 }
 
 func (m *Manager) ReadText(rel string) (string, error) {
-	p, err := m.resolve(rel)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Stat(p)
-	if err != nil {
-		return "", err
-	}
-	if info.IsDir() {
-		return "", errors.New("is a directory")
-	}
-	if m.MaxEditBytes > 0 && info.Size() > m.MaxEditBytes {
-		return "", fmt.Errorf("file too large to edit (%d bytes)", info.Size())
-	}
-	data, err := os.ReadFile(p)
+	relative := strings.TrimPrefix(strings.TrimSpace(rel), "/")
+	data, err := security.ReadRegular(m.Root, relative, m.MaxEditBytes)
 	if err != nil {
 		return "", err
 	}
@@ -113,24 +99,6 @@ func (m *Manager) WriteText(rel, content string) error {
 		return err
 	}
 	return atomicWrite(p, []byte(content), 0o644)
-}
-
-func (m *Manager) CreateFile(rel string) error {
-	p, err := m.resolve(rel)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return errors.New("file already exists")
-		}
-		return err
-	}
-	return f.Close()
 }
 
 var importantNames = map[string]bool{
@@ -160,141 +128,60 @@ func (m *Manager) Mkdir(rel string) error {
 }
 
 func (m *Manager) Rename(fromRel, toRel string) error {
-	return m.MoveTo(fromRel, m, toRel)
-}
-
-// MoveTo moves a file or folder into another independently jailed manager.
-// It prefers an atomic rename and falls back to copy-and-delete when project
-// roots live on different filesystems.
-func (m *Manager) MoveTo(fromRel string, destination *Manager, toRel string) error {
-	if destination == nil {
-		return errors.New("destination project is required")
-	}
 	from, err := m.resolve(fromRel)
 	if err != nil {
 		return err
 	}
-	to, err := destination.resolve(toRel)
+	to, err := m.resolve(toRel)
 	if err != nil {
 		return err
 	}
 	if _, err := os.Stat(to); err == nil {
 		return errors.New("destination already exists")
 	}
-	if info, err := os.Stat(from); err == nil && info.IsDir() {
-		rel, relErr := filepath.Rel(from, to)
-		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return errors.New("cannot move a folder into itself")
-		}
-	}
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(from, to); err == nil {
-		return nil
-	}
-	info, err := os.Lstat(from)
-	if err != nil {
-		return err
-	}
-	if err := copyTree(from, to, info); err != nil {
-		_ = os.RemoveAll(to)
-		return err
-	}
-	if err := os.RemoveAll(from); err != nil {
-		_ = os.RemoveAll(to)
-		return err
-	}
-	return nil
+	return os.Rename(from, to)
 }
 
-func (m *Manager) Copy(fromRel, toRel string) error {
-	return m.CopyTo(fromRel, m, toRel)
-}
-
-// CopyTo copies a file or folder into another independently jailed manager.
-func (m *Manager) CopyTo(fromRel string, destination *Manager, toRel string) error {
-	if destination == nil {
-		return errors.New("destination project is required")
-	}
-	from, err := m.resolve(fromRel)
+// CopyFile copies one regular file inside this project without overwriting.
+func (m *Manager) CopyFile(from, to string) error {
+	root, err := os.OpenRoot(m.Root)
 	if err != nil {
 		return err
 	}
-	to, err := destination.resolve(toRel)
+	defer root.Close()
+	info, err := root.Stat(from)
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(to); err == nil {
+	if !info.Mode().IsRegular() {
+		return errors.New("source must be a regular file")
+	}
+	in, err := root.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	token, err := security.RandomToken(16)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(filepath.Dir(to), ".bonghos-tmp-"+token)
+	out, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp)
+	_, copyErr := io.Copy(out, in)
+	if err := errors.Join(copyErr, out.Close()); err != nil {
+		return err
+	}
+	if err := root.Link(tmp, to); errors.Is(err, os.ErrExist) {
 		return errors.New("destination already exists")
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if err != nil {
 		return err
-	}
-	info, err := os.Lstat(from)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("copying symbolic links is not allowed")
-	}
-	if info.IsDir() {
-		rel, err := filepath.Rel(from, to)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return errors.New("cannot copy a folder into itself")
-		}
-	}
-	if err := copyTree(from, to, info); err != nil {
-		_ = os.RemoveAll(to)
-		return err
-	}
-	return nil
-}
-
-func copyTree(from, to string, info os.FileInfo) error {
-	if info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("copying symbolic links is not allowed")
-	}
-	if !info.IsDir() {
-		if !info.Mode().IsRegular() {
-			return errors.New("only regular files and folders can be copied")
-		}
-		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-			return err
-		}
-		src, err := os.Open(from)
-		if err != nil {
-			return err
-		}
-		defer src.Close()
-		dst, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(dst, src)
-		closeErr := dst.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		return closeErr
-	}
-	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-		return err
-	}
-	if err := os.Mkdir(to, info.Mode().Perm()); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(from)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		childInfo, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if err := copyTree(filepath.Join(from, entry.Name()), filepath.Join(to, entry.Name()), childInfo); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -343,20 +230,35 @@ func (m *Manager) SaveUpload(rel string, r io.Reader) (int64, error) {
 	if limit <= 0 {
 		limit = 4 << 30
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	// Keep the previous file usable until the entire replacement is durable.
+	mode := os.FileMode(0o644)
+	if info, err := os.Lstat(p); err == nil {
+		if !info.Mode().IsRegular() {
+			return 0, errors.New("upload destination must be a regular file")
+		}
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	f, err := os.CreateTemp(filepath.Dir(p), ".bonghos-upload-*")
 	if err != nil {
 		return 0, err
 	}
+	defer os.Remove(f.Name())
 	n, err := io.Copy(f, io.LimitReader(r, limit+1))
-	cerr := f.Close()
 	if n > limit {
-		os.Remove(p)
-		return n, errors.New("upload exceeds size limit")
+		err = errors.New("upload exceeds size limit")
 	}
-	if err != nil {
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
 		return n, err
 	}
-	return n, cerr
+	return n, os.Rename(f.Name(), p)
 }
 
 // Search finds filenames containing q (case-insensitive), capped at 500 hits.
@@ -419,6 +321,16 @@ func MoveTree(src, dst string) error {
 // CopyTree copies a directory tree preserving modes; symlinks are copied as
 // links (already validated during extraction).
 func CopyTree(src, dst string) error {
+	return CopyTreeWithProgress(src, dst, nil)
+}
+
+// CopyTreeWithProgress reports bytes written to regular files as they are copied.
+func CopyTreeWithProgress(src, dst string, onWrite func(int64)) error {
+	return CopyTreeFiltered(src, dst, onWrite, nil)
+}
+
+// CopyTreeFiltered skips excluded paths before opening or copying any contents.
+func CopyTreeFiltered(src, dst string, onWrite func(int64), exclude func(string) bool) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -426,6 +338,12 @@ func CopyTree(src, dst string) error {
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
 			return err
+		}
+		if exclude != nil && exclude(filepath.ToSlash(rel)) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		out := filepath.Join(dst, rel)
 		switch {
@@ -439,13 +357,13 @@ func CopyTree(src, dst string) error {
 			os.Remove(out)
 			return os.Symlink(target, out)
 		case info.Mode().IsRegular():
-			return copyFile(p, out, info.Mode().Perm())
+			return copyFile(p, out, info.Mode().Perm(), onWrite)
 		}
 		return nil
 	})
 }
 
-func copyFile(src, dst string, mode os.FileMode) error {
+func copyFile(src, dst string, mode os.FileMode, onWrite func(int64)) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -458,11 +376,26 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	var writer io.Writer = out
+	if onWrite != nil {
+		writer = progressWriter{destination: out, onWrite: onWrite}
+	}
+	if _, err := io.Copy(writer, in); err != nil {
 		out.Close()
 		return err
 	}
 	return out.Close()
+}
+
+type progressWriter struct {
+	destination io.Writer
+	onWrite     func(int64)
+}
+
+func (w progressWriter) Write(data []byte) (int, error) {
+	n, err := w.destination.Write(data)
+	w.onWrite(int64(n))
+	return n, err
 }
 
 func atomicWrite(path string, data []byte, mode os.FileMode) error {

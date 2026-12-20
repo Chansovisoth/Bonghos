@@ -72,8 +72,7 @@ func (r *Report) add(name string, st CheckStatus, detail string) {
 
 // Doctor runs diagnostics on a Bonghos home. When repair is true it fixes
 // safe problems (stale PIDs, stale locks, stale sockets, WAL checkpoint,
-// migrations, service paths) but never touches Minecraft server files and
-// never starts Minecraft.
+// migrations, service paths) while leaving game files and processes alone.
 func Doctor(home string, repair bool) (*Report, error) {
 	r := &Report{Home: home, Repair: repair, StartedAt: time.Now().UTC()}
 
@@ -97,23 +96,6 @@ func Doctor(home string, repair bool) (*Report, error) {
 			r.add("dir:"+d, StatusError, "missing "+p)
 		} else {
 			r.add("dir:"+d, StatusOK, "")
-		}
-	}
-	cfg, cfgErr := config.Load(home)
-	if cfgErr != nil {
-		r.add("backup-storage", StatusError, cfgErr.Error())
-	} else {
-		backupRoot := config.BackupRoot(home, cfg)
-		if st, err := os.Lstat(backupRoot); err == nil && st.Mode()&os.ModeSymlink != 0 {
-			r.add("backup-storage", StatusError, "configured backup directory cannot be a symbolic link: "+backupRoot)
-		} else if st, err := os.Stat(backupRoot); err != nil || !st.IsDir() {
-			r.add("backup-storage", StatusError, "configured backup directory is unavailable: "+backupRoot)
-		} else if filepath.Clean(backupRoot) == filepath.Clean(config.DefaultBackupRoot(home)) {
-			r.add("backup-storage", StatusOK, "default: "+backupRoot)
-		} else if security.WithinRoot(home, backupRoot) {
-			r.add("backup-storage", StatusError, "custom backup directory must be outside BONGHOS_HOME: "+backupRoot)
-		} else {
-			r.add("backup-storage", StatusOK, "external: "+backupRoot)
 		}
 	}
 	if repair {
@@ -155,7 +137,7 @@ func Doctor(home string, repair bool) (*Report, error) {
 	keyPath := filepath.Join(home, config.FileSecretKey)
 	if _, err := os.Stat(keyPath); err != nil {
 		r.add("secret.key", StatusError,
-			"secret.key missing — encrypted TOTP secrets and notification bot tokens are unrecoverable without it; a new key will be generated on next serve, requiring TOTP re-enrollment and new bot tokens")
+			"secret.key missing — encrypted TOTP secrets are unrecoverable without it; a new key will be generated on next serve, requiring account TOTP re-enrollment")
 	} else if _, err := security.LoadSecretKey(keyPath); err != nil {
 		r.add("secret.key", StatusError, "secret.key unreadable or invalid: "+err.Error())
 	} else {
@@ -185,6 +167,10 @@ func Doctor(home string, repair bool) (*Report, error) {
 		hint     string
 	}{
 		{"tmux", true, "optional console client; install with: sudo apt install tmux"},
+		{"tar", false, ""},
+		{"xz", true, "needed for .tar.xz archives"},
+		{"zstd", true, "external zstd not required (built-in Go zstd is used)"},
+		{"bsdtar", true, "install libarchive-tools for .7z and .rar archives"},
 	} {
 		if _, err := exec.LookPath(tool.name); err != nil {
 			if tool.optional {
@@ -560,13 +546,6 @@ func Export(home string, opts ExportOptions) (string, error) {
 	if opts.DB != nil {
 		_ = database.Checkpoint(opts.DB)
 	}
-	cfg, err := config.Load(absHome)
-	if err != nil {
-		return "", err
-	}
-	backupRoot := config.BackupRoot(absHome, cfg)
-	externalBackupRoot := filepath.Clean(backupRoot) != filepath.Clean(config.DefaultBackupRoot(absHome)) &&
-		!security.WithinRoot(absHome, backupRoot)
 
 	manifest := Manifest{
 		Format:             "bonghos-portable-export",
@@ -597,18 +576,7 @@ func Export(home string, opts ExportOptions) (string, error) {
 	}
 	tw := tar.NewWriter(zw)
 
-	type exportFile struct {
-		rel  string
-		path string
-	}
-	var files []exportFile
-	seen := map[string]bool{}
-	addFile := func(rel, path string) {
-		if !seen[rel] {
-			seen[rel] = true
-			files = append(files, exportFile{rel: rel, path: path})
-		}
-	}
+	var files []string
 	err = filepath.WalkDir(absHome, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -643,54 +611,26 @@ func Export(home string, opts ExportOptions) (string, error) {
 		if !exportIncluded(rel, opts.Scope, opts.IncludeSecrets) {
 			return nil
 		}
-		addFile(rel, p)
+		files = append(files, rel)
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	if externalBackupRoot && (opts.Scope == ScopeComplete || opts.Scope == ScopeBackups) {
-		if st, err := os.Stat(backupRoot); err != nil || !st.IsDir() {
-			return "", fmt.Errorf("external backup storage is unavailable: %s", backupRoot)
-		}
-		err = filepath.WalkDir(backupRoot, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, relErr := filepath.Rel(backupRoot, p)
-			if relErr != nil || rel == "." {
-				return relErr
-			}
-			logical := filepath.ToSlash(filepath.Join(config.DirBackups, rel))
-			if d.IsDir() {
-				return nil
-			}
-			if d.Type()&os.ModeSymlink != 0 {
-				return fmt.Errorf("unsafe symlink in external backup storage: %s", logical)
-			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
-			addFile(logical, p)
-			return nil
-		})
-		if err != nil {
-			return "", err
-		}
-	}
 
-	for _, file := range files {
-		st, err := os.Stat(file.path)
+	for _, rel := range files {
+		p := filepath.Join(absHome, rel)
+		st, err := os.Stat(p)
 		if err != nil {
 			continue
 		}
-		f, err := os.Open(file.path)
+		f, err := os.Open(p)
 		if err != nil {
 			continue
 		}
 		h := sha256.New()
 		hdr := &tar.Header{
-			Name:    "bonghos/" + file.rel,
+			Name:    "bonghos/" + rel,
 			Mode:    int64(st.Mode().Perm()),
 			Size:    st.Size(),
 			ModTime: st.ModTime(),
@@ -704,7 +644,7 @@ func Export(home string, opts ExportOptions) (string, error) {
 			return "", err
 		}
 		f.Close()
-		manifest.Checksums[file.rel] = hex.EncodeToString(h.Sum(nil))
+		manifest.Checksums[rel] = hex.EncodeToString(h.Sum(nil))
 	}
 
 	mb, _ := json.MarshalIndent(manifest, "", "  ")
@@ -908,18 +848,6 @@ func Import(archive, targetHome string, force bool) (*Manifest, error) {
 	_ = os.RemoveAll(filepath.Join(absTarget, config.DirRuntime))
 	if err := config.InitHome(absTarget); err != nil {
 		return nil, err
-	}
-	// External storage paths belong to the source machine. Exported archives
-	// are restored under the target's portable default backup directory.
-	cfg, err := config.Load(absTarget)
-	if err != nil {
-		return nil, err
-	}
-	if cfg.BackupDirectory != "" {
-		cfg.BackupDirectory = ""
-		if err := config.Save(absTarget, cfg); err != nil {
-			return nil, err
-		}
 	}
 	return m, nil
 }

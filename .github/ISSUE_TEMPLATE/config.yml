@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Setup and troubleshooting
-    url: https://github.com/Chansovisoth/Bonghos#install-rc4
+    url: https://github.com/Chansovisoth/Bonghos#install-bonghos
     about: Choose your version, install the panel or check a startup problem.
   - name: Report a security concern privately
     url: https://github.com/Chansovisoth/Bonghos/security/policy

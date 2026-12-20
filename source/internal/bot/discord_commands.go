@@ -33,6 +33,7 @@ type discordGuild struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Icon        string `json:"icon"`
+	JoinedAt    string `json:"joined_at"`
 	Unavailable bool   `json:"unavailable"`
 }
 
@@ -168,6 +169,15 @@ func (s *Sender) discordJSON(ctx context.Context, method, path, token string, in
 			return errors.New("reading Discord response failed")
 		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			var status struct {
+				Code int `json:"code"`
+			}
+			if (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusNotFound) && json.Unmarshal(data, &status) == nil {
+				switch status.Code {
+				case 10003, 50001, 50013: // unknown channel, missing access or permissions
+					return fmt.Errorf("%w (Discord HTTP %d)", ErrDestinationDisconnected, response.StatusCode)
+				}
+			}
 			return fmt.Errorf("Discord returned HTTP %d", response.StatusCode)
 		}
 		if output != nil && len(bytes.TrimSpace(data)) > 0 {
@@ -290,7 +300,7 @@ func (d *Dispatcher) handleDiscordInteraction(state DiscordCommandState, interac
 		return reply("Only a server administrator can use Bonghos configuration commands.")
 	}
 	if command == "help" {
-		return reply("Bonghos commands:\n`/bonghos here`: Send notifications to this channel\n`/bonghos where`: Check this channel's status\n`/bonghos disconnect`: Stop notifications here")
+		return reply("Bonghos commands:\n`/bonghos here`: Connect this channel in Bonghos\n`/bonghos where`: Check this channel's status\n`/bonghos disconnect`: Stop notifications here")
 	}
 	switch command {
 	case "here":
@@ -305,13 +315,10 @@ func (d *Dispatcher) handleDiscordInteraction(state DiscordCommandState, interac
 		}
 		err := d.Store.SetDiscordDestination(state.BotID, destination)
 		if err != nil {
-			if strings.Contains(err.Error(), "three connected channels") {
-				return reply("Bonghos already has three connected Discord channels.")
-			}
 			d.logCommand("connecting a Discord destination for %s: %v", state.BotName, err)
 			return reply("Bonghos could not connect this channel. Check the Bonghos logs for details.")
 		}
-		return reply("Bonghos notifications will be sent to this channel.")
+		return reply("This channel is connected. Assign game servers in Settings → Bots → Edit.")
 	case "disconnect":
 		if err := d.Store.DisconnectDiscordDestination(state.BotID, interaction.ChannelID); err != nil {
 			return reply("Bonghos could not disconnect this channel.")
@@ -325,7 +332,7 @@ func (d *Dispatcher) handleDiscordInteraction(state DiscordCommandState, interac
 		if err != nil {
 			return reply("Bonghos could not read this destination.")
 		}
-		return reply("Bonghos notifications are configured for this channel.")
+		return reply("This channel is connected. View its game server routes in Settings → Bots → Edit.")
 	default:
 		return reply("Use `/bonghos help` to list available commands.")
 	}
@@ -562,15 +569,18 @@ func (d *Dispatcher) runDiscordGateway(ctx context.Context, state DiscordCommand
 							registerGuild(guild.ID)
 						}
 					}
-				case "GUILD_CREATE":
+				case "GUILD_CREATE", "GUILD_UPDATE":
 					var guild discordGuild
 					if json.Unmarshal(packet.Data, &guild) == nil {
 						guilds[guild.ID] = guild
-						registerGuild(guild.ID)
+						if packet.Event == "GUILD_CREATE" {
+							registerGuild(guild.ID)
+						}
 						if !guild.Unavailable {
 							_, err := d.Store.MergeDiscovered(state.BotID, []Destination{{
 								ID: guild.ID, Name: strings.TrimSpace(guild.Name), Type: "guild",
 								GuildID: guild.ID, GuildName: strings.TrimSpace(guild.Name), GuildIcon: strings.TrimSpace(guild.Icon),
+								JoinedAt: guild.JoinedAt,
 							}})
 							if err != nil {
 								d.logCommand("remembering Discord server for %s: %v", state.BotName, err)
@@ -583,6 +593,22 @@ func (d *Dispatcher) runDiscordGateway(ctx context.Context, state DiscordCommand
 						delete(guilds, guild.ID)
 						if err := d.Store.ForgetDiscovered(state.BotID, guild.ID); err != nil {
 							d.logCommand("forgetting Discord server for %s: %v", state.BotName, err)
+						}
+					}
+				case "CHANNEL_UPDATE", "THREAD_UPDATE", "CHANNEL_DELETE", "THREAD_DELETE":
+					var channel struct {
+						ID   string `json:"id"`
+						Name string `json:"name"`
+					}
+					if json.Unmarshal(packet.Data, &channel) == nil && discordDestinationRE.MatchString(channel.ID) {
+						var err error
+						if packet.Event == "CHANNEL_DELETE" || packet.Event == "THREAD_DELETE" {
+							err = d.Store.DisconnectDiscordDestination(state.BotID, channel.ID)
+						} else if strings.TrimSpace(channel.Name) != "" {
+							err = d.Store.renameDestination(state.BotID, channel.ID, 0, channel.Name, "")
+						}
+						if err != nil {
+							d.logCommand("updating Discord channel for %s: %v", state.BotName, err)
 						}
 					}
 				case "INTERACTION_CREATE":

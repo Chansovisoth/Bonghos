@@ -27,16 +27,30 @@ make build
 
 Check keyboard focus, narrow screens, light and dark themes and loading or empty states. Keep local asset credits up to date in the [font](FONT-LICENSES.md) and [icon](ICON-LICENSES.md) records.
 
-## Optional notification testing
+## File editor
 
-Use a test bot and a private destination. This mode contacts real providers and can send messages. From the repository root, copy the sample file once.
+`editor.js` highlights a display layer behind the native textarea. Reading, saving, copying and undo use the textarea value. Files over 200,000 characters use plain text.
 
-```bash
-cp -n .env.development.example .env.development
-```
+Extensions and script shebangs select the initial language. Users can override the choice. The editor recognizes `server.properties`, `variables.txt` and `eula.txt` by name. Other text files default to plain text.
 
-Add test credentials only to the ignored `.env.development` file, then run `node scripts/dev-web.js`. Open [the bot preview](http://127.0.0.1:8000/?demo&debug-bots) and use **Settings**. An administrator can run `/bonghos here` in the destination, `/bonghos where` to verify it and `/bonghos disconnect` to remove it. **Send test** reaches all linked destinations.
+The bundled [Highlight.js](src/highlight.min.js) 11.11.1 build includes 43 languages. It runs locally under the [BSD-3-Clause license](src/highlight.LICENSE.txt).
 
-Restart the relay after changing credentials. Temporary relay settings reset on restart. Keep tokens out of source, URLs, screenshots and fixtures. The standard demo stays mocked.
+<details>
+<summary>Reproduce the vendored Highlight.js bundle</summary>
 
-When an Owner enables Cloudflare Turnstile in a live installation, the login page loads the provider’s challenge script.
+Upstream sources (concatenated in this order with `\n;\n` separators):
+
+- https://raw.githubusercontent.com/highlightjs/cdn-release/11.11.1/build/highlight.min.js
+- https://raw.githubusercontent.com/highlightjs/cdn-release/11.11.1/build/languages/properties.min.js
+- https://raw.githubusercontent.com/highlightjs/cdn-release/11.11.1/build/languages/powershell.min.js
+- https://raw.githubusercontent.com/highlightjs/cdn-release/11.11.1/build/languages/dockerfile.min.js
+- https://raw.githubusercontent.com/highlightjs/cdn-release/11.11.1/build/languages/groovy.min.js
+- https://raw.githubusercontent.com/highlightjs/cdn-release/11.11.1/build/languages/dos.min.js
+- https://raw.githubusercontent.com/highlightjs/cdn-release/11.11.1/build/languages/vbscript.min.js
+- https://raw.githubusercontent.com/highlightjs/cdn-release/11.11.1/build/languages/awk.min.js
+- License: https://raw.githubusercontent.com/highlightjs/highlight.js/11.11.1/LICENSE
+
+SHA-256 of the combined `highlight.min.js`:
+`83c827a98da743e99e0c4f7e4fedd41e2a753a4239c389689dd970baafc911f8`.
+
+</details>

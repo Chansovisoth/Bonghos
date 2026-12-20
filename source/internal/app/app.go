@@ -1,6 +1,6 @@
 // Package app is the Bonghos control plane: HTTP + WebSocket API, embedded
 // Web UI, and coordination of imports, lifecycle, schedules, backups and
-// monitoring. Minecraft itself runs under the separate supervisor process.
+// monitoring. Each game server runs under its own supervisor process.
 package app
 
 import (
@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/auth"
@@ -23,12 +24,11 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/bot"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/database"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
-	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/playit"
-	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
 	"github.com/Chansovisoth/Bonghos/internal/scheduler"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
@@ -36,8 +36,10 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/websocket"
 )
 
+const DevelopmentVersion = "0.1.0-dev"
+
 // Version is stamped at build time via -ldflags.
-var Version = "0.3.0-rc.1-dev"
+var Version = DevelopmentVersion
 
 // App is the control plane.
 type App struct {
@@ -45,55 +47,50 @@ type App struct {
 	Cfg  *config.Config
 	DB   *sql.DB
 
-	SecretKey    []byte
-	Auth         *auth.Store
-	Instances    *instance.Store
-	Operations   *operations.Store
-	OpLock       *operations.Lock
-	Backups      *backup.Manager
-	Bots         *bot.Store
-	Turnstile    *turnstile.Service
-	Playit       *playit.Store
-	PlayitAPI    *playit.Client
-	PlayitStatus func(context.Context) playit.AgentStatus
-	// PlayitDaemonAvailable is injectable so tests never depend on or control
-	// Playit software installed on the host running the suite.
-	PlayitDaemonAvailable func() bool
-	BotNotify             *bot.Dispatcher
-	Sched                 *scheduler.Scheduler
-	Hub                   *websocket.Hub
-	Runner                *Runner
+	lanListening atomic.Bool
 
-	// Startup phases already reported for the current server run.
-	phaseMu                 sync.Mutex
-	seenPhases              map[string]bool
-	consoleMu               sync.Mutex
-	consoleHistory          []string
-	Collector               *monitoring.Collector
-	InternetTester          *monitoring.InternetTester
-	InternetMonitor         *monitoring.InternetMonitor
-	storageMu               sync.RWMutex
-	storageSnapshot         monitoring.StorageSnapshot
-	internetSpeedMu         sync.Mutex
-	uploadMu                sync.Mutex
-	botLifecycleMu          sync.Mutex
-	playitMu                sync.Mutex
-	playitRuntimeMu         sync.Mutex
-	playitParent            context.Context
-	playitCancel            context.CancelFunc
-	playitDone              chan struct{}
-	playitRunID             uint64
-	botSawOnline            bool
-	botReadySent            bool
-	botStoppedSent          bool
-	serverStateMu           sync.Mutex
-	lastServerState         string
-	lastServerStateInstance int64
-	passkeyMu               sync.Mutex
-	passkeyFlows            map[string]passkeyFlow
-	accountMu               sync.Mutex
-	accountActions          map[string]accountAction
-	totpEnrollments         map[string]totpEnrollment
+	SecretKey           []byte
+	Auth                *auth.Store
+	Instances           *instance.Store
+	Operations          *operations.Store
+	OpLock              *operations.Lock
+	Backups             *backup.Manager
+	Sched               *scheduler.Scheduler
+	Hub                 *websocket.Hub
+	runnersMu           sync.Mutex
+	runners             map[int64]*Runner
+	Collector           *monitoring.Collector
+	performance         performanceState
+	hytaleAvatars       hytaleAvatarCache
+	hytaleDownloadCodes sync.Map
+
+	Turnstile               *turnstile.Service
+	Bots                    *bot.Store
+	BotNotify               *bot.Dispatcher
+	Playit                  *playit.Store
+	PlayitAPI               *playit.Client
+	PlayitStatus            func(context.Context) playit.AgentStatus
+	PlayitDaemonAvailable   func() bool
+	PlayitServiceReconcile  func(playit.Config) string
+	PlayitBootRetryInterval time.Duration
+
+	botLifecycleMu    sync.Mutex
+	botLifecycle      map[int64]botServerLifecycle
+	playitMu          sync.Mutex
+	playitSyncMu      sync.Mutex
+	playitSyncRunning bool
+	playitSyncPending map[int64]bool
+	playitRuntimeMu   sync.Mutex
+	playitParent      context.Context
+	playitCancel      context.CancelFunc
+	playitDone        chan struct{}
+	playitRunID       uint64
+
+	passkeyMu       sync.Mutex
+	passkeyFlows    map[string]passkeyFlow
+	accountMu       sync.Mutex
+	accountActions  map[string]accountAction
+	totpEnrollments map[string]totpEnrollment
 
 	WebFS fs.FS // embedded frontend (dist), may be nil in dev
 
@@ -108,28 +105,6 @@ func New(home string, webFS fs.FS) (*App, error) {
 	cfg, err := config.Load(home)
 	if err != nil {
 		return nil, err
-	}
-	backupRoot := config.BackupRoot(home, cfg)
-	absHome, absErr := filepath.Abs(home)
-	absBackupRoot, rootErr := filepath.Abs(backupRoot)
-	absDefaultRoot, defaultErr := filepath.Abs(config.DefaultBackupRoot(home))
-	if absErr != nil || rootErr != nil || defaultErr != nil {
-		return nil, errors.Join(absErr, rootErr, defaultErr)
-	}
-	if filepath.Clean(absBackupRoot) != filepath.Clean(absDefaultRoot) && security.WithinRoot(absHome, absBackupRoot) {
-		return nil, fmt.Errorf("custom backup directory must be outside BONGHOS_HOME; use %s for internal backups", absDefaultRoot)
-	}
-	backupRoot = absBackupRoot
-	if st, err := os.Lstat(backupRoot); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("configured backup directory cannot be a symbolic link: %s", backupRoot)
-	}
-	if st, err := os.Stat(backupRoot); err != nil || !st.IsDir() {
-		if strings.TrimSpace(cfg.BackupDirectory) != "" {
-			return nil, fmt.Errorf("configured backup directory is unavailable: %s", backupRoot)
-		}
-		if err := os.MkdirAll(backupRoot, 0o755); err != nil {
-			return nil, fmt.Errorf("creating backup directory: %w", err)
-		}
 	}
 	keyPath := filepath.Join(home, config.FileSecretKey)
 	if _, err := os.Stat(keyPath); err != nil {
@@ -169,28 +144,25 @@ func New(home string, webFS fs.FS) (*App, error) {
 	}
 	a.Auth = &auth.Store{DB: db, SecretKey: key, Sessions: time.Duration(cfg.SessionHours) * time.Hour}
 	a.Instances = &instance.Store{DB: db}
-	a.Operations = operations.NewStore(db)
-	a.OpLock = operations.NewLock(home)
-	a.Backups = &backup.Manager{
-		Home: home, Root: backupRoot, DB: db,
-		FreeSpaceReserve: cfg.FreeSpaceReserveMB << 20,
-	}
-	a.Bots = &bot.Store{DB: db, SecretKey: key}
 	a.Turnstile = &turnstile.Service{Store: &turnstile.Store{DB: db, SecretKey: key}}
+	a.Bots = &bot.Store{DB: db, SecretKey: key}
+	a.BotNotify = &bot.Dispatcher{Store: a.Bots, Sender: bot.NewSender(), Logf: a.Logf}
 	a.Playit = &playit.Store{DB: db, SecretKey: key}
 	a.PlayitAPI = &playit.Client{Version: Version}
 	a.PlayitStatus = func(ctx context.Context) playit.AgentStatus { return playit.ManagedAgentStatus(ctx, home) }
 	a.PlayitDaemonAvailable = func() bool { return playit.DaemonAvailable(home) }
-	a.BotNotify = &bot.Dispatcher{Store: a.Bots, Sender: bot.NewSender(), Logf: a.Logf}
+	a.Operations = operations.NewStore(db)
+	a.OpLock = operations.NewLock(home)
+	a.Backups = &backup.Manager{Home: home, DB: db, RestoreReserve: cfg.FreeSpaceReserveMB << 20}
 	a.Hub = websocket.NewHub()
-	a.Runner = newRunner(a)
+	a.runners = make(map[int64]*Runner)
 	a.Collector = monitoring.NewCollector()
-	a.InternetTester = monitoring.NewInternetTester()
-	a.InternetMonitor = monitoring.NewInternetMonitor(a.InternetTester)
+	a.Collector.HostCPU()
 	a.Sched = &scheduler.Scheduler{DB: db, Exec: &executor{app: a}, Log: a.Logf}
 
 	a.Operations.OnUpdate(func(op *operations.Operation) {
-		a.Hub.Broadcast("servers", "operation", op)
+		a.Hub.Broadcast("servers", "operation", op.ForViewer(false))
+		a.Hub.Broadcast("operations", "operation", op.ForViewer(true))
 	})
 	return a, nil
 }
@@ -209,39 +181,54 @@ func (a *App) activeInstance() (*instance.Instance, error) {
 	return a.Instances.ByID(id)
 }
 
-func (a *App) hasPlayitDaemon() bool {
-	if a.PlayitDaemonAvailable != nil {
-		return a.PlayitDaemonAvailable()
-	}
-	return playit.DaemonAvailable(a.Home)
-}
-
 // Serve runs the HTTP server and background loops until ctx is cancelled.
 func (a *App) Serve(ctx context.Context) error {
+	release, err := operations.RuntimeLock(a.Home, 0, ".panel.lock")
+	if err != nil {
+		return fmt.Errorf("control plane lease: %w", err)
+	}
+	defer release()
+	addr := net.JoinHostPort(a.Cfg.BindAddress, fmt.Sprintf("%d", a.Cfg.Port))
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a.recoverServerMoves()
+	a.recoverServerUpdates()
+	a.cleanHytaleCredentials()
+	a.Operations.CleanStale()
 	a.playitRuntimeMu.Lock()
 	a.playitParent = ctx
 	a.playitRuntimeMu.Unlock()
-	a.Operations.CleanStale()
-	state, processState := a.Runner.State()
-	a.observeServerState(state, processState)
+	defer a.stopForegroundPlayit()
 
-	go a.Sched.Run(ctx)
-	go a.metricsLoop(ctx)
-	go a.playerPollLoop(ctx)
 	go a.BotNotify.RunTelegramCommands(ctx)
 	go a.BotNotify.RunDiscordCommands(ctx)
 	go a.bootPlayit(ctx)
+	go a.Sched.Run(ctx)
+	go a.metricsLoop(ctx)
+	go a.liveMetricsLoop(ctx)
+	go a.playerPollLoop(ctx)
 	go a.bootAutostart(ctx)
-	go a.Runner.attachConsole()
+	go a.watchRuntimes(ctx)
+	go a.watchLinkedDirectories(ctx)
 
-	addr := net.JoinHostPort(a.Cfg.BindAddress, fmt.Sprintf("%d", a.Cfg.Port))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           a.routes(),
 		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	defer srv.Close()
+	if lan := a.Cfg.LANBindAddress; lan != "" && lan != a.Cfg.BindAddress {
+		go a.serveLAN(ctx, srv, net.JoinHostPort(lan, fmt.Sprint(a.Cfg.Port)))
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
+	go func() { errCh <- srv.Serve(listener) }()
 	a.Logf("bonghos %s serving on http://%s", Version, addr)
 	fmt.Printf("Bonghos %s — Web UI: http://%s\n", Version, addr)
 
@@ -256,137 +243,111 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 }
 
-func (a *App) bootPlayit(ctx context.Context) {
-	settings, err := a.Playit.Config()
-	if err != nil {
-		a.Logf("Playit settings could not be loaded: %v", err)
-		return
-	}
-	if !settings.Enabled || settings.ManagementMode != playit.ManagementBonghos || !settings.SecretConfigured {
-		a.stopForegroundPlayit()
-		if systemd.Available() && systemd.IsActive(systemd.ServicePlayit) {
-			if stopErr := systemd.Stop(systemd.ServicePlayit); stopErr != nil {
-				a.Logf("Playit agent could not be stopped while disabled: %v", stopErr)
+// The LAN address can arrive after the panel starts during boot.
+func (a *App) serveLAN(ctx context.Context, srv *http.Server, addr string) {
+	retry := time.NewTicker(10 * time.Second)
+	defer retry.Stop()
+	loggedFailure := false
+	for ctx.Err() == nil {
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", addr)
+		if err == nil {
+			loggedFailure = false
+			a.Logf("bonghos %s serving on LAN at http://%s", Version, addr)
+			fmt.Printf("Bonghos %s — LAN Web UI: http://%s\n", Version, addr)
+			a.lanListening.Store(true)
+			err = srv.Serve(listener)
+			a.lanListening.Store(false)
+			if errors.Is(err, http.ErrServerClosed) {
+				return
 			}
 		}
-		playit.CleanupRuntime(a.Home)
-		return
-	}
-	if !a.hasPlayitDaemon() {
-		a.Logf("Playit agent not started: official playitd executable not found")
-		return
-	}
-	if systemd.Available() {
-		if err := systemd.Start(systemd.ServicePlayit); err != nil {
-			a.Logf("Playit agent service unavailable; using the foreground fallback: %v", err)
-			_ = systemd.Stop(systemd.ServicePlayit)
-			a.startForegroundPlayit(ctx)
+		if !loggedFailure && ctx.Err() == nil {
+			a.Logf("LAN listener %s unavailable; retrying: %v", addr, err)
+			loggedFailure = true
 		}
-		a.schedulePlayitTunnelSync()
-		return
-	}
-	a.startForegroundPlayit(ctx)
-	a.schedulePlayitTunnelSync()
-}
-
-func (a *App) startForegroundPlayit(parent context.Context) {
-	a.playitRuntimeMu.Lock()
-	if a.playitCancel != nil {
-		a.playitRuntimeMu.Unlock()
-		return
-	}
-	if parent == nil {
-		parent = a.playitParent
-	}
-	if parent == nil {
-		a.playitRuntimeMu.Unlock()
-		return
-	}
-	runCtx, cancel := context.WithCancel(parent)
-	done := make(chan struct{})
-	a.playitRunID++
-	runID := a.playitRunID
-	a.playitCancel = cancel
-	a.playitDone = done
-	a.playitRuntimeMu.Unlock()
-
-	go func() {
-		defer close(done)
-		for {
-			err := playit.RunManagedAgent(runCtx, a.Home, a.Playit)
-			if runCtx.Err() != nil {
-				break
-			}
-			if err != nil {
-				a.Logf("Playit agent stopped: %v; restarting in 5 seconds", err)
-			} else {
-				a.Logf("Playit agent exited; restarting in 5 seconds")
-			}
-			timer := time.NewTimer(5 * time.Second)
-			select {
-			case <-runCtx.Done():
-				timer.Stop()
-			case <-timer.C:
-			}
-			if runCtx.Err() != nil {
-				break
-			}
+		select {
+		case <-ctx.Done():
+			return
+		case <-retry.C:
 		}
-		a.playitRuntimeMu.Lock()
-		if a.playitRunID == runID {
-			a.playitCancel = nil
-			a.playitDone = nil
-		}
-		a.playitRuntimeMu.Unlock()
-	}()
-}
-
-func (a *App) stopForegroundPlayit() {
-	a.playitRuntimeMu.Lock()
-	cancel := a.playitCancel
-	done := a.playitDone
-	a.playitRuntimeMu.Unlock()
-	stopped := cancel == nil
-	if cancel != nil {
-		cancel()
-		if done != nil {
-			select {
-			case <-done:
-				stopped = true
-			case <-time.After(5 * time.Second):
-			}
-		}
-	}
-	if stopped {
-		playit.CleanupRuntime(a.Home)
 	}
 }
 
-func (a *App) foregroundPlayitRunning() bool {
-	a.playitRuntimeMu.Lock()
-	defer a.playitRuntimeMu.Unlock()
-	return a.playitCancel != nil
-}
-
-// bootAutostart starts the active project once after control-plane startup
-// when autostart is enabled, honoring boot delay, conflicts and recovery.
+// bootAutostart runs once after a host reboot, even if the panel is restarted
+// several times during that boot. Serve holds the control-plane lease.
 func (a *App) bootAutostart(ctx context.Context) {
-	inst, err := a.activeInstance()
-	if err != nil || !inst.AutostartEnabled {
+	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		a.Logf("read host boot ID for autostart: %v", err)
 		return
 	}
-	// Unclean shutdown classification.
-	unclean := false
-	if ps, _ := supervisor.LoadPersisted(a.Home); ps != nil {
-		stale, wasUnclean := supervisor.StaleCheck(ps)
-		if !stale {
-			return // already running
-		}
-		unclean = wasUnclean
+	all, err := a.Instances.List()
+	if err != nil {
+		a.Logf("load autostart servers: %v", err)
+		return
 	}
-	if unclean && !inst.RecoverAfterUncleanShutdown {
-		a.Logf("autostart: previous shutdown was unclean and recovery is disabled for %s", inst.Slug)
-		a.audit(0, "system", "autostart_skipped", inst.Slug, "unclean shutdown, recovery disabled", "")
+	newBoot, err := claimAutostartBoot(a.Home, strings.TrimSpace(string(bootID)))
+	if err != nil {
+		a.Logf("record host boot for autostart: %v", err)
+		return
+	}
+	if !newBoot {
+		return
+	}
+	for _, inst := range all {
+		if inst.AutostartEnabled {
+			go a.bootServer(ctx, inst)
+		}
+	}
+}
+
+func claimAutostartBoot(home, bootID string) (bool, error) {
+	if bootID == "" {
+		return false, errors.New("host boot ID is empty")
+	}
+	path := filepath.Join(home, config.DirRuntime, "autostart-boot-id")
+	previous, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	lastBoot := strings.TrimSpace(string(previous))
+	if lastBoot == bootID {
+		return false, nil
+	}
+	if err := config.AtomicWrite(path, []byte(bootID+"\n"), 0o600); err != nil {
+		return false, err
+	}
+	// Establish a baseline on upgrade so a panel restart cannot start games.
+	return lastBoot != "", nil
+}
+
+// Boot recovery resumes an interrupted session. An enabled preference alone
+// does not establish that a server was running when the host went down.
+func canResumeAtBoot(inst *instance.Instance, ps *supervisor.PersistedState) bool {
+	if !inst.AutostartEnabled || ps == nil || ps.InstanceID != inst.ID || ps.StartedAt == "" {
+		return false
+	}
+	// A forced systemd stop may have killed the supervisor before its final write.
+	if inst.LastStoppedAt != "" && inst.LastStoppedAt >= inst.LastStartedAt {
+		return false
+	}
+	switch ps.State {
+	case supervisor.StateRunning:
+		return inst.RecoverAfterUncleanShutdown
+	case supervisor.StateStopped:
+		return ps.LastClass == supervisor.ClassHostShutdown
+	default:
+		return false
+	}
+}
+
+func (a *App) bootServer(ctx context.Context, inst *instance.Instance) {
+	ps, err := supervisor.LoadServerState(a.Home, inst.ID)
+	if ctx.Err() != nil || err != nil || !canResumeAtBoot(inst, ps) {
+		return
+	}
+	stale, unclean := supervisor.StaleCheck(ps)
+	if !stale {
 		return
 	}
 
@@ -399,13 +360,29 @@ func (a *App) bootAutostart(ctx context.Context) {
 		return
 	case <-time.After(delay):
 	}
-	if a.Runner.Online() {
-		return // duplicate-start prevention
-	}
-	if err := a.Runner.Start(ctx); err != nil {
-		a.Logf("autostart failed: %v", err)
-		a.audit(0, "system", "autostart_failed", inst.Slug, err.Error(), "")
-		return
+	runner := a.RunnerFor(inst.ID)
+	for {
+		started, err := runner.startAtBoot(ctx, inst, ps.StartedAt)
+		if err == nil && !started {
+			return
+		}
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if !errors.Is(err, errStorageUnavailable) && !errors.Is(err, operations.ErrLockBusy) && !errors.Is(err, ErrBusy) {
+			a.Logf("autostart failed: %v", err)
+			a.audit(0, "system", "autostart_failed", inst.Slug, err.Error(), "")
+			return
+		}
+		a.broadcastStatus(inst.ID)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
 	}
 	kind := "autostart"
 	if unclean {
@@ -415,145 +392,167 @@ func (a *App) bootAutostart(ctx context.Context) {
 }
 
 func (a *App) metricsLoop(ctx context.Context) {
-	historyInterval := time.Duration(a.Cfg.MetricsIntervalSec) * time.Second
-	if historyInterval < 2*time.Second {
-		historyInterval = 10 * time.Second
+	interval := time.Duration(a.Cfg.MetricsIntervalSec) * time.Second
+	if interval < 2*time.Second {
+		interval = 10 * time.Second
 	}
-	pulse := time.NewTicker(1 * time.Second)
-	defer pulse.Stop()
+	slow := time.NewTicker(interval)
+	defer slow.Stop()
 	pruneT := time.NewTicker(1 * time.Hour)
 	defer pruneT.Stop()
-	var lastSampleAt time.Time
-	var lastHistoryAt time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-pruneT.C:
 			monitoring.Prune(a.DB, time.Duration(a.Cfg.MetricsRetentionDays)*24*time.Hour)
-		case now := <-pulse.C:
-			// Temporarily collect faster when an authorized live Overview/sidebar
-			// or open Performance view asks for a more responsive feed. Persisted history
-			// stays on the configured cadence so live dashboards do not multiply
-			// database writes.
-			effective := historyInterval
-			for _, topic := range []string{"overview_performance", "performance"} {
-				if a.Hub.SubscriberCount(topic) == 0 {
-					continue
-				}
-				if requested := a.Hub.MinimumInterval(topic, historyInterval); requested < effective {
-					effective = requested
-				}
-			}
-			if !lastSampleAt.IsZero() && now.Sub(lastSampleAt)+250*time.Millisecond < effective {
+		case <-slow.C:
+			instances, err := a.Instances.List()
+			if err != nil {
 				continue
 			}
-			state, processState := a.Runner.State()
-			a.observeServerState(state, processState)
-			s := a.collectSample()
-			if lastHistoryAt.IsZero() || now.Sub(lastHistoryAt)+250*time.Millisecond >= historyInterval {
-				instID := a.activeInstanceIDQuiet()
-				monitoring.StoreSample(a.DB, instID, s)
-				lastHistoryAt = now
+			for _, inst := range instances {
+				if !a.RunnerFor(inst.ID).Online() {
+					continue
+				}
+				s := a.collectSample(inst.ID)
+				monitoring.StoreSample(a.DB, inst.ID, s)
 			}
-			lastSampleAt = now
-			a.Hub.BroadcastDue("performance", "sample", s, historyInterval)
-			a.Hub.BroadcastDue("overview_performance", "sample", s, historyInterval)
 		}
 	}
 }
 
-func (a *App) collectSample() *monitoring.Sample {
-	s := &monitoring.Sample{CollectedAt: time.Now().UTC().Format(time.RFC3339)}
-	s.HostCPUPercent, s.CPUCores = a.Collector.HostCPU()
-	var coreTemperatures map[int]float64
-	s.CPUTempCelsius, coreTemperatures = monitoring.CPUTemperatures()
-	for index := range s.CPUCores {
-		if temperature, ok := coreTemperatures[s.CPUCores[index].Index]; ok {
-			temperatureCopy := temperature
-			s.CPUCores[index].TempCelsius = &temperatureCopy
+func (a *App) collectSample(id int64) *monitoring.Sample {
+	return a.collectSampleWithCollector(id, a.Collector)
+}
+
+func (a *App) liveMetricsLoop(ctx context.Context) {
+	collector := monitoring.NewCollector()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			for _, id := range a.Hub.ServerIDsWithSubscribers("performance", "overview_performance") {
+				sample := a.collectSampleWithCollector(id, collector)
+				a.broadcastServer(id, "performance", "sample", sample)
+				a.broadcastServer(id, "overview_performance", "sample", sample)
+			}
 		}
 	}
-	state, ps := a.Runner.State()
-	processActive := state == "starting" || state == "running" || state == "stopping"
-	if processActive && ps != nil && ps.JavaPID > 0 {
+}
+
+func (a *App) collectSampleWithCollector(id int64, collector *monitoring.Collector) *monitoring.Sample {
+	s := &monitoring.Sample{CollectedAt: time.Now().UTC().Format(time.RFC3339)}
+	state, ps := a.RunnerFor(id).State()
+	if ps != nil && (state == "running" || state == "starting" || state == "stopping") {
+		pid := ps.JavaPID
+		if pid == 0 {
+			pid = ps.ScriptPID
+		}
 		s.JavaPID = ps.JavaPID
-		s.CPUPercent = a.Collector.ProcessCPU(ps.JavaPID)
-		s.RSSBytes = monitoring.ProcessRSS(ps.JavaPID)
+		s.ProcessPID = pid
+		s.CPUPercent = collector.ProcessCPU(pid)
+		s.RSSBytes = monitoring.ProcessRSS(pid)
 		if t, err := time.Parse(time.RFC3339, ps.StartedAt); err == nil {
 			s.UptimeSeconds = int64(time.Since(t).Seconds())
 		}
 	}
+	s.HostCPUPercent = collector.HostCPU()
+	s.CPUCores, s.CPUTempCelsius = collector.CPUDetails()
+	if s.JavaPID > 0 {
+		s.JVMXmsBytes, s.JVMXmxBytes = monitoring.JVMHeapLimits(s.JavaPID)
+	}
 	s.HostMemTotal, s.HostMemAvail = monitoring.HostMemory()
 	s.Load1 = monitoring.LoadAvg()
-	storage := a.cachedStorageSnapshot()
-	s.DiskTotal = storage.DiskTotal
-	s.DiskFree = storage.DiskFree
-	s.BonghosDirBytes = storage.BonghosDirBytes
-	s.ServerDirBytes = storage.ServerDirBytes
-	s.BackupDirBytes = storage.BackupDirBytes
-	s.SystemDirBytes = storage.SystemDirBytes
+	s.DiskTotal, s.DiskFree = monitoring.DiskUsage(a.Home)
 	var online int
-	if inst, err := a.activeInstance(); err == nil {
-		if processActive {
-			_ = a.DB.QueryRow(`SELECT COUNT(*) FROM players WHERE instance_id=? AND is_online=1`, inst.ID).Scan(&online)
-		}
-		s.JVMXmsBytes, _ = minecraft.ParseMemoryBytes(inst.JVMXms)
-		s.JVMXmxBytes, _ = minecraft.ParseMemoryBytes(inst.JVMXmx)
+	if id != 0 {
+		_ = a.DB.QueryRow(`SELECT COUNT(*) FROM players WHERE instance_id=? AND is_online=1`, id).Scan(&online)
 	}
 	s.OnlinePlayers = online
 	return s
 }
 
-func (a *App) cachedStorageSnapshot() monitoring.StorageSnapshot {
-	a.storageMu.RLock()
-	defer a.storageMu.RUnlock()
-	return a.storageSnapshot
-}
-
-func (a *App) collectStorageSnapshot() monitoring.StorageSnapshot {
-	diskTotal, diskFree := monitoring.DiskUsage(a.Home)
-	homeSize, directories := monitoring.DirectoryBreakdown(a.Home)
-	snapshot := monitoring.StorageSnapshot{
-		CollectedAt:     time.Now().UTC().Format(time.RFC3339),
-		DiskTotal:       diskTotal,
-		DiskFree:        diskFree,
-		BonghosDirBytes: homeSize,
-		ServerDirBytes:  directories[config.DirServers],
-		BackupDirBytes:  directories[config.DirBackups],
-		SystemDirBytes:  directories[config.DirSystem],
-	}
-	a.storageMu.Lock()
-	a.storageSnapshot = snapshot
-	a.storageMu.Unlock()
-	return snapshot
-}
-
-// playerPollLoop issues `list` periodically while relevant pages are open.
-func (a *App) playerPollLoop(ctx context.Context) {
-	t := time.NewTicker(12 * time.Second)
-	defer t.Stop()
+// watchRuntimes reconnects surviving supervisors and publishes inventory state.
+func (a *App) watchRuntimes(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	seen := map[int64]string{}
 	for {
+		instances, _ := a.Instances.List()
+		for _, inst := range instances {
+			r := a.RunnerFor(inst.ID)
+			state, ps := r.State()
+			key := state
+			if ps != nil {
+				key += ps.StartedAt
+			}
+			if r.Online() {
+				go r.attachConsole()
+				if state == "running" {
+					go r.resumeSaving()
+				}
+			}
+			if inst.ServerType == game.Hytale {
+				go r.pollHytaleUpdate(state, ps)
+				go r.probeHytaleAuth(state, ps)
+			}
+			if seen[inst.ID] != key {
+				a.observeBotLifecycle(inst.ID, state)
+				if state == "running" || state == "stopped" || state == "crashed" {
+					a.schedulePlayitServerSync(inst.ID, false)
+				}
+				if state == "stopped" || state == "crashed" {
+					a.reconcileOnline(inst.ID, nil)
+				}
+				seen[inst.ID] = key
+				a.broadcastStatus(inst.ID)
+			}
+		}
 		select {
 		case <-ctx.Done():
+			a.runnersMu.Lock()
+			for _, r := range a.runners {
+				r.mu.Lock()
+				if r.console != nil {
+					r.console.Close()
+				}
+				r.mu.Unlock()
+			}
+			a.runnersMu.Unlock()
 			return
-		case <-t.C:
-			if a.Hub.SubscriberCount("players") == 0 && a.Hub.SubscriberCount("overview") == 0 {
-				continue
-			}
-			if st, _ := a.Runner.State(); st != "running" {
-				continue
-			}
-			// Internal bookkeeping: the reply is parsed for the player list
-			// but kept out of the operator's console.
-			_ = a.Runner.SendInternalCommand("list")
+		case <-tick.C:
 		}
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Player tracking helpers
-// ---------------------------------------------------------------------------
+func (a *App) playerPollLoop(ctx context.Context) {
+	tick := time.NewTicker(12 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			instances, _ := a.Instances.List()
+			for _, inst := range instances {
+				if a.Hub.ServerSubscriberCount(inst.ID, "players") == 0 &&
+					a.Hub.ServerSubscriberCount(inst.ID, "overview") == 0 {
+					continue
+				}
+				r := a.RunnerFor(inst.ID)
+				if st, _ := r.State(); st == "running" {
+					if p, err := r.profile(); err == nil && p.MinecraftJava {
+						go r.pollPlayers()
+					}
+				}
+			}
+		}
+	}
+}
 
 func (a *App) recordPlayerJoin(instID int64, name string) {
 	if instID == 0 || name == "" {
@@ -593,44 +592,18 @@ func (a *App) recordPlayerLeave(instID int64, name string) {
 		instID, name)
 }
 
-func (a *App) markAllPlayersOffline(instID int64) int64 {
+func (a *App) reconcileOnline(instID int64, online []string) {
 	if instID == 0 {
-		return 0
+		return
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := a.DB.Exec(`
-		UPDATE players SET
-			is_online=0,
-			last_left_at=?,
-			last_seen_at=?,
-			observed_playtime_seconds = observed_playtime_seconds + CAST(MAX(0,
-				strftime('%s', ?) - strftime('%s', COALESCE(current_session_started_at, ?))) AS INTEGER),
-			current_session_started_at=NULL
-		WHERE instance_id=? AND is_online=1`,
-		now, now, now, now, instID)
-	if err != nil {
-		a.Logf("marking players offline: %v", err)
-		return 0
-	}
-	changed, _ := result.RowsAffected()
-	return changed
-}
-
-func (a *App) reconcileOnline(instID int64, online []string) bool {
-	if instID == 0 {
-		return false
-	}
-	changed := false
 	set := map[string]bool{}
 	for _, n := range online {
 		set[n] = true
-		if a.recordPlayerJoinIfNew(instID, n) {
-			changed = true
-		}
+		a.recordPlayerJoinIfNew(instID, n)
 	}
 	rows, err := a.DB.Query(`SELECT username FROM players WHERE instance_id=? AND is_online=1`, instID)
 	if err != nil {
-		return changed
+		return
 	}
 	var toLeave []string
 	for rows.Next() {
@@ -642,70 +615,16 @@ func (a *App) reconcileOnline(instID int64, online []string) bool {
 	rows.Close()
 	for _, n := range toLeave {
 		a.recordPlayerLeave(instID, n)
-		changed = true
 	}
-	return changed
 }
 
-func (a *App) recordPlayerJoinIfNew(instID int64, name string) bool {
+func (a *App) recordPlayerJoinIfNew(instID int64, name string) {
 	var online int
 	err := a.DB.QueryRow(`SELECT is_online FROM players WHERE instance_id=? AND username=?`,
 		instID, name).Scan(&online)
 	if err == sql.ErrNoRows || (err == nil && online == 0) {
 		a.recordPlayerJoin(instID, name)
-		return true
 	}
-	return false
-}
-
-func (a *App) broadcastPlayerChange(typ string, data any, overview bool) {
-	a.Hub.Broadcast("players", typ, data)
-	if overview {
-		a.Hub.Broadcast("overview", "players", nil)
-	}
-}
-
-func (a *App) observeServerState(state string, ps *supervisor.PersistedState) {
-	instID := a.activeInstanceIDQuiet()
-	a.serverStateMu.Lock()
-	previous := a.lastServerState
-	previousInstance := a.lastServerStateInstance
-	a.lastServerState = state
-	a.lastServerStateInstance = instID
-	a.serverStateMu.Unlock()
-	transition := previous != state || previousInstance != instID
-	if transition && (state == "stopped" || state == "crashed" || state == "restarting") {
-		if changed := a.markAllPlayersOffline(instID); changed > 0 {
-			a.broadcastPlayerChange("list", map[string]any{"players": []string{}}, true)
-		}
-	}
-	if previous == "" || !transition || previousInstance != instID || instID == 0 {
-		return
-	}
-
-	switch state {
-	case "stopped":
-		a.recordEvent(instID, CatLifecycle, "stopped", SevInfo, "Server stopped", nil)
-	case "crashed":
-		detail := map[string]any{}
-		if ps != nil {
-			if ps.State == supervisor.StateCrashed || ps.LastExitCode != 0 {
-				detail["exit_code"] = ps.LastExitCode
-			}
-			if ps.LastSignal != "" {
-				detail["signal"] = ps.LastSignal
-			}
-		}
-		a.recordEvent(instID, CatLifecycle, "crashed", SevError, "Server stopped unexpectedly", detail)
-	}
-}
-
-func (a *App) rememberServerState(state string) {
-	instID := a.activeInstanceIDQuiet()
-	a.serverStateMu.Lock()
-	a.lastServerState = state
-	a.lastServerStateInstance = instID
-	a.serverStateMu.Unlock()
 }
 
 func (a *App) audit(userID int64, username, action, target, detail, remote string) {
@@ -716,16 +635,49 @@ func (a *App) audit(userID int64, username, action, target, detail, remote strin
 	})
 }
 
-func (a *App) broadcastStatus() {
-	st, ps := a.Runner.State()
-	a.observeServerState(st, ps)
-	payload := map[string]any{"state": st}
+func (a *App) broadcastServer(id int64, topic, event string, payload any) {
+	if id > 0 {
+		a.Hub.BroadcastServer(id, topic, event, payload)
+	}
+}
+
+func (a *App) status(id int64) map[string]any {
+	st, ps := a.RunnerFor(id).State()
+	payload := map[string]any{"state": st, "server_id": id}
 	if ps != nil {
 		payload["detail"] = ps
 	}
-	a.Hub.Broadcast("overview", "status", payload)
-	a.Hub.Broadcast("console", "status", payload)
-	a.observeBotLifecycle(st)
+	if inst, err := a.Instances.ByID(id); err == nil {
+		payload["eula"] = a.eulaAccepted(inst)
+		storageErr := a.checkStorage(inst)
+		if inst.ServerType == game.Terraria && storageErr == nil {
+			_, err := game.TerrariaWorld(inst.AbsoluteDir(a.Home))
+			payload["terraria_world_available"] = err == nil
+		}
+		if inst.ServerType == game.Hytale {
+			runner := a.RunnerFor(id)
+			payload["hytale_auth"] = runner.hytaleAuthForRun(ps)
+			runner.mu.Lock()
+			payload["hytale_update"] = runner.hytaleUpdate
+			runner.mu.Unlock()
+			if storageErr == nil {
+				_, err := game.HytaleUniverseDirectory(inst.AbsoluteDir(a.Home))
+				payload["hytale_world_available"] = err == nil
+			}
+		}
+		if errors.Is(storageErr, errStorageUnavailable) && !a.RunnerFor(id).Online() && inst.ExternalDirectory {
+			payload["state"] = "waiting for storage"
+			payload["reason"] = storageErr.Error()
+		}
+	}
+	return payload
+}
+
+func (a *App) broadcastStatus(id int64) {
+	payload := a.status(id)
+	a.broadcastServer(id, "overview", "status", payload)
+	a.broadcastServer(id, "console", "status", payload)
+	a.Hub.Broadcast("servers", "server_status", payload)
 }
 
 // ActiveInstance is the exported accessor used by the CLI.
@@ -740,3 +692,33 @@ func (a *App) RunBackup(ctx context.Context, inst *instance.Instance, t backup.T
 // Handler exposes the fully wired HTTP handler (middleware, routes, SPA) so
 // tests can drive the real API through httptest without opening a socket.
 func (a *App) Handler() http.Handler { return a.routes() }
+
+func (a *App) auditServer(id, userID int64, username, action, target, detail, remote string) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = a.DB.Exec(`INSERT INTO audit_log (occurred_at,user_id,username,action,target,detail,remote_addr,instance_id)
+		VALUES (?,?,?,?,?,?,?,?)`, now, userID, username, action, target, detail, remote, id)
+	a.broadcastServer(id, "activity", "event", map[string]any{"username": username, "action": action, "target": target, "at": now})
+}
+
+func consoleAuditDetail(command string) string {
+	parts := strings.Fields(strings.TrimLeft(command, "/ \t"))
+	if len(parts) == 0 {
+		return command
+	}
+	switch strings.ToLower(parts[0]) {
+	case "auth", "login", "password", "token", "discovery":
+		return "[redacted]"
+	}
+	return command
+}
+
+func (a *App) runningServerCount() int {
+	all, _ := a.Instances.List()
+	running := 0
+	for _, inst := range all {
+		if a.RunnerFor(inst.ID).Online() {
+			running++
+		}
+	}
+	return running
+}

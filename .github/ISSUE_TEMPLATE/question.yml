@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        [Read the setup guide](https://github.com/Chansovisoth/Bonghos#install-rc4) or [search existing issues](https://github.com/Chansovisoth/Bonghos/issues).
+        [Read the setup guide](https://github.com/Chansovisoth/Bonghos#install-bonghos) or [search existing issues](https://github.com/Chansovisoth/Bonghos/issues).
         This form is public. Remove credentials, invite links, QR codes and personal data.
         [Report security concerns privately](https://github.com/Chansovisoth/Bonghos/security/policy).
   - type: textarea

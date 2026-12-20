@@ -7,292 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
+- Promoted the multi-game RC4 source to `main`. See the [previous single-server changelog](https://github.com/Chansovisoth/Bonghos/blob/5f6eab8e9b194149c0ec80aece75a1a7b4d23594/source/docs/CHANGELOG.md) for earlier releases.
+- Upgrades stop early when a legacy external backup directory needs to be moved.
 
-- Updated Go to 1.26.12 and `klauspost/compress` to 1.20.2 for security fixes. If you use Go 1.27, use 1.27.5 or later. Rebuild to apply the fixes.
+### CLI
+
+- Restored background panel startup and `bonghos web` controls. The installer can add a per-user shortcut for the selected data folder.
+- Added `server status`, multi-server service status, and optional server targeting when verifying a backup.
+- Reject invalid restore scopes and force-stop arguments. Direct consoles detach on EOF, first-run setup exits on closed input, and password reset revokes sessions in the same database transaction.
 
 ### Documentation
 
+- Updated the login page, schedule editor, permissions and service descriptions to reflect support for multiple games.
 - Shortened setup and added separate [RC4 instructions](RC4.md) for game requirements, first login, upgrades and recovery.
 
-### Added
+## [0.3.0-rc.4](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.4) — 14 December 2026
 
-- Schedules can be duplicated into a prefilled new-schedule form without
-  changing the original schedule.
-- Once, hourly, daily, weekly, and monthly schedules now accept seconds while
-  remaining compatible with existing minute-only schedules.
-- Truncated player names now scroll into view while hovered or focused, and
-  mobile users can toggle the ticker by tapping the player row.
-- Owners and delegated Admins can rename a Bonghos-linked Playit agent from
-  the Settings editor, including while the integration is switched off.
-- Player managers can whitelist or unwhitelist observed players directly from
-  the Players page, with current whitelist state shown in each player row.
-  Operator and ban actions also switch between Op/Deop and Ban/Unban according
-  to the player's current state.
+- Added Terraria support, including worlds, backups, updates and Playit tunnels.
+- Added the LAN address to About, improved Hytale runtime selection and hid incomplete projects.
+- Updated Go and SQLite, tightened game launch and console permissions, and corrected access to Activity.
+- Review existing role grants and Java paths before upgrading. [Read the upgrade notes](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.4).
 
-### Fixed
+## Earlier development notes
 
-- Playit API failures now preserve the provider's structured error category
-  even when Playit responds with a non-success HTTP status, so expired links,
-  account restrictions, unsupported operations, and provider failures produce
-  actionable messages. Sanitized validation details identify rejected fields
-  without exposing credentials. Web UI error toasts also always show a fallback
-  message when an upstream or proxy response has no usable error text.
-- Playit claims now register the installed official agent version instead of
-  the Bonghos version, allowing Playit to recognize supported tunnel types.
-  Existing incompatible links receive a relink instruction, and failed
-  Playit actions no longer trigger a secondary browser error. Version detection
-  uses the official CLI's `version` command, and Overview resize handling no
-  longer fails on its player-name selector helper. Playit API tests are also
-  isolated from agents installed on the machine running the suite.
-- Backup integrity is shown beside the backup ID instead of consuming a
-  separate table column.
-- Playit now cancels abandoned managed claims when switching to an external
-  deployment, preserves disabled configuration consistently in demo mode,
-  keeps relink approval visible, stops stale managed services on disabled
-  startup, and no longer advertises missing, pending, or disabled tunnels.
-- Updating a tunnel that was deleted remotely now creates a replacement instead
-  of leaving Bonghos permanently attached to the missing tunnel identifier.
-- The in-process Playit fallback now restarts an unexpectedly exited agent after
-  five seconds when a managed systemd user service is unavailable.
-- Bot-card Remove actions now match the height of the other card actions.
-- Player action buttons use stable desktop slots, so state-dependent labels and
-  offline rows no longer shift the action columns.
-- User, backup, and schedule actions now use stable desktop button columns.
-
-## [0.3.0-rc.1] - 2026-08-19
-
-### Added
-
-- Optional Playit.gg player networking can be selected during new setup and
-  configured above Bots in Settings. Owners may link an account or guest agent,
-  provision one Minecraft Java tunnel for the active project, show its public
-  address, or record an existing externally managed agent. Agent credentials
-  are encrypted, existing systemd/Docker/Podman/process deployments are
-  detected read-only, and a separate on-demand user service runs the official
-  `playitd` executable. Upgraded installations remain on direct/manual
-  networking until explicitly enabled, and Owners can delegate the new
-  `playit.manage` permission to Admin.
-- Owners can optionally protect every password and passkey sign-in with a
-  Cloudflare Turnstile Managed challenge without requiring member email
-  addresses. Widget secrets are encrypted at rest, tokens are validated
-  server-side against hostname and action, the strict CSP allows only
-  Cloudflare's challenge origin, and a local CLI command can disable a broken
-  configuration to recover from lockout.
-- Performance now includes shared host-side TCP, DNS, and HTTPS connectivity
-  checks driven by the selected Performance update interval, failure-smoothed
-  offline detection, and recent reliability history. Automatic checks run only
-  while Performance is open. A separately authorized manual
-  Cloudflare speed test reports approximate download and upload Mbps only after
-  a bandwidth-impact warning is confirmed; it is serialized, audited, and
-  never runs automatically.
-- Owners can configure persisted permissions for the Admin, Member, and Viewer
-  roles from a new **Role permissions** manager on the Users page. Owner access
-  remains immutable. Admins receive role-management access only when an Owner
-  grants it, may edit Member and Viewer only, and cannot grant capabilities
-  they do not hold. The server-provided catalog defines assignment limits and
-  prerequisites; customized roles use fail-closed snapshots, revision checks
-  prevent lost updates, exact changes are audited, and affected live sessions
-  are refreshed immediately. Viewer remains structurally read-only: only view
-  permissions can be selected, while action and management permissions are
-  disabled in the editor and rejected by the API.
-- Accounts with no server or administration permission retain access to a
-  focused Account page, personal security, and appearance settings.
-
-### Fixed
-
-- Java process memory no longer compares RSS to `-Xmx` as though the heap limit
-  capped the entire JVM. The meter now shows RSS as a share of machine memory
-  and presents `-Xms` and `-Xmx` separately as configured heap limits.
-- Overview now returns and renders performance, backup, player, and schedule
-  details only when the signed-in role holds the matching permission. Live
-  Overview telemetry uses a separate permission-gated WebSocket topic, and
-  historical metrics require `server.performance.view` as well.
-- Role-permission drafts survive role-tab changes, unchanged saves no longer
-  create revisions or disconnect users, and delegated managers cannot apply a
-  misleading partial default profile.
-- Accounts with backup-view access no longer see verify, protect, or delete
-  controls unless they also hold backup-management access.
-- Bonghos's periodic internal `list` command and player-count reply no longer
-  appear in either the live Console stream or its persisted page history.
-  Player tracking still receives the reply, while an operator-issued `list`
-  remains visible.
-
-## [0.2.0] - 2026-08-16
-
-### Added
-
-- `bonghos web start|stop|restart|status|logs|enable|disable` provides ordinary
-  background Web-panel management without requiring users to remember
-  `systemctl` or `journalctl` syntax.
-- The Web-panel service now restarts after both failed and unexpected clean
-  exits. Explicit `bonghos web stop` and machine shutdown remain intentional
-  stops. `web enable` and `web status` also report whether systemd lingering is
-  enabled for automatic startup before login after reboot.
-- Backup storage can be inspected and relocated with `bonghos backup storage
-  show|set|move|reset`. Moves copy and hash-verify every archive, switch the
-  configuration only after validation, and require the Web panel to be
-  stopped. External archives remain excluded from the literal BONGHOS_HOME
-  disk-size metric and are identified separately on the Backups page.
-- Backup lists now reflect archives physically present in the active storage
-  directory. Moving an archive away hides and disables it without discarding
-  its recovery metadata; returning it to its original relative path makes it
-  available for verification and restore again.
-- Telegram and Discord bot settings include an optional resolver IP for
-  networks where the host DNS cannot resolve the provider. It applies only to
-  that bot's connections, uses port 53, and is never activated automatically.
-- Administrators can view, add, edit, test, invite, enable, and remove
-  notification bots through a dedicated bot-management permission without
-  receiving Owner-only account-security access.
-- Bot invite actions use a joined accent button with a separate one-click
-  control for copying the validated Telegram or Discord invite URL.
-- Performance shows a Back to Overview button when it was opened from an
-  Overview metric card.
-- Bot destination cards and edit dialogs show when each Telegram group or
-  Discord server was first detected. The timestamp remains stable across
-  subsequent provider refreshes.
-- Player skins link to the matching NameMC profile when Minecraft supplied a
-  valid account UUID.
-- Telegram and Discord bot cards now provide an **Invite Bot** action using the
-  providers' standard group/server installation links. Discord destinations
-  retain and display the server name, server icon, and selected `#channel`.
-- Bot edit dialogs refresh command-connected destinations automatically and
-  reload Settings when closed, so a destination added with `/bonghos here`
-  remains visible without saving unrelated form fields.
-- Bot edit dialogs now show Telegram groups and Discord servers as soon as the
-  bot joins them. They remain marked **Not configured** until an administrator
-  runs `/bonghos here` in the intended topic or channel.
-- Discord notification bots now accept a token without a preconfigured channel
-  ID. Bonghos registers `/bonghos` slash commands and maintains an outbound
-  Gateway connection, so server administrators can connect up to three channels
-  with `/bonghos here`, inspect one with `/bonghos where`, disconnect one with
-  `/bonghos disconnect`, and see command help with `/bonghos help`. Replies are
-  private to the administrator and permissions are verified server-side.
-- The loopback development relay now accepts a Discord bot token without a
-  preconfigured channel ID, derives and validates its application identity,
-  registers `/bonghos` slash commands, and receives interactions through an
-  outbound Discord Gateway connection. Server administrators can connect up to
-  three channels with `/bonghos here`, inspect them with `/bonghos where`, and
-  remove them with `/bonghos disconnect`; replies are ephemeral and permissions
-  are enforced again by the relay.
-- A loopback-only native Node development relay can load one Telegram bot and
-  one Discord bot from the Git-ignored `.env.development` file, allowing real
-  notification tests from `?demo&debug-bots` on Windows without exposing bot
-  tokens to browser JavaScript.
-- Telegram notification destinations are connected from Telegram itself: a
-  group administrator runs `/bonghos here` in the topic that should receive
-  broadcasts. `/bonghos where` reports the current group destination,
-  `/bonghos disconnect` removes it, and `/bonghos help` lists the commands.
-  Bonghos consumes commands once using a durable Telegram update cursor and
-  supports up to three groups without retaining stale topic-discovery lists.
-  The upgrade clears destinations saved by the former dropdown flow once; an
-  administrator reconnects each intended group topic with `/bonghos here`.
-
-### Changed
-
-- Running `bonghos` without a subcommand now starts the Web panel in the
-  background, matching `bonghos web start`. The explicit `bonghos serve`
-  command remains available for foreground and debugging use.
-- Builds now select Go 1.26.6, which includes standard-library security fixes
-  required by the vulnerability scan.
-- `bonghos help` now groups the complete public command surface by purpose and
-  spells out server-import, scoped restore/export, and advanced-service forms.
-  Internal supervisor and compatibility-alias commands remain intentionally
-  hidden from the everyday reference.
-- `bonghos owner create` is now the canonical command for creating the first
-  Owner account. The former `bonghos admin create` spelling remains as a
-  compatibility alias and prints a rename notice.
-- Installations now support up to two Telegram and two Discord notification
-  bots, with four bots total and up to three destinations per bot. Optional
-  replacement-token and DNS fields are collapsed under Show more when
-  editing a bot.
-- Telegram invite links add bots to groups without requesting administrator
-  permissions; only the user running configuration commands must be a group
-  administrator.
-- Overview metrics and the sidebar's live player count now refresh every four
-  seconds. Disk usage remains a cached snapshot measured only when Performance
-  is opened or its storage Refresh button is used.
-
-### Fixed
-
-- Settings no longer renders a literal `null` below Theme for accounts that
-  cannot manage notification bots. The detailed Performance page, its
-  WebSocket topic, and its configuration/storage endpoints are now limited to
-  Owners and Admins instead of appearing for Members and Viewers.
-- When Minecraft stops, crashes, restarts, or leaves stale supervisor state,
-  Bonghos now closes every active player session, reports zero online players,
-  rejects stale Java PID and uptime data, and records the terminal lifecycle
-  event once. Overview player counts and faces also refresh immediately on
-  joins, leaves, reconciled lists, and shutdown.
-- The strict script CSP no longer blocks theme initialization, and an optional
-  Discord REST fallback uses the legacy API hostname only after safe transport
-  failures, without retrying ambiguous message POSTs that could cause
-  duplicates. Safe DNS and timeout details are retained without exposing bot
-  credentials, and REST and Gateway endpoints can be overridden for restricted
-  networks. Testing a bot before connecting a destination now returns a
-  conflict instead of misreporting local setup as an upstream gateway failure.
-- Start, stop, and restart actions use a continuously animated two-orb loading
-  indicator with isolated SVG filter identifiers, while still completing the
-  current animation cycle before displaying the final action icon.
-- Disabled notification bots cannot send test messages; the Web UI disables
-  the action and the API independently rejects direct requests.
-- Server-stop bot notifications are sent as soon as graceful shutdown begins,
-  while fully-started notifications remain tied to Minecraft's ready signal.
-  The later process exit does not send a duplicate notification, and an
-  unexpected crash still produces a stop alert.
-- Discord automatic server detection now requests the standard `GUILDS`
-  Gateway intent required for initial `GUILD_CREATE` backfill. Telegram also
-  remembers a group from any group update the bot can receive, without
-  requiring `/bonghos here` to configure it first.
-- Destination refreshes preserve their display order and first-discovered
-  timestamp, Telegram discovery works before any destination is configured,
-  and provider command failures no longer expose backend details in group chat.
-- Removing the bot from a Telegram group or Discord server now also removes
-  unreachable broadcast targets from that container instead of leaving stale
-  destinations enabled.
-
-- The generated control-plane systemd user service no longer applies
-  capability-derived kernel and control-group hardening that restricted hosts
-  reject with `218/CAPABILITIES`. It remains an unprivileged service with
-  `NoNewPrivileges`, `RestrictSUIDSGID`, and a private temporary directory.
-- Settings no longer crashes when no notification bots exist: the Bots API now
-  returns an empty JSON array and the Web UI also tolerates a legacy `null`
-  response.
-
-## [0.2.0-rc.1] - 2026-08-11
-
-### Security
-
-- Password, authenticator and recovery-code changes require fresh verification
-  with the current password plus TOTP or a one-time recovery code, or with a
-  user-verified passkey. Five-minute action grants are single-use, purpose-bound
-  and tied to the exact browser session. Password and TOTP changes revoke every
-  other session; TOTP replacement keeps the old secret active until the new
-  authenticator is confirmed and then rotates all recovery codes.
-- Login now has a distinct recovery-code mode instead of forcing one-time
-  recovery codes through the six TOTP cells. Numeric-only hexadecimal recovery
-  codes are preserved correctly, and a code is consumed only after the password
-  and account state also pass authentication.
-- WebSocket subscriptions now use an explicit topic allowlist. Activity,
-  backup, schedule and console-command events require their matching backend
-  permissions; unknown topics are rejected instead of inheriting
-  `server.view`.
-- Live WebSocket sessions are disconnected immediately after logout, session
-  revocation, account disable/delete or a role change, and are revalidated
-  every five seconds to cover out-of-process administration.
-- External `.tar.xz`, `.7z` and `.rar` extractors are no longer used for
-  untrusted imports because they wrote to disk before Bonghos could validate
-  archive paths. In-process `.zip`, `.tar`, `.tar.gz` and `.tar.zst` imports
-  remain supported with traversal, link, size, file-count and disk-reserve
-  checks.
-- Session and CSRF cookies now retain secure attributes behind a same-origin
-  HTTPS reverse proxy or tunnel; the CSRF cookie is HttpOnly, JSON request
-  bodies reject trailing values, and the fixed player-avatar proxy refuses
-  redirects.
-- Builds now select Go 1.26.5, `golang-jwt/jwt` is updated to 5.2.2 and
-  `klauspost/compress` to 1.18.7. The audit found no reachable or package-level
-  advisories; the remaining inactive module advisory was removed by the
-  `klauspost/compress` update.
+See [GitHub Releases](https://github.com/Chansovisoth/Bonghos/releases) for the intervening versions.
 
 ### Fixed (reported from a live modded server)
 
@@ -326,31 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   console. Bookkeeping commands are now suppressed from the console stream
   while still being parsed and logged. The suppressible list is closed, so
   nothing can be run invisibly.
-- Generated systemd units omitted hardening present in their reference
-  templates and produced invalid `WorkingDirectory` values for custom Bonghos
-  homes containing spaces. Unit values are now safely escaped and the generated
-  services pass `systemd-analyze verify`.
 
 ### Added
 
-- The Security page now supports changing the current account password,
-  replacing its TOTP authenticator, and viewing recovery-code creation and use
-  metadata without exposing stored code hashes. Recovery codes can be replaced
-  as a complete set whose plaintext is shown once.
-- The installer now creates a managed `~/.local/bin/bonghos` command, including
-  the selected runtime home so custom `--home` installations can use short CLI
-  commands. Update and repair recreate it; uninstall removes only Bonghos's own
-  launcher and never overwrites an unrelated command.
-- WebAuthn passkeys can now be enrolled, renamed and removed from Security, then used
-  for username-free sign-in. Enrollment requires password and TOTP
-  re-verification, discoverable credentials and user verification; the native
-  browser prompt supports the current device, cross-device sign-in and
-  hardware security keys without exposing private key material to Bonghos.
-- Settings can now manage encrypted Telegram and Discord notification bots,
-  including a master enable switch, independent ready/stopped/player-join/
-  player-leave switches, a test-message action, and removal. Ready alerts are
-  emitted only after Minecraft reports that it is fully started, and every
-  lifecycle or player alert names the active server pack.
 - TOTP enrolment now shows a scannable QR code: block characters in the
   terminal during `bonghos setup` and `bonghos admin create`, and an SVG on the
   Web UI activation page. The QR encodes the same `otpauth://` URI as before.
@@ -372,36 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings, explains when a pack regenerates its argument file, and links
   straight to that file in the editor.
 - Vendored `rsc.io/qr` (BSD-3-Clause) under `source/third_party/qr`, consistent
-  with the other locally maintained dependency replacements. QR rendering does
-  not add a browser-side or runtime network dependency.
-
-### Changed
-
-- The embedded Web UI has been expanded across Overview, Performance,
-  Servers, Files, Configuration, Players, Backups, Schedules, Users, Activity,
-  Security and Settings while preserving the compact Bonghos visual language.
-  This includes responsive search/filter controls, table action menus, direct
-  project navigation, light/dark themes and clearer mobile layouts.
-- Overview and Performance now expose host and Java CPU/memory choices,
-  per-core CPU detail, temperature, host/Bonghos storage breakdowns, explicit
-  refresh controls and hoverable history charts. Disk scans occur on page
-  entry or manual refresh rather than every metrics interval.
-- Server management now includes rename, server icon crop/resize, inactive
-  project file/config access, mod-loader and game-version detection, and
-  configuration inputs for common `server.properties` values and JVM argument
-  files.
-- CI and release vulnerability scans target the application package roots
-  explicitly, so ignored developer caches under `source/bin` cannot make a
-  local release audit fail package discovery.
-- CI now enforces ShellCheck warnings for both `setup.sh` and the guarded Web
-  UI integration helper instead of discarding the result.
-- The installer now removes stale embedded Web UI assets, verifies the new
-  provider images, accepts only exact official Git remote URL forms without a
-  warning, and selects the patched Go 1.26.5 toolchain declared by `go.mod`.
-- Updates now stop database writers before taking a private SQLite snapshot,
-  integrity-check and checkpoint without applying migrations, and restore the
-  previous executable, database and configuration if post-migration validation
-  fails. The snapshot also protects existing bot tokens and passkey metadata.
+  with the other vendored dependencies, so builds stay offline-reproducible.
 
 ## [0.1.1] — 2026-08-03
 
@@ -611,8 +298,7 @@ no Docker or containers.
   React, TypeScript, Vite and Tailwind stack originally specified, so the
   project builds reproducibly offline with no JavaScript supply chain. The
   rationale is documented in `source/web/README.md`.
-- Selected Go dependencies are maintained as local replacements under
-  `source/third_party/`; remaining modules are pinned in `go.sum`.
+- Go dependencies are vendored under `source/third_party/`.
 - The SQLite driver requires cgo. Builds must use `CGO_ENABLED=1`; a
   `CGO_ENABLED=0` build compiles and starts but fails on the first database
   access. Cross-compiling for ARM64 needs `gcc-aarch64-linux-gnu`.
@@ -646,9 +332,6 @@ Docker or any container runtime; billing or subscriptions; public registration;
 browser shell access; automatic router, firewall, port-forwarding or tunnel
 configuration; required telemetry.
 
-[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.1...main
-[0.3.0-rc.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.2.0...v0.3.0-rc.1
-[0.2.0]: https://github.com/Chansovisoth/Bonghos/compare/v0.2.0-rc.1...v0.2.0
-[0.2.0-rc.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.1.1...v0.2.0-rc.1
+[Unreleased]: https://github.com/Chansovisoth/Bonghos/compare/v0.3.0-rc.4...main
 [0.1.1]: https://github.com/Chansovisoth/Bonghos/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Chansovisoth/Bonghos/releases/tag/v0.1.0

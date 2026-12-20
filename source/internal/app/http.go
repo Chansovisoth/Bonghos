@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,17 +52,7 @@ func readJSON(r *http.Request, v any, maxBytes int64) error {
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, maxBytes))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return errors.New("request body must contain one JSON value")
-		}
-		return err
-	}
-	return nil
+	return dec.Decode(v)
 }
 
 // secureHeaders sets standard security headers and a CSP suitable for the
@@ -70,13 +62,13 @@ func (a *App) secureHeaders(next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet, noimageindex")
 		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), publickey-credentials-create=(self), publickey-credentials-get=(self)")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		h.Set("Content-Security-Policy",
-			"default-src 'self'; img-src 'self' data: https://minotar.net https://cdn.discordapp.com; style-src 'self' 'unsafe-inline'; "+
-				"script-src 'self' https://challenges.cloudflare.com; connect-src 'self' ws: wss:; "+
-				"frame-src https://challenges.cloudflare.com; frame-ancestors 'none'")
+			"default-src 'self'; img-src 'self' data: https://cdn.discordapp.com; style-src 'self' 'unsafe-inline'; "+
+				"script-src 'self' https://challenges.cloudflare.com; connect-src 'self' ws: wss: https://challenges.cloudflare.com; "+
+				"frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; "+
+				"object-src 'none'; base-uri 'none'; form-action 'self'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -101,28 +93,15 @@ func (a *App) csrfProtect(next http.Handler) http.Handler {
 }
 
 func (a *App) issueCSRF(w http.ResponseWriter, r *http.Request) string {
-	var tok string
-	existing := false
 	if c, err := r.Cookie(csrfCookie); err == nil && len(c.Value) == 64 {
-		tok = c.Value
-		existing = true
-	} else {
-		b := make([]byte, 32)
-		_, _ = rand.Read(b)
-		tok = hex.EncodeToString(b)
+		return c.Value
 	}
-	secure := requestUsesHTTPS(r)
-	// Same-origin GET requests made through a TLS-terminating tunnel may omit
-	// Origin. If a valid cookie already exists, do not reissue it without the
-	// Secure attribute and accidentally downgrade the cookie created at login.
-	// A later HTTPS POST still reissues it as Secure, which also upgrades a token
-	// first obtained from the unauthenticated login page.
-	if existing && !secure {
-		return tok
-	}
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	tok := hex.EncodeToString(b)
 	http.SetCookie(w, &http.Cookie{
 		Name: csrfCookie, Value: tok, Path: "/",
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: secure,
+		SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
 	})
 	return tok
 }
@@ -138,17 +117,6 @@ func (a *App) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		ctx := context.WithValue(r.Context(), ctxUser, u)
 		next(w, r.WithContext(ctx))
 	}
-}
-
-func (a *App) requireOwner(next http.HandlerFunc) http.HandlerFunc {
-	return a.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		u := currentUser(r)
-		if u == nil || u.Role != authorization.RoleOwner {
-			writeErr(w, http.StatusForbidden, errors.New("owner access required"))
-			return
-		}
-		next(w, r)
-	})
 }
 
 func (a *App) sessionUser(r *http.Request) (*auth.User, error) {
@@ -171,45 +139,19 @@ func (a *App) requirePerm(p authorization.Permission, next http.HandlerFunc) htt
 	})
 }
 
-func (a *App) requireAnyPerm(permissions []authorization.Permission, next http.HandlerFunc) http.HandlerFunc {
-	return a.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		u := currentUser(r)
-		for _, permission := range permissions {
-			if u != nil && a.hasPermission(u.Role, permission) {
-				next(w, r)
-				return
-			}
-		}
-		writeErr(w, http.StatusForbidden, errors.New("permission denied"))
-	})
-}
-
 func (a *App) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteStrictMode,
-		Secure: requestUsesHTTPS(r), Expires: expires,
+		Secure: r.TLS != nil, Expires: expires,
 	})
 }
 
-func (a *App) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+func (a *App) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: "", Path: "/",
-		HttpOnly: true, Secure: requestUsesHTTPS(r), MaxAge: -1, SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, MaxAge: -1, SameSite: http.SameSiteStrictMode,
 	})
-}
-
-// requestUsesHTTPS recognizes direct TLS and a same-origin HTTPS request made
-// through a local reverse proxy or tunnel. It deliberately does not trust
-// forwarding headers, which an exposed client could forge when Bonghos is
-// bound directly.
-func requestUsesHTTPS(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	origin := r.Header.Get("Origin")
-	u, err := url.Parse(origin)
-	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, r.Host)
 }
 
 // spaHandler serves the embedded frontend, falling back to index.html for
@@ -245,4 +187,63 @@ func remoteIP(r *http.Request) string {
 		host = host[:i]
 	}
 	return host
+}
+
+type serverTargetKey struct{}
+
+func (a *App) serverRoute(mux *http.ServeMux, method, legacy, endpoint string,
+	permission authorization.Permission, handler http.HandlerFunc) {
+	target := a.requirePerm(permission, func(w http.ResponseWriter, r *http.Request) {
+		inst, err := a.requestInstance(r)
+		if err != nil && r.PathValue("serverID") != "" {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		if inst != nil && method != http.MethodGet &&
+			(strings.HasPrefix(endpoint, "files/") || strings.HasPrefix(endpoint, "configuration/")) {
+			release, err := operations.ServerLock(a.Home, inst.ID)
+			if err != nil {
+				writeErr(w, 409, err)
+				return
+			}
+			defer release()
+			inst, err = a.Instances.ByID(inst.ID)
+			if err != nil {
+				writeErr(w, http.StatusNotFound, err)
+				return
+			}
+			if err := a.checkStorage(inst); err != nil {
+				writeErr(w, 409, err)
+				return
+			}
+		}
+		handler(w, r.WithContext(context.WithValue(r.Context(), serverTargetKey{}, inst)))
+	})
+	mux.HandleFunc(method+" "+legacy, target)
+	mux.HandleFunc(method+" /api/servers/{serverID}/"+endpoint, target)
+}
+
+func (a *App) requestServerID(r *http.Request) int64 {
+	inst, _ := a.requestInstance(r)
+	if inst == nil {
+		return 0
+	}
+	return inst.ID
+}
+
+func (a *App) requestInstance(r *http.Request) (*instance.Instance, error) {
+	if inst, ok := r.Context().Value(serverTargetKey{}).(*instance.Instance); ok {
+		if inst == nil {
+			return nil, errors.New("no active server project selected")
+		}
+		return inst, nil
+	}
+	if raw := r.PathValue("serverID"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, errors.New("invalid server ID")
+		}
+		return a.Instances.ByID(id)
+	}
+	return a.activeInstance()
 }

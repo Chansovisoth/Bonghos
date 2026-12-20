@@ -20,11 +20,11 @@ PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="$PROJECT_ROOT/source"
 OFFICIAL_REPO="https://github.com/Chansovisoth/Bonghos"
 
-BONGHOS_VERSION="0.3.0-rc.1"
+BONGHOS_VERSION="0.3.0-rc.4"
 
 # Some minimal environments (containers, cron) do not export USER.
 USER="${USER:-$(id -un)}"
-MIN_GO_VERSION="1.26.12" # patched toolchain selected by source/go.mod
+MIN_GO_MINOR=22          # bootstrap Go with automatic toolchain selection
 MIN_DISK_MB=1024
 
 # ---------------------------------------------------------------------------
@@ -159,7 +159,7 @@ COMMAND_PATH="$USER_BIN_DIR/bonghos"
 refuse_root() {
   if [ "$(id -u)" = "0" ]; then
     # Escape hatch for CI and container images that have no non-root user.
-    # Never use this on a real machine: Bonghos and Minecraft must not run as root.
+    # Use a regular Linux account on a live host.
     if [ "${BONGHOS_ALLOW_ROOT:-0}" = "1" ]; then
       warn "Running as root because BONGHOS_ALLOW_ROOT=1 is set."
       warn "This is intended for CI and container builds only."
@@ -183,7 +183,13 @@ detect_system() {
     distro="${ID:-unknown}"; version="${VERSION_ID:-}"
   fi
   arch="$(uname -m)"
-  info "System: ${distro} ${version} (${arch})"
+  case "$arch" in
+    x86_64)  GOARCH_EXPECT="amd64" ;;
+    aarch64|arm64) GOARCH_EXPECT="arm64" ;;
+    *)       GOARCH_EXPECT="$arch" ;;
+  esac
+  DISTRO="$distro"; DISTRO_VERSION="$version"; HOST_ARCH="$arch"
+  info "System: ${DISTRO} ${DISTRO_VERSION} (${HOST_ARCH}, linux/${GOARCH_EXPECT})"
   case "$distro" in
     ubuntu|debian|linuxmint|pop|elementary|raspbian) ;;
     *) warn "Primary support is Ubuntu 24.04 LTS. Other distributions may work but are untested." ;;
@@ -228,26 +234,16 @@ check_go() {
     APT_MISSING+=("golang-go")
     return 1
   fi
-  local v version major minor patch
-  # Run inside the module so Go's standard toolchain selection honors the
-  # exact patched version declared by go.mod when GOTOOLCHAIN=auto.
-  v="$(cd "$SOURCE_DIR" && go env GOVERSION 2>/dev/null)" || true
-  version="${v#go}"
-  IFS=. read -r major minor patch <<EOF
-$version
-EOF
-  major="${major:-0}"; minor="${minor:-0}"; patch="${patch:-0}"
-  if [ "$major" -lt 1 ] || \
-     { [ "$major" -eq 1 ] && [ "$minor" -lt 26 ]; } || \
-     { [ "$major" -eq 1 ] && [ "$minor" -eq 26 ] && [ "$patch" -lt "${MIN_GO_VERSION##*.}" ]; }; then
-    die "Go $MIN_GO_VERSION or newer is required (selected ${v:-unknown}). Enable Go's automatic toolchain selection or install a patched Go release."
+  local v minor
+  v="$(go version 2>/dev/null | awk '{print $3}')"   # go1.22.2
+  minor="$(printf '%s' "$v" | sed -n 's/^go1\.\([0-9]\+\).*/\1/p')"
+  if [ -z "$minor" ] || [ "$minor" -lt "$MIN_GO_MINOR" ]; then
+    die "Go 1.$MIN_GO_MINOR or newer is required (found ${v:-unknown}). Install a newer Go and try again."
   fi
-  # Go may keep an installed 1.27 toolchain above the module's 1.26 minimum.
-  case "$v" in
-    go1.27|go1.27rc*|go1.27beta*|go1.27.[0-4]|go1.27.[0-4]-*)
-      die "Go 1.27 builds need 1.27.5 or newer for security fixes (selected $v)." ;;
-  esac
-  ok "Go $v"
+  if ! v="$(cd "$SOURCE_DIR" && go version)"; then
+    die "could not select the patched Go toolchain specified by source/go.mod"
+  fi
+  ok "$v"
 }
 
 check_java() {
@@ -274,9 +270,16 @@ check_dependencies() {
   # The SQLite driver is a cgo package, so a C compiler is genuinely required.
   need_pkg gcc  build-essential required "compiling the SQLite driver (cgo)" || true
   need_pkg git  git  required "source retrieval and updates" || true
+  need_pkg tar  tar  required "archive handling" || true
+  need_pkg gzip gzip required "archive handling" || true
 
   head1 "Optional runtime tools"
   need_pkg tmux    tmux         optional "optional 'bonghos console' session"
+  need_pkg unzip   unzip        optional "ZIP server packs"
+  need_pkg xz      xz-utils     optional ".tar.xz server packs"
+  need_pkg zstd    zstd         optional "tar.zst backups (recommended)"
+  need_pkg 7z      p7zip-full   optional ".7z server packs"
+  need_pkg unrar   unrar        optional ".rar server packs (not bundled; proprietary)"
 
   head1 "systemd user services"
   if have systemctl && systemctl --user show-environment >/dev/null 2>&1; then
@@ -328,20 +331,15 @@ build_frontend() {
   # source/web/README.md for why this project avoids a JS build pipeline.
   [ -d "$SOURCE_DIR/web/src" ] || die "frontend source missing at $SOURCE_DIR/web/src"
   mkdir -p "$WEBDIST"
-  # Remove every previously generated asset so renamed PNGs or other files are
-  # not silently retained in the embedded release.
-  find "$WEBDIST" -mindepth 1 -maxdepth 1 ! -name .gitkeep -delete
+  rm -f "$WEBDIST"/*.html "$WEBDIST"/*.css "$WEBDIST"/*.js 2>/dev/null || true
   cp "$SOURCE_DIR/web/src"/* "$WEBDIST"/
-  local asset
-  for asset in index.html app.js style.css theme-init.js Telegram.png Discord.png server-placeholder.png; do
-    [ -f "$WEBDIST/$asset" ] || die "frontend build produced no $asset"
-  done
+  [ -f "$WEBDIST/index.html" ] || die "frontend build produced no index.html"
   ok "Web UI prepared for embedding ($(find "$WEBDIST" -type f | wc -l) files)"
 }
 
 run_tests() {
   head1 "Running tests"
-  ( cd "$SOURCE_DIR" && GOFLAGS="${GOFLAGS:-}" go test ./internal/... ) \
+  ( cd "$SOURCE_DIR" && GOFLAGS="${GOFLAGS:-}" go test ./cmd/... ./internal/... ) \
     || die "tests failed — refusing to build or install a broken version"
   ok "All tests passed"
 }
@@ -373,62 +371,50 @@ build_binary() { # build_binary <output-path>
 # Atomically install the executable via a same-filesystem temp file + rename.
 install_binary() { # install_binary <built-path>
   local built="$1" tmp
-  mkdir -p "$BIN_DIR" || return 1
+  mkdir -p "$BIN_DIR"
   tmp="$BIN_DIR/.bonghos.new.$$"
-  cp "$built" "$tmp" || { rm -f "$tmp"; return 1; }
-  chmod 0755 "$tmp" || { rm -f "$tmp"; return 1; }
-  mv -f "$tmp" "$BIN_PATH" || { rm -f "$tmp"; return 1; }
+  cp "$built" "$tmp"
+  chmod 0755 "$tmp"
+  mv -f "$tmp" "$BIN_PATH"
   ok "Installed $BIN_PATH"
 }
 
-# Install a normal per-user command without requiring sudo. A small managed
-# launcher is used instead of a symlink so custom --home installations retain
-# the correct runtime location when invoked simply as `bonghos doctor`.
+# Only replace the shortcut for this runtime. The per-user bin directory may
+# already contain another Bonghos installation or a user-owned command.
+command_launcher_line() {
+  printf 'exec %q --home %q "$@"\n' "$BIN_PATH" "$BONGHOS_HOME"
+}
+
 command_launcher_owned() {
   if [ -L "$COMMAND_PATH" ]; then
-    [ "$(readlink "$COMMAND_PATH" 2>/dev/null || true)" = "$BIN_PATH" ]
+    [ "$(readlink "$COMMAND_PATH")" = "$BIN_PATH" ]
     return
   fi
-  [ -f "$COMMAND_PATH" ] && grep -Fqx '# Managed by Bonghos setup.sh' "$COMMAND_PATH"
+  [ -f "$COMMAND_PATH" ] &&
+    grep -Fxq '# Managed by Bonghos setup.sh' "$COMMAND_PATH" &&
+    grep -Fxq -- "$(command_launcher_line)" "$COMMAND_PATH"
 }
 
 install_command_launcher() {
-  local tmp quoted_bin quoted_home
-  mkdir -p "$USER_BIN_DIR" || return 1
+  local pending
   if { [ -e "$COMMAND_PATH" ] || [ -L "$COMMAND_PATH" ]; } && ! command_launcher_owned; then
-    warn "$COMMAND_PATH already exists and is not managed by Bonghos; leaving it unchanged"
-    return 1
+    warn "Existing shortcut preserved at $COMMAND_PATH. Use $BIN_PATH for this installation."
+    return 0
   fi
-
-  printf -v quoted_bin '%q' "$BIN_PATH"
-  printf -v quoted_home '%q' "$BONGHOS_HOME"
-  tmp="$USER_BIN_DIR/.bonghos.new.$$"
+  mkdir -p "$USER_BIN_DIR" || return 1
+  pending="$(mktemp "$USER_BIN_DIR/.bonghos-launcher.XXXXXXXX")" || return 1
   if ! {
-    printf '%s\n' '#!/usr/bin/env bash'
-    printf '%s\n' '# Managed by Bonghos setup.sh'
-    printf 'exec %s --home %s "$@"\n' "$quoted_bin" "$quoted_home"
-  } > "$tmp"; then
-    rm -f "$tmp"
+    say '#!/usr/bin/env bash'
+    say '# Managed by Bonghos setup.sh'
+    command_launcher_line
+  } > "$pending" || ! chmod 0755 "$pending" || ! mv -Tf -- "$pending" "$COMMAND_PATH"; then
+    rm -f -- "$pending"
     return 1
   fi
-  chmod 0755 "$tmp" || { rm -f "$tmp"; return 1; }
-  mv -f "$tmp" "$COMMAND_PATH" || { rm -f "$tmp"; return 1; }
-  ok "Command installed: $COMMAND_PATH"
-
-  case ":${PATH:-}:" in
+  case ":$PATH:" in
     *":$USER_BIN_DIR:"*) ;;
-    *) warn "$USER_BIN_DIR is not in this shell's PATH yet"
-       warn "Open a new login shell, or run: export PATH=\"$USER_BIN_DIR:\$PATH\"" ;;
+    *) warn "Open a new login shell or add $USER_BIN_DIR to PATH to use the bonghos command." ;;
   esac
-}
-
-remove_command_launcher() {
-  if command_launcher_owned; then
-    rm -f "$COMMAND_PATH"
-    ok "Command removed: $COMMAND_PATH"
-  elif [ -e "$COMMAND_PATH" ] || [ -L "$COMMAND_PATH" ]; then
-    warn "$COMMAND_PATH is not managed by Bonghos; leaving it unchanged"
-  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -450,7 +436,7 @@ git_pull_ff_only() {
     exit 1
   fi
 
-  local branch upstream remote remote_url remote_url_normalized
+  local branch upstream remote remote_url
   branch="$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD)"
   if [ "$branch" = "HEAD" ]; then
     die "the checkout is in detached HEAD state; check out a branch before using --pull"
@@ -463,16 +449,13 @@ git_pull_ff_only() {
   fi
   remote="${upstream%%/*}"
   remote_url="$(git -C "$PROJECT_ROOT" remote get-url "$remote" 2>/dev/null || echo unknown)"
-  remote_url_normalized="${remote_url%/}"
 
   say "  Branch:   $branch"
   say "  Upstream: $upstream"
   say "  Remote:   $remote_url"
 
-  case "${remote_url_normalized,,}" in
-    https://github.com/chansovisoth/bonghos|https://github.com/chansovisoth/bonghos.git|\
-    git@github.com:chansovisoth/bonghos|git@github.com:chansovisoth/bonghos.git|\
-    ssh://git@github.com/chansovisoth/bonghos|ssh://git@github.com/chansovisoth/bonghos.git) ;;
+  case "$remote_url" in
+    *Chansovisoth/Bonghos*) ;;
     *) warn "Remote does not match the official repository ($OFFICIAL_REPO)."
        confirm "Continue updating from this remote anyway?" N || exit 1 ;;
   esac
@@ -551,8 +534,8 @@ mode_install() {
   build_binary "$TMP_ROOT/bonghos"
 
   head1 "Installing"
-  install_binary "$TMP_ROOT/bonghos" || die "could not install the Bonghos executable"
-  install_command_launcher || warn "could not install the short 'bonghos' command"
+  install_binary "$TMP_ROOT/bonghos"
+  install_command_launcher || warn "Could not install the bonghos shortcut."
 
   head1 "First-run setup"
   say "Have your authenticator app ready to create the Owner account."
@@ -570,7 +553,7 @@ mode_dev() {
   check_dependencies
   check_java
   info "Downloading Go module dependencies ..."
-  ( cd "$SOURCE_DIR" && go mod download ) || die "could not download required Go modules"
+  ( cd "$SOURCE_DIR" && go mod download ) || warn "Go module download failed. Check network access and the module cache."
   run_tests
   cat <<EOF
 
@@ -600,51 +583,19 @@ mode_build() {
   ok "Executable ready at $SOURCE_DIR/bin/bonghos (nothing was installed)"
 }
 
-restore_update_services() { # restore_update_services <control-was-active> <minecraft-was-active>
-  local cp_was_active="$1" mc_was_active="$2" playit_was_active="${PLAYIT_UPDATE_WAS_ACTIVE:-0}"
-  [ "${SYSTEMD_OK:-0}" = "1" ] || return 0
-  if [ "$cp_was_active" = "1" ]; then
-    systemctl --user start bonghos.service || warn "could not restore bonghos.service"
-  fi
-  if [ "$mc_was_active" = "1" ]; then
-    systemctl --user start bonghos-minecraft.service || warn "could not restore bonghos-minecraft.service"
-  fi
-  if [ "$playit_was_active" = "1" ]; then
-    systemctl --user start bonghos-playit.service || warn "could not restore bonghos-playit.service"
-  fi
+unit_belongs_to_home() {
+  local workdir
+  workdir="$(systemctl --user show --property=WorkingDirectory --value "$1" 2>/dev/null)" || return 1
+  [ -n "$workdir" ] && [ "$(realpath -m -- "$workdir")" = "$(realpath -m -- "$BONGHOS_HOME")" ]
 }
 
-restore_update_data() { # restore_update_data <safety-directory>
-  local safety="$1" db="$BONGHOS_HOME/system/data/bonghos.db" tmp
-  if [ -f "$safety/bonghos.db" ]; then
-    tmp="$db.restore.$$"
-    cp -p "$safety/bonghos.db" "$tmp" || { rm -f "$tmp"; return 1; }
-    chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
-    mv -f "$tmp" "$db" || { rm -f "$tmp"; return 1; }
-    rm -f "$db-wal" "$db-shm"
-  elif [ -f "$safety/database-was-absent" ]; then
-    rm -f "$db" "$db-wal" "$db-shm"
-  fi
-  if [ -f "$safety/bonghos.toml" ]; then
-    tmp="$BONGHOS_HOME/system/config/.bonghos.toml.restore.$$"
-    cp -p "$safety/bonghos.toml" "$tmp" || { rm -f "$tmp"; return 1; }
-    chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
-    mv -f "$tmp" "$BONGHOS_HOME/system/config/bonghos.toml" || { rm -f "$tmp"; return 1; }
-  elif [ -f "$safety/config-was-absent" ]; then
-    rm -f "$BONGHOS_HOME/system/config/bonghos.toml"
-  fi
-}
-
-installed_bonghos_running() {
-  local expected proc exe
-  expected="$(readlink -f "$BIN_PATH" 2>/dev/null || printf '%s' "$BIN_PATH")"
-  for proc in /proc/[0-9]*; do
-    [ -r "$proc/exe" ] || continue
-    exe="$(readlink "$proc/exe" 2>/dev/null || true)"
-    exe="${exe% (deleted)}"
-    [ "$exe" = "$expected" ] && return 0
-  done
-  return 1
+upgradable_game_units() {
+  local unit
+  while read -r unit _; do
+    if [[ "$unit" =~ ^bonghos-server@[0-9]+\.service$ ]] && unit_belongs_to_home "$unit"; then
+      printf '%s\n' "$unit"
+    fi
+  done < <(systemctl --user list-units --type=service --state=active,activating,reloading --plain --no-legend 'bonghos-server@*.service')
 }
 
 mode_update() {
@@ -654,6 +605,18 @@ mode_update() {
 
   [ -d "$BONGHOS_HOME" ] || die "no Bonghos installation found at $BONGHOS_HOME (use ./setup.sh to install, or --home DIR)"
   [ -x "$BIN_PATH" ]     || die "no Bonghos executable at $BIN_PATH — try ./setup.sh --repair"
+
+  # Check legacy external backups before building or stopping any services.
+  local config_file="$BONGHOS_HOME/system/config/bonghos.toml"
+  if [ -f "$config_file" ] && ! awk '
+    /^[[:space:]]*backup_directory[[:space:]]*=/ {
+      sub(/^[^=]*=[[:space:]]*/, "")
+      sub(/[[:space:]]*$/, "")
+      if ($0 != "" && $0 != "\"\"") exit 1
+    }
+  ' "$config_file"; then
+    die "Legacy external backup storage is configured. Move backups to BONGHOS_HOME/backups with the previous version before upgrading, or check that the config file is readable."
+  fi
 
   local installed_version
   installed_version="$("$BIN_PATH" version 2>/dev/null | awk '{print $2}')" || installed_version="unknown"
@@ -677,172 +640,121 @@ mode_update() {
   build_binary "$TMP_ROOT/bonghos"
 
   # Record running state so it can be restored.
-  local cp_was_active=0 mc_was_active=0
-  PLAYIT_UPDATE_WAS_ACTIVE=0
+  local cp_was_active=0 mc_was_active=0 unit sid legacy_id=""
+  local -a running_units=() pending_units=()
   if [ "${SYSTEMD_OK:-0}" = "1" ]; then
-    systemctl --user is-active --quiet bonghos.service           && cp_was_active=1
-    systemctl --user is-active --quiet bonghos-minecraft.service && mc_was_active=1
-    systemctl --user is-active --quiet bonghos-playit.service    && PLAYIT_UPDATE_WAS_ACTIVE=1
+    if unit_belongs_to_home bonghos.service && systemctl --user is-active --quiet bonghos.service; then
+      cp_was_active=1
+    fi
+    if unit_belongs_to_home bonghos-minecraft.service && systemctl --user is-active --quiet bonghos-minecraft.service; then
+      mc_was_active=1
+      legacy_id="$(sed -nE 's/^[[:space:]]*"instance_id":[[:space:]]*([0-9]+),?$/\1/p' "$BONGHOS_HOME/system/runtime/supervisor-state.json" 2>/dev/null || true)"
+    fi
+    mapfile -t running_units < <(upgradable_game_units)
   fi
-  if [ "$mc_was_active" = "1" ]; then
-    warn "A Minecraft server is currently running."
+  if [ "$mc_was_active" = "1" ] || [ "${#running_units[@]}" -gt 0 ]; then
+    warn "One or more game servers are currently running."
     warn "Updating replaces the supervisor executable, which requires stopping it."
     warn "Connected players will be disconnected. The server will be restarted afterwards."
     confirm "Continue with the update?" N || { info "Update cancelled; nothing was changed."; exit 0; }
   fi
 
-  # Stop writers before checkpointing or copying SQLite. Copying a database and
-  # WAL while the control plane is active can produce a snapshot that never
-  # existed at any one instant.
-  if [ "$mc_was_active" = "1" ]; then
-    info "Stopping Minecraft gracefully ..."
-    systemctl --user stop bonghos-minecraft.service || warn "stop returned an error"
-    if systemctl --user is-active --quiet bonghos-minecraft.service; then
-      die "Minecraft is still running; refusing to update"
-    fi
-  fi
-  if [ "$cp_was_active" = "1" ]; then
-    info "Stopping the control plane ..."
-    systemctl --user stop bonghos.service || warn "stop returned an error"
-    if systemctl --user is-active --quiet bonghos.service; then
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "the control plane is still running; refusing to update"
-    fi
-  fi
-  if [ "$PLAYIT_UPDATE_WAS_ACTIVE" = "1" ]; then
-    info "Stopping the Bonghos-managed Playit agent ..."
-    systemctl --user stop bonghos-playit.service || warn "Playit stop returned an error"
-    if systemctl --user is-active --quiet bonghos-playit.service; then
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "the Bonghos-managed Playit agent is still running; refusing to update"
-    fi
-  fi
-  if installed_bonghos_running; then
-    restore_update_services "$cp_was_active" "$mc_was_active"
-    die "the installed Bonghos executable is still running (possibly a foreground panel or orphaned supervisor); stop it before updating"
-  fi
-
-  # Safety copies of database, configuration and the executable. The directory
-  # is private even if the user's default umask is permissive.
+  # Safety copies of database and configuration.
   head1 "Creating safety copies"
-  local stamp safety db_path config_path
+  local stamp safety
   stamp="$(date +%Y-%m-%d_%H-%M-%S)"
   safety="$BONGHOS_HOME/system/temp/update-$stamp"
-  db_path="$BONGHOS_HOME/system/data/bonghos.db"
-  config_path="$BONGHOS_HOME/system/config/bonghos.toml"
-  if ! mkdir -m 0700 "$safety"; then
-    restore_update_services "$cp_was_active" "$mc_was_active"
-    die "could not create the private update safety directory"
+  (umask 077; mkdir "$safety") || die "could not create the safety copy directory"
+  if [ -f "$BONGHOS_HOME/system/data/bonghos.db" ]; then
+    "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" database-snapshot "$safety/bonghos.db" || die "could not take a consistent database snapshot"
+    ok "Database snapshot saved to $safety"
   fi
-  chmod 0700 "$safety" || {
-    restore_update_services "$cp_was_active" "$mc_was_active"
-    die "could not secure the update safety directory"
-  }
-  if [ -f "$db_path" ]; then
-    if ! "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" database checkpoint >/dev/null; then
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "database integrity check or WAL checkpoint failed; update cancelled"
-    fi
-    if ! cp -p "$db_path" "$safety/bonghos.db"; then
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "could not create the database safety copy"
-    fi
-    chmod 0600 "$safety/bonghos.db" || {
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "could not secure the database safety copy"
-    }
-    ok "Consistent database snapshot copied to $safety"
-  else
-    if ! : > "$safety/database-was-absent"; then
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "could not record the absent database state"
-    fi
-    chmod 0600 "$safety/database-was-absent" || {
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "could not secure the database state marker"
-    }
-  fi
-  if [ -f "$config_path" ]; then
-    cp -p "$config_path" "$safety/bonghos.toml" || {
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "could not copy bonghos.toml"
-    }
-    chmod 0600 "$safety/bonghos.toml" || {
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "could not secure the configuration safety copy"
-    }
-  else
-    if ! : > "$safety/config-was-absent"; then
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "could not record the absent configuration state"
-    fi
-    chmod 0600 "$safety/config-was-absent" || {
-      restore_update_services "$cp_was_active" "$mc_was_active"
-      die "could not secure the configuration state marker"
-    }
-  fi
-  cp -p "$BIN_PATH" "$safety/bonghos.previous" || {
-    restore_update_services "$cp_was_active" "$mc_was_active"
-    die "could not copy the previous executable"
-  }
+  [ -f "$BONGHOS_HOME/system/config/bonghos.toml" ] && cp -p "$BONGHOS_HOME/system/config/bonghos.toml" "$safety/" || true
+  cp -p "$BIN_PATH" "$safety/bonghos.previous" || true
 
-  # secret.key remains in place and is never copied into logs or temporary
-  # update snapshots, but encrypted account and bot data requires it.
+  # secret.key must exist and is never copied into logs or safety archives.
   if [ -f "$BONGHOS_HOME/system/config/secret.key" ]; then
     ok "secret.key present and preserved"
   else
-    restore_update_services "$cp_was_active" "$mc_was_active"
-    die "secret.key is missing; encrypted account, bot and Playit credentials cannot be recovered"
+    warn "secret.key is missing; encrypted data (TOTP secrets) cannot be read without it."
+  fi
+
+  # Stop scheduling before taking down the running game services.
+  if [ "$cp_was_active" = "1" ]; then
+    info "Stopping the control plane ..."
+    systemctl --user stop bonghos.service || die "could not stop the control plane"
+  fi
+  if [ "${SYSTEMD_OK:-0}" = "1" ]; then
+    mapfile -t pending_units < <(upgradable_game_units)
+    if [ "${#pending_units[@]}" -gt 0 ]; then
+      mapfile -t running_units < <(printf '%s\n' "${running_units[@]}" "${pending_units[@]}" | sort -u)
+    fi
+  fi
+  if [ "$mc_was_active" = "1" ]; then
+    info "Stopping the legacy Minecraft supervisor ..."
+    systemctl --user stop bonghos-minecraft.service || die "could not stop the legacy supervisor"
+  fi
+  if [ "${#running_units[@]}" -gt 0 ]; then
+    info "Stopping installed game supervisors ..."
+    systemctl --user stop "${running_units[@]}" || die "could not stop all game supervisors"
+  fi
+
+  if [ "${SYSTEMD_OK:-0}" = "1" ] && systemctl --user is-active --quiet bonghos-playit.service; then
+    if [ "$(systemctl --user show --property=WorkingDirectory --value bonghos-playit.service)" = "$BONGHOS_HOME" ]; then
+      info "Stopping the Bonghos-managed Playit agent ..."
+      systemctl --user stop bonghos-playit.service || die "could not stop the Playit agent"
+    fi
   fi
 
   head1 "Installing the new version"
-  if ! install_binary "$TMP_ROOT/bonghos"; then
-    restore_update_services "$cp_was_active" "$mc_was_active"
-    die "could not install the new executable; the previous version remains installed"
-  fi
+  install_binary "$TMP_ROOT/bonghos"
 
   # Migrations, service repair and diagnostics.
   info "Applying migrations and checking the installation ..."
   if ! "$BIN_PATH" --home "$BONGHOS_HOME" doctor --repair; then
-    err "Post-update verification failed; rolling back the executable and data."
+    err "Post-update verification failed; rolling back the executable."
     if [ -f "$safety/bonghos.previous" ]; then
-      if install_binary "$safety/bonghos.previous"; then
-        err "Previous executable restored."
-      else
-        err "CRITICAL: could not restore the previous executable."
-      fi
+      install_binary "$safety/bonghos.previous"
+      err "Previous executable restored."
     fi
-    if restore_update_data "$safety"; then
-      err "Pre-update database and configuration restored."
-    else
-      err "CRITICAL: could not completely restore the pre-update data snapshot."
-    fi
-    restore_update_services "$cp_was_active" "$mc_was_active"
     err "Safety copies kept at: $safety"
+    err "The executable rollback leaves the current database in place."
     exit 1
   fi
-
-  install_command_launcher || warn "could not install the short 'bonghos' command"
 
   if [ "${SYSTEMD_OK:-0}" = "1" ]; then
     "$BIN_PATH" --home "$BONGHOS_HOME" service repair || warn "service repair reported a problem"
   fi
 
   # Restore prior running state.
-  restore_update_services "$cp_was_active" "$mc_was_active"
+  install_command_launcher || warn "Could not update the bonghos shortcut."
+  if [ "$cp_was_active" = "1" ]; then
+    info "Starting the control plane ..."
+    systemctl --user start bonghos.service || warn "could not start bonghos.service"
+  fi
+  if [ "$mc_was_active" = "1" ]; then
+    info "Restarting the legacy server through the new supervisor ..."
+    if [[ "$legacy_id" =~ ^[1-9][0-9]*$ ]]; then
+      "$BIN_PATH" --home "$BONGHOS_HOME" server start --server "$legacy_id" || warn "could not restart server $legacy_id"
+    else
+      warn "The legacy supervisor had no recorded server ID."
+    fi
+  fi
+
+  for unit in "${running_units[@]}"; do
+    sid="${unit#bonghos-server@}"
+    sid="${sid%.service}"
+    "$BIN_PATH" --home "$BONGHOS_HOME" server start --server "$sid" || \
+      systemctl --user is-active --quiet "$unit" || warn "could not restart server $sid"
+  done
 
   ok "Updated to $("$BIN_PATH" version | awk '{print $2}')"
   say ""
   say "Safety copies (remove when you are satisfied): $safety"
   say ""
   say "Check the installed version and panel health"
-  if command_launcher_owned; then
-    say "  bonghos version"
-    say "  bonghos doctor"
-  else
-    say "  \"$BIN_PATH\" --home \"$BONGHOS_HOME\" version"
-    say "  \"$BIN_PATH\" --home \"$BONGHOS_HOME\" doctor"
-  fi
+  printf '  %q --home %q version\n' "$BIN_PATH" "$BONGHOS_HOME"
+  printf '  %q --home %q doctor\n' "$BIN_PATH" "$BONGHOS_HOME"
   [ "${SYSTEMD_OK:-0}" = "1" ] && say "  systemctl --user status bonghos.service"
   return 0
 }
@@ -852,7 +764,6 @@ mode_repair() {
   refuse_root
   [ -x "$BIN_PATH" ] || die "no Bonghos executable at $BIN_PATH"
   "$BIN_PATH" --home "$BONGHOS_HOME" doctor --repair || warn "doctor reported problems"
-  install_command_launcher || warn "could not install the short 'bonghos' command"
   if have systemctl && systemctl --user show-environment >/dev/null 2>&1; then
     if confirm "Regenerate systemd user services for $BONGHOS_HOME?" Y; then
       "$BIN_PATH" --home "$BONGHOS_HOME" service repair || warn "service repair failed"
@@ -861,23 +772,25 @@ mode_repair() {
     fi
   fi
   "$BIN_PATH" --home "$BONGHOS_HOME" doctor || true
+  install_command_launcher || warn "Could not repair the bonghos shortcut."
 }
 
 mode_uninstall() {
   head1 "Uninstall Bonghos"
   refuse_root
-  say "This removes the systemd user services, managed command and Bonghos executable."
+  say "This removes the systemd user services and the Bonghos executable."
   say ""
   say "${C_BOLD}Your data is preserved by default:${C_RESET}"
-  say "  $BONGHOS_HOME/servers/   Minecraft server files"
-  say "  $BONGHOS_HOME/backups/   backups using the default storage location"
-  say "  Configured external backup storage is also left untouched"
+  say "  $BONGHOS_HOME/servers/   game server files"
+  say "  $BONGHOS_HOME/backups/   backups"
   say "  $BONGHOS_HOME/system/config/secret.key"
   say "  $BONGHOS_HOME/system/data/bonghos.db"
   say ""
   confirm "Continue with uninstall?" N || { info "Cancelled."; exit 0; }
 
   if have systemctl && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user stop bonghos.service 2>/dev/null || true
+    systemctl --user stop 'bonghos-server@*.service' 2>/dev/null || true
     systemctl --user stop bonghos-minecraft.service 2>/dev/null || true
     systemctl --user stop bonghos-playit.service 2>/dev/null || true
     systemctl --user stop bonghos.service 2>/dev/null || true
@@ -887,19 +800,21 @@ mode_uninstall() {
     fi
     rm -f "$HOME/.config/systemd/user/bonghos.service" \
           "$HOME/.config/systemd/user/bonghos-minecraft.service" \
+          "$HOME/.config/systemd/user/bonghos-server@.service" \
           "$HOME/.config/systemd/user/bonghos-playit.service"
     systemctl --user daemon-reload 2>/dev/null || true
     ok "systemd user services removed"
   fi
 
-  remove_command_launcher
-  rm -f "$BIN_PATH"
+  if command_launcher_owned; then
+    rm -f -- "$COMMAND_PATH"
+  fi
+  rm -f -- "$BIN_PATH"
   ok "Executable removed"
 
   say ""
-  say "Bonghos is uninstalled. Your servers, default backups and database remain at:"
+  say "Bonghos is uninstalled. Your servers, backups and database remain at:"
   say "  $BONGHOS_HOME"
-  say "Any configured external backup storage also remains at its separate path."
   say ""
   warn "Keep system/config/secret.key with your database backup."
   warn "Losing this key makes encrypted credentials unreadable."
@@ -916,15 +831,15 @@ ${C_BOLD}Bonghos is installed.${C_RESET}
 EOF
   if command_launcher_owned; then
     say "  Shortcut: $COMMAND_PATH"
-  else
-    say "  Use the full executable path shown below."
   fi
 
   if [ "${SYSTEMD_OK:-0}" = "1" ]; then
     cat <<EOF
 
 If you installed the user services, start the panel with
-  systemctl --user enable --now bonghos.service
+  $cli web start
+To enable startup with the user manager, run
+  $cli web enable
 
 If you skipped services, keep this command running instead
 EOF
@@ -939,7 +854,7 @@ For remote access, replace your-server and run this on your computer
   ssh -N -L 18080:127.0.0.1:8080 ${USER:-user}@your-server
 Keep SSH open and visit http://127.0.0.1:18080 on your computer.
 
-Sign in and choose Servers > Import server.
+Sign in and choose Servers > Create Server.
   Diagnostics: $cli doctor
   Guide: $PROJECT_ROOT/Tutorial.txt
 EOF

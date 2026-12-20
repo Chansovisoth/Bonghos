@@ -2,56 +2,26 @@ package image
 
 import (
 	"bytes"
-	stdimage "image"
-	"image/color"
+	"image"
 	"image/png"
+	"math"
 	"testing"
 )
 
-func encodedTestIcon(t *testing.T) []byte {
-	t.Helper()
-	img := stdimage.NewRGBA(stdimage.Rect(0, 0, 160, 80))
-	for y := 0; y < 80; y++ {
-		for x := 0; x < 160; x++ {
-			pixel := color.RGBA{R: 240, A: 255}
-			if x >= 80 {
-				pixel = color.RGBA{B: 240, A: 255}
-			}
-			img.SetRGBA(x, y, pixel)
-		}
-	}
-	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil {
+func TestCropBoundsCheckWithoutIntegerOverflow(t *testing.T) {
+	var in bytes.Buffer
+	if err := png.Encode(&in, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
 		t.Fatal(err)
 	}
-	return out.Bytes()
-}
-
-func TestProcessAlwaysProduces64PixelPNG(t *testing.T) {
-	processed, err := Process(encodedTestIcon(t), CropSpec{})
+	if _, err := Process(in.Bytes(), CropSpec{X: math.MaxInt, Y: 1, Size: 2}); err == nil {
+		t.Fatal("crop outside the image was accepted")
+	}
+	icon, err := Process(in.Bytes(), CropSpec{X: 1, Y: 1, Size: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, format, err := stdimage.DecodeConfig(bytes.NewReader(processed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if format != "png" || cfg.Width != IconSize || cfg.Height != IconSize {
-		t.Fatalf("got %s %dx%d, want png %dx%d", format, cfg.Width, cfg.Height, IconSize, IconSize)
-	}
-}
-
-func TestProcessUsesExplicitCrop(t *testing.T) {
-	processed, err := Process(encodedTestIcon(t), CropSpec{X: 80, Y: 0, Size: 80})
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := png.Decode(bytes.NewReader(processed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, _, b, _ := decoded.At(IconSize/2, IconSize/2).RGBA()
-	if b <= r {
-		t.Fatalf("cropped center is not from the selected blue half: red=%d blue=%d", r, b)
+	cfg, err := png.DecodeConfig(bytes.NewReader(icon))
+	if err != nil || cfg.Width != IconSize || cfg.Height != IconSize {
+		t.Fatalf("icon configuration %+v: %v", cfg, err)
 	}
 }

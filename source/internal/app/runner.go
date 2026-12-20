@@ -2,13 +2,13 @@ package app
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -16,148 +16,180 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/bot"
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
+	"github.com/Chansovisoth/Bonghos/internal/playit"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
+	"github.com/Chansovisoth/Bonghos/internal/scheduler"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
-// Runner bridges the control plane to the systemd-managed supervisor process.
-// It never owns the Minecraft process itself; it starts/stops the
-// bonghos-minecraft user service (or a detached supervisor as fallback) and
-// talks to the running supervisor over its protected Unix socket.
+// Runner manages a game's user service or detached supervisor and communicates
+// with the running supervisor over its protected Unix socket.
 type Runner struct {
 	app *App
+	id  int64
 
-	mu        sync.Mutex
-	busy      string // active lifecycle operation name ("" when idle)
-	console   *console.Client
-	consoleWG sync.WaitGroup
+	mu                 sync.Mutex
+	busy               string // active lifecycle operation name ("" when idle)
+	console            *console.Client
+	attaching          bool
+	phases             map[string]bool
+	phaseRun           string
+	diagnosisRun       string
+	diagnoses          map[string]bool
+	diagnosisMu        sync.Mutex
+	hytaleHistory      sync.Once
+	hytaleSavedIDs     []string
+	hytaleUpdate       hytaleUpdateStatus
+	hytaleCheck        *hytaleUpdateCheck
+	hytaleUpdateRun    string
+	hytaleUpdatePoll   time.Time
+	hytaleAuth         string
+	hytaleAuthRun      string
+	hytaleAuthProbeRun string
 }
 
 var ErrBusy = errors.New("another lifecycle operation is in progress")
 
-func newRunner(a *App) *Runner { return &Runner{app: a} }
-
-func (r *Runner) acquire(op string) (func(), error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.busy != "" {
-		return nil, fmt.Errorf("%w (%s)", ErrBusy, r.busy)
+func (a *App) RunnerFor(id int64) *Runner {
+	a.runnersMu.Lock()
+	defer a.runnersMu.Unlock()
+	if a.runners[id] == nil {
+		a.runners[id] = &Runner{app: a, id: id}
 	}
-	r.busy = op
-	return func() { r.mu.Lock(); r.busy = ""; r.mu.Unlock() }, nil
+	return a.runners[id]
+}
+
+func (r *Runner) server() (*instance.Instance, error) {
+	if r.id <= 0 {
+		return nil, errors.New("no server project selected")
+	}
+	return r.app.Instances.ByID(r.id)
+}
+
+func (r *Runner) unit() string {
+	if legacy, err := supervisor.LoadPersisted(r.app.Home); err == nil && legacy.InstanceID == r.id {
+		if stale, _ := supervisor.StaleCheck(legacy); !stale && systemd.IsActive(systemd.ServiceMinecraft) {
+			return systemd.ServiceMinecraft
+		}
+	}
+	return systemd.ServerUnit(r.id)
+}
+
+func (r *Runner) acquire() (func(), error) {
+	if _, err := r.server(); err != nil {
+		return nil, err
+	}
+	release, err := operations.ServerLock(r.app.Home, r.id)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBusy, err)
+	}
+	return release, nil
 }
 
 // State reads the persisted supervisor state, verifying process liveness.
 func (r *Runner) State() (string, *supervisor.PersistedState) {
-	ps, err := supervisor.LoadPersisted(r.app.Home)
+	ps, err := supervisor.LoadServerState(r.app.Home, r.id)
 	if err != nil || ps == nil {
 		return "stopped", nil
 	}
-	// Terminal snapshots intentionally have no live Minecraft PID. Preserve
-	// their classification instead of flattening a crash into a clean stop.
-	if ps.State == supervisor.StateStopped || ps.State == supervisor.StateCrashed {
-		return string(ps.State), ps
+	stale, _ := supervisor.StaleCheck(ps)
+	if !stale && supervisor.Orphaned(ps) {
+		return "orphaned", ps
 	}
-	stale, unclean := supervisor.StaleCheck(ps)
-	if stale {
-		if unclean {
-			return "crashed", ps
-		}
+	if stale && ps.State != supervisor.StateCrashed {
 		return "stopped", ps
 	}
 	return string(ps.State), ps
 }
 
-// Online reports whether a live Minecraft process is running.
+// Online reports whether the game server is running.
 func (r *Runner) Online() bool {
 	st, _ := r.State()
-	return st == "running" || st == "starting" || st == "stopping" || st == "restarting"
+	return runtimeOnline(st)
 }
 
-// Start launches the supervisor for the active instance.
+func runtimeOnline(state string) bool {
+	switch state {
+	case "running", "starting", "stopping", "restarting", "orphaned":
+		return true
+	default:
+		return false
+	}
+}
+
+// Start launches the supervisor for this server.
 func (r *Runner) Start(ctx context.Context) error {
-	release, err := r.acquire("start")
+	release, err := r.acquire()
 	if err != nil {
 		return err
 	}
 	defer release()
-	return r.startLocked(ctx)
-}
-
-func (r *Runner) startLocked(ctx context.Context) error {
 	if r.Online() {
 		return errors.New("server is already running")
 	}
+	return r.startNoLock(ctx)
+}
 
-	inst, err := r.app.activeInstance()
+func (r *Runner) startAtBoot(ctx context.Context, queued *instance.Instance, previousStart string) (bool, error) {
+	release, err := r.acquire()
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	inst, err := r.server()
+	if err != nil {
+		return false, err
+	}
+	state, persisted := r.State()
+	if runtimeOnline(state) || !canResumeAtBoot(inst, persisted) ||
+		inst.LastStartedAt != queued.LastStartedAt || inst.LastStoppedAt != queued.LastStoppedAt ||
+		persisted.StartedAt != previousStart {
+		return false, nil
+	}
+	if err := r.startInstanceLocked(ctx, inst); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *Runner) validateStartable(ctx context.Context, inst *instance.Instance, current *supervisor.PersistedState) error {
+	if err := r.app.checkStorage(inst); err != nil {
+		return err
+	}
+	if err := r.app.checkDirectoryOwnership(inst); err != nil {
+		return err
+	}
+	dir := inst.AbsoluteDir(r.app.Home)
+	profile, err := game.Lookup(inst.ServerType)
 	if err != nil {
 		return err
 	}
-	if err := r.validateStartable(inst); err != nil {
+	if _, err := profile.Launch(dir, inst.StartupScript, inst.JavaSelection, inst.JVMXms, inst.JVMXmx); err != nil {
 		return err
 	}
-
-	// Clear verified stale state before starting.
-	if ps, _ := supervisor.LoadPersisted(r.app.Home); ps != nil {
-		if stale, _ := supervisor.StaleCheck(ps); stale {
-			_ = os.Remove(filepath.Join(r.app.Home, config.FileSupState))
-			_ = os.Remove(filepath.Join(r.app.Home, config.FileSupSocket))
-		}
-	}
-
-	if systemd.Available() {
-		if err := systemd.Start(systemd.ServiceMinecraft); err != nil {
-			return fmt.Errorf("starting %s: %w", systemd.ServiceMinecraft, err)
-		}
-	} else {
-		if err := r.spawnDetachedSupervisor(); err != nil {
-			return err
-		}
-	}
-	r.app.Instances.TouchStarted(inst.ID)
-	r.app.resetPhases()
-	r.app.recordEvent(inst.ID, CatLifecycle, "starting", SevInfo,
-		"Starting "+inst.DisplayName, nil)
-	r.app.broadcastStatus()
-
-	// Wait briefly for the supervisor to come alive.
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		if st, _ := r.State(); st != "stopped" {
-			go r.attachConsole()
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(300 * time.Millisecond):
-		}
-	}
-	return errors.New("supervisor did not report startup within 20s; check logs")
-}
-
-func (r *Runner) validateStartable(inst *instance.Instance) error {
-	dir := inst.AbsoluteDir(r.app.Home)
-	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-		return fmt.Errorf("server directory missing: %s", dir)
-	}
-	if inst.StartupScript == "" {
-		return errors.New("no startup script selected for this project")
-	}
-	if _, err := os.Stat(filepath.Join(dir, inst.StartupScript)); err != nil {
-		return fmt.Errorf("startup script not found: %s", inst.StartupScript)
-	}
-	if _, err := minecraft.ResolveJava(inst.JavaSelection); err != nil {
-		return fmt.Errorf("java selection %q: %w", inst.JavaSelection, err)
-	}
-	eula := filepath.Join(dir, "eula.txt")
-	if b, err := os.ReadFile(eula); err != nil || !containsEulaTrue(string(b)) {
+	if profile.MinecraftJava && !r.app.eulaAccepted(inst) {
 		return errors.New("the Minecraft EULA has not been accepted (eula.txt must contain eula=true)")
 	}
-	return nil
+	if inst.ExternalDirectory {
+		path := config.ServerRuntimePath(r.app.Home, inst.ID, ".mount")
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			if err := r.app.recordMount(inst); err != nil {
+				return err
+			}
+		}
+	}
+	if err := r.app.checkPorts(inst, profile, current); !errors.Is(err, playit.ErrReservedPort) {
+		return err
+	}
+	if err := r.app.releaseStoppedPlayitPorts(ctx, inst, profile); err != nil {
+		return err
+	}
+	return r.app.checkPorts(inst, profile, current)
 }
 
 func containsEulaTrue(s string) bool {
@@ -177,12 +209,13 @@ func (r *Runner) spawnDetachedSupervisor() error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(self, "--home", r.app.Home, "supervisor")
+	cmd := exec.Command(self, "--home", r.app.Home, "supervisor", "--server", strconv.FormatInt(r.id, 10))
 	cmd.Dir = r.app.Home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	logPath := filepath.Join(r.app.Home, config.DirLogs, "supervisor-spawn.log")
+	logPath := filepath.Join(r.app.Home, config.DirLogs, fmt.Sprintf("supervisor-%d.log", r.id))
 	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		cmd.Stdout, cmd.Stderr = f, f
+		defer f.Close()
 	}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -193,7 +226,7 @@ func (r *Runner) spawnDetachedSupervisor() error {
 
 // Stop performs a graceful stop through the supervisor.
 func (r *Runner) Stop(ctx context.Context) error {
-	release, err := r.acquire("stop")
+	release, err := r.acquire()
 	if err != nil {
 		return err
 	}
@@ -205,34 +238,32 @@ func (r *Runner) stopLocked(ctx context.Context) error {
 	if !r.Online() {
 		return errors.New("server is not running")
 	}
-	if c, err := console.Dial(r.app.Home); err == nil {
-		defer c.Close()
-		if err := c.Control("stop"); err != nil {
-			return fmt.Errorf("requesting graceful stop: %w", err)
+	if err := r.request("control", "stop", "", time.Duration(r.app.Cfg.GracefulStopSeconds+20)*time.Second); err != nil && r.Online() {
+		if !systemd.Available() {
+			return err
 		}
-		r.app.observeBotLifecycle("stopping")
-	} else if systemd.Available() {
-		// systemd stop → SIGTERM → supervisor graceful stop
-		r.app.observeBotLifecycle("stopping")
-		if err := systemd.Stop(systemd.ServiceMinecraft); err != nil {
-			return fmt.Errorf("stopping %s: %w", systemd.ServiceMinecraft, err)
+		unit := r.unit()
+		if err := systemd.CheckHome(unit, r.app.Home); err != nil {
+			return err
 		}
-	} else {
-		return errors.New("server supervisor is not available")
+		if err := systemd.Stop(unit); err != nil {
+			return err
+		}
 	}
 	// Wait for exit.
 	timeout := time.Duration(r.app.Cfg.GracefulStopSeconds+30) * time.Second
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if st, _ := r.State(); st == "stopped" || st == "crashed" {
-			if inst, err := r.app.activeInstance(); err == nil {
+			if inst, err := r.server(); err == nil {
 				r.app.Instances.TouchStopped(inst.ID)
+				r.app.recordEvent(inst.ID, CatLifecycle, "stopped", SevInfo, "Server stopped", nil)
 			}
 			// Also stop the unit so systemd does not restart the supervisor.
-			if systemd.Available() {
-				_ = systemd.Stop(systemd.ServiceMinecraft)
+			if unit := r.unit(); systemd.Available() && systemd.CheckHome(unit, r.app.Home) == nil {
+				_ = systemd.Stop(unit)
 			}
-			r.app.broadcastStatus()
+			r.app.broadcastStatus(r.id)
 			return nil
 		}
 		select {
@@ -244,120 +275,200 @@ func (r *Runner) stopLocked(ctx context.Context) error {
 	return errors.New("graceful stop timed out; use Force Stop if required")
 }
 
-// Restart performs a complete stop before starting a fresh supervisor. Keeping
-// the lifecycle lock across both phases prevents another operation from
-// slipping in while the server is stopped between them.
+// Restart gracefully replaces the running game process using the saved settings.
 func (r *Runner) Restart(ctx context.Context) error {
-	release, err := r.acquire("restart")
+	return r.restart(ctx, true)
+}
+
+func (r *Runner) restart(ctx context.Context, allowStart bool) error {
+	release, err := r.acquire()
 	if err != nil {
 		return err
 	}
 	defer release()
 
-	if r.Online() {
+	state, current := r.State()
+	if !runtimeOnline(state) {
+		if !allowStart {
+			return scheduler.ErrServerOffline
+		}
+		return r.startNoLock(ctx)
+	}
+	if state != "running" && state != "starting" {
+		return errors.New("wait until the server is running before restarting it")
+	}
+	inst, err := r.server()
+	if err != nil {
+		return err
+	}
+	if err := r.validateStartable(ctx, inst, current); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A supervisor launched before configuration reload support still has
+	// its original command line. Replace that supervisor on this restart.
+	if !current.ReloadsLaunch {
 		if err := r.stopLocked(ctx); err != nil {
-			return fmt.Errorf("stopping server for restart: %w", err)
+			return err
+		}
+		return r.startInstanceLocked(ctx, inst)
+	}
+	if err := r.request("control", "restart", "", time.Duration(r.app.Cfg.GracefulStopSeconds+20)*time.Second); err != nil {
+		return err
+	}
+	r.app.broadcastStatus(r.id)
+	return r.waitForStart(ctx, current.StartedAt)
+}
+
+func (r *Runner) startNoLock(ctx context.Context) error {
+	inst, err := r.server()
+	if err != nil {
+		return err
+	}
+	return r.startInstanceLocked(ctx, inst)
+}
+
+func (r *Runner) startInstanceLocked(ctx context.Context, inst *instance.Instance) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := r.validateStartable(ctx, inst, nil); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	previousStart := ""
+	if state, _ := supervisor.LoadServerState(r.app.Home, r.id); state != nil {
+		previousStart = state.StartedAt
+	}
+	if systemd.Available() {
+		unit := systemd.ServerUnit(r.id)
+		if err := systemd.CheckHome(unit, r.app.Home); err != nil {
+			return err
+		}
+		if err := systemd.Start(unit); err != nil {
+			return err
+		}
+	} else if err := r.spawnDetachedSupervisor(); err != nil {
+		return err
+	}
+	r.app.Instances.TouchStarted(inst.ID)
+	r.resetPhases()
+	r.app.recordEvent(inst.ID, CatLifecycle, "starting", SevInfo,
+		"Starting "+inst.DisplayName, nil)
+	r.app.broadcastStatus(r.id)
+	return r.waitForStart(ctx, previousStart)
+}
+
+func (r *Runner) waitForStart(ctx context.Context, previousStart string) error {
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(200 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		st, ps := r.State()
+		if ps != nil && ps.StartedAt != previousStart {
+			if st == string(supervisor.StateCrashed) || (st == string(supervisor.StateStopped) && ps.LastClass == supervisor.ClassLaunchFailed) ||
+				(st == string(supervisor.StateRestarting) && ps.ScriptPID == 0) {
+				return errors.New("server failed to start; review its console")
+			}
+			if ps.ScriptPID > 0 && r.Online() {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("supervisor did not report startup within 20s; check logs")
+		case <-poll.C:
 		}
 	}
-	if err := r.startLocked(ctx); err != nil {
-		return fmt.Errorf("server stopped but could not start again: %w", err)
-	}
-	return nil
 }
 
 // ForceStop kills the process group after confirmation upstream.
 func (r *Runner) ForceStop() error {
-	release, err := r.acquire("force-stop")
+	release, err := r.acquire()
 	if err != nil {
 		return err
 	}
 	defer release()
-	if r.Online() {
-		r.app.observeBotLifecycle("stopping")
-	}
 
-	if c, err := console.Dial(r.app.Home); err == nil {
-		_ = c.Control("force-stop")
-		c.Close()
+	if !r.Online() {
+		return errors.New("server is not running")
 	}
-	// Escalate: kill by persisted PGID if still alive.
-	if ps, _ := supervisor.LoadPersisted(r.app.Home); ps != nil && ps.PGID > 0 {
-		_ = syscall.Kill(-ps.PGID, syscall.SIGKILL)
+	if err := r.request("control", "force-stop", "", 5*time.Second); err != nil && r.Online() {
+		if !systemd.Available() {
+			return err
+		}
+		unit := r.unit()
+		if err := systemd.CheckHome(unit, r.app.Home); err != nil {
+			return err
+		}
+		if err := systemd.Kill(unit); err != nil {
+			return err
+		}
 	}
-	if systemd.Available() {
-		_ = systemd.Stop(systemd.ServiceMinecraft)
-	}
-	if inst, err := r.app.activeInstance(); err == nil {
+	if inst, err := r.server(); err == nil {
 		r.app.Instances.TouchStopped(inst.ID)
 		r.app.recordEvent(inst.ID, CatLifecycle, "force_stopped", SevWarning,
 			"Force stopped; recent world changes may be lost", nil)
 	}
-	finalState, _ := r.State()
-	r.app.rememberServerState(finalState)
-	r.app.broadcastStatus()
+	r.app.broadcastStatus(r.id)
 	return nil
 }
 
-// SendCommand forwards a Minecraft console command through the supervisor.
-// SendInternalCommand issues a bookkeeping command (player polling) whose echo
-// and reply are hidden from the console stream but still parsed and logged.
-func (r *Runner) SendInternalCommand(cmd string) error {
-	r.mu.Lock()
-	c := r.console
-	r.mu.Unlock()
-	if c != nil {
-		if err := c.SendInternal(cmd); err == nil {
-			return nil
-		}
-	}
-	nc, err := console.Dial(r.app.Home)
+func (r *Runner) pollPlayers() {
+	_, before := r.State()
+	msg, err := console.Request(r.app.Home, r.id, "player_list", "", "", 5*time.Second)
 	if err != nil {
-		return errors.New("server console is not available (is the server running?)")
+		return
 	}
-	defer nc.Close()
-	return nc.SendInternal(cmd)
+	current, after := r.State()
+	if current != "running" || before == nil || after == nil || before.StartedAt != after.StartedAt {
+		return
+	}
+	if event := minecraft.ParseLogLine(msg.Line); event != nil && event.Kind == "list" {
+		r.app.reconcileOnline(r.id, event.Online)
+		r.app.broadcastServer(r.id, "players", "list", map[string]any{"players": event.Online})
+	}
 }
 
-func (r *Runner) SendCommand(cmd string) error {
-	r.mu.Lock()
-	c := r.console
-	r.mu.Unlock()
-	if c != nil {
-		if err := c.Send(cmd); err == nil {
-			r.noteStopCommand(cmd)
-			return nil
-		}
-	}
-	nc, err := console.Dial(r.app.Home)
+func (r *Runner) SendCommand(raw string) error {
+	cmd, err := game.ConsoleCommand(raw)
 	if err != nil {
-		return errors.New("server console is not available (is the server running?)")
+		return err
 	}
-	defer nc.Close()
-	err = nc.Send(cmd)
-	if err == nil {
-		r.noteStopCommand(cmd)
+	release, err := r.acquire()
+	if err != nil {
+		return err
 	}
+	defer release()
+	return r.request("command", cmd, "", 5*time.Second)
+}
+
+func (r *Runner) request(kind, cmd, match string, timeout time.Duration) error {
+	_, err := console.Request(r.app.Home, r.id, kind, cmd, match, timeout)
 	return err
-}
-
-func (r *Runner) noteStopCommand(cmd string) {
-	if strings.EqualFold(strings.TrimSpace(cmd), "stop") {
-		r.app.observeBotLifecycle("stopping")
-	}
 }
 
 // attachConsole maintains a persistent console client that fans supervisor
 // output into the websocket hub and log parser.
 func (r *Runner) attachConsole() {
 	r.mu.Lock()
-	if r.console != nil {
+	if r.console != nil || r.attaching {
 		r.mu.Unlock()
 		return
 	}
+	r.attaching = true
 	r.mu.Unlock()
+	defer func() { r.mu.Lock(); r.attaching = false; r.mu.Unlock() }()
 
-	for attempt := 0; attempt < 40; attempt++ {
-		c, err := console.Dial(r.app.Home)
+	for attempt := 0; attempt < 4; attempt++ {
+		c, err := console.Dial(r.app.Home, r.id)
 		if err != nil {
 			time.Sleep(500 * time.Millisecond)
 			continue
@@ -365,17 +476,14 @@ func (r *Runner) attachConsole() {
 		r.mu.Lock()
 		r.console = c
 		r.mu.Unlock()
-		r.app.resetConsoleHistory()
 
-		r.consoleWG.Add(1)
 		go func() {
-			defer r.consoleWG.Done()
 			defer func() {
 				r.mu.Lock()
 				r.console = nil
 				r.mu.Unlock()
 				c.Close()
-				r.app.broadcastStatus()
+				r.app.broadcastStatus(r.id)
 			}()
 			for {
 				m, err := c.Read()
@@ -385,14 +493,17 @@ func (r *Runner) attachConsole() {
 				switch m.Type {
 				case "history":
 					for _, ln := range m.Lines {
-						r.app.handleConsoleLine(ln, false)
+						r.handleConsoleLine(ln, false)
+					}
+					if inst, err := r.server(); err == nil && inst.ServerType == game.Hytale && r.app.checkStorage(inst) == nil {
+						r.recoverHytaleSessions(inst.AbsoluteDir(r.app.Home))
+						_, runtime := r.State()
+						r.publishHytaleAuth(r.hytaleAuthForRun(runtime))
 					}
 				case "line":
-					r.app.handleConsoleLine(m.Line, true)
-				case "internal_line":
-					r.app.handleInternalConsoleLine(m.Line)
+					r.handleConsoleLine(m.Line, true)
 				case "status":
-					r.app.broadcastStatus()
+					r.app.broadcastStatus(r.id)
 				}
 			}
 		}()
@@ -407,48 +518,130 @@ func (r *Runner) attachConsole() {
 // executor adapts the runner + backup manager to scheduler.Executor.
 type executor struct{ app *App }
 
-func (e *executor) ServerOnline() bool { st, _ := e.app.Runner.State(); return st == "running" }
-
-func (e *executor) StartServer(ctx context.Context) error { return e.app.Runner.Start(ctx) }
-func (e *executor) StopServer(ctx context.Context) error  { return e.app.Runner.Stop(ctx) }
-func (e *executor) RestartServer(ctx context.Context) error {
-	return e.app.Runner.Restart(ctx)
+func (e *executor) ServerOnline(id int64) bool {
+	st, _ := e.app.RunnerFor(id).State()
+	return st == "running"
 }
-func (e *executor) SendCommand(cmd string) error { return e.app.Runner.SendCommand(cmd) }
-func (e *executor) Broadcast(msg string) error {
-	return e.app.Runner.SendCommand("say " + msg)
-}
-func (e *executor) SaveAll() error { return e.app.Runner.SendCommand("save-all flush") }
 
-func (e *executor) CreateBackup(ctx context.Context, instanceID int64, backupType string) error {
-	inst, err := e.app.Instances.ByID(instanceID)
+func (e *executor) StartServer(ctx context.Context, id int64) error {
+	return e.app.RunnerFor(id).Start(ctx)
+}
+func (e *executor) StopServer(ctx context.Context, id int64) error {
+	return e.app.RunnerFor(id).Stop(ctx)
+}
+func (e *executor) RestartServer(ctx context.Context, id int64) error {
+	return e.app.RunnerFor(id).restart(ctx, false)
+}
+func (e *executor) SendCommand(id int64, cmd string) error {
+	return e.app.RunnerFor(id).SendCommand(cmd)
+}
+func (e *executor) Broadcast(id int64, msg string) error {
+	return e.SendCommand(id, "say "+msg)
+}
+func (e *executor) SaveAll(id int64) error {
+	p, err := e.app.RunnerFor(id).profile()
+	if err != nil {
+		return err
+	}
+	if p.Save == "" {
+		return errors.New("manual save is unavailable for this game")
+	}
+	if p.ID == game.Hytale {
+		return e.app.RunnerFor(id).request("command", p.Save, "Finished saving all worlds", 47*time.Second)
+	}
+	return e.SendCommand(id, p.Save)
+}
+func (e *executor) CreateBackup(ctx context.Context, id int64, backupType string) error {
+	inst, err := e.app.Instances.ByID(id)
 	if err != nil {
 		return err
 	}
 	mode := "offline"
-	if e.ServerOnline() {
+	if e.ServerOnline(id) {
 		mode = "online"
 	}
 	_, err = e.app.runBackup(ctx, inst, backup.Type(backupType), mode, "scheduled", 0)
 	return err
 }
 
-func (e *executor) OperationInProgress() bool {
-	e.app.Runner.mu.Lock()
-	busy := e.app.Runner.busy != ""
-	e.app.Runner.mu.Unlock()
-	if busy {
+func (e *executor) OperationInProgress(id int64) bool {
+	release, err := operations.ServerLock(e.app.Home, id)
+	if err != nil {
 		return true
 	}
-	ops, _ := e.app.Operations.List(true)
-	return len(ops) > 0
+	release()
+	var found int
+	err = e.app.DB.QueryRow(`SELECT 1 FROM operations WHERE instance_id=? AND finished_at IS NULL AND stage<>? LIMIT 1`, id, updateReviewStage).Scan(&found)
+	return err == nil || !errors.Is(err, sql.ErrNoRows)
+}
+
+func (r *Runner) profile() (game.Profile, error) {
+	inst, err := r.server()
+	if err != nil {
+		return game.Profile{}, err
+	}
+	return game.Lookup(inst.ServerType)
 }
 
 // handleConsoleLine parses a console line for player events and fans it out.
 func (a *App) handleConsoleLine(line string, live bool) {
-	a.appendConsoleHistory(line)
+	a.RunnerFor(a.activeInstanceIDQuiet()).handleConsoleLine(line, live)
+}
+
+func (r *Runner) handleConsoleLine(line string, live bool) {
+	a := r.app
+	p, err := r.profile()
+	if err != nil {
+		return
+	}
+	if !p.MinecraftJava {
+		if p.ID == game.Terraria && live {
+			if name, joined := game.TerrariaPlayerEvent(line); name != "" {
+				var online bool
+				err := a.DB.QueryRow("SELECT is_online FROM players WHERE instance_id=? AND username=?", r.id, name).Scan(&online)
+				if (err == nil || errors.Is(err, sql.ErrNoRows)) && online != joined {
+					if joined {
+						a.recordPlayerJoin(r.id, name)
+						a.notifyBotEvent(bot.EventPlayerJoined, r.id, name)
+						a.broadcastServer(r.id, "players", "joined", map[string]any{"username": name})
+					} else {
+						a.recordPlayerLeave(r.id, name)
+						a.notifyBotEvent(bot.EventPlayerLeft, r.id, name)
+						a.broadcastServer(r.id, "players", "left", map[string]any{"username": name})
+					}
+				}
+			}
+			if p.Ready(line) {
+				a.reconcileOnline(r.id, nil)
+			}
+		}
+		if p.ID == game.Hytale {
+			// A running supervisor may predate discovery token redaction.
+			line = p.RedactConsoleLine(line)
+			r.handleHytalePlayerLine(line, live)
+			r.observeHytaleAuth(line, live)
+			r.observeHytaleUpdate(line, live)
+		}
+		if live {
+			topic := "console"
+			if p.OperatorConsoleLine(line) {
+				topic = "console_auth"
+			}
+			a.broadcastServer(r.id, topic, "line", map[string]any{"line": line, "at": time.Now().UTC().Format(time.RFC3339)})
+			if p.Ready(line) {
+				a.markBotReady(r.id)
+				a.recordEvent(r.id, CatLifecycle, "ready", SevInfo, "Server is ready and accepting players", nil)
+			}
+		}
+		return
+	}
+	// Analyze replay as well as live output: a panel reconnect can otherwise
+	// miss the failure. Durable per-run deduplication prevents repeated alerts.
+	if d := minecraft.DiagnoseLogLine(line); d != nil {
+		r.noteDiagnostic(line, d)
+	}
 	if live {
-		a.Hub.Broadcast("console", "line", map[string]any{
+		a.broadcastServer(r.id, "console", "line", map[string]any{
 			"line": line,
 			"at":   time.Now().UTC().Format(time.RFC3339),
 		})
@@ -458,47 +651,35 @@ func (a *App) handleConsoleLine(line string, live bool) {
 	// to read raw console output and guess.
 	if live {
 		if event, msg, ok := startupPhase(line); ok {
-			a.notePhase(event, msg)
+			r.notePhase(event, msg)
 		}
 	}
-	a.handleParsedConsoleLine(line, live)
-}
 
-// handleInternalConsoleLine consumes supervisor bookkeeping output without
-// adding it to WebSocket or persisted Console history.
-func (a *App) handleInternalConsoleLine(line string) {
-	a.handleParsedConsoleLine(line, false)
-}
-
-func (a *App) handleParsedConsoleLine(line string, live bool) {
+	if !live {
+		return
+	}
 	ev := minecraft.ParseLogLine(line)
 	if ev == nil {
 		return
 	}
-	instID := a.activeInstanceIDQuiet()
+	instID := r.id
 	switch ev.Kind {
 	case "joined":
 		a.recordPlayerJoin(instID, ev.Player)
-		a.broadcastPlayerChange("joined", map[string]any{"username": ev.Player}, true)
-		if live {
-			a.notifyBotEvent(bot.EventPlayerJoined, instID, ev.Player)
-		}
+		a.notifyBotEvent(bot.EventPlayerJoined, instID, ev.Player)
+		a.broadcastServer(r.id, "players", "joined", map[string]any{"username": ev.Player})
 	case "left":
 		a.recordPlayerLeave(instID, ev.Player)
-		a.broadcastPlayerChange("left", map[string]any{"username": ev.Player}, true)
-		if live {
-			a.notifyBotEvent(bot.EventPlayerLeft, instID, ev.Player)
-		}
+		a.notifyBotEvent(bot.EventPlayerLeft, instID, ev.Player)
+		a.broadcastServer(r.id, "players", "left", map[string]any{"username": ev.Player})
 	case "list":
-		changed := a.reconcileOnline(instID, ev.Online)
-		a.broadcastPlayerChange("list", map[string]any{"players": ev.Online}, changed)
+		a.reconcileOnline(instID, ev.Online)
+		a.broadcastServer(r.id, "players", "list", map[string]any{"players": ev.Online})
 	case "done":
+		a.markBotReady(instID)
 		a.recordEvent(instID, CatLifecycle, "ready", SevInfo,
 			"Server is ready and accepting players", nil)
-		a.Hub.Broadcast("overview", "started", nil)
-		if live {
-			a.markBotReady(instID)
-		}
+		a.broadcastServer(r.id, "overview", "started", nil)
 	}
 }
 
@@ -538,4 +719,24 @@ func trimSpace(s string) string {
 	return s[i:j]
 }
 
-var _ = json.Marshal // placeholder to keep import if unused later
+func (r *Runner) resumeSaving() {
+	marker := config.ServerRuntimePath(r.app.Home, r.id, ".resume-save")
+	if _, err := os.Stat(marker); err != nil {
+		return
+	}
+	release, err := r.acquire()
+	if err != nil {
+		return
+	}
+	defer release()
+	cmd, err := os.ReadFile(marker)
+	if err != nil {
+		return
+	}
+	if string(cmd) != "save-on" && string(cmd) != "save resume" {
+		return
+	}
+	if err := r.request("command", string(cmd), "", 5*time.Second); err == nil {
+		_ = os.Remove(marker)
+	}
+}

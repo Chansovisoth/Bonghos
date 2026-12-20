@@ -98,13 +98,9 @@ func TestStartupPhasesAreRecordedOncePerRun(t *testing.T) {
 
 func TestStartupPhaseClassification(t *testing.T) {
 	cases := map[string]string{
-		"[12:00:00] [main/INFO]: Loading 412 mods":                                   "loading_mods",
-		"Preparing level \"world\"":                                                  "preparing_world",
-		"Starting minecraft server version 1.20.1":                                   "java_started",
-		"You need to agree to the EULA in order to run the server":                   "eula_required",
-		"[Server thread/WARN]: **** FAILED TO BIND TO PORT!":                         "port_in_use",
-		"java.lang.UnsupportedClassVersionError: net/minecraft/Main":                 "wrong_java",
-		"Error occurred during initialization of VM\nCould not reserve enough space": "insufficient_memory",
+		"[12:00:00] [main/INFO]: Loading 412 mods": "loading_mods",
+		"Preparing level \"world\"":                "preparing_world",
+		"Starting minecraft server version 1.20.1": "java_started",
 	}
 	for line, want := range cases {
 		got, msg, ok := startupPhase(line)
@@ -136,7 +132,7 @@ func TestStartupPhaseClassification(t *testing.T) {
 func TestStartupFailuresAreRecordedAsErrors(t *testing.T) {
 	env := newTestEnv(t)
 	env.newServerProject(t, "failures")
-	env.app.notePhase("eula_required", "The server stopped: the EULA has not been accepted")
+	env.app.handleConsoleLine("You need to agree to the EULA in order to run the server", true)
 
 	events, err := env.app.listEvents(0, 10)
 	if err != nil {

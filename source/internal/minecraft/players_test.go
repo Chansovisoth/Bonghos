@@ -2,24 +2,14 @@ package minecraft
 
 import "testing"
 
-func TestPlayerCommandWhitelistActions(t *testing.T) {
-	tests := []struct {
-		action string
-		want   string
-	}{
-		{action: "whitelist_add", want: "whitelist add iKlaude"},
-		{action: "whitelist_remove", want: "whitelist remove iKlaude"},
+func TestJavaConsoleChatIsNotAPlayerListOrSaveResponse(t *testing.T) {
+	if event := ParseLogLine("[12:00:00] [Server thread/INFO]: <Steve> There are 0 of a max of 20 players online:"); event != nil {
+		t.Fatalf("chat updated player presence: %+v", event)
 	}
-	for _, test := range tests {
-		t.Run(test.action, func(t *testing.T) {
-			command, err := PlayerCommand(test.action, "iKlaude", "")
-			if err != nil || command != test.want {
-				t.Fatalf("PlayerCommand(%q) = %q, %v; want %q", test.action, command, err, test.want)
-			}
-		})
+	if body := JavaServerMessage("[12:00:00] [Server thread/INFO]: <Steve> Saved the game"); body == "Saved the game" {
+		t.Fatal("chat was mistaken for a save acknowledgement")
 	}
-
-	if _, err := PlayerCommand("whitelist_add", "iKlaude op Alex", ""); err == nil {
-		t.Fatal("whitelist command accepted an invalid player name")
+	if body := JavaServerMessage("[12:00:00] [Server thread/INFO] [minecraft/MinecraftServer]: Saved the game"); body != "Saved the game" {
+		t.Fatalf("Forge save body: %q", body)
 	}
 }

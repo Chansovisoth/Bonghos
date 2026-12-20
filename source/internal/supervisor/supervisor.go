@@ -12,15 +12,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 )
 
 // State is the supervisor's view of the Minecraft lifecycle.
@@ -38,7 +40,10 @@ const (
 // Classification of a terminated session.
 const (
 	ClassCleanStop        = "clean_stop"
+	ClassHostShutdown     = "host_shutdown"
+	ClassLaunchFailed     = "launch_failed"
 	ClassRequestedRestart = "requested_restart"
+	ClassHytaleUpdate     = "hytale_update"
 	ClassCrash            = "crash"
 	ClassUnclean          = "unclean"
 )
@@ -47,9 +52,11 @@ const (
 type Config struct {
 	Home                string
 	InstanceID          int64
+	RuntimeID           int64
+	Launch              game.Launch
+	Profile             game.Profile
+	PrepareLaunch       func(context.Context) (game.Launch, func(), error)
 	ServerDir           string // absolute
-	StartupScript       string // relative to ServerDir
-	JavaPath            string // resolved absolute java (exported as JAVA for scripts honoring it)
 	RestartPolicy       string // never | on-failure | always
 	RestartDelaySeconds int
 	GracefulStopSeconds int
@@ -58,58 +65,69 @@ type Config struct {
 
 // PersistedState is written atomically to system/runtime/supervisor-state.json.
 type PersistedState struct {
-	InstanceID   int64  `json:"instance_id"`
-	State        State  `json:"state"`
-	ScriptPID    int    `json:"script_pid"`
-	JavaPID      int    `json:"java_pid"`
-	PGID         int    `json:"pgid"`
-	StartedAt    string `json:"started_at"`
-	LastExitCode int    `json:"last_exit_code"`
-	LastSignal   string `json:"last_signal"`
-	LastClass    string `json:"last_classification"`
-	RestartCount int    `json:"restart_count"`
-	UpdatedAt    string `json:"updated_at"`
+	InstanceID      int64           `json:"instance_id"`
+	SupervisorPID   int             `json:"supervisor_pid,omitempty"`
+	Endpoints       []game.Endpoint `json:"endpoints,omitempty"`
+	ProcessIdentity string          `json:"process_identity,omitempty"`
+	State           State           `json:"state"`
+	ScriptPID       int             `json:"script_pid"`
+	JavaPID         int             `json:"java_pid"`
+	ScriptIdentity  string          `json:"script_identity,omitempty"`
+	JavaIdentity    string          `json:"java_identity,omitempty"`
+	PGID            int             `json:"pgid"`
+	StartedAt       string          `json:"started_at"`
+	LastExitCode    int             `json:"last_exit_code"`
+	LastSignal      string          `json:"last_signal"`
+	LastClass       string          `json:"last_classification"`
+	HytaleBackups   bool            `json:"hytale_backups,omitempty"`
+	HytaleUpdates   bool            `json:"hytale_updates,omitempty"`
+	ReloadsLaunch   bool            `json:"reloads_launch,omitempty"`
+	RestartCount    int             `json:"restart_count"`
+	UpdatedAt       string          `json:"updated_at"`
 }
 
 // Supervisor manages one Minecraft process at a time.
 type Supervisor struct {
 	cfg Config
 
-	mu            sync.Mutex
-	state         State
-	cmd           *exec.Cmd
-	tty           *os.File
-	scriptPID     int
-	pgid          int
-	startedAt     time.Time
-	lastExitCode  int
-	lastSignal    string
-	lastClass     string
-	restartCount  int
-	stopIntent    bool // requested shutdown overrides restart policy
-	restartIntent bool
+	mu           sync.Mutex
+	persistMu    sync.Mutex
+	readerDone   chan struct{}
+	state        State
+	ready        bool
+	cmd          *exec.Cmd
+	tty          *os.File
+	scriptPID    int
+	pgid         int
+	startedAt    time.Time
+	endpoints    []game.Endpoint
+	lastExitCode int
+	lastSignal   string
+	lastClass    string
+	restartCount int
+	stopIntent   string // requested exit classification, overriding crash recovery
+	stopCh       chan struct{}
+	stopOnce     sync.Once
+	identity     string
 
 	crashTimes []time.Time
 
 	// console fan-out
-	subMu        sync.Mutex
-	subs         map[chan string]bool
-	internalSubs map[chan string]bool
-	history      []string // bounded recent console history
-	historySize  int      // approximate bytes held in history
+	subMu       sync.Mutex
+	subs        map[chan string]bool
+	history     []string // bounded recent console history
+	historySize int      // approximate bytes held in history
 
 	// Commands Bonghos issues for its own bookkeeping (player polling) are
 	// hidden from the user-facing console: their echo and reply are still
-	// parsed, but repeating "There are 0 of a max of 10 players online" every
-	// twelve seconds buries whatever the operator was reading.
-	suppressMu           sync.Mutex
-	suppressUntil        time.Time
-	suppressRe           *regexp.Regexp
-	suppressEcho         string
-	suppressEchoPending  bool
-	suppressReplyPending bool
-	visibleCommand       string
-	visibleUntil         time.Time
+	// parsed and logged, but repeating "There are 0 of a max of 10 players
+	// online" every twelve seconds buries whatever the operator was reading.
+	suppressMu    sync.Mutex
+	suppressUntil time.Time
+	listReply     chan string
+	listMu        sync.Mutex
+	commandMu     sync.Mutex
+	suppressEcho  string
 
 	onLine  func(line string) // log-parser hook
 	onState func(s State, ps PersistedState)
@@ -135,12 +153,10 @@ func New(cfg Config) *Supervisor {
 	if cfg.MaxCrashLoop <= 0 {
 		cfg.MaxCrashLoop = 5
 	}
-	return &Supervisor{
-		cfg:          cfg,
-		state:        StateStopped,
-		subs:         map[chan string]bool{},
-		internalSubs: map[chan string]bool{},
+	if cfg.Profile.ID == "" {
+		cfg.Profile, _ = game.Lookup(game.ModdedJava)
 	}
+	return &Supervisor{cfg: cfg, state: StateStopped, stopCh: make(chan struct{}), identity: processIdentity(os.Getpid()), subs: map[chan string]bool{}}
 }
 
 func (s *Supervisor) OnLine(fn func(string))                 { s.onLine = fn }
@@ -155,21 +171,29 @@ func (s *Supervisor) Snapshot() PersistedState {
 func (s *Supervisor) snapshotLocked() PersistedState {
 	ps := PersistedState{
 		InstanceID: s.cfg.InstanceID, State: s.state,
+		SupervisorPID: os.Getpid(), ProcessIdentity: s.identity, Endpoints: s.endpoints,
 		ScriptPID: s.scriptPID, JavaPID: s.findJavaPID(), PGID: s.pgid,
 		LastExitCode: s.lastExitCode, LastSignal: s.lastSignal,
 		LastClass: s.lastClass, RestartCount: s.restartCount,
-		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		HytaleBackups: s.cfg.Profile.ID == game.Hytale && s.cfg.PrepareLaunch != nil,
+		HytaleUpdates: s.cfg.Profile.ID == game.Hytale,
+		ReloadsLaunch: s.cfg.PrepareLaunch != nil,
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
+	ps.ScriptIdentity = processIdentity(ps.ScriptPID)
+	ps.JavaIdentity = processIdentity(ps.JavaPID)
 	if !s.startedAt.IsZero() {
-		ps.StartedAt = s.startedAt.UTC().Format(time.RFC3339)
+		ps.StartedAt = s.startedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return ps
 }
 
 func (s *Supervisor) persist() {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
 	ps := s.Snapshot()
 	data, _ := json.MarshalIndent(ps, "", "  ")
-	config.AtomicWrite(filepath.Join(s.cfg.Home, config.FileSupState), data, 0o600)
+	config.AtomicWrite(config.SupervisorState(s.cfg.Home, s.cfg.RuntimeID), data, 0o600)
 	if s.onState != nil {
 		s.onState(ps.State, ps)
 	}
@@ -182,81 +206,88 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-s.stopCh:
+			return nil
 		default:
 		}
-		err := s.startOnce(ctx)
-		if err != nil {
-			s.mu.Lock()
-			s.state = StateCrashed
-			s.lastClass = ClassCrash
-			s.mu.Unlock()
-			s.persist()
-			s.broadcast(fmt.Sprintf("[bonghos] start failed: %v", err))
+		launchErr := s.startOnce(ctx)
+		if launchErr != nil {
+			s.broadcast(fmt.Sprintf("[bonghos] start failed: %v", launchErr))
 		}
-		exitCode, sig := s.wait(ctx)
-
+		exitCode, signal := s.wait(ctx)
 		s.mu.Lock()
 		s.lastExitCode = exitCode
-		s.lastSignal = sig
-		stopReq := s.stopIntent
-		restartReq := s.restartIntent
-		s.stopIntent = false
-		s.restartIntent = false
+		s.lastSignal = signal
+		intent := s.stopIntent
+		s.stopIntent = ""
+		requestedRestart := intent == ClassRequestedRestart
+		updateRestart := s.cfg.Profile.ID == game.Hytale && exitCode == game.HytaleUpdateExitCode && s.ready && intent == "" && ctx.Err() == nil
 		policy := s.cfg.RestartPolicy
-
 		switch {
-		case restartReq:
-			s.lastClass = ClassRequestedRestart
-			s.state = StateRestarting
-		case stopReq || ctx.Err() != nil:
+		case intent == ClassHostShutdown:
+			s.lastClass = ClassHostShutdown
+			s.state = StateStopped
+		case intent == ClassCleanStop || ctx.Err() != nil:
 			s.lastClass = ClassCleanStop
 			s.state = StateStopped
-		case exitCode == 0:
+		case requestedRestart:
+			s.lastClass = ClassRequestedRestart
+			s.state = StateRestarting
+		case launchErr != nil:
+			// No game process started. Retrying a blocked port can start
+			// this server much later when the other server is stopped.
+			s.lastClass = ClassLaunchFailed
+			s.state = StateStopped
+		case updateRestart:
+			s.lastClass = ClassHytaleUpdate
+			s.state = StateRestarting
+		case exitCode == 0 && s.ready:
 			s.lastClass = ClassCleanStop
 			s.state = StateStopped
 		default:
 			s.lastClass = ClassCrash
+			s.crashTimes = append(s.recentCrashes(10*time.Minute), time.Now())
 			s.state = StateCrashed
-			s.crashTimes = append(s.crashTimes, time.Now())
+			if s.ready && policy != "never" && len(s.crashTimes) < s.cfg.MaxCrashLoop {
+				s.state = StateRestarting
+			}
 		}
 		state := s.state
+		delay := time.Duration(s.cfg.RestartDelaySeconds) * time.Second
+		if state == StateRestarting && !requestedRestart && !updateRestart {
+			s.restartCount++
+			for i := 1; i < len(s.crashTimes) && i < 5; i++ {
+				delay *= 2
+			}
+		}
+		if requestedRestart || updateRestart {
+			s.restartCount++
+			delay = time.Second
+		}
+		crashLoop := state == StateCrashed && policy != "never" && len(s.crashTimes) >= s.cfg.MaxCrashLoop
 		s.mu.Unlock()
 		s.persist()
-
-		// decide restart
-		switch {
-		case ctx.Err() != nil:
-			return nil
-		case state == StateRestarting:
-			// fall through to restart after delay
-		case state == StateStopped:
-			// requested stop or clean exit: never restart, regardless of policy
-			return nil
-		case state == StateCrashed:
-			if policy == "never" {
-				return nil
-			}
-			if policy == "on-failure" || policy == "always" {
-				if s.crashLooping() {
-					s.broadcast("[bonghos] crash-loop protection engaged; automatic restarts paused")
-					return errors.New("crash loop detected")
-				}
-			}
+		if crashLoop {
+			s.broadcast("[bonghos] crash-loop protection engaged; automatic restarts paused")
 		}
-		s.mu.Lock()
-		s.restartCount++
-		delay := time.Duration(s.cfg.RestartDelaySeconds) * time.Second
-		// exponential backoff on repeated crashes
-		recent := len(s.recentCrashes(10 * time.Minute))
-		for i := 1; i < recent && i < 5; i++ {
-			delay *= 2
+		if state != StateRestarting {
+			return nil
 		}
-		s.mu.Unlock()
 		s.broadcast(fmt.Sprintf("[bonghos] restarting in %s", delay))
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil
-		case <-time.After(delay):
+		case <-s.stopCh:
+			timer.Stop()
+			s.mu.Lock()
+			s.state = StateStopped
+			s.lastClass = ClassCleanStop
+			s.mu.Unlock()
+			s.persist()
+			return nil
+		case <-timer.C:
 		}
 	}
 }
@@ -272,12 +303,6 @@ func (s *Supervisor) recentCrashes(window time.Duration) []time.Time {
 	return out
 }
 
-func (s *Supervisor) crashLooping() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.recentCrashes(10*time.Minute)) >= s.cfg.MaxCrashLoop
-}
-
 // startOnce launches the startup script on a PTY in its own process group.
 func (s *Supervisor) startOnce(ctx context.Context) error {
 	s.mu.Lock()
@@ -286,47 +311,151 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 		return errors.New("already running")
 	}
 	s.state = StateStarting
+	s.ready = false
+	updatingHytale := s.lastClass == ClassHytaleUpdate
 	s.startedAt = time.Now()
 	s.mu.Unlock()
-	s.persist()
+	// Reconnects replay only this attempt. Retaining an earlier crashed run's
+	// output here would attribute its failures to the new run's diagnostics.
+	// Earlier findings remain in the control plane's durable event timeline.
+	s.subMu.Lock()
+	s.history = nil
+	s.historySize = 0
+	s.subMu.Unlock()
 
-	script := filepath.Join(s.cfg.ServerDir, s.cfg.StartupScript)
-	if _, err := os.Stat(script); err != nil {
-		return fmt.Errorf("startup script missing: %w", err)
+	launch := s.cfg.Launch
+	if s.cfg.PrepareLaunch != nil {
+		var release func()
+		var err error
+		launch, release, err = s.cfg.PrepareLaunch(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
-	cmd := exec.Command("/bin/bash", script)
-	cmd.Dir = s.cfg.ServerDir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	if s.cfg.JavaPath != "" {
-		javaDir := filepath.Dir(s.cfg.JavaPath)
-		cmd.Env = append(cmd.Env,
-			"JAVA="+s.cfg.JavaPath,
-			"JAVA_HOME="+filepath.Dir(javaDir),
-			"PATH="+javaDir+":"+os.Getenv("PATH"),
-		)
+	select {
+	case <-s.stopCh:
+		return errors.New("launch cancelled")
+	default:
 	}
+	if s.cfg.Profile.ID == game.Hytale {
+		if updatingHytale {
+			s.broadcast("[bonghos] Installing staged Hytale update")
+		}
+		applied, err := game.ApplyHytaleUpdate(s.cfg.ServerDir, updatingHytale)
+		if err != nil {
+			return fmt.Errorf("installing staged Hytale update: %w", err)
+		}
+		if applied {
+			s.broadcast("[bonghos] Hytale update installed")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.stopCh:
+			return errors.New("launch cancelled")
+		default:
+		}
+	}
+	args := launch.Args
+	if len(args) == 0 {
+		return errors.New("server launch configuration is missing")
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	if launch.TerrariaConfig != "" {
+		// Inherit a private, unlinked config. Do not leave passwords in runtime
+		// files, process arguments or the panel's console history.
+		file, err := os.CreateTemp("", "bonghos-terraria-*")
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		if err := os.Remove(file.Name()); err != nil {
+			return err
+		}
+		if _, err := file.WriteString(launch.TerrariaConfig); err != nil {
+			return err
+		}
+		if _, err := file.Seek(0, 0); err != nil {
+			return err
+		}
+		cmd.ExtraFiles = []*os.File{file}
+		cmd.Args[2] = "/proc/self/fd/3"
+	}
+	cmd.Dir = launch.Dir
+	if cmd.Dir == "" {
+		cmd.Dir = s.cfg.ServerDir
+	}
+	cmd.Env = launch.Environment()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // own session+pgid; pty gives controlling terminal
 
-	tty, err := pty.Start(cmd)
+	tty, output, err := startConsole(cmd, s.cfg.Profile.ID == game.Terraria)
 	if err != nil {
-		return fmt.Errorf("starting under pty: %w", err)
+		return fmt.Errorf("starting server console: %w", err)
 	}
-	pty.Setsize(tty, &pty.Winsize{Rows: 40, Cols: 160})
-
 	s.mu.Lock()
 	s.cmd = cmd
+	s.endpoints = launch.Endpoints
 	s.tty = tty
+	done := make(chan struct{})
+	s.readerDone = done
 	s.scriptPID = cmd.Process.Pid
 	s.pgid, _ = syscall.Getpgid(cmd.Process.Pid)
 	s.state = StateStarting
 	s.mu.Unlock()
 	s.persist()
 
-	go s.readConsole(tty)
+	go func() {
+		defer close(done)
+		if output != tty {
+			defer output.Close()
+		}
+		s.readConsole(output)
+	}()
+	select {
+	case <-s.stopCh:
+		_ = s.Stop(true)
+	default:
+	}
 	return nil
 }
 
-// readConsole streams PTY output to subscribers, history and log files.
+// Mono's interactive terminal driver waits for cursor responses on a PTY.
+// Use plain streams for Terraria so save, playing and exit work unattended.
+func startConsole(cmd *exec.Cmd, pipes bool) (*os.File, *os.File, error) {
+	if pipes {
+		stdin, writer, err := os.Pipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		defer stdin.Close()
+		reader, stdout, err := os.Pipe()
+		if err != nil {
+			writer.Close()
+			return nil, nil, err
+		}
+		defer stdout.Close()
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stdout
+		if err := cmd.Start(); err != nil {
+			writer.Close()
+			reader.Close()
+			return nil, nil, err
+		}
+		return writer, reader, nil
+	}
+	tty, err := pty.Start(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = pty.Setsize(tty, &pty.Winsize{Rows: 40, Cols: 160})
+	if terminal, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS); err == nil {
+		terminal.Lflag &^= unix.ECHO | unix.ECHONL
+		_ = unix.IoctlSetTermios(int(tty.Fd()), unix.TCSETS, terminal)
+	}
+	return tty, tty, nil
+}
+
+// readConsole streams server output to subscribers, history and log files.
 func (s *Supervisor) readConsole(tty *os.File) {
 	logPath := filepath.Join(s.cfg.ServerDir, "logs", "bonghos-console.log")
 	os.MkdirAll(filepath.Dir(logPath), 0o755)
@@ -336,35 +465,36 @@ func (s *Supervisor) readConsole(tty *os.File) {
 	}
 	sc := bufio.NewScanner(tty)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	var lastProgress time.Time
 	for sc.Scan() {
-		// Everything the UI sees is sanitized: escape sequences are
-		// meaningless outside a terminal and would otherwise be stored in the
-		// history buffer and rendered in the browser.
 		raw := sc.Text()
-		line := SanitizeLine(raw)
+		// World generation emits tens of thousands of incremental updates.
+		if s.cfg.Profile.ID == game.Terraria && game.IsTerrariaProgress(raw) {
+			if time.Since(lastProgress) < 250*time.Millisecond {
+				continue
+			}
+			lastProgress = time.Now()
+		}
+		line := s.cfg.Profile.RedactConsoleLine(SanitizeLine(raw))
+		if logFile != nil {
+			fmt.Fprintln(logFile, line)
+		}
 		if line == "" && strings.TrimSpace(raw) != "" {
 			continue // the line was entirely control sequences
 		}
-		// Parsing happens for every line. Internal bookkeeping output is kept
-		// out of both the live stream and bonghos-console.log because that log
-		// is the durable history source used by the Console page.
+		// Parsing happens for every line; only the console stream is filtered.
 		if s.onLine != nil {
 			s.onLine(line)
 		}
-		hidden := s.suppressed(line)
-		if !hidden && logFile != nil {
-			fmt.Fprintln(logFile, line)
-		}
-		if hidden {
-			s.broadcastInternal(line)
-		} else {
+		if !s.suppressed(line) {
 			s.broadcast(line)
 		}
 		// running detection: "Done (12.3s)!" from the server
-		if strings.Contains(line, "Done (") && strings.Contains(line, ")!") {
+		if s.cfg.Profile.Ready(line) {
 			s.mu.Lock()
 			if s.state == StateStarting {
 				s.state = StateRunning
+				s.ready = true
 			}
 			s.mu.Unlock()
 			s.persist()
@@ -389,19 +519,6 @@ func (s *Supervisor) broadcast(line string) {
 	s.subMu.Unlock()
 }
 
-// broadcastInternal delivers bookkeeping output to structured consumers such
-// as player tracking without adding it to operator history or visible output.
-func (s *Supervisor) broadcastInternal(line string) {
-	s.subMu.Lock()
-	for ch := range s.internalSubs {
-		select {
-		case ch <- line:
-		default:
-		}
-	}
-	s.subMu.Unlock()
-}
-
 // Subscribe returns recent history plus a live channel; call the cancel func
 // when the client disconnects.
 func (s *Supervisor) Subscribe() (history []string, ch chan string, cancel func()) {
@@ -417,42 +534,47 @@ func (s *Supervisor) Subscribe() (history []string, ch chan string, cancel func(
 	}
 }
 
-// SubscribeInternal receives non-display bookkeeping lines. These lines are
-// intentionally excluded from Subscribe history and its visible stream.
-func (s *Supervisor) SubscribeInternal() (ch chan string, cancel func()) {
-	ch = make(chan string, 32)
-	s.subMu.Lock()
-	if s.internalSubs == nil {
-		s.internalSubs = map[chan string]bool{}
-	}
-	s.internalSubs[ch] = true
-	s.subMu.Unlock()
-	return ch, func() {
-		s.subMu.Lock()
-		delete(s.internalSubs, ch)
-		s.subMu.Unlock()
-	}
-}
-
 // SendInternalCommand issues a command Bonghos needs for its own bookkeeping
 // and hides its echo and reply from the user-facing console for a short
-// window. The output is still passed to the log parser, so player tracking is
-// unaffected, but is omitted from the operator-facing console log and stream.
+// window. The output is still written to the log file and still passed to the
+// log parser, so player tracking is unaffected.
 func (s *Supervisor) SendInternalCommand(cmd string) error {
-	cmd = cleanConsoleCommand(cmd)
-	reply, ok := internalReplies[cmd]
-	if !ok {
-		// Only known bookkeeping commands may be hidden. Anything else is
-		// treated as an ordinary command so nothing can be issued invisibly.
+	if cmd != "list" {
 		return s.SendCommand(cmd)
 	}
-	return s.sendCommand(cmd, reply)
+	s.suppressMu.Lock()
+	s.suppressUntil = time.Now().Add(5 * time.Second)
+	s.suppressEcho = cmd
+	s.suppressMu.Unlock()
+	return s.SendCommand(cmd)
 }
 
-// internalReplies maps a bookkeeping command to the reply it produces. Keeping
-// this list closed means an operator's own commands can never be suppressed.
-var internalReplies = map[string]*regexp.Regexp{
-	"list": regexp.MustCompile(`players online|There are \d+ of a max`),
+// ListPlayerLine returns a single typed Java response while keeping it out
+// of the visible history. At most one internal query is pending per game.
+func (s *Supervisor) ListPlayerLine() (string, error) {
+	if !s.cfg.Profile.MinecraftJava {
+		return "", errors.New("player polling is unavailable for this server type")
+	}
+	s.listMu.Lock()
+	defer s.listMu.Unlock()
+	reply := make(chan string, 1)
+	s.suppressMu.Lock()
+	s.listReply = reply
+	s.suppressMu.Unlock()
+	defer func() {
+		s.suppressMu.Lock()
+		s.listReply = nil
+		s.suppressMu.Unlock()
+	}()
+	if err := s.SendInternalCommand("list"); err != nil {
+		return "", err
+	}
+	select {
+	case line := <-reply:
+		return line, nil
+	case <-time.After(4 * time.Second):
+		return "", errors.New("game did not return a player list")
+	}
 }
 
 // suppressed reports whether a console line came from an internal command and
@@ -461,102 +583,73 @@ func (s *Supervisor) suppressed(line string) bool {
 	s.suppressMu.Lock()
 	defer s.suppressMu.Unlock()
 	if s.suppressUntil.IsZero() || time.Now().After(s.suppressUntil) {
-		s.clearSuppressionLocked()
 		return false
 	}
 	trimmed := strings.TrimSpace(line)
-	// PTYs and server launchers do not agree on whether the command echo or
-	// reply arrives first, so track and hide each independently.
-	if s.suppressEchoPending && s.suppressEcho != "" && (trimmed == s.suppressEcho || strings.HasSuffix(trimmed, "> "+s.suppressEcho)) {
-		s.suppressEchoPending = false
-		s.finishSuppressionLocked()
+	// The terminal echoes the command itself before the server replies.
+	if s.suppressEcho != "" && (trimmed == s.suppressEcho || strings.HasSuffix(trimmed, "> "+s.suppressEcho)) {
 		return true
 	}
-	if s.suppressReplyPending && s.suppressRe != nil && s.suppressRe.MatchString(line) {
-		s.suppressReplyPending = false
-		s.finishSuppressionLocked()
+	if ev := minecraft.ParseLogLine(line); ev != nil && ev.Kind == "list" {
+		if s.listReply != nil {
+			s.listReply <- line
+		}
+		// The reply has arrived; stop suppressing so a command the operator
+		// types themselves is never hidden.
+		s.suppressUntil = time.Time{}
 		return true
 	}
 	return false
 }
 
-func (s *Supervisor) finishSuppressionLocked() {
-	if !s.suppressEchoPending && !s.suppressReplyPending {
-		s.clearSuppressionLocked()
+// SendCommand accepts input only during the game's ready phase. A launcher
+// can own the same terminal while the server is starting or stopping.
+func (s *Supervisor) SendCommand(raw string) error {
+	cmd, err := game.ConsoleCommand(raw)
+	if err != nil {
+		return err
 	}
-}
-
-func (s *Supervisor) clearSuppressionLocked() {
-	s.suppressUntil = time.Time{}
-	s.suppressRe = nil
-	s.suppressEcho = ""
-	s.suppressEchoPending = false
-	s.suppressReplyPending = false
-}
-
-// SendCommand forwards a Minecraft console command. Input is rejected while
-// the server is not running/starting; a Linux shell is never reachable.
-func (s *Supervisor) SendCommand(cmd string) error {
-	return s.sendCommand(cleanConsoleCommand(cmd), nil)
-}
-
-func cleanConsoleCommand(cmd string) string {
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' {
-			return -1
+	s.commandMu.Lock()
+	defer s.commandMu.Unlock()
+	s.mu.Lock()
+	state, tty := s.state, s.tty
+	s.mu.Unlock()
+	if state != StateRunning {
+		return errors.New("server is not running; command rejected")
+	}
+	if tty == nil {
+		return errors.New("console not attached")
+	}
+	_ = tty.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	defer tty.SetWriteDeadline(time.Time{})
+	// A typed stop is intentional even when the launch wrapper exits with
+	// a non-zero status. Record it before wait can classify that exit.
+	verb := strings.ToLower(strings.TrimPrefix(cmd, "/"))
+	if verb == s.cfg.Profile.Stop || (s.cfg.Profile.MinecraftJava && verb == "minecraft:stop") ||
+		(s.cfg.Profile.ID == game.Terraria && verb == "exit-nosave") {
+		s.mu.Lock()
+		if s.tty != tty || s.state != StateRunning {
+			s.mu.Unlock()
+			return errors.New("server console changed")
 		}
-		return r
-	}, cmd))
-}
-
-// sendCommand writes one already-sanitized command. A non-nil reply marks an
-// internal bookkeeping command; an ordinary command with the same text
-// cancels pending suppression so an operator's explicit `list` stays visible.
-func (s *Supervisor) sendCommand(cmd string, reply *regexp.Regexp) error {
-	if cmd == "" {
-		return errors.New("empty command")
+		_, err := tty.WriteString(verb + "\n")
+		if err == nil {
+			s.stopIntent = ClassCleanStop
+			s.state = StateStopping
+			s.stopOnce.Do(func() { close(s.stopCh) })
+		}
+		s.mu.Unlock()
+		if err == nil {
+			s.persist()
+		}
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state != StateRunning && s.state != StateStarting && s.state != StateStopping {
-		return errors.New("server is not running; command rejected")
+	if s.tty != tty || s.state != StateRunning {
+		return errors.New("server console changed")
 	}
-	if s.tty == nil {
-		return errors.New("console not attached")
-	}
-	s.suppressMu.Lock()
-	if reply != nil {
-		if s.visibleCommand == cmd && time.Now().Before(s.visibleUntil) {
-			// The operator's recent command provides the same player update. Do
-			// not send a duplicate poll that could hide their echo or reply.
-			s.suppressMu.Unlock()
-			return nil
-		}
-		s.suppressUntil = time.Now().Add(5 * time.Second)
-		s.suppressRe = reply
-		s.suppressEcho = cmd
-		s.suppressEchoPending = true
-		s.suppressReplyPending = true
-	} else if _, bookkeepingCommand := internalReplies[cmd]; bookkeepingCommand {
-		// The operator takes priority if they issue the same command while a
-		// bookkeeping response is still pending. A short visibility lease also
-		// prevents the next poll from overtaking their server reply.
-		s.clearSuppressionLocked()
-		s.visibleCommand = cmd
-		s.visibleUntil = time.Now().Add(5 * time.Second)
-	}
-	s.suppressMu.Unlock()
-	_, err := s.tty.WriteString(cmd + "\n")
-	if err != nil {
-		s.suppressMu.Lock()
-		if reply != nil {
-			s.clearSuppressionLocked()
-		} else if s.visibleCommand == cmd {
-			s.visibleCommand = ""
-			s.visibleUntil = time.Time{}
-		}
-		s.suppressMu.Unlock()
-	}
+	_, err = tty.WriteString(cmd + "\n")
 	return err
 }
 
@@ -565,6 +658,7 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 	s.mu.Lock()
 	cmd := s.cmd
 	tty := s.tty
+	readerDone := s.readerDone
 	s.mu.Unlock()
 	if cmd == nil {
 		return -1, ""
@@ -573,14 +667,20 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 	if tty != nil {
 		tty.Close()
 	}
+	if readerDone != nil {
+		<-readerDone
+	}
 	s.mu.Lock()
+	pgid := s.pgid
 	s.cmd = nil
 	s.tty = nil
+	s.scriptPID = 0
+	s.pgid = 0
+	s.endpoints = nil
 	s.mu.Unlock()
 
-	// ensure no orphans: kill the whole process group if anything survived
-	if s.pgid > 0 {
-		syscall.Kill(-s.pgid, syscall.SIGKILL)
+	if pgid > 0 {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
 
 	if err == nil {
@@ -598,14 +698,34 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 	return -1, ""
 }
 
-// Stop performs a graceful stop: save-all flush, stop, wait, escalate.
+// Stop leaves the server offline until a new start is requested.
 func (s *Supervisor) Stop(graceful bool) error {
+	return s.stop(graceful, ClassCleanStop)
+}
+
+// Shutdown is used when the service manager terminates the supervisor.
+// Remember only a game that was running before the termination signal.
+func (s *Supervisor) Shutdown() error {
+	return s.stop(true, ClassHostShutdown)
+}
+
+func (s *Supervisor) stop(graceful bool, reason string) error {
 	s.mu.Lock()
+	if reason == ClassRequestedRestart && s.state != StateRunning && s.state != StateStarting {
+		s.mu.Unlock()
+		return errors.New("server is not running")
+	}
+	if reason != ClassRequestedRestart {
+		s.stopOnce.Do(func() { close(s.stopCh) })
+	}
 	if s.state == StateStopped || s.state == StateCrashed {
 		s.mu.Unlock()
 		return nil
 	}
-	s.stopIntent = true
+	if reason == ClassHostShutdown && s.state != StateRunning {
+		reason = ClassCleanStop
+	}
+	s.stopIntent = reason
 	s.state = StateStopping
 	tty := s.tty
 	pgid := s.pgid
@@ -614,9 +734,11 @@ func (s *Supervisor) Stop(graceful bool) error {
 	s.persist()
 
 	if graceful && tty != nil {
-		tty.WriteString("save-all flush\n")
-		time.Sleep(2 * time.Second)
-		tty.WriteString("stop\n")
+		s.commandMu.Lock()
+		_ = tty.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_, _ = tty.WriteString(s.cfg.Profile.Stop + "\n")
+		_ = tty.SetWriteDeadline(time.Time{})
+		s.commandMu.Unlock()
 		deadline := time.Now().Add(time.Duration(s.cfg.GracefulStopSeconds) * time.Second)
 		for time.Now().Before(deadline) {
 			if !processAlive(pid) {
@@ -643,22 +765,20 @@ func (s *Supervisor) Stop(graceful bool) error {
 // Restart flags a requested restart then performs a graceful stop; the Run
 // loop starts the server again.
 func (s *Supervisor) Restart() error {
-	s.mu.Lock()
-	if s.state != StateRunning && s.state != StateStarting {
-		s.mu.Unlock()
-		return errors.New("server is not running")
-	}
-	s.restartIntent = true
-	s.mu.Unlock()
-	return s.Stop(true)
+	return s.stop(true, ClassRequestedRestart)
 }
 
 // ForceStop kills the process group immediately.
 func (s *Supervisor) ForceStop() error {
+	s.stopOnce.Do(func() { close(s.stopCh) })
 	s.mu.Lock()
-	s.stopIntent = true
+	s.stopIntent = ClassCleanStop
+	if s.state != StateStopped && s.state != StateCrashed {
+		s.state = StateStopping
+	}
 	pgid := s.pgid
 	s.mu.Unlock()
+	s.persist()
 	if pgid > 0 {
 		syscall.Kill(-pgid, syscall.SIGKILL)
 	}
@@ -700,7 +820,26 @@ func processAlive(pid int) bool {
 
 // LoadPersisted reads the last supervisor-state.json (may be stale).
 func LoadPersisted(home string) (*PersistedState, error) {
-	data, err := os.ReadFile(filepath.Join(home, config.FileSupState))
+	return loadPersisted(home, 0)
+}
+
+// LoadServerState reads scoped state and recognizes legacy state for its owner.
+func LoadServerState(home string, id int64) (*PersistedState, error) {
+	if id <= 0 {
+		return nil, os.ErrNotExist
+	}
+	ps, err := loadPersisted(home, id)
+	if errors.Is(err, os.ErrNotExist) {
+		ps, err = LoadPersisted(home)
+	}
+	if err == nil && ps.InstanceID != id {
+		return nil, os.ErrNotExist
+	}
+	return ps, err
+}
+
+func loadPersisted(home string, id int64) (*PersistedState, error) {
+	data, err := os.ReadFile(config.SupervisorState(home, id))
 	if err != nil {
 		return nil, err
 	}
@@ -718,10 +857,55 @@ func StaleCheck(ps *PersistedState) (stale bool, unclean bool) {
 	if ps == nil {
 		return true, false
 	}
-	alive := processAlive(ps.ScriptPID) || processAlive(ps.JavaPID)
+	alive := verifiedProcess(ps.SupervisorPID, ps.ProcessIdentity) ||
+		verifiedProcess(ps.ScriptPID, ps.ScriptIdentity) || verifiedProcess(ps.JavaPID, ps.JavaIdentity)
+	if ps.ScriptIdentity == "" && ps.JavaIdentity == "" && (ps.SupervisorPID == 0 || ps.ProcessIdentity == "") {
+		alive = alive || legacyGroupAlive(ps.ScriptPID, ps.PGID) || legacyGroupAlive(ps.JavaPID, ps.PGID)
+	}
 	if alive {
 		return false, false
 	}
-	wasRunning := ps.State == StateRunning || ps.State == StateStarting || ps.State == StateStopping
+	wasRunning := ps.State == StateRunning || ps.State == StateStarting || ps.State == StateStopping || ps.State == StateRestarting
 	return true, wasRunning
+}
+
+// Orphaned reports a verified child left behind by a terminated supervisor.
+func Orphaned(ps *PersistedState) bool {
+	return ps != nil && ps.SupervisorPID > 0 && ps.ProcessIdentity != "" &&
+		!verifiedProcess(ps.SupervisorPID, ps.ProcessIdentity) &&
+		(verifiedProcess(ps.ScriptPID, ps.ScriptIdentity) || verifiedProcess(ps.JavaPID, ps.JavaIdentity))
+}
+
+func verifiedProcess(pid int, identity string) bool {
+	return pid > 0 && identity != "" && processIdentity(pid) == identity
+}
+
+func legacyGroupAlive(pid, group int) bool {
+	if pid <= 0 || group <= 0 || processIdentity(pid) == "" {
+		return false
+	}
+	actual, err := syscall.Getpgid(pid)
+	return err == nil && actual == group
+}
+
+// processIdentity includes the kernel boot ID and process start ticks so that
+// an old state file cannot claim a recycled Linux PID.
+func processIdentity(pid int) string {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	end := strings.LastIndexByte(string(stat), ')')
+	if end < 0 {
+		return ""
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) <= 19 || fields[0] == "Z" {
+		return ""
+	}
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(boot)) + ":" + fields[19]
 }

@@ -9,7 +9,7 @@
 - License text: https://creativecommons.org/licenses/by/4.0/
 - Retrieved: 2026-08-03
 
-Bonghos vendors an unchanged subset of 38 Solar linear icons in `src/solar-icons.json`. The icons are used in navigation and familiar command buttons. No Iconify runtime or external icon request is required.
+Bonghos vendors a selection of Solar icons in `src/solar-icons.json`. The icons are used in navigation and familiar command buttons. No Iconify runtime or external icon request is required.
 
 ## Provider Icons
 

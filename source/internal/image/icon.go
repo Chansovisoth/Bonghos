@@ -17,6 +17,9 @@ import (
 	"path/filepath"
 
 	_ "golang.org/x/image/webp"
+
+	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
 const (
@@ -77,11 +80,11 @@ func Process(data []byte, crop CropSpec) ([]byte, error) {
 		x = b.Min.X + (w-size)/2
 		y = b.Min.Y + (h-size)/2
 	} else {
-		x += b.Min.X
-		y += b.Min.Y
-		if x < b.Min.X || y < b.Min.Y || x+size > b.Max.X || y+size > b.Max.Y {
+		if x < 0 || y < 0 || size > w || size > h || x > w-size || y > h-size {
 			return nil, errors.New("crop region outside the image")
 		}
+		x += b.Min.X
+		y += b.Min.Y
 	}
 
 	// high-quality box resampling to exactly 64x64 (RGBA output)
@@ -127,7 +130,7 @@ func Process(data []byte, crop CropSpec) ([]byte, error) {
 // it is a valid 64x64 PNG, or a descriptive error (the caller shows a warning
 // and offers safe conversion; the file is never silently replaced).
 func ValidateExisting(path string) error {
-	data, err := os.ReadFile(path)
+	data, err := security.ReadRegular(filepath.Dir(path), filepath.Base(path), MaxUploadBytes)
 	if err != nil {
 		return err
 	}
@@ -148,10 +151,9 @@ func ValidateExisting(path string) error {
 // previous icon beside it.
 func InstallIcon(serverDir string, pngBytes []byte) error {
 	dest := filepath.Join(serverDir, IconFilename)
-	if _, err := os.Stat(dest); err == nil {
-		prev, err := os.ReadFile(dest)
-		if err == nil {
-			os.WriteFile(dest+".previous", prev, 0o644)
+	if previous, err := security.ReadRegular(serverDir, IconFilename, MaxUploadBytes); err == nil {
+		if err := config.AtomicWrite(dest+".previous", previous, 0o644); err != nil {
+			return err
 		}
 	}
 	tmp, err := os.CreateTemp(serverDir, ".bonghos-icon-*")

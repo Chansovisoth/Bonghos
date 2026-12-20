@@ -64,6 +64,16 @@ func TestBotAPIEncryptsTokenAndSupportsToggles(t *testing.T) {
 	if status != http.StatusOK || len(listed) != 1 || strings.Contains(body, token) {
 		t.Fatalf("list bots: %d %s", status, body)
 	}
+	status, body = client.do(http.MethodPatch, "/api/bots/"+itoa(created.ID)+"/destinations/"+created.DestinationID+"/events",
+		map[string]any{"notify_player_joined": true}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("update destination notifications: %d %s", status, body)
+	}
+	status, body = client.do(http.MethodGet, "/api/bots", nil, &listed)
+	if status != http.StatusOK || len(listed) != 1 || len(listed[0].Destinations) != 1 ||
+		listed[0].NotifyPlayerJoined || listed[0].Destinations[0].NotifyPlayerJoined == nil || !*listed[0].Destinations[0].NotifyPlayerJoined {
+		t.Fatalf("list destination notifications: %d %s", status, body)
+	}
 
 	status, body = client.do(http.MethodDelete, "/api/bots/"+itoa(created.ID), nil, nil)
 	if status != http.StatusOK {
@@ -343,7 +353,8 @@ func TestBotNotificationsIncludeServerAndPlayerNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := env.app.Bots.Create(bot.CreateInput{
-		Name: "Telegram", Provider: bot.ProviderTelegram,
+		ServerID: instance.ID,
+		Name:     "Telegram", Provider: bot.ProviderTelegram,
 		Token: "123456789:telegram_event_secret", DestinationID: "-1001234567890",
 		Enabled: true, NotifyServerStarted: true, NotifyServerStopped: true,
 		NotifyPlayerJoined: true, NotifyPlayerLeft: true,
@@ -366,8 +377,8 @@ func TestBotNotificationsIncludeServerAndPlayerNames(t *testing.T) {
 	env.app.handleConsoleLine(`[12:00:00] [Server thread/INFO]: Done (1.25s)! For help, type "help"`, true)
 	env.app.handleConsoleLine(`[12:01:00] [Server thread/INFO]: Steve joined the game`, true)
 	env.app.handleConsoleLine(`[12:02:00] [Server thread/INFO]: Steve left the game`, true)
-	env.app.observeBotLifecycle("stopping")
-	env.app.observeBotLifecycle("stopped")
+	env.app.observeBotLifecycle(instance.ID, "stopping")
+	env.app.observeBotLifecycle(instance.ID, "stopped")
 
 	var received []string
 	deadline := time.After(3 * time.Second)
@@ -389,5 +400,94 @@ func TestBotNotificationsIncludeServerAndPlayerNames(t *testing.T) {
 	case duplicate := <-messages:
 		t.Fatalf("duplicate stop notification after process exit: %q", duplicate)
 	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestBotServerAssignmentDoesNotFollowActiveProject(t *testing.T) {
+	env := newTestEnv(t)
+	alpha := env.newServerProject(t, "alpha")
+	bravo := env.newServerProject(t, "bravo")
+	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	client := env.newClient()
+	client.mustLogin("owner", "correct horse battery", secret)
+	var options struct {
+		MaxBots int                  `json:"max_bots"`
+		Servers []struct{ ID int64 } `json:"servers"`
+	}
+	if code, body := client.do(http.MethodGet, "/api/bots/options", nil, &options); code != 200 || options.MaxBots != bot.MaxBots || len(options.Servers) != 2 {
+		t.Fatalf("bot options: %d %s", code, body)
+	}
+
+	created := func(serverID int64, name, destination string) bot.Config {
+		t.Helper()
+		var cfg bot.Config
+		code, body := client.do(http.MethodPost, "/api/bots", map[string]any{
+			"server_id": serverID, "name": name, "provider": "telegram",
+			"token": "123456789:fixture_notification_secret", "destination_id": destination,
+		}, &cfg)
+		if code != http.StatusCreated || cfg.ServerID != serverID {
+			t.Fatalf("create bot: %d %s", code, body)
+		}
+		return cfg
+	}
+	first := created(alpha.ID, "Alpha notifications", "-1001111111111")
+	second := created(bravo.ID, "Bravo notifications", "-1002222222222")
+	if err := env.app.Instances.SetActive(bravo.ID); err != nil {
+		t.Fatal(err)
+	}
+	messages := make(chan string, 4)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			ChatID string `json:"chat_id"`
+			Text   string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		messages <- payload.ChatID + " " + payload.Text
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer provider.Close()
+	env.app.BotNotify.Sender.TelegramBaseURL = provider.URL
+
+	env.app.RunnerFor(alpha.ID).handleConsoleLine("[12:01:00] [Server thread/INFO]: Alex joined the game", true)
+	env.app.RunnerFor(bravo.ID).handleConsoleLine("[12:02:00] [Server thread/INFO]: Steve joined the game", true)
+	want := map[string]string{"Alex": "-1001111111111", "Steve": "-1002222222222"}
+	for i := 0; i < 2; i++ {
+		select {
+		case message := <-messages:
+			found := false
+			for player, chat := range want {
+				if strings.Contains(message, player+" joined") && strings.HasPrefix(message, chat+" ") {
+					delete(want, player)
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("incorrectly routed notification: %q", message)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("missing notifications: %v", want)
+		}
+	}
+	if code, body := client.do(http.MethodPatch, "/api/bots/"+itoa(first.ID), map[string]any{"server_id": 99999}, nil); code != http.StatusBadRequest {
+		t.Fatalf("invalid assignment: %d %s", code, body)
+	}
+	var updated bot.Config
+	if code, body := client.do(http.MethodPatch, "/api/bots/"+itoa(first.ID), map[string]any{"server_id": bravo.ID}, &updated); code != http.StatusOK || updated.ServerID != bravo.ID {
+		t.Fatalf("reassign bot: %d %s", code, body)
+	}
+	if targets, err := env.app.Bots.TargetsFor(bot.EventPlayerJoined, alpha.ID); err != nil || len(targets) != 0 {
+		t.Fatalf("old server still has targets: %v %v", targets, err)
+	}
+	if err := env.app.Instances.Delete(bravo.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{first.ID, second.ID} {
+		cfg, err := env.app.Bots.ByID(id)
+		if err != nil || cfg.ServerID != 0 || !cfg.TokenConfigured {
+			t.Fatalf("deleted server assignment %d: %+v %v", id, cfg, err)
+		}
 	}
 }

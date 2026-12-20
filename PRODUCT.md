@@ -1,6 +1,6 @@
 # What Bonghos is for
 
-Bonghos gives people who host games on Linux a browser panel for managing one active Minecraft Java server from a collection of projects. Owners control access and storage. Their team can handle routine maintenance without a Linux login.
+Bonghos gives people who host games on Linux a browser panel for managing multiple Minecraft Java, Bedrock, Hytale and Terraria servers on the same host. Owners control access and storage. Their team can handle routine maintenance without a Linux login.
 
 ## What an operator should be able to do
 

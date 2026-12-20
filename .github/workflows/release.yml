@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to publish, for example v0.2.0-rc.1
+        description: Existing version tag to publish
         required: true
         type: string
 
@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          persist-credentials: false
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
@@ -29,35 +30,27 @@ jobs:
 
       - name: Test before releasing
         working-directory: source
-        run: go test ./internal/...
+        run: go test ./cmd/... ./internal/...
 
-      - name: Vulnerability scan before releasing
+      - name: Check reachable Go advisories
         working-directory: source
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
-          govulncheck ./cmd/... ./internal/...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./cmd/... ./internal/...
 
       - name: Determine version
         id: version
         env:
-          REQUESTED_TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          tag="$GITHUB_REF_NAME"
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            tag="$REQUESTED_TAG"
+          version=$(sed -n 's/^BONGHOS_VERSION="\(.*\)"$/\1/p' setup.sh)
+          if [[ "$TAG" != "v$version" || ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Release tag must match the version in setup.sh" >&2
+            exit 1
           fi
-          case "$tag" in
-            v*) ;;
-            *) echo "release tag must begin with v" >&2; exit 1 ;;
-          esac
-          version="${tag#v}"
           prerelease=false
-          case "$version" in *-*) prerelease=true ;; esac
-          {
-            echo "tag=$tag"
-            echo "version=$version"
-            echo "prerelease=$prerelease"
-          } >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
       # mattn/go-sqlite3 is a cgo package. Building with CGO_ENABLED=0 would
       # publish binaries that fail at the first database access, so cgo stays
@@ -89,17 +82,16 @@ jobs:
         run: |
           v="${{ steps.version.outputs.version }}"
           # The archive contains a single Bonghos-<version>/ directory, which
-          # is the normal convention for a release tarball. setup.sh,
-          # Tutorial.txt, README.md, TECHNICAL.md, LICENSE, source/, scripts/
-          # and the environment placeholder sit directly inside it. There is no
-          # second nesting layer, so the user is one `cd` away from setup.sh.
+          # is the normal convention for a release tarball, and setup.sh,
+          # Tutorial.txt, README.md, LICENSE and source/ sit directly inside
+          # it. There is no second nesting layer: after extracting, the user is
+          # one `cd` away from running ./setup.sh.
           tar --exclude-vcs \
               --exclude='./bonghos-linux-*' \
               --exclude='./source/bin' \
               --transform "s,^\./,Bonghos-$v/," \
               -czf "Bonghos-$v-source.tar.gz" \
-              ./setup.sh ./Tutorial.txt ./README.md ./TECHNICAL.md ./LICENSE \
-              ./.env.development.example ./source ./scripts ./.github
+              ./setup.sh ./Tutorial.txt ./README.md ./LICENSE ./source ./.github
 
       - name: Generate checksums
         run: sha256sum bonghos-linux-* Bonghos-*-source.tar.gz > SHA256SUMS.txt
@@ -109,17 +101,31 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           prerelease: ${{ steps.version.outputs.prerelease }}
+          fail_on_unmatched_files: true
           files: |
             bonghos-linux-amd64
             bonghos-linux-arm64
             Bonghos-*-source.tar.gz
             SHA256SUMS.txt
-          generate_release_notes: true
           body: |
+            ## What's changed
+
+            - Manage Terraria servers on Linux x86-64, including worlds, backups, updates and Playit tunnels.
+            - See the panel’s LAN address in About, choose detected Hytale runtimes and keep incomplete projects out of the server list.
+            - Get updated Go and SQLite dependencies, tighter launch and console controls, and corrected Activity permissions.
+
+            ## Before upgrading
+
+            Back up your Bonghos home and external projects. This checkpoint comes from the server management branch. Test existing installations on a copy first.
+
+            Default Admin access now excludes console input, files, configuration, project management, restores and schedules. Review customized roles, which retain their grants. Check that custom JDKs are discoverable by both services. Only install trusted game software, which runs as the service account.
+
+            To limit the panel to monitoring, set `web_monitor_only = true` under `[web]` in `system/config/bonghos.toml` and restart the panel.
+
             ## Installation
 
             ```bash
-            git clone https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
+            git clone --branch ${{ steps.version.outputs.tag }} https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
             cd ~/bonghos-source
             ./setup.sh
             ```

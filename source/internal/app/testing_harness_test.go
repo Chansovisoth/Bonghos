@@ -32,9 +32,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
 	}
-	// App tests must not discover or operate Playit software installed on the
-	// developer or CI host. Tests that exercise a managed agent opt in.
+	// Tests opt in to a local fake for managed Playit operations.
 	a.PlayitDaemonAvailable = func() bool { return false }
+	a.PlayitAPI.BaseURL = "http://127.0.0.1:0"
+	// Leave room for fixtures on hosts with a small temporary volume.
+	a.Cfg.FreeSpaceReserveMB = 1
+	a.Backups.RestoreReserve = 1 << 20
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(func() {
 		srv.Close()

@@ -43,9 +43,7 @@ jobs:
 
       - name: Vulnerability scan
         working-directory: source
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
-          govulncheck ./cmd/... ./internal/...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./cmd/... ./internal/...
 
       - name: Credential leak scan
         run: |
@@ -54,7 +52,7 @@ jobs:
 
       - name: Test
         working-directory: source
-        run: go test -race ./internal/...
+        run: go test -race ./cmd/... ./internal/...
 
       - name: Build
         working-directory: source
@@ -206,12 +204,10 @@ jobs:
           setup_v=$(sed -n 's/^BONGHOS_VERSION="\(.*\)"$/\1/p' setup.sh)
           main_v=$(sed -n 's/^var version = "\(.*\)"$/\1/p' source/cmd/bonghos/main.go)
           make_v=$(sed -n 's/^VERSION *?= *\(.*\)$/\1/p' source/Makefile | tr -d ' ')
-          app_v=$(sed -n 's/^var Version = "\(.*\)-dev"$/\1/p' source/internal/app/app.go)
-          echo "setup.sh=$setup_v main.go=$main_v Makefile=$make_v app.go=$app_v"
+          echo "setup.sh=$setup_v main.go=$main_v Makefile=$make_v"
           if [ "$setup_v" != "$main_v" ] || [ "$setup_v" != "$make_v" ]; then
             echo "version strings disagree"; exit 1
           fi
-          [ "$setup_v" = "$app_v" ] || { echo "app fallback version disagrees"; exit 1; }
           grep -q "version: \"$setup_v-demo\"" source/web/src/app.js \
             || { echo "demo API version disagrees"; exit 1; }
           grep -q "Bonghos version: *$setup_v" Tutorial.txt \

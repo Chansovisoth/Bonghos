@@ -7,8 +7,6 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
-	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,72 +14,50 @@ import (
 	"time"
 )
 
-// CPUCore is one logical CPU's current utilization and optional temperature.
-// Linux often exposes package temperature only, so TempCelsius can be nil.
-type CPUCore struct {
-	Index        int      `json:"index"`
-	UsagePercent float64  `json:"usage_percent"`
-	TempCelsius  *float64 `json:"temp_celsius,omitempty"`
-}
-
 // Sample is one metrics snapshot.
 type Sample struct {
-	CollectedAt     string    `json:"collected_at"`
-	CPUPercent      float64   `json:"cpu_percent"`
-	HostCPUPercent  float64   `json:"host_cpu_percent"`
-	CPUTempCelsius  *float64  `json:"cpu_temp_celsius,omitempty"`
-	CPUCores        []CPUCore `json:"cpu_cores"`
-	RSSBytes        int64     `json:"rss_bytes"` // resident memory (NOT Java heap)
-	JVMXmsBytes     int64     `json:"jvm_xms_bytes"`
-	JVMXmxBytes     int64     `json:"jvm_xmx_bytes"`
-	HostMemTotal    int64     `json:"host_mem_total"`
-	HostMemAvail    int64     `json:"host_mem_avail"`
-	Load1           float64   `json:"load1"`
-	DiskTotal       int64     `json:"disk_total"`
-	DiskFree        int64     `json:"disk_free"`
-	BonghosDirBytes int64     `json:"bonghos_dir_bytes"`
-	ServerDirBytes  int64     `json:"server_dir_bytes"`
-	BackupDirBytes  int64     `json:"backup_dir_bytes"`
-	SystemDirBytes  int64     `json:"system_dir_bytes"`
-	StorageScanning bool      `json:"storage_scanning,omitempty"`
-	OnlinePlayers   int       `json:"online_players"`
-	UptimeSeconds   int64     `json:"uptime_seconds"`
-	JavaPID         int       `json:"java_pid"`
-}
-
-// StorageSnapshot is collected only when an operator opens or manually
-// refreshes the Performance page. Directory walking is intentionally kept out
-// of the recurring metrics loop.
-type StorageSnapshot struct {
-	CollectedAt     string `json:"collected_at"`
-	DiskTotal       int64  `json:"disk_total"`
-	DiskFree        int64  `json:"disk_free"`
-	BonghosDirBytes int64  `json:"bonghos_dir_bytes"`
-	ServerDirBytes  int64  `json:"server_dir_bytes"`
-	BackupDirBytes  int64  `json:"backup_dir_bytes"`
-	SystemDirBytes  int64  `json:"system_dir_bytes"`
+	CollectedAt    string    `json:"collected_at"`
+	CPUPercent     float64   `json:"cpu_percent"`
+	HostCPUPercent float64   `json:"host_cpu_percent"`
+	RSSBytes       int64     `json:"rss_bytes"` // resident memory (NOT Java heap)
+	HostMemTotal   int64     `json:"host_mem_total"`
+	HostMemAvail   int64     `json:"host_mem_avail"`
+	Load1          float64   `json:"load1"`
+	DiskTotal      int64     `json:"disk_total"`
+	DiskFree       int64     `json:"disk_free"`
+	ServerDirBytes int64     `json:"server_dir_bytes"`
+	BackupDirBytes int64     `json:"backup_dir_bytes"`
+	OnlinePlayers  int       `json:"online_players"`
+	UptimeSeconds  int64     `json:"uptime_seconds"`
+	JavaPID        int       `json:"java_pid"`
+	ProcessPID     int       `json:"process_pid,omitempty"`
+	CPUTempCelsius *float64  `json:"cpu_temp_celsius,omitempty"`
+	CPUCores       []CPUCore `json:"cpu_cores,omitempty"`
+	JVMXmsBytes    int64     `json:"jvm_xms_bytes,omitempty"`
+	JVMXmxBytes    int64     `json:"jvm_xmx_bytes,omitempty"`
 }
 
 // Collector tracks CPU tick deltas per PID between samples.
 type Collector struct {
-	mu          sync.Mutex
-	lastProc    map[int]uint64
-	lastTot     uint64
-	lastHostCPU map[int]cpuTicks
-	clockTck    float64
-	nCPU        float64
+	mu           sync.Mutex
+	hostSampleAt time.Time
+	hostIdle     uint64
+	hostTotal    uint64
+	hostCPU      float64
+	lastProc     map[int]processTicks
+	nCPU         float64
+	coreTicks    map[int]cpuTicks
+	coreSampleAt time.Time
+	cores        []CPUCore
 }
 
 func NewCollector() *Collector {
-	return &Collector{
-		lastProc: map[int]uint64{}, lastHostCPU: map[int]cpuTicks{},
-		clockTck: 100, nCPU: float64(numCPU()),
-	}
+	return &Collector{lastProc: make(map[int]processTicks), nCPU: float64(numCPU())}
 }
 
-type cpuTicks struct {
-	total uint64
-	idle  uint64
+type processTicks struct {
+	process uint64
+	total   uint64
 }
 
 func numCPU() int {
@@ -104,38 +80,28 @@ func numCPU() int {
 // sample that then skews every average and chart drawn from the metrics table.
 // Anything that is not a sane forward delta returns zero instead.
 func (c *Collector) ProcessCPU(pid int) float64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if pid <= 0 {
 		return 0
 	}
-	procTicks := readProcTicks(pid)
-	totTicks := readTotalTicks()
-	defer func() {
-		c.lastProc[pid] = procTicks
-		c.lastTot = totTicks
-	}()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sampleProcessCPU(pid, readProcTicks(pid), readTotalTicks())
+}
 
-	// A zero reading means /proc was unreadable or the process has gone. Do
-	// not treat it as "used no CPU"; it is an absence of data.
-	if procTicks == 0 || totTicks == 0 {
-		return 0
-	}
-	prevP, okP := c.lastProc[pid], c.lastProc[pid] > 0
-	if !okP || c.lastTot == 0 {
-		return 0 // first sample for this PID: nothing to compare against
-	}
-	// Counters going backwards means the PID was reused or the host counter
-	// reset. Re-baseline silently rather than reporting nonsense.
-	if procTicks < prevP || totTicks <= c.lastTot {
+func (c *Collector) sampleProcessCPU(pid int, procTicks, totTicks uint64) float64 {
+	prev := c.lastProc[pid]
+	c.lastProc[pid] = processTicks{process: procTicks, total: totTicks}
+	if procTicks == 0 || totTicks == 0 || prev.process == 0 || prev.total == 0 {
 		return 0
 	}
 
-	dp := float64(procTicks - prevP)
-	dt := float64(totTicks - c.lastTot)
-	if dt <= 0 {
+	// Reset the baseline if a process or host counter goes backwards.
+	if procTicks < prev.process || totTicks <= prev.total {
 		return 0
 	}
+
+	dp := float64(procTicks - prev.process)
+	dt := float64(totTicks - prev.total)
 	pct := dp / dt * 100 * c.nCPU
 
 	// A process cannot use more than every core. Small overshoots happen from
@@ -185,172 +151,55 @@ func readProcTicks(pid int) uint64 {
 }
 
 func readTotalTicks() uint64 {
-	data, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "cpu ") {
-			var tot uint64
-			fields := strings.Fields(line)[1:]
-			// guest and guest_nice are already included in user and nice.
-			if len(fields) > 8 {
-				fields = fields[:8]
-			}
-			for _, f := range fields {
-				v, _ := strconv.ParseUint(f, 10, 64)
-				tot += v
-			}
-			return tot
-		}
-	}
-	return 0
+	total, _ := readHostTicks()
+	return total
 }
 
-// HostCPU returns whole-host utilization and one entry per logical CPU since
-// the previous call. The first sample establishes a baseline and reports zero.
-func (c *Collector) HostCPU() (float64, []CPUCore) {
+func readHostTicks() (total, idle uint64) {
+	data, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, 0
+	}
+	line, _, _ := strings.Cut(string(data), "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 9 || fields[0] != "cpu" {
+		return 0, 0
+	}
+	// Guest times are already counted in user and nice.
+	for i, field := range fields[1:9] {
+		ticks, err := strconv.ParseUint(field, 10, 64)
+		if err != nil {
+			return 0, 0
+		}
+		total += ticks
+		if i == 3 || i == 4 {
+			idle += ticks
+		}
+	}
+	return total, idle
+}
+
+// HostCPU reports utilization across all cores. Reuse recent measurements so
+// sampling several servers at once does not reset the host baseline each time.
+func (c *Collector) HostCPU() float64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.sampleHostCPU(readHostCPUTicks())
-}
-
-func (c *Collector) sampleHostCPU(current map[int]cpuTicks) (float64, []CPUCore) {
-	overall := 0.0
-	cores := make([]CPUCore, 0, len(current))
-	for index, ticks := range current {
-		usage := 0.0
-		if previous, ok := c.lastHostCPU[index]; ok && ticks.total > previous.total && ticks.idle >= previous.idle {
-			totalDelta := ticks.total - previous.total
-			idleDelta := ticks.idle - previous.idle
-			if idleDelta <= totalDelta {
-				usage = float64(totalDelta-idleDelta) / float64(totalDelta) * 100
-			}
-		}
-		if usage < 0 {
-			usage = 0
-		}
-		if usage > 100 {
-			usage = 100
-		}
-		if index < 0 {
-			overall = usage
-		} else {
-			cores = append(cores, CPUCore{Index: index, UsagePercent: usage})
+	now := time.Now()
+	if now.Sub(c.hostSampleAt) < time.Second {
+		return c.hostCPU
+	}
+	total, idle := readHostTicks()
+	if total == 0 {
+		return c.hostCPU
+	}
+	if c.hostTotal > 0 && total > c.hostTotal && idle >= c.hostIdle {
+		delta, idleDelta := total-c.hostTotal, idle-c.hostIdle
+		if idleDelta <= delta {
+			c.hostCPU = 100 * float64(delta-idleDelta) / float64(delta)
 		}
 	}
-	c.lastHostCPU = current
-	sort.Slice(cores, func(i, j int) bool { return cores[i].Index < cores[j].Index })
-	return overall, cores
-}
-
-func readHostCPUTicks() map[int]cpuTicks {
-	result := map[int]cpuTicks{}
-	data, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return result
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 5 || (fields[0] != "cpu" && !strings.HasPrefix(fields[0], "cpu")) {
-			continue
-		}
-		index := -1
-		if fields[0] != "cpu" {
-			parsed, err := strconv.Atoi(strings.TrimPrefix(fields[0], "cpu"))
-			if err != nil {
-				continue
-			}
-			index = parsed
-		}
-		var total uint64
-		cpuFields := fields[1:]
-		// guest and guest_nice are already included in user and nice.
-		if len(cpuFields) > 8 {
-			cpuFields = cpuFields[:8]
-		}
-		values := make([]uint64, len(cpuFields))
-		for i, field := range cpuFields {
-			values[i], _ = strconv.ParseUint(field, 10, 64)
-			total += values[i]
-		}
-		idle := values[3]
-		if len(values) > 4 {
-			idle += values[4]
-		}
-		result[index] = cpuTicks{total: total, idle: idle}
-	}
-	return result
-}
-
-// CPUTemperatures reads best-effort CPU sensors from Linux hwmon. The returned
-// map is keyed by logical/core index when hwmon provides labels such as
-// "Core 0". Package-only sensors still contribute to the overall temperature.
-func CPUTemperatures() (*float64, map[int]float64) {
-	byCore := map[int]float64{}
-	var coreValues, packageValues []float64
-	dirs, _ := filepath.Glob("/sys/class/hwmon/hwmon*")
-	for _, dir := range dirs {
-		nameBytes, err := os.ReadFile(filepath.Join(dir, "name"))
-		if err != nil || !isCPUHwmon(strings.TrimSpace(string(nameBytes))) {
-			continue
-		}
-		inputs, _ := filepath.Glob(filepath.Join(dir, "temp*_input"))
-		for _, input := range inputs {
-			raw, err := os.ReadFile(input)
-			if err != nil {
-				continue
-			}
-			milli, err := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
-			if err != nil {
-				continue
-			}
-			temp := milli / 1000
-			if temp < -20 || temp > 150 {
-				continue
-			}
-			labelPath := strings.TrimSuffix(input, "_input") + "_label"
-			labelBytes, _ := os.ReadFile(labelPath)
-			label := strings.TrimSpace(string(labelBytes))
-			if index, ok := temperatureCoreIndex(label); ok {
-				byCore[index] = temp
-				coreValues = append(coreValues, temp)
-			} else {
-				packageValues = append(packageValues, temp)
-			}
-		}
-	}
-	values := coreValues
-	if len(values) == 0 {
-		values = packageValues
-	}
-	if len(values) == 0 {
-		return nil, byCore
-	}
-	average := 0.0
-	for _, value := range values {
-		average += value
-	}
-	average /= float64(len(values))
-	return &average, byCore
-}
-
-func isCPUHwmon(name string) bool {
-	switch strings.ToLower(name) {
-	case "coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal":
-		return true
-	default:
-		return false
-	}
-}
-
-func temperatureCoreIndex(label string) (int, bool) {
-	fields := strings.Fields(strings.ToLower(label))
-	if len(fields) != 2 || fields[0] != "core" {
-		return 0, false
-	}
-	index, err := strconv.Atoi(fields[1])
-	return index, err == nil
+	c.hostTotal, c.hostIdle, c.hostSampleAt = total, idle, now
+	return c.hostCPU
 }
 
 // ProcessRSS returns the resident set size of pid in bytes.
@@ -420,51 +269,15 @@ func DiskUsage(path string) (int64, int64) {
 	return int64(st.Blocks) * st.Bsize, int64(st.Bavail) * st.Bsize
 }
 
-// DirectorySize returns the sum of regular files under root. Symlinks are not
-// followed and unreadable entries are skipped so monitoring remains best-effort.
-func DirectorySize(root string) int64 {
-	total, _ := DirectoryBreakdown(root)
-	return total
-}
-
-// DirectoryBreakdown returns total regular-file bytes and totals grouped by
-// the first directory below root. It performs a single walk so large Bonghos
-// homes do not need one scan per category.
-func DirectoryBreakdown(root string) (int64, map[string]int64) {
-	var total int64
-	byTopLevel := map[string]int64{}
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || entry == nil || !entry.Type().IsRegular() {
-			return nil
-		}
-		if info, err := entry.Info(); err == nil {
-			size := info.Size()
-			total += size
-			if relative, err := filepath.Rel(root, path); err == nil {
-				parts := strings.Split(relative, string(os.PathSeparator))
-				if len(parts) > 1 {
-					byTopLevel[parts[0]] += size
-				}
-			}
-		}
-		return nil
-	})
-	return total, byTopLevel
-}
-
 // StoreSample inserts a sample into the metrics table.
 func StoreSample(db *sql.DB, instanceID int64, s *Sample) {
 	db.Exec(`INSERT INTO metrics (collected_at, instance_id, cpu_percent, rss_bytes,
 		host_mem_total, host_mem_avail, load1, disk_total, disk_free,
-		server_dir_bytes, backup_dir_bytes, online_players, host_cpu_percent,
-		cpu_temp_celsius, jvm_xms_bytes, jvm_xmx_bytes, bonghos_dir_bytes,
-		system_dir_bytes)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		server_dir_bytes, backup_dir_bytes, online_players, host_cpu_percent, cpu_temp_celsius, jvm_xms_bytes, jvm_xmx_bytes)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.CollectedAt, instanceID, s.CPUPercent, s.RSSBytes,
 		s.HostMemTotal, s.HostMemAvail, s.Load1, s.DiskTotal, s.DiskFree,
-		s.ServerDirBytes, s.BackupDirBytes, s.OnlinePlayers, s.HostCPUPercent,
-		s.CPUTempCelsius, s.JVMXmsBytes, s.JVMXmxBytes, s.BonghosDirBytes,
-		s.SystemDirBytes)
+		s.ServerDirBytes, s.BackupDirBytes, s.OnlinePlayers, s.HostCPUPercent, s.CPUTempCelsius, s.JVMXmsBytes, s.JVMXmxBytes)
 }
 
 // Prune removes samples older than retention.
@@ -474,13 +287,12 @@ func Prune(db *sql.DB, retention time.Duration) {
 }
 
 // History returns recent samples (ascending time), capped.
-func History(db *sql.DB, since time.Time, limit int) ([]Sample, error) {
+func History(db *sql.DB, instanceID int64, since time.Time, limit int) ([]Sample, error) {
 	rows, err := db.Query(`SELECT collected_at, cpu_percent, rss_bytes, host_mem_total,
 		host_mem_avail, load1, disk_total, disk_free, server_dir_bytes,
-		backup_dir_bytes, online_players, host_cpu_percent, cpu_temp_celsius,
-		jvm_xms_bytes, jvm_xmx_bytes, bonghos_dir_bytes, system_dir_bytes
-		FROM metrics WHERE collected_at >= ? ORDER BY collected_at ASC LIMIT ?`,
-		since.UTC().Format(time.RFC3339), limit)
+		backup_dir_bytes, online_players, host_cpu_percent, cpu_temp_celsius, jvm_xms_bytes, jvm_xmx_bytes
+		FROM metrics WHERE instance_id=? AND collected_at >= ? ORDER BY collected_at ASC LIMIT ?`,
+		instanceID, since.UTC().Format(time.RFC3339), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -488,16 +300,10 @@ func History(db *sql.DB, since time.Time, limit int) ([]Sample, error) {
 	var out []Sample
 	for rows.Next() {
 		var s Sample
-		var temperature sql.NullFloat64
 		if err := rows.Scan(&s.CollectedAt, &s.CPUPercent, &s.RSSBytes, &s.HostMemTotal,
 			&s.HostMemAvail, &s.Load1, &s.DiskTotal, &s.DiskFree,
-			&s.ServerDirBytes, &s.BackupDirBytes, &s.OnlinePlayers, &s.HostCPUPercent,
-			&temperature, &s.JVMXmsBytes, &s.JVMXmxBytes, &s.BonghosDirBytes,
-			&s.SystemDirBytes); err != nil {
+			&s.ServerDirBytes, &s.BackupDirBytes, &s.OnlinePlayers, &s.HostCPUPercent, &s.CPUTempCelsius, &s.JVMXmsBytes, &s.JVMXmxBytes); err != nil {
 			return nil, err
-		}
-		if temperature.Valid {
-			s.CPUTempCelsius = &temperature.Float64
 		}
 		out = append(out, s)
 	}

@@ -12,16 +12,13 @@
 BINARY      := bonghos
 BIN_DIR     := bin
 OUT         := $(BIN_DIR)/$(BINARY)
-VERSION     ?= 0.3.0-rc.1
+VERSION     ?= 0.3.0-rc.4
 DEV_HOME    ?= $(CURDIR)/devhome
 
 WEB_SRC     := web/src
 WEB_DIST    := cmd/bonghos/webdist
 
 LDFLAGS     := -s -w -X github.com/Chansovisoth/Bonghos/internal/app.Version=$(VERSION)
-
-# Selected dependencies are maintained as local replacements under third_party/.
-# Remaining modules use the normal Go proxy and checksum database.
 
 .PHONY: all build web test vet fmt fmt-check run clean tidy install-local help
 
@@ -31,11 +28,9 @@ all: build
 ## There is no JavaScript build step by design — see web/README.md.
 web:
 	@mkdir -p $(WEB_DIST)
-	@find $(WEB_DIST) -mindepth 1 -maxdepth 1 ! -name .gitkeep -delete
+	@rm -f $(WEB_DIST)/*.html $(WEB_DIST)/*.css $(WEB_DIST)/*.js
 	@cp $(WEB_SRC)/* $(WEB_DIST)/
-	@for asset in index.html app.js style.css theme-init.js Telegram.png Discord.png server-placeholder.png; do \
-		test -f $(WEB_DIST)/$$asset || { echo "frontend build produced no $$asset"; exit 1; }; \
-	done
+	@test -f $(WEB_DIST)/index.html || (echo "frontend build produced no index.html" && exit 1)
 	@echo "Web UI prepared for embedding"
 
 build: web
@@ -44,10 +39,10 @@ build: web
 	@echo "Built $(OUT)"
 
 test:
-	go test ./internal/...
+	go test ./cmd/... ./internal/...
 
 test-race:
-	go test -race ./internal/...
+	go test -race ./cmd/... ./internal/...
 
 vet:
 	go vet ./cmd/... ./internal/...

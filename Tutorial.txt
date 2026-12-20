@@ -1,14 +1,14 @@
 BONGHOS   |   Linux operator guide
-Bonghos version: 0.3.0-rc.1
+Bonghos version: 0.3.0-rc.4
 https://github.com/Chansovisoth/Bonghos
 
-This checkout runs one Minecraft Java server at a time. For multiple games,
-use the RC4 instructions in source/docs/RC4.md and README.md instead.
+Use this guide for Minecraft Java, Bedrock, Hytale and Terraria. See
+source/docs/RC4.md for game requirements and a longer troubleshooting guide.
 
 1. Install on the Linux server
 ------------------------------
 Use a regular account with internet access. Have an authenticator ready.
-The build needs Git, GCC and Go with the toolchain in source/go.mod.
+The build needs Git, GCC, Go 1.22+ with auto toolchains, tar and gzip.
 On systems with APT, the installer offers to add missing packages.
 
     git clone --depth 1 --branch main https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
@@ -21,8 +21,6 @@ For an existing installation, skip to section 5.
    Press Enter to store games, backups and panel data in ~/bonghos.
    Create the Owner account. Scan the QR code or enter the setup key.
    Confirm the six-digit code. Save the recovery codes privately.
-   Choose Playit.gg for a player tunnel or enter n for direct networking.
-   If you choose Playit, finish linking it in Settings after signing in.
    Accept the systemd user services if offered.
 
 2. Start and open the panel
@@ -45,27 +43,25 @@ Give players only the game address. Keep panel access private.
 
 3. Start a game
 ---------------
-Open Servers > Import server. Upload a trusted Minecraft Java server
-pack or import an existing directory. Check the startup script, select
-the Java version required by the pack, set memory and review the EULA.
-Make this the active server and press Start. Watch Console for progress.
-Stop the active game before switching projects.
+Choose Servers > Create Server. Pick a download or import a trusted pack.
+Use a free port for each game. Check Java and memory for Minecraft Java,
+then review the EULA. Hytale needs Java 25 and separate game authentication.
+Press Start and watch Console for progress. Change the selected game in
+the current tab with the server picker. Set CLI default is separate.
 
 4. Check the installation
 -------------------------
-If setup installed the bonghos shortcut, try these commands.
+Use the full binary path. Replace 2 with an ID from the server list.
+If the installer added the bonghos shortcut, use it in place of "$bh".
 
-    bonghos web status
-    bonghos server list
-    bonghos console
-    bonghos doctor
+    bh="$HOME/bonghos/system/bin/bonghos"
+    "$bh" doctor
+    "$bh" server list
+    "$bh" console --server 2 --direct
 
-If the shell cannot find it, open a new login shell or run
-    export PATH="$HOME/.local/bin:$PATH"
-
-If setup preserved an existing command, use the full executable path above.
-bonghos.service runs the panel. bonghos-minecraft.service runs the active
-game. bonghos-playit.service is optional.
+bonghos.service runs the panel. Each game has its own service, such as
+bonghos-server@2.service. Older installs used bonghos-minecraft.service.
+bonghos-playit.service is optional.
 
 If the panel won't open, check the service and recent messages.
 

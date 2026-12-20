@@ -1,20 +1,23 @@
 // Command bonghos is the single self-contained binary for the Bonghos
-// Minecraft server management panel: control plane, Minecraft supervisor,
+// game server management panel: control plane, game supervisor,
 // console client and maintenance CLI in one executable.
 package main
 
 import (
+	"bufio"
 	"context"
 	"embed"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,7 +30,8 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/database"
-	"github.com/Chansovisoth/Bonghos/internal/minecraft"
+	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/playit"
 	"github.com/Chansovisoth/Bonghos/internal/portability"
@@ -37,64 +41,100 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/runtime/tmux"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
-	"github.com/Chansovisoth/Bonghos/internal/turnstile"
 )
 
 //go:embed all:webdist
 var webEmbed embed.FS
 
-var version = "0.3.0-rc.1"
+var version = "0.3.0-rc.4"
 
 func main() {
-	app.Version = version
+	// Makefile and release builds stamp app.Version. Keep the CLI fallback
+	// for local builds that only set main.version or omit linker flags.
+	if app.Version == app.DevelopmentVersion {
+		app.Version = version
+	} else {
+		version = app.Version
+	}
 
-	home := flag.String("home", defaultHome(), "Bonghos home directory (BONGHOS_HOME)")
+	homeFlag := flag.String("home", "", "Bonghos home directory (BONGHOS_HOME)")
+	printVersion := false
+	flag.BoolVar(&printVersion, "version", false, "print the version")
+	flag.BoolVar(&printVersion, "v", false, "print the version")
 	flag.Usage = usage
 	flag.Parse()
 
+	if printVersion {
+		if flag.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "usage: bonghos --version")
+			os.Exit(2)
+		}
+		fmt.Println("bonghos", version)
+		return
+	}
+	home, err := config.ResolveHome(*homeFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
 	cmd, args := commandAndArgs(flag.Args())
-
-	var err error
 	switch cmd {
 	case "serve":
-		err = cmdServe(*home)
+		if ok, checkErr := noArgs(args, "bonghos serve"); ok {
+			err = cmdServe(home)
+		} else {
+			err = checkErr
+		}
 	case "web":
-		err = cmdWeb(*home, args)
-	case "supervisor":
-		err = cmdSupervisor(*home)
+		err = cmdWeb(home, args)
 	case "playit-agent":
-		err = cmdPlayitAgent(*home)
+		err = cmdPlayitAgent(home)
+	case "supervisor":
+		err = cmdSupervisor(home, args)
 	case "setup":
-		err = cmdSetup(*home)
+		if ok, checkErr := noArgs(args, "bonghos setup"); ok {
+			err = cmdSetup(home)
+		} else {
+			err = checkErr
+		}
 	case "console":
-		err = cmdConsole(*home, args)
+		err = cmdConsole(home, args)
 	case "doctor":
-		err = cmdDoctor(*home, args)
-	case "database":
-		err = cmdDatabase(*home, args)
+		err = cmdDoctor(home, args)
 	case "fix-permissions":
-		err = cmdFixPerms(*home)
+		if ok, checkErr := noArgs(args, "bonghos fix-permissions"); ok {
+			err = cmdFixPerms(home)
+		} else {
+			err = checkErr
+		}
+	case "database-snapshot":
+		if helpRequested(args) {
+			fmt.Println("Usage: bonghos database-snapshot DESTINATION")
+		} else if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+			err = errors.New("usage: bonghos database-snapshot DESTINATION")
+		} else {
+			err = database.Snapshot(filepath.Join(home, config.FileDatabase), args[0])
+		}
 	case "export":
-		err = cmdExport(*home, args)
+		err = cmdExport(home, args)
 	case "import":
-		err = cmdImport(*home, args)
+		err = cmdImport(home, args)
 	case "backup":
-		err = cmdBackup(*home, args)
+		err = cmdBackup(home, args)
 	case "server":
-		err = cmdServer(*home, args)
-	case "owner":
-		err = cmdOwnerCreate(*home, args)
-	case "admin":
-		fmt.Fprintln(os.Stderr, "Note: 'bonghos admin create' was renamed to 'bonghos owner create'.")
-		err = cmdOwnerCreate(*home, args)
+		err = cmdServer(home, args)
+	case "admin", "owner":
+		err = cmdAdminCreate(home, args)
 	case "service":
-		err = cmdService(*home, args)
+		err = cmdService(home, args)
 	case "user":
-		err = cmdUser(*home, args)
-	case "security":
-		err = cmdSecurity(*home, args)
-	case "version":
-		fmt.Println("bonghos", version)
+		err = cmdUser(home, args)
+	case "version", "--version", "-v":
+		if ok, checkErr := noArgs(args, "bonghos version"); ok {
+			fmt.Println("bonghos", version)
+		} else {
+			err = checkErr
+		}
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -108,90 +148,61 @@ func main() {
 	}
 }
 
-func defaultHome() string {
-	if h := os.Getenv("BONGHOS_HOME"); h != "" {
-		return h
-	}
-	uh, err := os.UserHomeDir()
-	if err != nil {
-		return "./bonghos"
-	}
-	return filepath.Join(uh, "bonghos")
-}
-
 func usage() {
-	fmt.Print(`Bonghos — Minecraft Server Management Panel
+	fmt.Print(`Bonghos — Game Server Management Panel
 
 Usage: bonghos [--home DIR] [command]
 
-Running bonghos without a command starts the Web panel in the background.
-
-Getting started:
-  setup                     Configure Bonghos and create the first Owner
-  owner create              Create the first Owner account
-  version                   Print the installed version
-  help                      Show this command reference
-
 Web panel:
-  web start                 Start the Web panel in the background [default]
-  serve                     Run the Web UI and API in the foreground
-  web stop                  Stop the background Web panel
-  web restart               Restart the background Web panel
-  web status                Show the background Web panel status
-  web logs [--follow]       Show or follow Web panel logs
-  web enable                Start now and automatically after reboot
-  web disable               Disable automatic startup
+  web start                 Start the systemd user service [default]
+  web stop | restart        Stop or restart the web panel
+  web status                Show the web panel's service status
+  web logs [--follow] [--lines N]
+                            Read or follow the web panel's journal
+  web enable | disable      Enable and start, or disable automatic startup
+  serve                     Run the web panel in this terminal
 
-Minecraft servers:
+Game servers:
   server list               List server projects
-  server select <slug|id>   Choose the active project
-  server import <dir> [name] Import an existing server directory
-  server start              Start the active server
-  server stop               Stop gracefully (saves the world)
-  server restart            Save, stop gracefully, then start again
-  server force-stop [--yes] Kill immediately (recent changes may be lost)
-  console [--direct]        Attach the Minecraft console (tmux, or --direct)
+  server select ID|SLUG     Choose the default project for CLI operations
+  server import DIR [NAME] [--type TYPE]
+                            Import an existing game server directory
+  server status | start | stop | restart [--server ID|SLUG]
+                            Inspect or control a specific game server
+  server force-stop [--server ID|SLUG] [--yes]
+                            Kill immediately (recent changes may be lost)
+  console [--server ID|SLUG] [--direct]
+                            Attach the game console, optionally without tmux
 
 Accounts:
+  setup                     First-run setup (Owner account, services)
+  owner create              Create the first Owner account (admin create also works)
   user list                 List accounts
-  user invite [admin|member|viewer]
-                            Create a single-use activation link
+  user invite [role]        Create a single-use activation link
   user disable <username>   Disable an account and revoke its sessions
   user enable <username>    Re-enable an account
   user revoke-sessions <u>  Sign an account out everywhere
   user reset-password <u>   Set a new password and revoke sessions
 
-Security:
-  security turnstile status Show Turnstile login-protection status
-  security turnstile disable
-                            Disable Turnstile if login is unavailable
-
 Backups:
-  backup <type>             Create a backup (world|full|configuration)
-  backup list               List backups for the active project
-  backup verify <id>        Re-verify an archive and its checksum
-  backup restore <id> [--scope full_server|world_only|configuration_only]
-                            Restore into the stopped active server
-  backup storage show       Show the active backup directory
-  backup storage move <dir> Move existing backups and switch storage
-  backup storage set <dir>  Set storage when no backups exist
-  backup storage reset      Restore the default when no backups exist
+  backup create TYPE [--server ID|SLUG]
+                            Create a world, full or configuration backup
+  backup list [--server ID|SLUG]
+                            List backups for the selected game
+  backup verify BACKUP_ID [--server ID|SLUG]
+                            Re-verify an archive and its checksum
+  backup restore BACKUP_ID [--server ID|SLUG] [--scope SCOPE]
+                            Restore a stopped game (full_server, world_only, configuration_only)
 
-Health and repair:
-  doctor [flags]            Diagnose; --repair, --json, --fix-permissions
-  database checkpoint       Integrity-check and checkpoint the SQLite database
-  fix-permissions           Restore expected file modes inside BONGHOS_HOME
-
-Import and export:
-  export [--scope SCOPE] [--include-secrets] [--output FILE]
-                            Create a portable export archive
+Maintenance:
+  doctor [--repair] [--json]
+                            Diagnose (and optionally repair) the installation
+  fix-permissions           Restore expected file modes inside the home
+  database-snapshot DEST    Take a consistent snapshot of the SQLite database
+  export [flags]            Create a portable export archive
   import [--force] <file>   Import a portable export archive
-
-Advanced service management:
-  service install           Install the systemd user-service definitions
-  service repair            Regenerate definitions for the current home
-  service status            Show Web-panel and Minecraft service status
-  service uninstall         Remove service definitions without deleting data
+  service <verb>            install | repair | uninstall | status
+  version, --version        Print the version
 
 Environment:
   BONGHOS_HOME      Overrides the default home (~/bonghos)
@@ -223,7 +234,9 @@ func cmdServe(home string) error {
 
 	// Refuse to serve before an Owner exists (unless setup was completed).
 	var owners int
-	_ = a.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE role=? AND disabled=0`, authorization.RoleOwner).Scan(&owners)
+	if err := a.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE role=? AND disabled=0`, authorization.RoleOwner).Scan(&owners); err != nil {
+		return err
+	}
 	if owners == 0 {
 		fmt.Println("No Owner account exists yet. Run: bonghos setup")
 	}
@@ -233,121 +246,19 @@ func cmdServe(home string) error {
 	return a.Serve(ctx)
 }
 
-// cmdWeb provides ordinary background lifecycle commands without requiring
-// users to know systemctl or journalctl syntax. The foreground `serve` command
-// remains available for debugging.
-func cmdWeb(home string, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: bonghos web <start|stop|restart|status|logs|enable|disable>")
-	}
-	if !systemd.Available() {
-		return errors.New("background Web panel management requires a systemd user session; use 'bonghos serve' in the foreground")
-	}
-	var cfg *config.Config
-	loadConfig := func() error {
-		if cfg != nil {
-			return nil
-		}
-		var err error
-		cfg, err = config.Load(home)
+// ---------------------------------------------------------------------------
+// supervisor (invoked by systemd; runs one game server)
+// ---------------------------------------------------------------------------
+
+func cmdSupervisor(home string, args []string) error {
+	fs := flag.NewFlagSet("supervisor", flag.ContinueOnError)
+	runtimeID := fs.Int64("server", 0, "server ID")
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ensureInstalled := func() error {
-		if err := loadConfig(); err != nil {
-			return err
-		}
-		return systemd.Install(home, cfg.GracefulStopSeconds)
+	if *runtimeID < 0 || fs.NArg() != 0 {
+		return errors.New("expected supervisor [--server ID]")
 	}
-	switch args[0] {
-	case "start":
-		if len(args) != 1 {
-			return errors.New("usage: bonghos web start")
-		}
-		if err := ensureInstalled(); err != nil {
-			return err
-		}
-		if err := systemd.Start(systemd.ServiceControlPlane); err != nil {
-			return err
-		}
-		fmt.Printf("Bonghos Web panel started: http://%s:%d\n", cfg.BindAddress, cfg.Port)
-	case "stop":
-		if len(args) != 1 {
-			return errors.New("usage: bonghos web stop")
-		}
-		if err := systemd.Stop(systemd.ServiceControlPlane); err != nil {
-			return err
-		}
-		fmt.Println("Bonghos Web panel stopped.")
-	case "restart":
-		if len(args) != 1 {
-			return errors.New("usage: bonghos web restart")
-		}
-		if err := ensureInstalled(); err != nil {
-			return err
-		}
-		if err := systemd.Restart(systemd.ServiceControlPlane); err != nil {
-			return err
-		}
-		fmt.Printf("Bonghos Web panel restarted: http://%s:%d\n", cfg.BindAddress, cfg.Port)
-	case "status":
-		if len(args) != 1 {
-			return errors.New("usage: bonghos web status")
-		}
-		fmt.Print(systemd.Status(systemd.ServiceControlPlane))
-		if enabled, err := systemd.LingerEnabled(); err == nil {
-			if enabled {
-				fmt.Println("Boot without login: enabled (systemd lingering is on)")
-			} else if hint, hintErr := systemd.LingerHint(); hintErr == nil {
-				fmt.Println("Boot without login: disabled")
-				fmt.Println("Enable it once with:", hint)
-			}
-		}
-	case "logs":
-		fs := flag.NewFlagSet("web logs", flag.ContinueOnError)
-		follow := fs.Bool("follow", false, "follow new log entries")
-		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
-			return errors.New("usage: bonghos web logs [--follow]")
-		}
-		return systemd.Logs(systemd.ServiceControlPlane, *follow)
-	case "enable":
-		if len(args) != 1 {
-			return errors.New("usage: bonghos web enable")
-		}
-		if err := ensureInstalled(); err != nil {
-			return err
-		}
-		if err := systemd.Enable(systemd.ServiceControlPlane); err != nil {
-			return err
-		}
-		if err := systemd.Start(systemd.ServiceControlPlane); err != nil {
-			return err
-		}
-		fmt.Printf("Bonghos Web panel enabled and started: http://%s:%d\n", cfg.BindAddress, cfg.Port)
-		if enabled, err := systemd.LingerEnabled(); err == nil && enabled {
-			fmt.Println("Boot without login is enabled (systemd lingering is on).")
-		} else if hint, err := systemd.LingerHint(); err == nil && hint != "" {
-			fmt.Println("One more step is required for startup after reboot without logging in:")
-			fmt.Println(" ", hint)
-		}
-	case "disable":
-		if len(args) != 1 {
-			return errors.New("usage: bonghos web disable")
-		}
-		if err := systemd.Disable(systemd.ServiceControlPlane); err != nil {
-			return err
-		}
-		fmt.Println("Automatic Web panel startup disabled. The currently running panel was not stopped.")
-	default:
-		return fmt.Errorf("unknown web verb %q", args[0])
-	}
-	return nil
-}
-
-// ---------------------------------------------------------------------------
-// supervisor (invoked by systemd; runs one Minecraft server)
-// ---------------------------------------------------------------------------
-
-func cmdSupervisor(home string) error {
 	if err := config.InitHome(home); err != nil {
 		return err
 	}
@@ -364,53 +275,70 @@ func cmdSupervisor(home string) error {
 		return err
 	}
 
-	var instID int64
-	if err := db.QueryRow(`SELECT instance_id FROM active_instance WHERE id=1`).Scan(&instID); err != nil || instID == 0 {
-		return fmt.Errorf("no active server project selected")
+	instID := *runtimeID
+	if instID == 0 {
+		if err := db.QueryRow(`SELECT instance_id FROM active_instance WHERE id=1`).Scan(&instID); err != nil || instID == 0 {
+			return fmt.Errorf("no active server project selected")
+		}
 	}
-	var slug, relDir, script, javaSel, restartPolicy string
-	var external, restartDelay int
-	err = db.QueryRow(`SELECT slug, server_directory, external_directory, startup_script,
-		java_selection, restart_policy, restart_delay_seconds
-		FROM instances WHERE id=?`, instID).
-		Scan(&slug, &relDir, &external, &script, &javaSel, &restartPolicy, &restartDelay)
+	leaseCtx, stopWaiting := context.WithTimeout(context.Background(), 10*time.Second)
+	release, err := operations.WaitRuntimeLock(leaseCtx, home, instID, ".supervisor.lock")
+	stopWaiting()
 	if err != nil {
-		return fmt.Errorf("loading active project: %w", err)
+		return fmt.Errorf("supervisor lease for server %d: %w", instID, err)
 	}
-	dir := relDir
-	if external == 0 {
-		dir = filepath.Join(home, relDir)
+	defer release()
+	if previous, err := supervisor.LoadServerState(home, instID); err == nil {
+		for i := 0; ; i++ {
+			if stale, _ := supervisor.StaleCheck(previous); stale {
+				break
+			}
+			if i == 20 || !supervisor.Orphaned(previous) {
+				return errors.New("a previous game process is still running for this server")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
-	javaPath, err := minecraft.ResolveJava(javaSel)
+	inst, err := (&instance.Store{DB: db}).ByID(instID)
 	if err != nil {
-		return fmt.Errorf("java selection: %w", err)
+		return fmt.Errorf("loading server %d: %w", instID, err)
 	}
-
+	if err := app.CheckStorage(home, inst); err != nil {
+		return err
+	}
+	dir := inst.AbsoluteDir(home)
+	profile, err := game.Lookup(inst.ServerType)
+	if err != nil {
+		return err
+	}
 	sup := supervisor.New(supervisor.Config{
-		Home:                home,
-		InstanceID:          instID,
-		ServerDir:           dir,
-		StartupScript:       script,
-		JavaPath:            javaPath,
-		RestartPolicy:       restartPolicy,
-		RestartDelaySeconds: restartDelay,
+		Home:       home,
+		InstanceID: instID,
+		RuntimeID:  *runtimeID,
+		ServerDir:  dir,
+		Profile:    profile,
+		PrepareLaunch: func(ctx context.Context) (game.Launch, func(), error) {
+			return app.PrepareSupervisorLaunch(ctx, home, db, inst, profile)
+		},
+		RestartPolicy:       inst.RestartPolicy,
+		RestartDelaySeconds: inst.RestartDelaySeconds,
 		GracefulStopSeconds: cfg.GracefulStopSeconds,
 	})
-	srv := &console.Server{Home: home, Sup: sup}
+	srv := &console.Server{Home: home, ServerID: *runtimeID, Sup: sup}
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("console socket: %w", err)
 	}
 	defer srv.Close()
 
-	_ = slug // tmux console attaches on demand via `bonghos console`
-	_ = tmux.Installed
-
 	ctx, cancel := context.WithCancel(context.Background())
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
-		<-sig
-		_ = sup.Stop(true)
+		if <-sig == syscall.SIGTERM {
+			_ = sup.Shutdown()
+		} else {
+			_ = sup.Stop(true)
+		}
 		// Give the graceful stop room; supervisor.Run returns when stopped.
 		go func() {
 			<-sig
@@ -420,37 +348,6 @@ func cmdSupervisor(home string) error {
 	}()
 
 	return sup.Run(ctx)
-}
-
-// cmdPlayitAgent is an internal service entry point. The command intentionally
-// stays out of help output because users manage it through Settings.
-func cmdPlayitAgent(home string) error {
-	if err := config.InitHome(home); err != nil {
-		return err
-	}
-	key, err := security.LoadSecretKey(filepath.Join(home, config.FileSecretKey))
-	if err != nil {
-		return err
-	}
-	db, err := database.Open(filepath.Join(home, config.FileDatabase))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	if err := database.Migrate(db); err != nil {
-		return err
-	}
-	store := &playit.Store{DB: db, SecretKey: key}
-	settings, err := store.Config()
-	if err != nil {
-		return err
-	}
-	if !settings.Enabled || settings.ManagementMode != playit.ManagementBonghos || !settings.SecretConfigured {
-		return errors.New("Bonghos-managed Playit is not enabled and linked")
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	return playit.RunManagedAgent(ctx, home, store)
 }
 
 // ---------------------------------------------------------------------------
@@ -468,51 +365,38 @@ func cmdSetup(home string) error {
 
 	var owners int
 	_ = a.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE role=? AND disabled=0`, authorization.RoleOwner).Scan(&owners)
-	freshInstall := owners == 0
-	if !freshInstall {
+	if owners > 0 {
 		fmt.Println("An Owner account already exists; setup will not create another.")
 	} else {
 		if err := setupOwner(a); err != nil {
 			return err
 		}
-		fmt.Print("Use Playit.gg for player connections (recommended)? [Y/n]: ")
-		if readLine() != "n" {
-			fmt.Print("Playit identity: account [1] or guest [2]? [1]: ")
-			mode := playit.AccountModeAccount
-			if readLine() == "2" {
-				mode = playit.AccountModeGuest
-			}
-			if _, err := a.Playit.SetPreference(true, mode, playit.ManagementBonghos, 0); err != nil {
-				return err
-			}
-			fmt.Println("Playit selected. Finish linking the agent in Settings after the panel starts.")
-			if !playit.DaemonAvailable(home) {
-				fmt.Println("Install the official Linux agent first: https://packages.playit.gg/")
-			}
-		} else {
-			fmt.Println("Direct connection / manual port forwarding selected.")
-		}
 	}
 
 	// systemd services
+	servicesInstalled := false
 	if systemd.Available() {
 		fmt.Print("Install systemd user services (recommended)? [Y/n]: ")
-		if readLine() != "n" {
+		answer, err := readInputLine()
+		if err == nil && (answer == "" || strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")) {
 			if err := systemd.Install(home, a.Cfg.GracefulStopSeconds); err != nil {
 				fmt.Println("Service install failed:", err)
 			} else {
-				fmt.Println("Services installed. Run 'bonghos web enable' when you are ready to start the panel.")
-				if hint, err := systemd.LingerHint(); err == nil && hint != "" {
-					fmt.Println(hint)
-				}
+				servicesInstalled = true
+				fmt.Println("User services installed.")
 			}
 		}
 	} else {
 		fmt.Println("Note: systemd user services are unavailable; Bonghos will run in the foreground.")
 	}
 
-	fmt.Printf("\nSetup complete. Start the panel with:\n  bonghos\n\nOr run it in the foreground with:\n  bonghos serve\n\nThen open http://%s:%d\n",
-		a.Cfg.BindAddress, a.Cfg.Port)
+	fmt.Println("\nSetup complete.")
+	if servicesInstalled {
+		fmt.Println("Run 'bonghos web start' to start the panel, or 'bonghos web enable' to start it automatically.")
+	} else {
+		fmt.Println("Run 'bonghos serve' to start the panel in this terminal.")
+	}
+	fmt.Printf("Then open http://%s\n", net.JoinHostPort(a.Cfg.BindAddress, strconv.Itoa(a.Cfg.Port)))
 	return nil
 }
 
@@ -521,7 +405,11 @@ func setupOwner(a *app.App) error {
 	var username string
 	for {
 		fmt.Print("Username: ")
-		username = readLine()
+		var err error
+		username, err = readInputLine()
+		if err != nil {
+			return fmt.Errorf("read username: %w", err)
+		}
 		if err := auth.ValidateUsername(username); err != nil {
 			fmt.Println(" ", err)
 			continue
@@ -559,7 +447,10 @@ func setupOwner(a *app.App) error {
 	printTOTPEnrolment(username, secret)
 	for {
 		fmt.Print("Enter the 6-digit code from your app to confirm: ")
-		code := readLine()
+		code, err := readInputLine()
+		if err != nil {
+			return fmt.Errorf("read authenticator code: %w", err)
+		}
 		if auth.VerifyTOTP(secret, code, time.Now()) {
 			break
 		}
@@ -579,9 +470,23 @@ func setupOwner(a *app.App) error {
 }
 
 func readLine() string {
-	var s string
-	fmt.Scanln(&s)
-	return strings.TrimSpace(s)
+	s, _ := readInputLine()
+	return s
+}
+
+var input = bufio.NewReader(os.Stdin)
+
+func readInputLine() (string, error) {
+	line, err := readFullInputLine()
+	return strings.TrimSpace(line), err
+}
+
+func readFullInputLine() (string, error) {
+	line, err := input.ReadString('\n')
+	if errors.Is(err, io.EOF) && line != "" {
+		err = nil
+	}
+	return strings.TrimRight(line, "\r\n"), err
 }
 
 // printTOTPEnrolment shows the enrolment QR code when the terminal can display
@@ -612,7 +517,7 @@ func readSecret() (string, error) {
 		fmt.Println()
 		return string(b), err
 	}
-	return readLine(), nil
+	return readFullInputLine()
 }
 
 // ---------------------------------------------------------------------------
@@ -620,34 +525,46 @@ func readSecret() (string, error) {
 // ---------------------------------------------------------------------------
 
 func cmdConsole(home string, args []string) error {
+	if helpRequested(args) {
+		fmt.Println("Usage:", consoleUsage)
+		return nil
+	}
+	target, args, err := splitServerArgs(args)
+	if err != nil {
+		return err
+	}
 	direct := false
 	for _, arg := range args {
 		switch arg {
 		case "--direct":
 			direct = true
 		case "attach":
-			// Internal tmux child invocation: bonghos console attach --direct.
 		default:
-			return fmt.Errorf("usage: bonghos console [--direct]")
+			return fmt.Errorf("usage: %s", consoleUsage)
 		}
 	}
-	if !direct {
+	a, err := app.New(home, nil)
+	if err != nil {
+		return err
+	}
+	inst, err := selectTarget(a, target)
+	a.Close()
+	if err != nil {
+		return err
+	}
+	if !direct && tmux.Installed() {
 		self, err := os.Executable()
 		if err != nil {
 			return err
 		}
-		return tmux.Console(self, home)
+		return tmux.Console(self, home, inst.ID)
 	}
-	return cmdConsoleDirect(home)
-}
-
-func cmdConsoleDirect(home string) error {
-	c, err := console.Dial(home)
+	c, err := console.Dial(home, inst.ID)
 	if err != nil {
-		return fmt.Errorf("cannot connect to the supervisor (is the server running?): %w", err)
+		return err
 	}
 	defer c.Close()
-	fmt.Println("Connected. Type Minecraft commands; Ctrl+C to detach (the server keeps running).")
+	fmt.Println("Connected to " + inst.DisplayName + ". Press Ctrl+C or Ctrl+D to detach.")
 	return c.Interactive(os.Stdin, os.Stdout)
 }
 
@@ -655,39 +572,25 @@ func cmdConsoleDirect(home string) error {
 // doctor / fix-permissions
 // ---------------------------------------------------------------------------
 
-func cmdDatabase(home string, args []string) error {
-	if len(args) != 1 || args[0] != "checkpoint" {
-		return errors.New("usage: bonghos database checkpoint")
-	}
-	db, err := database.OpenForMaintenance(filepath.Join(home, config.FileDatabase))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	if err := database.IntegrityCheck(db); err != nil {
-		return err
-	}
-	if err := database.Checkpoint(db); err != nil {
-		return err
-	}
-	fmt.Println("Database integrity check passed and WAL checkpoint completed.")
-	return nil
-}
-
 func cmdDoctor(home string, args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	repair := fs.Bool("repair", false, "apply safe automatic repairs")
 	fixPerms := fs.Bool("fix-permissions", false, "restore expected file modes inside the home")
 	jsonOut := fs.Bool("json", false, "machine-readable output")
-	_ = fs.Parse(args)
+	if ok, err := parseFlags(fs, args, 0); !ok {
+		return err
+	}
 
 	// `bonghos doctor --fix-permissions` is equivalent to the standalone
 	// `bonghos fix-permissions` command; both are documented.
 	if *fixPerms {
+		if *repair || *jsonOut {
+			return errors.New("--fix-permissions cannot be combined with --repair or --json")
+		}
 		return cmdFixPerms(home)
 	}
 
-	rep, _ := portability.Doctor(home, *repair)
+	rep, err := portability.Doctor(home, *repair)
 	if *jsonOut {
 		b, _ := json.MarshalIndent(rep, "", "  ")
 		fmt.Println(string(b))
@@ -707,9 +610,9 @@ func cmdDoctor(home string, args []string) error {
 		fmt.Printf("\n%d error(s), %d warning(s), %d fixed\n", rep.Errors, rep.Warnings, rep.Fixed)
 	}
 	if rep.Errors > 0 {
-		os.Exit(1)
+		return errors.New("doctor found problems")
 	}
-	return nil
+	return err
 }
 
 func cmdFixPerms(home string) error {
@@ -720,6 +623,9 @@ func cmdFixPerms(home string) error {
 	for _, c := range rep.Checks {
 		fmt.Printf("[%s] %s %s\n", c.Status, c.Name, c.Detail)
 	}
+	if rep.Errors > 0 {
+		return errors.New("some permissions could not be repaired")
+	}
 	return nil
 }
 
@@ -728,11 +634,13 @@ func cmdFixPerms(home string) error {
 // ---------------------------------------------------------------------------
 
 func cmdExport(home string, args []string) error {
-	fs := flag.NewFlagSet("export", flag.ExitOnError)
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	scope := fs.String("scope", "complete", "complete | configuration_only | system_data | servers | backups")
 	secrets := fs.Bool("include-secrets", false, "include secret.key and the account database")
 	output := fs.String("output", "", "output archive path (.tar.zst)")
-	_ = fs.Parse(args)
+	if ok, err := parseFlags(fs, args, 0); !ok {
+		return err
+	}
 
 	if *secrets {
 		fmt.Println("WARNING: the export will contain your secret key and account database.")
@@ -759,11 +667,10 @@ func cmdExport(home string, args []string) error {
 }
 
 func cmdImport(home string, args []string) error {
-	fs := flag.NewFlagSet("import", flag.ExitOnError)
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	force := fs.Bool("force", false, "merge over an existing installation (safety copies are made)")
-	_ = fs.Parse(args)
-	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: bonghos import [--force] <archive.tar.zst>")
+	if ok, err := parseFlags(fs, args, 1); !ok {
+		return err
 	}
 	m, err := portability.Import(fs.Arg(0), home, *force)
 	if err != nil {
@@ -782,32 +689,32 @@ func cmdImport(home string, args []string) error {
 // ---------------------------------------------------------------------------
 
 func cmdBackup(home string, args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: bonghos backup <world|full|configuration|list|verify|restore|storage>")
+	ok, err := checkVerb(args, backupUsage, "create", "world", "full", "configuration", "list", "verify", "restore")
+	if !ok {
+		return err
 	}
-	if args[0] == "storage" {
-		return cmdBackupStorage(home, args[1:])
+	if helpRequested(args[1:]) {
+		fmt.Println("Usage:", backupActionUsage(args[0]))
+		return nil
 	}
-	// Sub-verbs that operate on existing backups.
+	a, err := app.New(home, nil)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
 	switch args[0] {
-	case "list", "verify", "restore":
-		a, err := app.New(home, nil)
-		if err != nil {
-			return err
-		}
-		defer a.Close()
-		switch args[0] {
-		case "list":
-			return backupList(a)
-		case "verify":
-			return backupVerify(a, args[1:])
-		default:
-			return backupRestore(a, args[1:])
-		}
-	}
-	// "create" is optional: `bonghos backup full` and `bonghos backup create full`.
-	if args[0] == "create" {
+	case "list":
+		return backupList(a, args[1:])
+	case "verify":
+		return backupVerify(a, args[1:])
+	case "restore":
+		return backupRestore(a, args[1:])
+	case "create":
 		args = args[1:]
+	}
+	inst, args, err := targetArgs(a, args)
+	if err != nil {
+		return err
 	}
 	if len(args) != 1 {
 		return fmt.Errorf("usage: bonghos backup <world|full|configuration>")
@@ -823,17 +730,8 @@ func cmdBackup(home string, args []string) error {
 	default:
 		return fmt.Errorf("type must be world, full or configuration")
 	}
-	a, err := app.New(home, nil)
-	if err != nil {
-		return err
-	}
-	defer a.Close()
-	inst, err := a.ActiveInstance()
-	if err != nil {
-		return err
-	}
 	mode := "offline"
-	if a.Runner.Online() {
+	if a.RunnerFor(inst.ID).Online() {
 		mode = "online"
 	}
 	fmt.Printf("Creating %s backup of %s (%s mode)…\n", args[0], inst.Slug, mode)
@@ -846,243 +744,33 @@ func cmdBackup(home string, args []string) error {
 	return nil
 }
 
-func cmdBackupStorage(home string, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: bonghos backup storage <show|set|move|reset>")
-	}
-	cfg, err := config.Load(home)
-	if err != nil {
-		return err
-	}
-	current := config.BackupRoot(home, cfg)
-	if args[0] == "show" {
-		if len(args) != 1 {
-			return errors.New("usage: bonghos backup storage show")
-		}
-		fmt.Println(current)
-		if filepath.Clean(current) == filepath.Clean(config.DefaultBackupRoot(home)) {
-			fmt.Println("Storage: default (inside BONGHOS_HOME)")
-		} else {
-			fmt.Println("Storage: external (excluded from Bonghos disk size)")
-		}
-		return nil
-	}
-	if err := requireWebStopped(cfg); err != nil {
-		return err
-	}
-	release, err := operations.NewLock(home).Acquire("backup-storage")
-	if err != nil {
-		return err
-	}
-	defer release()
-	db, err := database.Open(filepath.Join(home, config.FileDatabase))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	if err := database.Migrate(db); err != nil {
-		return err
-	}
-	currentManager := &backup.Manager{
-		Home: home, Root: current, DB: db,
-		FreeSpaceReserve: cfg.FreeSpaceReserveMB << 20,
-	}
-	availableRecords, err := currentManager.List(0)
-	if err != nil {
-		return err
-	}
-	records := len(availableRecords)
-
-	setConfig := func(target string) error {
-		if filepath.Clean(target) == filepath.Clean(config.DefaultBackupRoot(home)) {
-			cfg.BackupDirectory = ""
-		} else {
-			cfg.BackupDirectory = target
-		}
-		return config.Save(home, cfg)
-	}
-	switch args[0] {
-	case "set":
-		if len(args) != 2 {
-			return errors.New("usage: bonghos backup storage set <directory>")
-		}
-		if records != 0 {
-			return errors.New("backups already exist; use 'bonghos backup storage move <directory>'")
-		}
-		empty, err := backup.StorageEmpty(current)
-		if err != nil || !empty {
-			if err != nil {
-				return err
-			}
-			return errors.New("current backup storage contains files; use the move command")
-		}
-		target, err := absoluteUserPath(args[1])
-		if err != nil {
-			return err
-		}
-		if err := validateBackupStorageTarget(home, target); err != nil {
-			return err
-		}
-		if err := backup.ValidateStorageRoot(current, target); err != nil {
-			return err
-		}
-		st, err := os.Stat(target)
-		if err != nil || !st.IsDir() {
-			return errors.New("new backup storage must be an existing directory")
-		}
-		empty, err = backup.StorageEmpty(target)
-		if err != nil || !empty {
-			if err != nil {
-				return err
-			}
-			return errors.New("new backup storage must be empty")
-		}
-		if err := setConfig(target); err != nil {
-			return err
-		}
-		fmt.Println("Backup storage set to", target)
-	case "reset":
-		if len(args) != 1 {
-			return errors.New("usage: bonghos backup storage reset")
-		}
-		defaultRoot := config.DefaultBackupRoot(home)
-		if filepath.Clean(current) == filepath.Clean(defaultRoot) {
-			fmt.Println("Backup storage already uses the default:", defaultRoot)
-			return nil
-		}
-		if records != 0 {
-			return fmt.Errorf("backups already exist; move them with: bonghos backup storage move %q", defaultRoot)
-		}
-		empty, err := backup.StorageEmpty(current)
-		if err != nil || !empty {
-			if err != nil {
-				return err
-			}
-			return fmt.Errorf("current storage contains files; move them with: bonghos backup storage move %q", defaultRoot)
-		}
-		if err := os.MkdirAll(defaultRoot, 0o755); err != nil {
-			return err
-		}
-		if err := setConfig(defaultRoot); err != nil {
-			return err
-		}
-		fmt.Println("Backup storage reset to", defaultRoot)
-	case "move":
-		if len(args) != 2 {
-			return errors.New("usage: bonghos backup storage move <directory>")
-		}
-		target, err := absoluteUserPath(args[1])
-		if err != nil {
-			return err
-		}
-		if err := validateBackupStorageTarget(home, target); err != nil {
-			return err
-		}
-		if err := backup.ValidateStorageRoot(current, target); err != nil {
-			return err
-		}
-		if _, err := os.Stat(target); err == nil {
-			empty, emptyErr := backup.StorageEmpty(target)
-			if emptyErr != nil {
-				return emptyErr
-			}
-			if !empty {
-				return errors.New("move destination already contains files")
-			}
-			if err := backup.RemoveStorage(target); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		fmt.Printf("Copying backups from %s to %s ...\n", current, target)
-		if err := backup.CopyStorageVerified(current, target); err != nil {
-			return err
-		}
-		candidate := &backup.Manager{
-			Home: home, Root: target, DB: db,
-			FreeSpaceReserve: cfg.FreeSpaceReserveMB << 20,
-		}
-		recs, err := candidate.List(0)
-		if err != nil {
-			_ = backup.RemoveStorage(target)
-			return err
-		}
-		for _, rec := range recs {
-			if err := candidate.Verify(rec.BackupID); err != nil {
-				_ = backup.RemoveStorage(target)
-				return fmt.Errorf("copied backup %s failed verification: %w", rec.BackupID, err)
-			}
-		}
-		if err := setConfig(target); err != nil {
-			_ = backup.RemoveStorage(target)
-			return err
-		}
-		if err := backup.RemoveStorage(current); err != nil {
-			return fmt.Errorf("storage switched to %s, but the verified old copy could not be removed: %w", target, err)
-		}
-		fmt.Printf("Backup storage moved to %s (%d available backup(s) verified).\n", target, len(recs))
-	default:
-		return fmt.Errorf("unknown backup storage verb %q", args[0])
-	}
-	return nil
-}
-
-func absoluteUserPath(path string) (string, error) {
-	path = strings.TrimSpace(path)
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		path = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(path, "~"), "/"))
-	}
-	return filepath.Abs(path)
-}
-
-func validateBackupStorageTarget(home, target string) error {
-	absHome, err := filepath.Abs(home)
-	if err != nil {
-		return err
-	}
-	defaultRoot, err := filepath.Abs(config.DefaultBackupRoot(absHome))
-	if err != nil {
-		return err
-	}
-	if filepath.Clean(target) != filepath.Clean(defaultRoot) && security.WithinRoot(absHome, target) {
-		return fmt.Errorf("custom backup storage must be outside BONGHOS_HOME; use %q for the default location", defaultRoot)
-	}
-	if st, err := os.Lstat(target); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return errors.New("backup storage cannot be a symbolic link; choose the real directory")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-func requireWebStopped(cfg *config.Config) error {
-	if systemd.Available() && systemd.IsActive(systemd.ServiceControlPlane) {
-		return errors.New("stop the Web panel first: bonghos web stop")
-	}
-	host := cfg.BindAddress
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
-	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, fmt.Sprint(cfg.Port)), 300*time.Millisecond)
-	if err == nil {
-		conn.Close()
-		return errors.New("the Web panel port is active; stop the foreground or background panel before changing backup storage")
-	}
-	return nil
-}
-
 // ---------------------------------------------------------------------------
 // service
 // ---------------------------------------------------------------------------
 
 func cmdService(home string, args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: bonghos service <install|repair|uninstall|status>")
+	ok, err := checkVerb(args, serviceUsage, "install", "repair", "uninstall", "status")
+	if !ok {
+		return err
+	}
+	if ok, err := noArgs(args[1:], "bonghos service "+args[0]); !ok {
+		return err
+	}
+	if !systemd.Available() {
+		return errors.New("systemd user services are unavailable")
+	}
+	if args[0] == "status" {
+		return serviceStatus(home)
+	}
+	if args[0] == "uninstall" {
+		if err := systemd.CheckHome(systemd.ServiceControlPlane, home); err != nil {
+			return err
+		}
+		if err := systemd.Uninstall(); err != nil {
+			return err
+		}
+		fmt.Println("Services removed. Bonghos data was left untouched.")
+		return nil
 	}
 	cfg, err := config.Load(home)
 	if err != nil {
@@ -1093,7 +781,7 @@ func cmdService(home string, args []string) error {
 		if err := systemd.Install(home, cfg.GracefulStopSeconds); err != nil {
 			return err
 		}
-		fmt.Println("Installed", systemd.ServiceControlPlane+",", systemd.ServiceMinecraft, "and", systemd.ServicePlayit)
+		fmt.Println("Installed", systemd.ServiceControlPlane+",", systemd.ServerTemplate, "and", systemd.ServicePlayit)
 		if hint, err := systemd.LingerHint(); err == nil && hint != "" {
 			fmt.Println(hint)
 		}
@@ -1102,17 +790,24 @@ func cmdService(home string, args []string) error {
 			return err
 		}
 		fmt.Println("Service unit files regenerated for home", home)
-	case "uninstall":
-		if err := systemd.Uninstall(); err != nil {
-			return err
+	}
+	return nil
+}
+
+func serviceStatus(home string) error {
+	if err := systemd.CheckHome(systemd.ServiceControlPlane, home); err != nil {
+		return err
+	}
+	servers, err := systemd.LoadedServers()
+	if err != nil {
+		return err
+	}
+	fmt.Print(systemd.Status(systemd.ServiceControlPlane))
+	for _, unit := range append([]string{systemd.ServicePlayit, systemd.ServiceMinecraft}, servers...) {
+		if systemd.CheckHome(unit, home) == nil {
+			fmt.Println()
+			fmt.Print(systemd.Status(unit))
 		}
-		fmt.Println("Services removed. Bonghos data was left untouched.")
-	case "status":
-		fmt.Println(systemd.ServiceControlPlane+":", systemd.Status(systemd.ServiceControlPlane))
-		fmt.Println(systemd.ServiceMinecraft+":", systemd.Status(systemd.ServiceMinecraft))
-		fmt.Println(systemd.ServicePlayit+":", systemd.Status(systemd.ServicePlayit))
-	default:
-		return fmt.Errorf("unknown service verb %q", args[0])
 	}
 	return nil
 }
@@ -1122,8 +817,30 @@ func cmdService(home string, args []string) error {
 // ---------------------------------------------------------------------------
 
 func cmdUser(home string, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: bonghos user <list|invite|disable|enable|revoke-sessions|reset-password>")
+	ok, err := checkVerb(args, userUsage, "list", "invite", "disable", "enable", "revoke-sessions", "reset-password")
+	if !ok {
+		return err
+	}
+	usage := "bonghos user " + args[0]
+	minArgs, maxArgs := 1, 1
+	switch args[0] {
+	case "list":
+		minArgs, maxArgs = 0, 0
+	case "invite":
+		minArgs = 0
+		usage += " [admin|member|viewer]"
+	default:
+		usage += " USERNAME"
+	}
+	if helpRequested(args[1:]) {
+		fmt.Println("Usage:", usage)
+		return nil
+	}
+	if n := len(args) - 1; n < minArgs || n > maxArgs {
+		return fmt.Errorf("usage: %s", usage)
+	}
+	if len(args) > 1 && strings.HasPrefix(args[1], "-") {
+		return fmt.Errorf("usage: %s", usage)
 	}
 	a, err := app.New(home, nil)
 	if err != nil {
@@ -1162,7 +879,6 @@ func cmdUser(home string, args []string) error {
 		if err := a.Auth.ResetPassword(u.ID, p); err != nil {
 			return err
 		}
-		_ = a.Auth.RevokeAllSessions(u.ID)
 		fmt.Println("Password updated; all sessions revoked.")
 	case "invite":
 		return userInvite(a, args[1:])
@@ -1178,38 +894,33 @@ func cmdUser(home string, args []string) error {
 	return nil
 }
 
-func cmdSecurity(home string, args []string) error {
-	if len(args) != 2 || args[0] != "turnstile" {
-		return errors.New("usage: bonghos security turnstile <status|disable>")
+// cmdPlayitAgent is an internal service entry point. The command intentionally
+// stays out of help output because users manage it through Settings.
+func cmdPlayitAgent(home string) error {
+	if err := config.InitHome(home); err != nil {
+		return err
 	}
-	a, err := app.New(home, nil)
+	key, err := security.LoadSecretKey(filepath.Join(home, config.FileSecretKey))
 	if err != nil {
 		return err
 	}
-	defer a.Close()
-	current, err := a.Turnstile.Store.Config()
+	db, err := database.Open(filepath.Join(home, config.FileDatabase))
 	if err != nil {
 		return err
 	}
-	switch args[1] {
-	case "status":
-		state := "disabled"
-		if current.Enabled {
-			state = "enabled"
-		}
-		fmt.Println("Turnstile:", state)
-		fmt.Println("Site key configured:", current.SiteKey != "")
-		fmt.Println("Secret key configured:", current.SecretConfigured)
-		return nil
-	case "disable":
-		if _, err := a.Turnstile.Store.Update(turnstile.Update{
-			Enabled: false, SiteKey: current.SiteKey,
-		}); err != nil {
-			return err
-		}
-		fmt.Println("Turnstile login protection disabled. Saved credentials were retained.")
-		return nil
-	default:
-		return fmt.Errorf("unknown Turnstile verb %q", args[1])
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		return err
 	}
+	store := &playit.Store{DB: db, SecretKey: key}
+	settings, err := store.Config()
+	if err != nil {
+		return err
+	}
+	if !settings.Enabled || settings.ManagementMode != playit.ManagementBonghos || !settings.SecretConfigured {
+		return errors.New("Bonghos-managed Playit is not enabled and linked")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return playit.RunManagedAgent(ctx, home, store)
 }

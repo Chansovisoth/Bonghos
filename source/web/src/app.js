@@ -1,14 +1,17 @@
 /* Bonghos SPA — dependency-free vanilla JS */
 "use strict";
 
-// ---------------------------------------------------------------------------
-// tiny helpers
-// ---------------------------------------------------------------------------
+
+
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => root.querySelectorAll(sel);
 
 let solarIconData = {};
 const INLINE_SOLAR_ICONS = {
+  "power-linear": {
+    body: '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"><path d="M12 2v10"/><path d="M7 4.8a9 9 0 1 0 10 0"/></g>',
+  },
   "alt-arrow-left-linear": {
     body: '<path fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="miter" stroke-width="1.5" d="m15 5l-6 7l6 7"/>',
   },
@@ -26,6 +29,9 @@ const INLINE_SOLAR_ICONS = {
   },
   "close-linear": {
     body: '<path fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="1.5" d="m6 6l12 12M18 6L6 18"/>',
+  },
+  "check-linear": {
+    body: '<path fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="1.5" d="m5 12l4 4L19 6"/>',
   },
   "moon-linear": {
     body: '<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M21.75 15.5A9.75 9.75 0 0 1 8.5 2.25A10 10 0 1 0 21.75 15.5Z"/>',
@@ -52,13 +58,13 @@ const INLINE_SOLAR_ICONS = {
 const BUTTON_ICONS = {
   "Activate": "check-circle-linear",
   "Back": "undo-left-linear",
-  "Ban": "lock-keyhole-linear",
+  "Ban": "sledgehammer-bold",
   "Cancel": "close-circle-linear",
   "Choose Archive": "folder-open-linear",
   "Clear view": "trash-bin-trash-linear",
   "Continue": "play-linear",
   "Copy visible": "copy-linear",
-  "Deop": "key-linear",
+  "Deop": "crown-broken",
   "Disable": "close-circle-linear",
   "Discard": "undo-left-linear",
   "Download world": "download-linear",
@@ -67,9 +73,9 @@ const BUTTON_ICONS = {
   "Force stop": "danger-triangle-linear",
   "Generate authenticator secret": "key-linear",
   "Invite user": "add-circle-linear",
-  "Kick": "close-circle-linear",
+  "Kick": "sport-shoe-bold",
   "Make active": "check-circle-linear",
-  "Op": "key-linear",
+  "Op": "crown-bold",
   "Pause": "pause-linear",
   "Pause autoscroll": "pause-linear",
   "Refresh": "refresh-linear",
@@ -85,13 +91,13 @@ const BUTTON_ICONS = {
   "Servers": "server-square-linear",
   "Sign out": "logout-2-linear",
   "Sign in with a passkey": "key-linear",
-  "Start": "play-linear",
+  "Start": "power-linear",
   "Stop": "stop-linear",
-  "Unban": "check-circle-linear",
+  "Unban": "adhesive-plaster-bold",
   "Use crop": "gallery-linear",
   "Verify": "shield-check-linear",
   "Whitelist": "shield-check-linear",
-  "Unwhitelist": "shield-keyhole-linear",
+  "Unwhitelist": "shield-cross-bold",
   "list": "users-group-rounded-linear",
   "save-all": "diskette-linear",
 };
@@ -115,7 +121,10 @@ function buttonIconName(label) {
 }
 
 function hydrateSolarIcon(svg) {
-  const data = solarIconData[svg.dataset.solarIcon] || INLINE_SOLAR_ICONS[svg.dataset.solarIcon];
+  const name = svg.dataset.solarIcon;
+  const filled = name.endsWith("-linear") && !name.startsWith("alt-arrow-") && name !== "hamburger-menu-linear"
+    ? name.replace(/-linear$/, "-bold") : name;
+  const data = solarIconData[filled] || solarIconData[name] || INLINE_SOLAR_ICONS[name];
   if (data) svg.innerHTML = data.body;
 }
 
@@ -149,6 +158,10 @@ function lifecycleLoadingIcon(onCycleEnd = null) {
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    svg.innerHTML = '<circle cx="8" cy="12" r="4" fill="currentColor"/><circle cx="16" cy="12" r="4" fill="currentColor"/>';
+    return svg;
+  }
   svg.innerHTML = `
     <path d="M0 0h24v24H0z" fill="none"/>
     <defs>
@@ -227,10 +240,15 @@ const fmtDur = (s) => {
   if (h) return `${h}h ${m}m`;
   return `${m}m ${s % 60}s`;
 };
-const fmtTime = (iso) => iso ? new Date(iso).toLocaleString() : "—";
-const fmtTimeToMinute = (iso) => iso ? new Date(iso).toLocaleString(undefined, {
-  year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit",
-}) : "—";
+const formatDateTime = (iso, seconds) => {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  return `${date.toLocaleDateString("en-GB")}, ${date.toLocaleTimeString(undefined, {
+    hour: "numeric", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}),
+  })}`;
+};
+const fmtTime = (iso) => formatDateTime(iso, true);
+const fmtTimeToMinute = (iso) => formatDateTime(iso, false);
 
 function recordMatchesSearch(record, query, ...formattedValues) {
   if (!query) return true;
@@ -276,13 +294,60 @@ function pageFilterMenu(label, modes, onChange, initialValue = modes[0]?.[0]) {
   return control;
 }
 
+const liveToastTimers = new Set();
+const toastInteractionHolds = new Set();
+function pauseAllToasts() { liveToastTimers.forEach((item) => item.pause()); }
+function resumeAllToasts() {
+  if (!toastInteractionHolds.size) liveToastTimers.forEach((item) => item.resume());
+}
+
 function toast(msg, kind = "", iconName = "") {
-  const message = typeof msg === "string" ? msg.trim() : "";
-  const t = el("div", { class: `toast ${kind}${iconName ? " has-icon" : ""}`, role: "status" },
-    iconName ? solarIcon(iconName, "toast-icon") : null,
-    el("span", {}, message || (kind === "err" ? "Something went wrong" : "Notification")));
+  const message = typeof msg === "string" ? msg.trim() : msg;
+  const variant = ({ ok: "success", success: "success", warn: "warning", warning: "warning", err: "error", error: "error", deny: "error", stopped: "stopped" })[kind] || "notice";
+  const icons = { notice: "info-circle-linear", warning: "danger-triangle-linear", success: "check-circle-linear", error: "close-circle-linear", stopped: "stop-bold" };
+  const countdown = el("span", { class: "toast-countdown", "aria-hidden": "true" }, "6s");
+  const close = el("button", { type: "button", class: "toast-close", "aria-label": "Dismiss notification" }, solarIcon("close-linear"));
+  const t = el("div", { class: `toast toast-notification toast-${variant}`, role: variant === "error" ? "alert" : "status" },
+    solarIcon(iconName || icons[variant], "toast-icon"),
+    el("div", { class: "toast-message" }, message || (variant === "error" ? "Something went wrong" : "Notification")),
+    el("span", { class: "toast-controls" }, countdown, close));
   $("#toast-host").append(t);
-  setTimeout(() => t.remove(), 6000);
+  t.querySelectorAll(".toast-server-name").forEach(observeServerNameTicker);
+  const state = { remaining: 6000, startedAt: 0, timer: 0, ticker: 0 };
+  const updateCountdown = () => { countdown.textContent = `${Math.ceil(Math.max(0, state.remaining - (state.timer ? performance.now() - state.startedAt : 0)) / 1000)}s`; };
+  state.dismiss = () => {
+    clearTimeout(state.timer); clearInterval(state.ticker);
+    liveToastTimers.delete(state);
+    toastInteractionHolds.delete(t);
+    t.remove();
+    resumeAllToasts();
+  };
+  state.resume = () => {
+    if (!t.isConnected || state.timer || toastInteractionHolds.size) return;
+    state.startedAt = performance.now();
+    state.timer = setTimeout(state.dismiss, state.remaining);
+    state.ticker = setInterval(updateCountdown, 200);
+    updateCountdown();
+  };
+  state.pause = () => {
+    if (!state.timer) return;
+    clearTimeout(state.timer);
+    clearInterval(state.ticker);
+    state.timer = 0;
+    state.remaining = Math.max(0, state.remaining - (performance.now() - state.startedAt));
+    updateCountdown();
+  };
+  liveToastTimers.add(state);
+  const hold = () => { toastInteractionHolds.add(t); pauseAllToasts(); };
+  const release = () => { toastInteractionHolds.delete(t); resumeAllToasts(); };
+  close.addEventListener("click", state.dismiss);
+  t.addEventListener("mouseenter", hold);
+  t.addEventListener("mouseleave", release);
+  t.addEventListener("focusin", hold);
+  t.addEventListener("focusout", () => setTimeout(() => {
+    if (!t.contains(document.activeElement)) release();
+  }, 0));
+  state.resume();
 }
 
 function offlineWifiIcon() {
@@ -331,60 +396,133 @@ function startConnectivityMonitor() {
   syncConnectivityWarning();
 }
 
-let modalRestoreFocus = null;
-let modalOnClose = null;
+const modalStack = [];
+
+function modalFocusables(overlay) {
+  return [...overlay.querySelectorAll('input, select, textarea, button, a[href], [tabindex], summary')]
+    .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") &&
+      !element.closest("[inert]") && element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible");
+}
 
 function closeActiveModal() {
-  const host = $("#modal-host");
-  if (!host || !host.firstElementChild) return false;
-  host.innerHTML = "";
-  const restoreFocus = modalRestoreFocus;
-  const onClose = modalOnClose;
-  modalRestoreFocus = null;
-  modalOnClose = null;
-  if (restoreFocus && restoreFocus.isConnected) restoreFocus.focus();
-  if (onClose) onClose();
+  const entry = modalStack.pop();
+  if (!entry) return false;
+  clearScreenCaption(entry.overlay);
+  entry.overlay.remove();
+  const previous = modalStack.at(-1);
+  if (previous) {
+    previous.overlay.inert = false;
+    previous.overlay.removeAttribute("aria-hidden");
+    previous.overlay.firstElementChild.setAttribute("aria-modal", "true");
+  } else {
+    for (const view of entry.views) view.inert = false;
+  }
+  if (entry.restoreFocus?.isConnected && (!previous || previous.overlay.contains(entry.restoreFocus))) {
+    entry.restoreFocus.focus({ preventScroll: true });
+  }
+  if (previous && !previous.overlay.contains(document.activeElement)) {
+    (modalFocusables(previous.overlay)[0] || previous.overlay.firstElementChild).focus({ preventScroll: true });
+  }
+  entry.onClose?.();
   return true;
+}
+
+function closeAllModals() {
+  while (closeActiveModal()) { /* Close from the front so each dialog runs its cleanup. */ }
+}
+
+
+function clearScreenCaption(root) {
+  const caption = $("#screen-caption");
+  if (caption?._owner && root.contains(caption._owner)) {
+    caption.hidden = true;
+    caption._owner = null;
+  }
+}
+
+function attachScreenCaption(target, text) {
+  let caption = document.getElementById("screen-caption");
+  if (!caption) {
+    caption = el("div", { id: "screen-caption", class: "screen-caption", hidden: "", "aria-hidden": "true" });
+    document.body.append(caption);
+  }
+  const show = () => {
+    caption.classList.toggle("screen-caption-page", !!target.closest("#app-view") && !target.closest('[role="dialog"]'));
+    caption.textContent = typeof text === "function" ? text() : text;
+    caption.hidden = false;
+    caption._owner = target;
+  };
+  const hide = () => clearScreenCaption(target);
+  target.removeAttribute("title");
+  target.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") show(); });
+  target.addEventListener("pointerleave", hide);
+  target.addEventListener("focus", () => { if (target.matches(":focus-visible")) show(); });
+  target.addEventListener("blur", hide);
+  return target;
 }
 
 function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
   const host = $("#modal-host");
-  modalRestoreFocus = document.activeElement;
-  modalOnClose = onClose;
-  host.innerHTML = "";
-  const close = closeActiveModal;
+  const previous = modalStack.at(-1);
+  const restoreFocus = document.activeElement;
+  const views = previous ? [] : [$("#app-view"), $("#login-view")].filter((view) => view && !view.inert);
+  const close = () => modalStack.at(-1) === entry && closeActiveModal();
+  const confirmActions = actions.length === 2 && actions.some(([label]) => /^Cancel$/i.test(label));
+  const orderedActions = confirmActions
+    ? [...actions].sort(([a], [b]) => Number(!/^Cancel$/i.test(a)) - Number(!/^Cancel$/i.test(b)))
+    : actions;
   const m = el("div", { class: "overlay", onclick: (e) => { if (e.target === m) close(); } },
-    el("div", { class: `modal${modalClass ? " " + modalClass : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title },
-      el("h2", {}, title),
+    el("div", { class: `modal${modalClass ? " " + modalClass : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title, tabindex: "-1" },
+      el("div", { class: "modal-heading" },
+        el("h2", {}, title),
+        el("button", { class: "modal-close", type: "button", "aria-label": "Close dialog", onclick: close },
+          solarIcon("close-linear"))),
       ...bodyNodes,
-      el("div", { class: "actions" },
-        ...actions.map(([label, cls, fn]) => {
+      el("div", { class: "actions" + (confirmActions ? " modal-confirm-actions" : "") },
+        ...orderedActions.map(([label, cls, fn, icon]) => {
           const bottomAction = /^(Cancel|Discard)$/i.test(label);
           return el("button", {
             class: "btn " + cls + (bottomAction ? " modal-bottom-action" : ""),
-            onclick: () => fn(close),
-          }, label);
+            onclick: (event) => fn(close, event),
+          }, icon ? solarIcon(icon) : null, label);
         }))));
+  const entry = { overlay: m, restoreFocus, onClose, views };
+  if (previous) {
+    clearScreenCaption(previous.overlay);
+    previous.overlay.inert = true;
+    previous.overlay.firstElementChild.removeAttribute("aria-modal");
+  }
+  for (const view of views) view.inert = true;
+  modalStack.push(entry);
   host.append(m);
-  requestAnimationFrame(() => m.querySelector("input, select, textarea, button")?.focus());
+  requestAnimationFrame(() => {
+    if (modalStack.at(-1) !== entry) return;
+    const controls = modalFocusables(m);
+    (controls.find((control) => !control.matches(".modal-close")) || controls[0] || m.firstElementChild).focus();
+    previous?.overlay.setAttribute("aria-hidden", "true");
+  });
   return close;
 }
 
-function confirmModal(title, message, confirmLabel, onConfirm, danger = true) {
+function confirmModal(title, message, confirmLabel, onConfirm, danger = true, icon = null) {
   modal(title, [el("p", {}, message)], [
     ["Cancel", "ghost", (c) => c()],
-    [confirmLabel, danger ? "danger" : "primary", async (c) => { c(); await onConfirm(); }],
+    [confirmLabel, danger ? "danger" : "primary", async (close) => {
+      close();
+      try { await onConfirm(); }
+      catch (error) { toast(error.message, "err"); }
+    }, icon],
   ]);
 }
 
-// ---------------------------------------------------------------------------
-// theme
-// ---------------------------------------------------------------------------
+
+
+
 const THEME_KEY = "bonghos.theme";
 const themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
 function themeChoice() {
-  return localStorage.getItem(THEME_KEY) || "system";
+  return localStorage.getItem(THEME_KEY) || "dark";
 }
 
 function applyTheme(choice = themeChoice()) {
@@ -418,20 +556,22 @@ function initializeThemeToggles() {
 }
 
 function setTheme(choice) {
-  if (choice === "system") localStorage.removeItem(THEME_KEY);
-  else localStorage.setItem(THEME_KEY, choice);
+  localStorage.setItem(THEME_KEY, choice);
   applyTheme(choice);
-  document.querySelectorAll("[data-theme-choice]").forEach((b) =>
-    b.classList.toggle("active", b.dataset.themeChoice === choice));
+  document.querySelectorAll("[data-theme-choice]").forEach((button) => {
+    const selected = button.dataset.themeChoice === choice;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
 }
 
 themeQuery.addEventListener("change", () => { if (themeChoice() === "system") applyTheme("system"); });
 applyTheme();
 initializeThemeToggles();
 
-// ---------------------------------------------------------------------------
-// local demo mode
-// ---------------------------------------------------------------------------
+
+
+
 const DEMO_PARAMS = new URLSearchParams(location.search);
 const DEMO_MODE = DEMO_PARAMS.has("demo");
 const DEMO_VIEW = (DEMO_PARAMS.get("demo") || "app").toLowerCase();
@@ -445,33 +585,38 @@ const DEMO_PERMISSION_CATALOG = [
   ["server.view", "Access", "View server", "See Overview, Servers, and live status.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
   ["server.performance.view", "Access", "View performance", "Open machine and Java performance telemetry.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
   ["server.performance.test", "Access", "Test internet speed", "Run a manual bandwidth test that can temporarily affect connected players.", ["server.performance.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.start", "Lifecycle", "Start server", "Start the active Minecraft server.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.start", "Lifecycle", "Start server", "Start the selected game server.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.stop", "Lifecycle", "Stop server", "Request a clean server shutdown.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.restart", "Lifecycle", "Restart server", "Stop and start the active server.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.force_stop", "Lifecycle", "Force stop server", "Immediately terminate a stuck server process.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.console.view", "Console and players", "View console", "Read server console output.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
-  ["server.console.use", "Console and players", "Use console", "Send unrestricted Minecraft server commands.", ["server.console.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.console.use", "Console and players", "Use console", "Send unrestricted game commands, including commands added by plugins. Grant only to trusted operators.", ["server.console.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.players.view", "Console and players", "View players", "See online and known players.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
   ["server.players.manage", "Console and players", "Manage players", "Kick, ban, whitelist, or grant operator access to players.", ["server.players.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.files.manage", "Server files and configuration", "Manage files", "Read, upload, edit, move, and delete project files.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.configuration.manage", "Server files and configuration", "Manage configuration", "Change launch settings and server properties.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.files.manage", "Server files and configuration", "Manage files", "Change project files, including software that runs as the service account.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.configuration.manage", "Server files and configuration", "Manage configuration", "Change server properties and select which project startup script runs.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.icon.manage", "Server files and configuration", "Manage server icons", "Upload or remove project icons.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.import.manage", "Server files and configuration", "Manage projects", "Import, duplicate, reset, or delete server projects.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.import.manage", "Server files and configuration", "Manage projects", "Install software that runs as the service account, or duplicate, reset and delete projects.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.backups.view", "Backups and automation", "View backups", "See backups and their storage location.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
   ["server.backups.create", "Backups and automation", "Manage backups", "Create, verify, protect, and delete backups.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.backups.restore", "Backups and automation", "Restore backups", "Replace server data from a backup.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.backups.restore", "Backups and automation", "Restore backups", "Replace project data and executable software from a backup.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["server.schedules.manage", "Backups and automation", "Manage schedules", "Create and run lifecycle, console, and backup automation.", ["server.view", "server.start", "server.stop", "server.restart", "server.console.use", "server.backups.create"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["activity.view", "People and integrations", "View activity", "Review account and server administration history.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
   ["users.manage", "People and integrations", "Manage users", "Invite users and manage lower-role accounts and sessions.", [], ["admin", "member"]],
   ["roles.manage", "People and integrations", "Manage role permissions", "Configure permissions for lower roles.", [], ["admin"]],
-  ["playit.manage", "People and integrations", "Manage Playit.gg", "Configure the public game-server tunnel and Playit agent.", ["server.view"], ["admin"]],
+  ["playit.manage", "People and integrations", "Manage Playit.gg", "Manage public game server tunnels and the Playit agent.", ["server.view"], ["admin"]],
   ["bots.manage", "People and integrations", "Manage notification bots", "Configure Discord and Telegram bots.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["security.manage", "System", "Manage security", "Manage host-wide login protection.", [], []],
   ["host.view", "System", "View host", "See Bonghos installation, listener, and service details.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
 ].map(([id, group, label, description, requires, assignable_roles]) => ({ id, group, label, description, requires, assignable_roles }));
 const DEMO_PERMS = DEMO_PERMISSION_CATALOG.map(({ id }) => id);
 const DEMO_ROLE_DEFAULTS = {
   owner: [...DEMO_PERMS],
-  admin: DEMO_PERMS.filter((permission) => permission !== "roles.manage" && permission !== "playit.manage"),
+  admin: DEMO_PERMS.filter((permission) => ![
+    "roles.manage", "playit.manage", "security.manage", "server.console.use",
+    "server.files.manage", "server.configuration.manage", "server.import.manage",
+    "server.backups.restore", "server.schedules.manage",
+  ].includes(permission)),
   member: ["server.view", "server.start", "server.stop", "server.restart", "server.players.view"],
   viewer: ["server.view", "server.players.view", "server.console.view"],
 };
@@ -486,22 +631,284 @@ const DEMO_ME = {
 const DEMO_ROLE_REVISIONS = { owner: 0, admin: 0, member: 0, viewer: 0 };
 const DEMO_ROLE_CUSTOMIZED = { owner: false, admin: false, member: false, viewer: false };
 const demoUserSnapshot = () => ({ ...DEMO_ME, permissions: [...DEMO_ME.permissions] });
+const DEMO_DIRECTORIES = [{ id: 1, path: "/mnt/hdd/servers", linked: true }];
 const DEMO_SERVERS = [
   { id: 1, slug: "bio1", display_name: "Bio1 Survival - Long Local Demo Server Name", provider: "curseforge", modloader: "neoforge", modloader_version: "21.1.228", minecraft_version: "1.21.1", source_type: "direct-url", server_directory: "servers/minecraft-java/modded/bio1", external_directory: false, startup_script: "run.sh", restart_policy: "on-failure", autostart_enabled: true, created_at: new Date(Date.now() - 30 * 86400000).toISOString(), updated_at: new Date(Date.now() - 2 * 3600000).toISOString(), demo_icon: "demo-server-bio1.png" },
   { id: 2, slug: "creative-lab", display_name: "Creative Lab", provider: "modrinth", modloader: "fabric", modloader_version: "0.16.10", minecraft_version: "1.21.1", source_type: "archive-upload", server_directory: "servers/minecraft-java/modded/creative-lab", external_directory: false, created_at: new Date(Date.now() - 12 * 86400000).toISOString(), updated_at: new Date(Date.now() - 86400000).toISOString(), demo_icon: "demo-server-creative-lab.png" },
+  { id: 3, slug: "vanilla-survival", display_name: "Vanilla Survival", server_type: "minecraft-java-vanilla", minecraft_version: "1.21.8", server_directory: "servers/minecraft-java/vanilla/vanilla-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 3 * 86400000).toISOString() },
+  { id: 4, slug: "bedrock-friends", display_name: "Bedrock Friends", server_type: "minecraft-bedrock-vanilla", minecraft_version: "1.26.66.1", server_directory: "servers/minecraft-bedrock-vanilla/bedrock-friends", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 5 * 86400000).toISOString() },
+  { id: 5, slug: "hytale-adventure", display_name: "Hytale Adventure", server_type: "hytale", server_directory: "servers/hytale/hytale-adventure", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 6 * 86400000).toISOString() },
+  { id: 6, slug: "terraria-world", display_name: "Terraria World", game_version: "1.4.6.2", server_type: "terraria-vanilla", server_directory: "servers/terraria/vanilla/terraria-world", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 7 * 86400000).toISOString() },
+  { id: 7, slug: "example-server", display_name: "Example Server", server_type: "demo-placeholder", server_directory: "servers/demo-placeholder/example-server", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 8 * 86400000).toISOString() },
+  { id: 8, slug: "linked-survival", display_name: "Linked Survival", server_type: "minecraft-java-modded", modloader: "neoforge", minecraft_version: "1.21.1", external_directory: true, server_directory_id: 1, demo_folder: "linked-survival", server_directory: "/mnt/hdd/servers/linked-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 4 * 86400000).toISOString() },
 ];
-const DEMO_BOTS = [
-  { id: 1, name: "Server alerts", provider: "telegram", destination_id: "-1001234567890", destinations: [{ id: "-1001234567890", name: "Server staff", type: "supergroup", photo_url: "/demo-server-bio1.png", forum: true, thread_id: 23, thread_name: "Server alerts" }, { id: "-1009876543210", name: "Players", type: "supergroup", photo_url: "/demo-server-creative-lab.png" }], discovered_destinations: [{ id: "-1001234567890", name: "Server staff", type: "supergroup", photo_url: "/demo-server-bio1.png", discovered_at: new Date(Date.now() - 21 * 86400000).toISOString() }, { id: "-1009876543210", name: "Players", type: "supergroup", photo_url: "/demo-server-creative-lab.png", discovered_at: new Date(Date.now() - 14 * 86400000).toISOString() }, { id: "-1005555555555", name: "Build Team", type: "supergroup", discovered_at: new Date(Date.now() - 2 * 86400000).toISOString() }], enabled: true, notify_server_started: true, notify_server_stopped: true, notify_player_joined: true, notify_player_left: true, token_configured: true },
-  { id: 2, name: "Staff channel", provider: "discord", dns_server: "", destination_id: "123456789012345678", destinations: [{ id: "123456789012345678", name: "bot-spam", type: "channel", guild_id: "223456789012345678", guild_name: "Bonghos Community", guild_icon: "demo" }], discovered_destinations: [{ id: "223456789012345678", name: "Bonghos Community", type: "guild", guild_id: "223456789012345678", guild_name: "Bonghos Community", guild_icon: "demo", discovered_at: new Date(Date.now() - 18 * 86400000).toISOString() }, { id: "323456789012345678", name: "Creative Server", type: "guild", guild_id: "323456789012345678", guild_name: "Creative Server", discovered_at: new Date(Date.now() - 5 * 86400000).toISOString() }], enabled: false, notify_server_started: true, notify_server_stopped: true, notify_player_joined: false, notify_player_left: false, token_configured: true },
-];
-let DEMO_PLAYIT = {
-  enabled: false, account_mode: "account", management_mode: "none",
-  secret_configured: false, agent_id: "", agent_name: "", tunnel_id: "", public_address: "",
-  local_port: 25565, claim_pending: false, claim_url: "", agent_online: false,
-  account_status: "", tunnel_status: "",
-  detections: [{ kind: "docker", name: "playit", state: "running", externally_managed: true }],
-  daemon_available: false, managed_state: "inactive", notice: "",
+const demoServerState = { 1: "running", 2: "running" };
+let demoHytaleUpdate = { stage: "available", version: "0.8.1" };
+const demoMoves = new Map();
+const demoUpdateReviews = new Map();
+const demoUpdateBackups = new Map();
+
+function demoMoveOperations(serverID, activeOnly) {
+  return [...demoMoves.values()].filter((op) => (!serverID || op.instance_id === serverID) &&
+    (!activeOnly || op.stage !== "completed")).map((op) => ({ ...op }));
+}
+let demoOverviewServerId = 1;
+const demoFilesByServer = new Map();
+const demoBedrockProperties = {
+  "server-name": "Bedrock Friends", "level-name": "Bedrock level", "level-seed": "",
+  gamemode: "survival", "force-gamemode": "false", difficulty: "normal", "allow-cheats": "false",
+  "max-players": "10", "allow-list": "true", "online-mode": "true",
+  "default-player-permission-level": "member", "server-port": "19132", "server-portv6": "19133",
+  "enable-lan-visibility": "false", "view-distance": "32", "tick-distance": "4",
+  "player-idle-timeout": "30", "max-threads": "8", "texturepack-required": "false",
 };
+const demoBedrockSettings = new Map();
+const demoHytaleFileContents = new Map();
+const demoTerrariaSettings = new Map();
+
+function demoBedrockConfig(serverId) {
+  if (!demoBedrockSettings.has(serverId)) demoBedrockSettings.set(serverId, { ...demoBedrockProperties });
+  return demoBedrockSettings.get(serverId);
+}
+
+function demoTerrariaConfig(serverId) {
+  if (!demoTerrariaSettings.has(serverId)) {
+    demoTerrariaSettings.set(serverId, {
+      world: "Worlds/world.wld", worldname: "Terraria World", autocreate: "1", motd: "Terraria World",
+      port: "7777", maxplayers: "8", banlist: "banlist.txt",
+    });
+  }
+  return demoTerrariaSettings.get(serverId);
+}
+
+function demoProjectFiles(serverId) {
+  if (!demoFilesByServer.has(serverId)) {
+    const gameType = serverGameType(DEMO_SERVERS.find((server) => server.id === serverId) || {});
+    const bedrock = gameType === "minecraft-bedrock-vanilla";
+    const entries = bedrock ? [
+      ["behavior_packs", true, 0, 3600],
+      ["resource_packs", true, 0, 3600],
+      ["worlds", true, 0, 3600],
+      ["config", true, 0, 3600],
+      ["server.properties", false, 512, 7200],
+      ["allowlist.json", false, 3, 7200],
+      ["permissions.json", false, 3, 7200],
+    ] : gameType === "hytale" ? [
+      ["Server", true, 0, 3600],
+      ["Server/mods", true, 0, 3600],
+      ["Server/universe", true, 0, 3600],
+      ["Server/config.json", false, 128, 7200],
+      ["hytale-network.properties", false, 30, 7200],
+    ] : gameType === "terraria-vanilla" ? [
+      ["Worlds", true, 0, 3600],
+      ["Worlds/world.wld", false, 3000000, 7200],
+      ["Worlds/world.wld.bak", false, 2900000, 10800],
+      ["serverconfig.txt", false, 151, 7200],
+      ["banlist.txt", false, 0, 7200],
+      ["TerrariaServer.bin.x86_64", false, 82000, 7200],
+      ["changelog.txt", false, 12800, 7200],
+    ] : [
+      ["world", true, 0, 3600],
+      ["mods", true, 0, 4200],
+      ["server-icon.png", false, 12175, 4800],
+      ["server.properties", false, 914, 7200],
+      ["user_jvm_args.txt", false, 72, 5400],
+      ["eula.txt", false, 9, 8200],
+      ["ops.json", false, 328, 9200],
+      ["whitelist.json", false, 2, 9200],
+      ["forge-1.20.1-47.3.0.jar", false, 8427356, 10200],
+      ["run.sh", false, 124, 11200],
+    ];
+    const files = entries.map(([path, is_dir, size, age]) => ({ path, is_dir, size, mod_time: new Date(Date.now() - age * 1000).toISOString() }));
+    demoFilesByServer.set(serverId, files);
+  }
+  return demoFilesByServer.get(serverId);
+}
+
+function demoArchivePreview(server, kind, root = server.server_directory, directWorld = false) {
+  const game = serverGameType(server);
+  const entries = demoProjectFiles(server.id);
+  const terraria = game === "terraria-vanilla";
+  const world = terraria ? demoTerrariaConfig(server.id).world : game === "hytale" ? "Server/universe" : game === "minecraft-bedrock-vanilla" ? "worlds" : "world";
+  const configs = game === "hytale"
+    ? ["Server/config.json", "Server/mods", "hytale-network.properties"]
+    : terraria ? ["serverconfig.txt", demoTerrariaConfig(server.id).banlist, "server-icon.png"]
+    : ["server.properties", "ops.json", "whitelist.json", "allowlist.json", "permissions.json", "user_jvm_args.txt", "config", "eula.txt", "run.sh"];
+  const paths = kind === "world"
+    ? [world, ...(!directWorld && terraria ? entries.filter(({ path }) => path.startsWith(world + ".bak")).map(({ path }) => path) : []),
+      ...(!directWorld && game.startsWith("minecraft-java-") ? ["server.properties", "ops.json", "whitelist.json"] : [])]
+    : configs;
+  return { root, entries: entries.filter((entry) => kind === "full" ? !entry.path.includes("/") : paths.includes(entry.path)) };
+}
+
+const DEMO_RECENT_SERVERS = [
+  { id: "recent-1", display_name: "Weekend Adventure", demo_icon: "server-placeholder.png", last_online: "2 hours ago" },
+  { id: "recent-2", display_name: "Skyblock World", demo_icon: "demo-server-bio1.png", last_online: "Yesterday" },
+];
+function demoRouteServerOptions() {
+  return DEMO_SERVERS.filter((server) => server.server_type !== "demo-placeholder" &&
+    (!server.server_directory_id || DEMO_DIRECTORIES.some((directory) => directory.id === server.server_directory_id && directory.linked)))
+    .map((server) => ({
+      id: server.id, name: server.display_name, server_type: server.server_type, demo_icon: server.demo_icon,
+      created_at: server.created_at || "2026-11-28T03:12:00Z",
+      events: !server.server_type || ["hytale", "terraria-vanilla"].includes(server.server_type) || server.server_type.startsWith("minecraft-java")
+        ? ["server_started", "server_stopped", "player_joined", "player_left"] : ["server_started", "server_stopped"],
+    }));
+}
+
+const demoDiscordGuild = "223456789012345678";
+const demoDiscordChannels = ["survival", "bedrock", "hytale", "terraria", "operations"].map((name, index) => ({
+  id: `12345678901234568${index}`, name, type: "channel", guild_id: demoDiscordGuild, guild_name: "Bonghos Community",
+  added_at: "2026-12-01T07:28:00Z", connected: true,
+}));
+const demoTelegramChat = "-1001234567890";
+const demoBuildChat = "-1005555555555";
+const demoPlayersChat = "-1009876543210";
+const demoCreativeGuild = "223456789012345679";
+const demoEventsGuild = "223456789012345680";
+const DEMO_BOTS = [
+  {
+    id: 1, name: "Server alerts", provider: "telegram", destination_id: demoTelegramChat,
+    destinations: [
+      { id: demoTelegramChat, name: "Server staff", type: "supergroup", connected: true,
+        thread_id: 23, thread_name: "Server alerts", added_at: "2026-12-01T07:28:00Z" },
+      { id: demoTelegramChat, name: "Server staff", type: "supergroup", connected: true,
+        thread_id: 91, thread_name: "Admin chat", added_at: "2026-12-01T08:00:00Z" },
+      { id: demoBuildChat, name: "Build Team", type: "supergroup", connected: true,
+        thread_id: 31, thread_name: "Build alerts", added_at: "2026-12-02T04:10:00Z" },
+      { id: demoPlayersChat, name: "Weekend Players", type: "group", connected: true,
+        added_at: "2026-12-02T08:15:00Z" },
+    ],
+    discovered_destinations: [
+      { id: demoTelegramChat, name: "Server staff", type: "supergroup",
+        photo_url: "/demo-server-bio1.png", joined_at: "2026-11-28T03:12:00Z" },
+      { id: demoBuildChat, name: "Build Team", type: "supergroup",
+        photo_url: "/demo-server-creative-lab.png", joined_at: "2026-11-30T05:20:00Z" },
+      { id: demoPlayersChat, name: "Weekend Players", type: "group", joined_at: "2026-12-01T10:00:00Z" },
+    ],
+    routes: [
+      { id: 1, destination_id: demoTelegramChat, thread_id: 23, server_id: 1, enabled: true,
+        notify_server_started: true, notify_server_stopped: true, notify_player_joined: true, notify_player_left: false },
+      { id: 2, destination_id: demoTelegramChat, thread_id: 91, server_id: 0, enabled: true,
+        notify_server_started: true, notify_server_stopped: true, notify_player_joined: false, notify_player_left: false },
+      { id: 9, destination_id: demoBuildChat, thread_id: 31, server_id: 2, enabled: true,
+        notify_server_started: false, notify_server_stopped: false, notify_player_joined: true, notify_player_left: true },
+      { id: 10, destination_id: demoPlayersChat, thread_id: 0, server_id: 4, enabled: true,
+        notify_server_started: true, notify_server_stopped: true, notify_player_joined: false, notify_player_left: false },
+    ],
+    enabled: true, notify_server_started: true, notify_server_stopped: true,
+    notify_player_joined: true, notify_player_left: true, token_configured: true,
+  },
+  {
+    id: 2, name: "Staff channel", provider: "discord", dns_server: "", destination_id: demoDiscordChannels[0].id,
+    destinations: [
+      ...demoDiscordChannels,
+      { id: "123456789012345685", name: "build-alerts", type: "channel", guild_id: demoCreativeGuild,
+        guild_name: "Creative Workshop", added_at: "2026-12-02T04:40:00Z", connected: true },
+      { id: "123456789012345686", name: "announcements", type: "channel", guild_id: demoEventsGuild,
+        guild_name: "Adventure Club", added_at: "2026-12-02T08:30:00Z", connected: true },
+    ],
+    discovered_destinations: [
+      { id: demoDiscordGuild, name: "Bonghos Community", type: "guild", guild_id: demoDiscordGuild,
+        guild_name: "Bonghos Community", photo_url: "/demo-server-bio1.png", joined_at: "2026-11-28T03:12:00Z" },
+      { id: demoCreativeGuild, name: "Creative Workshop", type: "guild", guild_id: demoCreativeGuild,
+        guild_name: "Creative Workshop", photo_url: "/demo-server-creative-lab.png", joined_at: "2026-11-30T06:30:00Z" },
+      { id: demoEventsGuild, name: "Adventure Club", type: "guild", guild_id: demoEventsGuild,
+        guild_name: "Adventure Club", joined_at: "2026-12-01T08:10:00Z" },
+    ],
+    routes: [
+      ...[1, 4, 5, 6, 1, 6].map((serverID, index) => ({
+        id: index + 3, destination_id: demoDiscordChannels[Math.min(index, 4)].id, thread_id: 0, server_id: serverID,
+        enabled: true, notify_server_started: index !== 5, notify_server_stopped: index !== 4,
+        notify_player_joined: index === 0, notify_player_left: false,
+      })),
+      { id: 11, destination_id: "123456789012345685", thread_id: 0, server_id: 2, enabled: true,
+        notify_server_started: true, notify_server_stopped: false, notify_player_joined: true, notify_player_left: false },
+      { id: 12, destination_id: "123456789012345686", thread_id: 0, server_id: 5, enabled: true,
+        notify_server_started: true, notify_server_stopped: true, notify_player_joined: false, notify_player_left: false },
+    ],
+    enabled: true, notify_server_started: true, notify_server_stopped: true,
+    notify_player_joined: false, notify_player_left: false, token_configured: true,
+  },
+];
+
+function demoBotRoute(method, botID, routeID, test, payload) {
+  const bot = DEMO_BOTS.find((entry) => entry.id === botID);
+  if (!bot) throw new Error("Notification bot not found");
+  const routes = bot.routes;
+  const route = routes.find((entry) => entry.id === routeID);
+  if (routeID && !route) throw new Error("Notification route not found");
+  if (test) {
+    const destination = bot.destinations.find((entry) => entry.id === route.destination_id && (entry.thread_id || 0) === route.thread_id);
+    if (!bot.enabled || !route.enabled || !route.server_id || !destination?.connected) throw new Error("Route is unavailable");
+    return { ok: true };
+  }
+  if (method === "DELETE") {
+    bot.routes = routes.filter((entry) => entry.id !== routeID);
+    return { ok: true };
+  }
+  const serverID = payload.server_id ?? route?.server_id;
+  const server = demoRouteServerOptions().find((entry) => entry.id === serverID);
+  if (payload.server_id !== undefined && !server) throw new Error("Choose an available game server");
+  const destinationID = route?.destination_id ?? payload.destination_id;
+  const threadID = route?.thread_id ?? payload.thread_id;
+  if (routes.some((entry) => entry.id !== routeID && entry.destination_id === destinationID &&
+    entry.thread_id === threadID && entry.server_id === serverID)) throw new Error("This game server already has a route");
+  if (method === "PATCH") {
+    for (const [field, value] of Object.entries(payload)) {
+      if (field.startsWith("notify_") && value && !server?.events.includes(field.slice("notify_".length))) {
+        throw new Error("This game doesn’t report this event yet");
+      }
+    }
+    Object.assign(route, payload);
+    return { ...route };
+  }
+  if (!bot.destinations.some((entry) => entry.id === destinationID &&
+    (entry.thread_id || 0) === threadID && entry.connected)) throw new Error("Notification destination is disconnected");
+  const created = { id: ++demoBotRouteID, destination_id: destinationID, thread_id: threadID, server_id: serverID, enabled: true };
+  for (const [field] of BOT_EVENT_FIELDS) created[field] = !!bot[field] && server.events.includes(field.slice("notify_".length));
+  routes.push(created);
+  return { ...created };
+}
+
+let demoBotRouteID = Math.max(...DEMO_BOTS.flatMap((bot) => bot.routes.map((route) => route.id)));
+const DEMO_PLAYIT = {
+  can_manage_tunnels: true,
+  enabled: false, account_mode: "guest", management_mode: "none",
+  secret_configured: false, agent_id: "", agent_name: "", guest_saved: false,
+  claim_pending: false, claim_account_mode: "",
+  detections: [],
+  daemon_available: true, notice: "",
+};
+const demoPlayitManaged = { guest: new Map(), account: new Map() };
+const demoPlayitPortTargets = { guest: new Map(), account: new Map() };
+const demoPlayitNamed = { guest: new Map(), account: new Map() };
+let demoPlayitNamedID = 0;
+const demoPlayitExternal = new Map();
+const demoPlayitAccountTunnels = new Map([["demo-community-tunnel", {
+  id: "demo-community-tunnel", name: "Community tunnel", public_address: "community.example.test:25565",
+  status: "configured", assignable: true,
+}]]);
+function demoPlayitConfig() {
+  const mode = DEMO_PLAYIT.account_mode;
+  const connections = [
+    ...new Map([...demoPlayitManaged[mode], ...demoPlayitExternal]).values(),
+    ...demoPlayitPortTargets[mode].values(),
+  ];
+  const assigned = new Set(connections.map((route) => route.tunnel_id));
+  return {
+    ...DEMO_PLAYIT,
+    agent_online: DEMO_PLAYIT.enabled && DEMO_PLAYIT.secret_configured,
+    servers: DEMO_SERVERS.map((server) => ({
+      id: server.id, name: server.display_name, server_type: serverGameType(server),
+      local_address: serverGameType(server) === "terraria-vanilla" ? "127.0.0.1:7777" : serverGameType(server) === "hytale" ? "127.0.0.1:5520" : serverGameType(server).startsWith("minecraft-java-") ? `127.0.0.1:${25564 + server.id}` : "",
+    })),
+    connections,
+    named_tunnels: [...demoPlayitNamed[DEMO_PLAYIT.account_mode].values()],
+    tunnels: DEMO_PLAYIT.secret_configured && DEMO_PLAYIT.account_mode === "account"
+      ? [...demoPlayitAccountTunnels.values()].filter((tunnel) => !assigned.has(tunnel.id)) : [],
+  };
+}
 const DEMO_TELEGRAM_GROUPS = [
   { id: "-1001234567890", name: "Server staff", type: "supergroup", photo_url: "/demo-server-bio1.png", forum: true, topics: [{ id: 23, name: "Server alerts" }, { id: 91, name: "Admin chat" }] },
   { id: "-1009876543210", name: "Players", type: "supergroup", photo_url: "/demo-server-creative-lab.png" },
@@ -521,6 +928,7 @@ const DEMO_CONSOLE = [
   "[19:27:43] [Server thread/INFO]: Loading Forge mods from /home/klaude/bonghos/servers/minecraft-java/modded/bio1/mods",
   "[19:28:12] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2475ms behind",
   "[19:28:40] [Server thread/INFO]: Steve joined the game",
+  "[19:28:50] [Server thread/INFO]: [Server] Welcome to the server!",
   "[19:29:04] [Server thread/ERROR]: Example datapack warning for visual review only",
 ];
 const DEMO_INVITE_TOKEN = "demo-invite";
@@ -576,15 +984,322 @@ async function developmentBotApi(path, opts = {}) {
   return payload;
 }
 
+const demoSchedulesByServer = new Map();
+let demoScheduleId = 2;
+
+const demoHytalePlayers = [
+  { hytale: true, username: "Rowan", uuid: "e2401943-5e90-409d-9814-f8c898a88acd", op: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 3600000).toISOString(), observed_playtime_seconds: 5400 },
+  { hytale: true, username: "Ash", uuid: "50faa070-eb80-4797-a159-90cbd02e304f", whitelisted: true, first_seen_at: new Date(Date.now() - 2 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 2724 },
+];
+
+async function demoUpdateTransfer(op, stage, total, signal) {
+  Object.assign(op, { stage, total_bytes: total, bytes_processed: 0,
+    current_speed_bytes_per_second: stage === "downloading" ? total / 2 : 0 });
+  for (let step = 0; step <= 8; step++) {
+    signal?.throwIfAborted();
+    if (op.kind === "hytale-update" && demoHytaleUpdate !== op) return;
+    op.bytes_processed = Math.round(total * step / 8);
+    if (op.kind === "hytale-update") showHytaleUpdate(op.instance_id, { ...op });
+    else updateOperation({ ...op }, "operation");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
 async function demoApi(path, opts = {}) {
   await demoDelay();
   const method = opts.method || "GET";
   const clean = path.split("?")[0];
   const query = new URL(path, "http://bonghos.demo").searchParams;
+  const hytaleAction = clean.match(/^\/servers\/5\/hytale-update(?:\/(check|download|apply|cancel))?$/);
+  if (hytaleAction) {
+    const running = demoServerState[5] === "running";
+    const action = hytaleAction[1];
+    if (action === "check" && running) {
+      if (demoHytaleUpdate.stage === "completed") demoHytaleUpdate = { stage: "up_to_date", version: "0.8.1" };
+      if (demoHytaleUpdate.stage === "cancelled") demoHytaleUpdate = { stage: "available", version: "0.8.1" };
+    }
+    if (method === "GET" || action === "check") return { ...demoHytaleUpdate, running, supported: true, can_apply: running };
+    if (!running || !action) throw new Error("Start the Hytale server first.");
+    const update = { kind: "hytale-update", instance_id: 5, version: "0.8.1" };
+    if (action === "cancel" && canCancelHytaleUpdate(demoHytaleUpdate)) {
+      demoHytaleUpdate = { stage: "cancelled" };
+    } else if (action === "download" && ["available", "cancelled"].includes(demoHytaleUpdate.stage)) {
+      demoHytaleUpdate = update;
+      void demoUpdateTransfer(update, "downloading", 1_650_000_000).then(() => {
+        if (demoHytaleUpdate !== update) return;
+        demoHytaleUpdate = { stage: "staged", version: update.version };
+        showHytaleUpdate(5, demoHytaleUpdate);
+      });
+    } else if (action === "apply" && demoHytaleUpdate.stage === "staged") {
+      demoHytaleUpdate = { stage: "applying_update", version: update.version };
+      setTimeout(() => {
+        const server = DEMO_SERVERS.find((entry) => entry.id === 5);
+        if (server) server.game_version = update.version;
+        demoHytaleUpdate = { stage: "completed" };
+        showHytaleUpdate(5, demoHytaleUpdate);
+      }, 1600);
+    } else {
+      throw new Error("Hytale is already processing the update.");
+    }
+    return { ...demoHytaleUpdate };
+  }
+  const updateRoute = clean.match(/^\/servers\/(\d+)\/update(?:\/(.+))?$/);
+  if (updateRoute) {
+    const id = Number(updateRoute[1]);
+    const server = DEMO_SERVERS.find((entry) => entry.id === id);
+    const action = updateRoute[2];
+    const review = demoUpdateReviews.get(id);
+    const rollback = demoUpdateBackups.get(id);
+    if (!server) throw new Error("Server not found.");
+    const releases = server.server_type === "terraria-vanilla" ? [] : ["1.21.11", "1.21.8"];
+    const installed = releases.indexOf(server.minecraft_version);
+    if (method === "GET") return {
+      installed_version: server.game_version || server.minecraft_version,
+      versions: installed < 0 ? releases : releases.slice(0, installed),
+      review, rollback,
+    };
+    if (method === "DELETE" && action === review?.operation_id) {
+      demoUpdateReviews.delete(id);
+      return { ok: true };
+    }
+    if (method === "POST" && action === "prepare") {
+      const vanilla = server.server_type === "minecraft-java-vanilla";
+      const sourceName = opts.body?.get("archive")?.name || opts.json?.path?.split("/").filter(Boolean).pop()
+        || (opts.json?.url ? new URL(opts.json.url).hostname : "");
+      const prepared = {
+        operation_id: `demo-update-${Date.now()}`, archive: sourceName,
+        target: { minecraft_version: opts.json?.version || (vanilla ? releases[0] : server.minecraft_version),
+          modloader: server.modloader, modloader_version: server.modloader_version },
+        java_major: vanilla ? 21 : 0,
+        added_mods: [], removed_mods: [],
+      };
+      const stage = opts.body ? "receiving_upload" : opts.json?.path ? "copying_update_source" : "downloading";
+      const operation = { id: prepared.operation_id, instance_id: id, kind: "update-server",
+        display_name: server.display_name, cancellable: true };
+      demoMoves.set(operation.id, operation);
+      try {
+        await demoUpdateTransfer(operation, stage, opts.body?.get("archive")?.size || (vanilla ? 60_000_000 : 850_000_000), opts.signal);
+        opts.signal?.throwIfAborted();
+      } finally {
+        demoMoves.delete(operation.id);
+      }
+      demoUpdateReviews.set(id, prepared);
+      return prepared;
+    }
+    if (method === "POST" && ((review && action === `${review.operation_id}/apply`) || (rollback && action === "rollback"))) {
+      const reverting = action === "rollback";
+      const operation = { id: reverting ? `demo-rollback-${Date.now()}` : review.operation_id,
+        instance_id: id, kind: reverting ? "rollback-server-update" : "update-server",
+        display_name: server.display_name, stage: "backing_up_update" };
+      demoMoves.set(operation.id, operation);
+      void (async () => {
+        await demoUpdateTransfer(operation, "backing_up_update", 1_500_000_000);
+        await demoUpdateTransfer(operation, "applying_update", reverting ? 1_500_000_000
+          : server.server_type === "minecraft-java-vanilla" ? 60_000_000 : 850_000_000);
+        operation.stage = "finalizing_update";
+        updateOperation({ ...operation }, "operation");
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (reverting) {
+          server.minecraft_version = rollback.previous.minecraft_version;
+          demoUpdateBackups.delete(id);
+        } else {
+          demoUpdateBackups.set(id, { created_at: new Date().toISOString(),
+            previous: { minecraft_version: server.minecraft_version } });
+          server.minecraft_version = review.target.minecraft_version;
+          demoUpdateReviews.delete(id);
+        }
+        demoServerState[id] = opts.json?.start_after ? "running" : "stopped";
+        Object.assign(operation, { stage: "completed", status_message: "Server files updated" });
+      })();
+      return { operation_id: operation.id };
+    }
+    throw new Error("No prepared server update is available.");
+  }
+  const playerActionRoute = clean.match(/^\/servers\/(\d+)\/players\/action$/);
+  if (playerActionRoute && method === "POST") {
+    const id = Number(playerActionRoute[1]);
+    const stopped = demoServerState[id] !== "running";
+    if (id === 5) {
+      const { username, action } = opts.json;
+      let player = demoHytalePlayers.find((p) => [p.username.toLowerCase(), p.uuid].includes(username.toLowerCase()));
+      if (!player) {
+        if (username.length !== 36 && (stopped || action === "op")) throw new Error("Enter a player UUID for someone who hasn't joined this server.");
+        player = { hytale: true, username, uuid: username.length === 36 ? username : "" };
+        demoHytalePlayers.push(player);
+      }
+      Object.assign(player, { ban: { banned: true, online: false }, pardon: { banned: false }, op: { op: true }, deop: { op: false },
+        whitelist_add: { whitelisted: true }, whitelist_remove: { whitelisted: false }, kick: { online: false } }[action]);
+      if (!player.first_seen_at && !player.op && !player.banned && !player.whitelisted) demoHytalePlayers.splice(demoHytalePlayers.indexOf(player), 1);
+    }
+    return { ok: true, saved_for_next_start: stopped };
+  }
+  const scheduleRoute = clean.match(/^\/servers\/(\d+)\/schedules(?:\/(\d+)(\/run)?)?$/);
+  if (scheduleRoute) {
+    const serverId = Number(scheduleRoute[1]);
+    if (!demoSchedulesByServer.has(serverId)) {
+      demoSchedulesByServer.set(serverId, serverId === 1 ? await demoApi("/schedules") : []);
+    }
+    const schedules = demoSchedulesByServer.get(serverId);
+    if (method === "GET") return [...schedules];
+    if (method === "POST" && !scheduleRoute[2]) {
+      const schedule = { ...opts.json, id: ++demoScheduleId };
+      schedules.push(schedule);
+      return schedule;
+    }
+    const index = schedules.findIndex((schedule) => schedule.id === Number(scheduleRoute[2]));
+    if (index === -1) throw new Error("Schedule not found for this server.");
+    if (method === "PATCH") Object.assign(schedules[index], opts.json);
+    if (method === "DELETE") schedules.splice(index, 1);
+    return { ok: true };
+  }
+  if (method === "GET" && clean === "/game-types") return [
+    { id: "minecraft-java-modded", name: "Minecraft Java Modded" },
+    { id: "minecraft-java-vanilla", name: "Minecraft Java Vanilla" },
+    { id: "minecraft-bedrock-vanilla", name: "Minecraft Bedrock" },
+    { id: "terraria-vanilla", name: "Terraria" }, { id: "hytale", name: "Hytale" },
+  ];
+  if (method === "GET" && clean === "/official-versions") {
+    const versions = query.get("server_type") === "terraria-vanilla" ? ["1.4.6.2"] : query.get("server_type") === "minecraft-bedrock-vanilla"
+      ? ["1.26.66.1", "1.26.63.1"] : ["1.21.11", "1.21.8", "1.21.1"];
+    return { latest: versions[0], recommended: versions[0], versions: versions.map((id) => ({ id, channel: "release" })) };
+  }
+  if (method === "GET" && clean === "/java" && query.get("server_type") === "hytale") {
+    return [{ path: "/usr/lib/jvm/temurin-25-jdk-amd64/bin/java", version: "25" }];
+  }
+  if (method === "POST" && opts.json?.server_type === "hytale" &&
+      ["/imports/local-archive", "/imports/existing-directory", "/imports/url"].includes(clean)) {
+    const data = opts.json;
+    const external = data.mode === "link";
+    const slug = String(data.display_name).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "hytale-server";
+    const server = {
+      id: Math.max(...DEMO_SERVERS.map((entry) => entry.id)) + 1, slug,
+      display_name: data.display_name, server_type: "hytale", external_directory: external,
+      server_directory: external ? data.path : `servers/hytale/${slug}`,
+      java_selection: data.settings?.java_selection || "auto", demo_hytale_port: data.settings?.port || "5520",
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    };
+    DEMO_SERVERS.push(server);
+    S.serverType = "hytale";
+    return { server, operation_id: "demo-hytale-import" };
+  }
+  if (method === "POST" && clean === "/servers/official") {
+    const data = opts.json || {};
+    const server = { id: Date.now(), slug: String(data.display_name || "demo-server").toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+      display_name: data.display_name, server_type: data.server_type, minecraft_version: data.version,
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(), external_directory: false };
+    DEMO_SERVERS.push(server);
+    S.serverType = server.server_type;
+    return { server, operation_id: "demo-creation" };
+  }
+  const demoFolders = [
+    { folder: "survival", server_type: "minecraft-java-modded" },
+    { folder: "bedrock-world", server_type: "minecraft-bedrock-vanilla" },
+    { folder: "hytale-world", server_type: "hytale" },
+    { folder: "mystery-server" },
+  ];
+  function addDemoLinkedServer(dir, folder, serverType) {
+    const now = new Date().toISOString();
+    const server = {
+      id: Math.max(...DEMO_SERVERS.map((entry) => entry.id)) + 1,
+      slug: `demo-${folder}-${dir.id}`, display_name: folder, server_type: serverType,
+      external_directory: true, server_directory_id: dir.id, demo_folder: folder,
+      server_directory: `${dir.path}/${folder}`, created_at: now, updated_at: now,
+    };
+    DEMO_SERVERS.push(server);
+    return server;
+  }
+  function demoDiscoverDirectory(dir, auto) {
+    const candidates = [];
+    let added = 0;
+    for (const item of demoFolders) {
+      if (DEMO_SERVERS.some((server) => server.server_directory === `${dir.path}/${item.folder}`)) continue;
+      if (auto && item.server_type) {
+        addDemoLinkedServer(dir, item.folder, item.server_type);
+        added++;
+      } else {
+        candidates.push(item);
+      }
+    }
+    return { ...dir, candidates, added, skipped: 0, missing_projects: [] };
+  }
+  if (clean === "/server-directories" && method === "POST") {
+    const path = String(opts.json?.path || "").trim().replace(/\/+$/, "");
+    if (!path.startsWith("/")) throw new Error("Enter an absolute directory path.");
+    let dir = DEMO_DIRECTORIES.find((entry) => entry.path === path);
+    if (!dir) {
+      dir = { id: Date.now(), path };
+      DEMO_DIRECTORIES.push(dir);
+    }
+    dir.linked = true;
+    dir.dismissed = false;
+    return demoDiscoverDirectory(dir, !opts.json?.review_only);
+  }
+  const demoDirectory = clean.match(/^\/server-directories\/(\d+)(?:\/(projects|discover|dismiss))?$/);
+  if (demoDirectory) {
+    const dir = DEMO_DIRECTORIES.find((entry) => entry.id === Number(demoDirectory[1]));
+    if (demoDirectory[2] === "dismiss" && method === "POST") {
+      if (!dir || dir.linked || dir.dismissed) throw new Error("Unlinked directory notice not found.");
+      dir.dismissed = true;
+      return { ok: true };
+    }
+    if (!dir?.linked) throw new Error("Linked directory not found.");
+    if (!demoDirectory[2] && method === "DELETE") {
+      dir.linked = false;
+      dir.dismissed = false;
+      dir.unlinked_at = new Date().toISOString();
+      return { ok: true };
+    }
+    if (demoDirectory[2] === "discover" && method === "POST") return demoDiscoverDirectory(dir, true);
+    if (demoDirectory[2] === "projects" && method === "GET") return demoDiscoverDirectory(dir, false);
+    if (demoDirectory[2] === "projects" && method === "POST") {
+      const { folder, server_type: serverType } = opts.json || {};
+      if (!serverType || !demoDiscoverDirectory(dir, false).candidates.some((entry) => entry.folder === folder)) {
+        throw new Error("Choose an available folder and game.");
+      }
+      return addDemoLinkedServer(dir, folder, serverType);
+    }
+  }
+  const demoGameChange = clean.match(/^\/servers\/(\d+)\/game$/);
+  if (demoGameChange && method === "PATCH") {
+    const server = DEMO_SERVERS.find((entry) => entry.id === Number(demoGameChange[1]));
+    if (!server?.server_directory_id) throw new Error("Linked server not found.");
+    server.server_type = opts.json.server_type;
+    return { server_type: server.server_type };
+  }
   if (DEMO_DEBUG_BOTS && /^\/bots(?:\/|$)/.test(clean)) {
-    return developmentBotApi(clean, opts);
+    return developmentBotApi(path, opts);
   }
   if (method !== "GET") {
+    if (method === "POST" && clean === "/configuration/property") {
+      const serverId = Number(query.get("server_id")) || demoOverviewServerId;
+      const server = DEMO_SERVERS.find((entry) => entry.id === serverId);
+      if (server && serverGameType(server) === "minecraft-bedrock-vanilla") {
+        const { key, value } = opts.json;
+        demoBedrockConfig(serverId)[key] = value;
+        return { ok: true, restart_required: true };
+      }
+      if (server && serverGameType(server) === "terraria-vanilla") {
+        Object.assign(demoTerrariaConfig(serverId), opts.json.properties);
+        return { ok: true, restart_required: true };
+      }
+    }
+    if (method === "POST" && (clean === "/files/rename" || clean === "/files/copy-file")) {
+      const { from, to } = opts.json;
+      const files = demoProjectFiles(Number(query.get("server_id")) || demoOverviewServerId);
+      if (!files.some((entry) => entry.path === from)) throw new Error("Source file or folder not found.");
+      if (files.some((entry) => entry.path === to)) throw new Error("Destination already exists.");
+      if (to.startsWith(from + "/")) throw new Error("A folder cannot be moved into itself.");
+      if (clean === "/files/copy-file") {
+        const entry = files.find((file) => file.path === from);
+        if (entry.is_dir) throw new Error("Source must be a regular file.");
+        files.push({ ...entry, path: to });
+        return { ok: true };
+      }
+      for (const entry of files) {
+        if (entry.path === from || entry.path.startsWith(from + "/")) entry.path = to + entry.path.slice(from.length);
+      }
+      return { ok: true };
+    }
     if (clean === "/auth/login") return demoUserSnapshot();
     if (clean === "/account/reauth/password") return { action_token: "demo-account-action" };
     if (clean === "/account/password") return { ok: true };
@@ -613,13 +1328,19 @@ async function demoApi(path, opts = {}) {
     if (clean === `/invitations/${DEMO_INVITE_TOKEN}/activate`) return {
       recovery_codes: ["DEMO-4Q7P-9K2M", "DEMO-8N3R-6T5W", "DEMO-2Y9H-7C4X", "DEMO-5F8J-3L6V"],
     };
-    if (clean === "/server/start") { S.status = { state: "running" }; return { ok: true }; }
-    if (clean === "/server/stop") { S.status = { state: "stopped" }; return { ok: true }; }
-    if (clean === "/server/restart") {
-      S.status = { state: "stopping" };
-      lifecyclePendingSettled(S.status.state);
-      await demoDelay();
-      S.status = { state: "running" };
+    const lifecycle = clean.match(/^\/(?:servers\/(\d+)|server)\/(start|stop|restart)$/);
+    if (lifecycle) {
+      const id = lifecycle[1] ? Number(lifecycle[1]) : demoOverviewServerId;
+      if (!DEMO_SERVERS.some((server) => server.id === id)) throw new Error("Server not found.");
+      const action = lifecycle[2];
+      const state = action === "stop" ? "stopped" : "running";
+      if (!lifecycle[1] && action === "restart") lifecyclePendingSettled("stopping");
+      demoServerState[id] = state;
+      if (id === demoOverviewServerId) {
+        S.status = { state, server_id: id };
+        markLifecyclePendingSettled(state);
+        renderStatusPill();
+      }
       return { ok: true };
     }
     if (clean === "/server/command") {
@@ -627,50 +1348,145 @@ async function demoApi(path, opts = {}) {
       return { ok: true };
     }
     if (method === "PUT" && clean === "/playit") {
-      DEMO_PLAYIT = { ...DEMO_PLAYIT, ...opts.json };
-      if (DEMO_PLAYIT.management_mode === "external") {
-        DEMO_PLAYIT.claim_pending = false;
-        DEMO_PLAYIT.claim_url = "";
-      }
-      return { ...DEMO_PLAYIT };
+      Object.assign(DEMO_PLAYIT, opts.json);
+      if (!DEMO_PLAYIT.enabled) Object.assign(DEMO_PLAYIT, { claim_pending: false, claim_account_mode: "" });
+      return demoPlayitConfig();
     }
     if (method === "POST" && clean === "/playit/claim") {
-      DEMO_PLAYIT = {
-        ...DEMO_PLAYIT, management_mode: "bonghos",
-        account_mode: opts.json?.account_mode || "account", claim_pending: true,
-        claim_url: "https://playit.gg/claim/b0a605de00",
-      };
-      return { ...DEMO_PLAYIT };
+      Object.assign(DEMO_PLAYIT, { claim_account_mode: opts.json.account_mode, claim_pending: true });
+      return demoPlayitConfig();
+    }
+    if (method === "DELETE" && clean === "/playit/claim") {
+      Object.assign(DEMO_PLAYIT, { claim_pending: false, claim_account_mode: "" });
+      return null;
     }
     if (method === "POST" && clean === "/playit/claim/poll") {
-      DEMO_PLAYIT = {
-        ...DEMO_PLAYIT, claim_pending: false, claim_url: "", secret_configured: true,
-        agent_id: "7c66e87b-demo-agent", agent_online: true, managed_state: "active",
-        account_status: DEMO_PLAYIT.account_mode === "guest" ? "guest" : "verified",
-      };
-      return { state: "complete", config: { ...DEMO_PLAYIT } };
+      const mode = DEMO_PLAYIT.claim_account_mode;
+      Object.assign(DEMO_PLAYIT, {
+        account_mode: mode, claim_pending: false, claim_account_mode: "", secret_configured: true,
+        agent_id: `demo-${mode}-agent`, agent_name: "Bonghos", management_mode: "bonghos",
+        guest_saved: mode === "account" && DEMO_PLAYIT.account_mode === "guest" && DEMO_PLAYIT.secret_configured,
+      });
+      return { state: "complete", config: demoPlayitConfig() };
     }
-    if (method === "POST" && clean === "/playit/tunnel") {
-      DEMO_PLAYIT = {
-        ...DEMO_PLAYIT, tunnel_id: "12d5b7c0-demo-tunnel",
-        public_address: "bonghos-demo.gl.joinmc.link:25565", tunnel_status: "configured",
-      };
-      return { ...DEMO_PLAYIT };
+    if (method === "POST" && clean === "/playit/account/logout") {
+      Object.assign(DEMO_PLAYIT, {
+        account_mode: "guest", secret_configured: DEMO_PLAYIT.guest_saved,
+        agent_id: DEMO_PLAYIT.guest_saved ? "demo-guest-agent" : "", agent_name: "",
+        guest_saved: false, claim_pending: false, claim_account_mode: "",
+      });
+      demoPlayitManaged.account.clear();
+      return demoPlayitConfig();
     }
+    if (method === "POST" && clean === "/playit/named-tunnels") {
+      const name = String(opts.json?.name || "").trim();
+      if (!name || name.length > 100) throw new Error("Enter a tunnel name between 1 and 100 characters");
+      const drafts = demoPlayitNamed[DEMO_PLAYIT.account_mode];
+      if ([...drafts.values()].some((draft) => draft.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error("An unassigned tunnel already has that name");
+      }
+      const id = ++demoPlayitNamedID;
+      const draft = { id, name, tunnel_type: opts.json.tunnel_type || "minecraft-java", reserved: true, public_address: `203.0.113.42:${32000 + id}` };
+      drafts.set(draft.id, draft);
+      return draft;
+    }
+    if (method === "DELETE" && clean.startsWith("/playit/named-tunnels/")) {
+      demoPlayitNamed[DEMO_PLAYIT.account_mode].delete(Number(clean.split("/").at(-1)));
+      return null;
+    }
+    if (method === "PUT" && clean === "/playit/tunnel/target") {
+      const mode = DEMO_PLAYIT.account_mode;
+      const drafts = demoPlayitNamed[mode];
+      const servers = demoPlayitManaged[mode];
+      const ports = demoPlayitPortTargets[mode];
+      const { named_tunnel_id: namedID, tunnel_id: existingID, server_id: serverID, local_port: localPort } = opts.json;
+      const current = demoPlayitConfig();
+      const draft = drafts.get(namedID);
+      const existing = current.connections.find((route) => route.tunnel_id === existingID);
+      const discovered = current.tunnels.find((route) => route.id === existingID);
+      const source = draft || existing || discovered;
+      if (!source) throw new Error("This tunnel is unavailable for assignment");
+      const id = existingID || `demo-${mode}-named-${namedID}`;
+      const tunnelType = source.tunnel_type || "minecraft-java";
+      const selected = current.servers.find((entry) => entry.id === serverID);
+      if (serverID && (!selected?.local_address || (selected.server_type === "hytale") !== (tunnelType === "hytale"))) {
+        throw new Error("Choose a server matching this tunnel’s game type");
+      }
+      const port = serverID ? Number(selected.local_address.split(":").pop()) : localPort;
+      if (current.connections.some((route) => route.tunnel_id !== id &&
+          ((serverID && route.server_id === serverID) || ((route.tunnel_type === "hytale") === (tunnelType === "hytale") && route.local_port === port)))) {
+        throw new Error("This local port is reserved by another Playit tunnel");
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Enter a local port from 1 to 65535");
+      if (draft) drafts.delete(namedID);
+      if (existing?.server_id) servers.delete(existing.server_id);
+      ports.delete(id);
+      const paused = !!serverID && S.serverStates[serverID]?.state !== "running";
+      const route = { tunnel_id: id, tunnel_type: tunnelType, name: source.name, public_address: source.public_address, local_port: port,
+        server_id: serverID || 0, status: paused ? "paused" : "configured", forwarding_paused: paused };
+      if (serverID) servers.set(serverID, route);
+      else ports.set(id, { ...route, target_mode: "port" });
+      return { tunnel_id: id };
+    }
+    if (method === "DELETE" && clean.startsWith("/playit/tunnel/target/")) {
+      const id = decodeURIComponent(clean.split("/").at(-1));
+      demoPlayitPortTargets[DEMO_PLAYIT.account_mode].delete(id);
+      if (DEMO_PLAYIT.account_mode === "account") demoPlayitAccountTunnels.delete(id);
+      return null;
+    }
+    if (method === "PUT" && clean === "/playit/tunnel/assignment") {
+      const targetID = Number(query.get("server_id"));
+      const { source_server_id: sourceID, tunnel_id: tunnelID } = opts.json;
+      const managed = demoPlayitManaged[DEMO_PLAYIT.account_mode];
+      if (managed.get(targetID)?.tunnel_id === tunnelID) return null;
+      const route = managed.get(sourceID);
+      if (route?.tunnel_id !== tunnelID ||
+          demoPlayitConfig().connections.some((entry) => entry.server_id === targetID)) {
+        throw new Error("The tunnel assignment is no longer available");
+      }
+      managed.delete(sourceID);
+      managed.set(targetID, { ...route, server_id: targetID, local_port: 25564 + targetID });
+      return null;
+    }
+    if (clean === "/playit/tunnel" && ["POST", "DELETE"].includes(method)) {
+      const serverID = Number(query.get("server_id"));
+      const server = DEMO_SERVERS.find((item) => item.id === serverID);
+      if (!server) throw new Error("Select a game server");
+      const mode = DEMO_PLAYIT.account_mode;
+      if (method === "DELETE") {
+        if (mode === "account") demoPlayitAccountTunnels.delete(demoPlayitManaged.account.get(serverID)?.tunnel_id);
+        demoPlayitManaged[mode].delete(serverID);
+      } else {
+        const selected = query.get("tunnel_id");
+        const existing = demoPlayitConfig().tunnels.find((tunnel) => tunnel.id === selected);
+        if (selected && !existing) throw new Error("This Playit tunnel is no longer available for assignment");
+        const namedID = Number(query.get("named_tunnel_id"));
+        const named = demoPlayitNamed[mode].get(namedID);
+        if (namedID && !named) throw new Error("This named tunnel is no longer available for assignment");
+        demoPlayitManaged[mode].set(serverID, {
+          server_id: serverID, tunnel_id: existing?.id || `demo-${mode}-tunnel-${serverID}`, name: existing?.name || named?.name,
+          public_address: existing?.public_address || named?.public_address || `${server.slug}-${mode}.example.test:25565`,
+          local_port: 25564 + serverID, status: "configured",
+        });
+        if (named) demoPlayitNamed[mode].delete(named.id);
+      }
+      return demoPlayitConfig();
+    }
+    if (clean === "/playit/external" && ["PUT", "DELETE"].includes(method)) {
+      const serverID = Number(query.get("server_id"));
+      if (method === "DELETE") demoPlayitExternal.delete(serverID);
+      else demoPlayitExternal.set(serverID, { server_id: serverID, external: true, ...opts.json });
+      return null;
+    }
+    if (method === "GET" && clean === "/playit/agent") return { agent_name: DEMO_PLAYIT.agent_name };
     if (method === "PUT" && clean === "/playit/agent") {
       const name = String(opts.json?.name || "").trim();
       if (!name) throw new Error("Enter a valid Playit agent name");
-      DEMO_PLAYIT = { ...DEMO_PLAYIT, agent_name: name };
-      return { ...DEMO_PLAYIT };
+      DEMO_PLAYIT.agent_name = name;
+      return demoPlayitConfig();
     }
-    if (method === "DELETE" && clean === "/playit/tunnel") {
-      DEMO_PLAYIT = { ...DEMO_PLAYIT, tunnel_id: "", public_address: "", tunnel_status: "" };
-      return { ...DEMO_PLAYIT };
-    }
-    if (method === "POST" && clean === "/playit/guest-login") {
-      return { url: "https://playit.gg/" };
-    }
-    if (method === "POST" && clean === "/playit/refresh") return { ...DEMO_PLAYIT };
+    if (method === "POST" && clean === "/playit/guest-login") return { url: "https://playit.gg/" };
+    if (method === "POST" && clean === "/playit/refresh") return demoPlayitConfig();
     if (method === "POST" && clean === "/metrics/internet/speed-test") {
       await new Promise((resolve) => setTimeout(resolve, 900));
       return {
@@ -696,12 +1512,15 @@ async function demoApi(path, opts = {}) {
       return { bot_username: "bonghos_demo_bot", groups: DEMO_TELEGRAM_GROUPS.map((group) => ({ ...group })) };
     }
     if (method === "POST" && clean === "/bots") {
-      const created = { id: Math.max(0, ...DEMO_BOTS.map((bot) => bot.id)) + 1, ...opts.json, token_configured: true };
+      const created = { id: Math.max(0, ...DEMO_BOTS.map((bot) => bot.id)) + 1,
+        destinations: [], routes: [], ...opts.json, token_configured: true };
       delete created.token;
       if (Array.isArray(created.destinations) && created.destinations.length) created.destination_id = created.destinations[0].id;
       DEMO_BOTS.push(created);
       return { ...created };
     }
+    const botRouteMatch = clean.match(/^\/bots\/(\d+)\/routes(?:\/(\d+)(\/test)?)?$/);
+    if (botRouteMatch) return demoBotRoute(method, Number(botRouteMatch[1]), Number(botRouteMatch[2] || 0), !!botRouteMatch[3], opts.json || {});
     const botMatch = clean.match(/^\/bots\/(\d+)$/);
     if (botMatch) {
       const index = DEMO_BOTS.findIndex((bot) => bot.id === Number(botMatch[1]));
@@ -723,6 +1542,10 @@ async function demoApi(path, opts = {}) {
       const bot = DEMO_BOTS.find((entry) => entry.id === Number(demoBotTest[1]));
       if (!bot) throw new Error("Notification bot not found");
       if (!bot.enabled) throw new Error("Notification bot is disabled");
+      const destinationId = query.get("destination_id");
+      if (destinationId && !bot.destinations?.some((entry) => entry.id === destinationId)) {
+        throw new Error("Notification destination not found");
+      }
       return { ok: true };
     }
     const passkeyMatch = clean.match(/^\/passkeys\/(\d+)$/);
@@ -742,6 +1565,13 @@ async function demoApi(path, opts = {}) {
       }
     }
     const updateMatch = clean.match(/^\/servers\/(\d+)$/);
+    if (method === "DELETE" && updateMatch) {
+      const index = DEMO_SERVERS.findIndex((server) => server.id === Number(updateMatch[1]));
+      if (index < 0) throw new Error("Server not found");
+      if (demoServerState[DEMO_SERVERS[index].id] === "running") throw new Error("Stop the server first");
+      DEMO_SERVERS.splice(index, 1);
+      return { ok: true };
+    }
     if (method === "PATCH" && updateMatch) {
       const server = DEMO_SERVERS.find((entry) => entry.id === Number(updateMatch[1]));
       if (!server) throw new Error("Server not found");
@@ -754,13 +1584,61 @@ async function demoApi(path, opts = {}) {
       }
       return { ...server };
     }
+    const moveMatch = clean.match(/^\/servers\/(\d+)\/move$/);
+    if (method === "POST" && moveMatch) {
+      const server = DEMO_SERVERS.find((entry) => entry.id === Number(moveMatch[1]));
+      if (!server) throw new Error("Server not found");
+      const directoryID = opts.json?.directory_id;
+      const dir = DEMO_DIRECTORIES.find((entry) => entry.id === directoryID && entry.linked);
+      if (directoryID !== 0 && !dir) throw new Error("Linked directory not found");
+      const path = dir ? `${dir.path}/${server.slug}` : `${defaultServerStoragePath(serverGameType(server))}/${server.slug}`;
+      if (DEMO_SERVERS.some((entry) => entry.server_directory === path)) throw new Error("The server path already exists");
+      if (demoMoveOperations(server.id, true).length) throw new Error("A move is already in progress");
+      const operation = {
+        id: `demo-move-${Date.now()}`, instance_id: server.id, kind: "move-server",
+        display_name: server.display_name, stage: "preparing_move", status_message: "Calculating transfer size",
+        bytes_processed: 0, total_bytes: 0,
+      };
+      demoMoves.set(operation.id, operation);
+      let step = 0;
+      const transfer = setInterval(() => {
+        step++;
+        if (step <= 7) {
+          operation.stage = "copying_move";
+          operation.status_message = "";
+          operation.total_bytes = 850_000_000;
+          operation.bytes_processed = Math.round(operation.total_bytes * step / 7);
+        } else if (step <= 10) {
+          operation.stage = "finalizing_move";
+          operation.status_message = "Saving files and updating the server location";
+        } else {
+          clearInterval(transfer);
+          operation.stage = "completed";
+          operation.status_message = "";
+          server.external_directory = !!dir;
+          server.server_directory_id = dir?.id;
+          server.server_directory = path;
+        }
+      }, 350);
+      return { operation_id: operation.id, operation: { ...operation } };
+    }
     const duplicateMatch = clean.match(/^\/servers\/(\d+)\/duplicate$/);
     if (duplicateMatch) {
       const source = DEMO_SERVERS.find((server) => server.id === Number(duplicateMatch[1]));
-      const displayName = (opts.json && opts.json.display_name) || ((source && source.display_name) || "Server") + " Copy";
-      const slugBase = displayName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "server-copy";
+      if (!source) throw new Error("Server not found.");
+      const displayName = opts.json?.display_name?.trim() || source.display_name + " Copy";
+      const slugBase = (displayName.toLowerCase().replace(/[^a-z0-9\s-]/g, "").replace(/[\s-]+/g, "-").slice(0, 64).replace(/^-|-$/g, "")) || "server-copy";
+      const parent = source.server_directory.replace(/[^/]+\/?$/, "");
+      let slug = slugBase;
+      for (let suffix = 2; DEMO_SERVERS.some((server) => server.server_directory === parent + slug ||
+        (serverGameType(server) === serverGameType(source) && server.slug === slug)); suffix++) {
+        const tail = `-${suffix}`;
+        slug = slugBase.slice(0, 64 - tail.length).replace(/-$/, "") + tail;
+      }
       const createdAt = new Date().toISOString();
-      const clone = { ...source, id: Math.max(...DEMO_SERVERS.map((server) => server.id)) + 1, display_name: displayName, slug: slugBase, autostart_enabled: false, created_at: createdAt, updated_at: createdAt };
+      const clone = { ...source, id: Math.max(...DEMO_SERVERS.map((server) => server.id)) + 1,
+        display_name: displayName, slug, server_directory: parent + slug,
+        autostart_enabled: false, created_at: createdAt, updated_at: createdAt };
       DEMO_SERVERS.push(clone);
       return { operation_id: "demo-duplicate", server: clone };
     }
@@ -777,37 +1655,82 @@ async function demoApi(path, opts = {}) {
       ? "https://t.me/bonghos_demo_bot?startgroup"
       : "https://discord.com/oauth2/authorize?client_id=1536799744431755275&scope=bot%20applications.commands&permissions=274877910016&integration_type=0" };
   }
+  const scopedOps = clean.match(/^\/servers\/(\d+)\/operations$/);
+  if (scopedOps) return demoMoveOperations(Number(scopedOps[1]), query.get("active") === "true");
+  const previewRoute = clean.match(/^\/servers\/(\d+)\/(world\.zip|download|backups\/preview|backups\/([^/]+)\/download)$/);
+  if (previewRoute && (query.get("preview") === "true" || previewRoute[2] === "backups/preview")) {
+    const server = DEMO_SERVERS.find(({ id }) => id === Number(previewRoute[1]));
+    if (!server) throw new Error("Server not found.");
+    const directWorld = previewRoute[2] === "world.zip";
+    const backupID = previewRoute[3];
+    const worldSample = backupID?.includes("-world-");
+    const kind = query.get("type") || (directWorld || worldSample ? "world" : "full");
+    return demoArchivePreview(server, kind, backupID || server.server_directory, directWorld || worldSample);
+  }
+  const scopedBackups = clean.match(/^\/servers\/(\d+)\/backups$/);
+  if (scopedBackups) {
+    const id = Number(scopedBackups[1]);
+    const backups = id <= 2 ? await demoApi("/backups") : [];
+    if (query.get("view") === "details") {
+      const available_types = ["full_server", "configuration_only"];
+      if (id !== 7) available_types.push("world_and_player_data");
+      return { backups, available_types };
+    }
+    return backups;
+  }
+  const scopedStatus = clean.match(/^\/servers\/(\d+)\/status$/);
+  if (scopedStatus) {
+    const id = Number(scopedStatus[1]);
+    return { server_id: id, state: demoServerState[id] || "stopped" };
+  }
+  const scopedPlayers = clean.match(/^\/servers\/(\d+)\/players$/);
+  if (scopedPlayers) {
+    const count = Number(scopedPlayers[1]) === 1 ? 3 : Number(scopedPlayers[1]) === 2 ? 1 : 0;
+    return { players: Array.from({ length: count }, () => ({ online: true })) };
+  }
+  if (/^\/servers\/\d+\/overview$/.test(clean)) return { max_players: "10" };
   switch (clean) {
     case "/auth/csrf": return { csrf: "demo-csrf-token" };
     case "/auth/me": return demoUserSnapshot();
     case `/invitations/${DEMO_INVITE_TOKEN}`: return { role: "admin" };
-    case "/bots": return DEMO_BOTS.map((bot) => ({ ...bot }));
-    case "/playit": return { ...DEMO_PLAYIT };
-    case "/version": return { version: "0.3.0-rc.1-demo" };
-    case "/servers": return { servers: DEMO_SERVERS, active_id: 1 };
-    case "/server/status": return S.status;
+    case "/bots": return structuredClone(DEMO_BOTS);
+    case "/bots/options": return { servers: demoRouteServerOptions() };
+    case "/playit": return demoPlayitConfig();
+    case "/version": return { version: "0.3.0-rc.4-demo" };
+    case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
+      states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped",
+        ...(id === 5 ? { hytale_update: demoHytaleUpdate } : {}),
+        ...(id === 6 ? { terraria_world_available: demoProjectFiles(id).some(({ path }) => path === demoTerrariaConfig(id).world) } : {}) }])) };
+    case "/server/status": return { server_id: demoOverviewServerId, state: demoServerState[demoOverviewServerId] || "stopped" };
     case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
     case "/overview": return {
-      state: S.status.state,
-      version: "0.3.0-rc.1-demo",
-      instance: DEMO_SERVERS[0],
+      state: demoServerState[demoOverviewServerId] || "stopped",
+      version: "0.3.0-rc.4-demo",
+      instance: [...DEMO_SERVERS, ...DEMO_RECENT_SERVERS].find((server) => server.id === demoOverviewServerId) || DEMO_SERVERS[0],
       motd: "A precise Bonghos local demo",
-      playit_address: DEMO_PLAYIT.enabled ? DEMO_PLAYIT.public_address : "",
+      playit_address: DEMO_PLAYIT.enabled ? demoPlayitConfig().connections.find((row) => row.server_id === demoOverviewServerId)?.public_address : "",
       lan_ip: "192.168.1.42",
-      port: "25565",
-      max_players: "20",
+      port: serverGameType(DEMO_SERVERS.find((server) => server.id === demoOverviewServerId) || {}) === "minecraft-bedrock-vanilla"
+        ? demoBedrockConfig(demoOverviewServerId)["server-port"] : "25565",
+      endpoints: serverGameType(DEMO_SERVERS.find((server) => server.id === demoOverviewServerId) || {}) === "terraria-vanilla"
+        ? [{ protocol: "tcp", port: Number(demoTerrariaConfig(demoOverviewServerId).port) }] : [],
+      max_players: demoOverviewServerId === 6 ? demoTerrariaConfig(demoOverviewServerId).maxplayers : "20",
       last_backup: { created_at: new Date(Date.now() - 5 * 3600000).toISOString() },
       next_schedule_at: new Date(Date.now() + 3 * 3600000).toISOString(),
-      sample: DEMO_METRICS[DEMO_METRICS.length - 1],
+      sample: demoServerState[demoOverviewServerId] !== "running"
+        ? { ...DEMO_METRICS[DEMO_METRICS.length - 1], java_pid: null, uptime_seconds: 0, online_players: 0 }
+        : DEMO_METRICS[DEMO_METRICS.length - 1],
     };
     case "/host": return {
-      bind_address: "127.0.0.1", port: 8080, home: "/home/demo/bonghos",
+      bind_address: "127.0.0.1", lan_bind_address: "192.168.1.42", lan_ip: "192.168.1.42",
+      port: 8080, direct_lan_address: "192.168.1.42:8080", home: "/home/demo/bonghos",
       session_hours: 72,
       metrics_interval_seconds: 10,
       mem_total: 32 * 1024 * 1024 * 1024, mem_available: 18 * 1024 * 1024 * 1024,
       disk_total: 512 * 1024 * 1024 * 1024, disk_free: 186 * 1024 * 1024 * 1024,
-      load1: 0.82, systemd: true, service_bonghos: "active", service_minecraft: "running",
-      version: "0.3.0-rc.1-demo",
+      load1: 0.82, systemd: true, service_bonghos_name: "bonghos.service", service_bonghos_state: "active",
+      running_servers: Object.values(demoServerState).filter((state) => state === "running").length,
+      version: "0.3.0-rc.4-demo",
       note: "Demo data only. Local listening does not prove public accessibility.",
     };
     case "/events": return { events: [
@@ -850,46 +1773,87 @@ async function demoApi(path, opts = {}) {
         ],
       };
     }
-    case "/players": return { players: [
-      { username: "iKlaude", uuid: "03c69a88-5438-4b03-952a-17efcbcfe6f7", online: true, op: true, whitelisted: true, last_seen_at: new Date().toISOString(), observed_playtime_seconds: 7342 },
-      { username: "Alex", online: true, last_seen_at: new Date().toISOString(), observed_playtime_seconds: 3922 },
-      { username: "Long_Name_With_Underscores", online: true, last_seen_at: new Date().toISOString(), observed_playtime_seconds: 18422 },
-      { username: "OfflineMiner", online: false, banned: true, last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 7521 },
+    case "/players": return { players: S.selectedServerId === 5 ? demoHytalePlayers.map((p, i) => ({
+      ...p, online: demoServerState[5] === "running" && (p.online ?? i === 0),
+    })) : [
+      { username: "iKlaude", uuid: "03c69a88-5438-4b03-952a-17efcbcfe6f7", online: true, op: true, whitelisted: true, first_seen_at: new Date(Date.now() - 12 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 7342 },
+      { username: "Alex", online: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 3922 },
+      { username: "Long_Name_With_Underscores", online: true, first_seen_at: new Date(Date.now() - 7 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 18422 },
+      { username: "OfflineMiner", online: false, banned: true, first_seen_at: new Date(Date.now() - 20 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 7521 },
     ] };
     case "/files": {
       if (query.get("root") === "servers") {
-        const path = query.get("path") || "";
-        if (!path) return [{ name: "minecraft-java", is_dir: true, size: 0, mod_time: new Date().toISOString() }];
-        if (path === "minecraft-java") return [
-          { name: "modded", is_dir: true, size: 0, mod_time: new Date().toISOString() },
-          { name: "vanilla", is_dir: true, size: 0, mod_time: new Date().toISOString() },
-        ];
-        if (path === "minecraft-java/modded") return DEMO_SERVERS.map((server) => ({
-          name: server.slug, is_dir: true, size: 0, mod_time: server.updated_at,
-        }));
-        return [];
+        return registeredServerFolders(query.get("path") || "", DEMO_SERVERS);
       }
-      return [
-        { name: "world", is_dir: true, size: 0, mod_time: new Date(Date.now() - 3600000).toISOString() },
-        { name: "mods", is_dir: true, size: 0, mod_time: new Date(Date.now() - 4200000).toISOString() },
-        { name: "server-icon.png", is_dir: false, size: 12175, mod_time: new Date(Date.now() - 4800000).toISOString() },
-        { name: "server.properties", is_dir: false, size: 914, mod_time: new Date(Date.now() - 7200000).toISOString() },
-        { name: "user_jvm_args.txt", is_dir: false, size: 72, mod_time: new Date(Date.now() - 5400000).toISOString() },
-        { name: "eula.txt", is_dir: false, size: 9, mod_time: new Date(Date.now() - 8200000).toISOString() },
-        { name: "ops.json", is_dir: false, size: 328, mod_time: new Date(Date.now() - 9200000).toISOString() },
-        { name: "forge-1.20.1-47.3.0.jar", is_dir: false, size: 8427356, mod_time: new Date(Date.now() - 10200000).toISOString() },
-        { name: "run.sh", is_dir: false, size: 124, mod_time: new Date(Date.now() - 11200000).toISOString() },
-      ];
+      const path = query.get("path") || "";
+      const prefix = path ? path + "/" : "";
+      return demoProjectFiles(Number(query.get("server_id")) || demoOverviewServerId)
+        .filter((entry) => entry.path.startsWith(prefix) && entry.path !== path && !entry.path.slice(prefix.length).includes("/"))
+        .map((entry) => ({ ...entry, name: entry.path.slice(prefix.length) }));
     }
-    case "/files/content": return { content: "motd=A precise Bonghos local demo\nserver-port=25565\nmax-players=20\n" };
-    case "/configuration": return {
-      eula: true,
-      instance: DEMO_SERVERS.find((server) => server.id === Number(query.get("server_id"))) || DEMO_SERVERS[0],
-      jvm: { xms: "2G", xmx: "6G", source_file: "user_jvm_args.txt", source_kind: "jvm_args_file", editable: true },
-      scripts: [{ path: "run.sh", modloader: "forge", score: 98 }],
-      java: [{ path: "/usr/lib/jvm/java-21-openjdk/bin/java", version: "21" }],
-      properties: { motd: "A precise Bonghos local demo", "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true" },
-    };
+    case "/files/upload": throw new Error("File uploads are unavailable in demo mode.");
+    case "/files/content": {
+      const serverId = Number(query.get("server_id")) || demoOverviewServerId;
+      const server = DEMO_SERVERS.find((entry) => entry.id === serverId);
+      if (server && serverGameType(server) === "minecraft-bedrock-vanilla") {
+        const path = query.get("path");
+        if (path === "allowlist.json") return { content: JSON.stringify([{ name: "DemoPlayer", ignoresPlayerLimit: false }], null, 2) + "\n" };
+        if (path === "permissions.json") return { content: JSON.stringify([{ permission: "member", xuid: "123456789" }], null, 2) + "\n" };
+        if (path === "server.properties") {
+          const lines = Object.entries(demoBedrockConfig(serverId)).map(([key, value]) => `${key}=${value}\n`);
+          return { content: lines.join("") };
+        }
+      }
+      if (server && serverGameType(server) === "hytale") {
+        const path = method === "POST" ? opts.json?.path : query.get("path");
+        const key = serverId + "/" + path;
+        if (method === "POST" && ["Server/config.json", "hytale-network.properties"].includes(path)) {
+          demoHytaleFileContents.set(key, opts.json.content);
+          return { ok: true };
+        }
+        if (demoHytaleFileContents.has(key)) return { content: demoHytaleFileContents.get(key) };
+        if (path === "Server/config.json") return { content: JSON.stringify({
+          ServerName: server.display_name, MOTD: "", Password: "", MaxPlayers: 20, MaxViewRadius: 32,
+          RequireJoinPermission: false, Defaults: { World: "default", GameMode: "Adventure", HardcoreMode: "None" },
+        }, null, 2) + "\n" };
+        if (path === "hytale-network.properties") return { content: "port=" + (server.demo_hytale_port || "5520") + "\nbind-address=0.0.0.0\n" };
+      }
+      if (server && serverGameType(server) === "terraria-vanilla") {
+        if (query.get("path") === "serverconfig.txt") {
+          return { content: Object.entries(demoTerrariaConfig(serverId)).map(([key, value]) => `${key}=${value}\n`).join("") };
+        }
+        if (query.get("path") === "banlist.txt") return { content: "" };
+      }
+      if (["ops.json", "whitelist.json"].includes(query.get("path"))) return { content: "[]\n" };
+      return { content: "motd=A precise Bonghos local demo\nserver-port=25565\nmax-players=20\n" };
+    }
+    case "/configuration": {
+      const instance = DEMO_SERVERS.find((server) => server.id === Number(query.get("server_id"))) || DEMO_SERVERS[0];
+      if (serverGameType(instance) === "terraria-vanilla") {
+        const properties = { ...demoTerrariaConfig(instance.id) };
+        return { instance, eula: true, has_java: false, properties,
+          configuration_files: ["serverconfig.txt", "banlist.txt"],
+          world_files: demoProjectFiles(instance.id).filter(({ path }) => path.endsWith(".wld")).map(({ path }) => path) };
+      }
+      if (serverGameType(instance) === "minecraft-bedrock-vanilla") {
+        return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id) };
+      }
+      if (serverGameType(instance) === "hytale") {
+        return {
+          instance, eula: true, has_java: true,
+          java: [{ path: "/usr/lib/jvm/temurin-25-jdk-amd64/bin/java", version: "25" }],
+          configuration_files: ["Server/config.json", "hytale-network.properties"],
+        };
+      }
+      return {
+        eula: true,
+        instance,
+        jvm: { xms: "2G", xmx: "6G", source_file: "user_jvm_args.txt", source_kind: "jvm_args_file", editable: true },
+        scripts: [{ path: "run.sh", modloader: "forge", score: 98 }],
+        java: [{ path: "/usr/lib/jvm/java-21-openjdk/bin/java", version: "21" }],
+        properties: { motd: "A precise Bonghos local demo", "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true" },
+      };
+    }
     case "/backups": return [
       { backup_id: "demo-full-20260803-1900", backup_type: "full_server", consistency_mode: "online", trigger_type: "manual", compressed_size: 4620000000, verification_status: "verified", created_at: new Date(Date.now() - 5 * 3600000).toISOString(), protected: true },
       { backup_id: "demo-world-20260802-0400", backup_type: "world_and_player_data", consistency_mode: "offline", trigger_type: "schedule", compressed_size: 2110000000, verification_status: "verified", created_at: new Date(Date.now() - 29 * 3600000).toISOString(), protected: false },
@@ -899,7 +1863,7 @@ async function demoApi(path, opts = {}) {
       { id: 1, name: "Nightly verified backup", enabled: true, action: "backup", schedule_type: "daily", schedule_expression: "04:00", timezone: "Asia/Phnom_Penh", next_run_at: new Date(Date.now() + 3 * 3600000).toISOString(), last_result: "success" },
       { id: 2, name: "Weekly restart", enabled: false, action: "restart_server", schedule_type: "weekly", schedule_expression: "sun 05:00", timezone: "Asia/Phnom_Penh", next_run_at: null, last_result: "skipped" },
     ];
-    case "/operations": return [];
+    case "/operations": return demoMoveOperations(0, query.get("active") === "true");
     case "/activity": return [
       { at: new Date(Date.now() - 4 * 60000).toISOString(), username: "demo-user", action: "login_success", target: "", detail: "", remote_addr: "192.168.1.24" },
       { at: new Date(Date.now() - 12 * 60000).toISOString(), username: "demo-user", action: "backup_created", target: "bio1", detail: "full_server verified" },
@@ -936,20 +1900,65 @@ function demoRolePermissionsPayload() {
   };
 }
 
-// ---------------------------------------------------------------------------
-// API
-// ---------------------------------------------------------------------------
-let csrfToken = "";
+
+
+
+let pendingCSRF;
+const isCSRFRejection = (status, data) => status === 403 && data?.error === "CSRF verification failed";
+
+async function requestCSRF(refresh = false) {
+  const cookie = /(?:^|;\s*)bonghos_csrf=([a-f0-9]{64})(?:;|$)/i.exec(document.cookie)?.[1];
+  if (!refresh && cookie) return cookie;
+  pendingCSRF ||= fetch("/api/auth/csrf", { credentials: "same-origin", cache: "no-store" })
+    .then(async (response) => {
+      const result = await response.json().catch(() => null);
+      if (!response.ok || typeof result?.csrf !== "string" || result.csrf.length !== 64) {
+        throw new Error(result?.error || "Could not refresh the request token.");
+      }
+      return result.csrf;
+    })
+    .finally(() => { pendingCSRF = null; });
+  return pendingCSRF;
+}
+
+async function fetchWithCSRF(url, request) {
+  const method = (request.method || "GET").toUpperCase();
+  if (["GET", "HEAD", "OPTIONS"].includes(method)) return fetch(url, request);
+  const headers = new Headers(request.headers);
+  const send = async (refresh) => {
+    headers.set("X-Bonghos-CSRF", await requestCSRF(refresh));
+    return fetch(url, { ...request, headers });
+  };
+  let response = await send(false);
+  if (response.status === 403 && isCSRFRejection(response.status, await response.clone().json().catch(() => null))) {
+    response = await send(true);
+  }
+  return response;
+}
+
+function selectedServerAPIPath(path) {
+  const url = new URL(path, location.origin);
+  const explicitId = url.searchParams.get("server_id");
+  const id = explicitId || S.selectedServerId;
+  if (!id || url.searchParams.get("root") === "servers") return path;
+  const endpoint = url.pathname.replace(/^\/server\//, "/");
+  if (!/^\/(?:start|stop|restart|force-stop|status|diagnostics|command|overview|events|metrics|console\/history|players(?:\/action)?|backups(?:\/(?!storage$)[^/]+(?:\/(?:verify|restore|protect))?)?|schedules(?:\/[^/]+(?:\/(?:run|history))?)?|files(?:\/[^/]+)?|configuration(?:\/[^/]+)?)$/.test(endpoint)) return path;
+  url.searchParams.delete("server_id");
+  return `/servers/${encodeURIComponent(id)}${endpoint}${url.search}`;
+}
 async function api(path, opts = {}) {
   if (DEMO_MODE) return demoApi(path, opts);
-  const headers = opts.headers || {};
-  if (opts.method && opts.method !== "GET") headers["X-Bonghos-CSRF"] = csrfToken;
+  const headers = new Headers(opts.headers);
+  let body = opts.body;
   if (opts.json !== undefined) {
-    headers["Content-Type"] = "application/json";
-    opts.body = JSON.stringify(opts.json);
+    headers.set("Content-Type", "application/json");
+    body = JSON.stringify(opts.json);
   }
-  const res = await fetch("/api" + path, { ...opts, headers, credentials: "same-origin" });
-  if (res.status === 401) { showLogin(); throw new Error("Session expired — please sign in again."); }
+  const res = await fetchWithCSRF("/api" + selectedServerAPIPath(path), { ...opts, body, headers, credentials: "same-origin" });
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    showLogin();
+    throw new Error("Session expired — please sign in again.");
+  }
   let data = null;
   try { data = await res.json(); } catch { /* empty */ }
   if (!res.ok) {
@@ -963,16 +1972,23 @@ async function api(path, opts = {}) {
   return data;
 }
 
-// ---------------------------------------------------------------------------
-// state
-// ---------------------------------------------------------------------------
+
+
+
 const S = {
   me: null,
   servers: [],
+  serversLoaded: false,
+  serverStates: {},
+  serverCardRequests: new Map(),
+  refreshServerPortConflicts: null,
+  updateServerCard: null,
+  serverType: "all",
   activeId: 0,
   status: { state: "stopped" },
   ws: null,
-  page: "overview",
+  page: "servers",
+  selectedServerId: null,
   overviewReturn: false,
   lifecyclePending: null,
   onlinePlayerCount: null,
@@ -997,8 +2013,11 @@ const S = {
   performanceTarget: "",
   serverTargetId: null,
   managedServerId: null,
+  backupServerId: null,
+  scheduleServerId: null,
   serverManagementReturn: false,
   consoleReturn: false,
+  overviewFromServers: false,
   pendingFileOpen: null,
   perfIntervalSeconds: 2,
   uptimeBase: null,
@@ -1008,7 +2027,9 @@ const canAny = (...permissions) => permissions.some(can);
 
 function syncCurrentUserUI() {
   if (!S.me) return;
-  $("#whoami").textContent = `${esc(S.me.username)} · ${esc(S.me.role)}`;
+  const whoami = $("#whoami");
+  whoami.classList.toggle("hidden", DEMO_MODE);
+  if (!DEMO_MODE) whoami.textContent = `${esc(S.me.username)} · ${esc(S.me.role)}`;
   const control = $("#demo-role-control");
   const select = $("#demo-role-select");
   control?.classList.toggle("hidden", !DEMO_MODE);
@@ -1017,7 +2038,7 @@ function syncCurrentUserUI() {
 
 function changeDemoUserRole(role) {
   if (!DEMO_MODE || !DEMO_ROLES.includes(role) || role === S.me?.role) return;
-  closeActiveModal();
+  closeAllModals();
   DEMO_ME.role = role;
   DEMO_ME.permissions = [...DEMO_ROLE_PERMISSIONS[role]];
   S.me = demoUserSnapshot();
@@ -1025,7 +2046,7 @@ function changeDemoUserRole(role) {
   const url = new URL(location.href);
   if (role === "owner") url.searchParams.delete("demo-role");
   else url.searchParams.set("demo-role", role);
-  history.replaceState(null, "", url);
+  history.replaceState(history.state, "", url);
 
   syncCurrentUserUI();
   buildNav();
@@ -1038,16 +2059,24 @@ function changeDemoUserRole(role) {
 $("#demo-role-select")?.addEventListener("change", (event) =>
   changeDemoUserRole(event.currentTarget.value));
 
+function currentGameType() {
+  return serverGameType(S.servers.find((server) => server.id === S.selectedServerId) || {});
+}
+
+function nativeServer() {
+  return ["terraria-vanilla", "minecraft-bedrock-vanilla"].includes(currentGameType());
+}
+
 function setUptimeBaseline(sample) {
   const seconds = Number(sample?.uptime_seconds);
-  if (!Number.isFinite(seconds) || seconds < 0 || !sample?.java_pid) {
+  if (!Number.isFinite(seconds) || seconds < 0 || !(sample?.process_pid || sample?.java_pid)) {
     S.uptimeBase = null;
     return;
   }
   S.uptimeBase = {
     seconds: Math.floor(seconds),
     at: Date.now(),
-    pid: sample.java_pid,
+    pid: sample.process_pid || sample.java_pid,
   };
 }
 
@@ -1065,16 +2094,16 @@ function updateUptimeDisplay() {
 
 setInterval(updateUptimeDisplay, 1000);
 
-// ---------------------------------------------------------------------------
-// websocket
-// ---------------------------------------------------------------------------
+
+
+
 let wsRetry = 1000;
-// Topics that stay subscribed for the whole session.
+
 const BASE_TOPICS = ["overview", "overview_performance", "servers", "backups"];
 const OVERVIEW_INTERVAL_SECONDS = 4;
-// Heavier per-page topics, subscribed only while that page is open so Bonghos
-// does not broadcast console lines or metrics to a browser that is not showing
-// them (specification section 28).
+
+
+
 const PAGE_TOPICS = {
   console: "console",
   performance: "performance",
@@ -1083,6 +2112,7 @@ const PAGE_TOPICS = {
   activity: "activity",
 };
 let currentPageTopic = null;
+let hytaleDeviceFlow = null;
 const PERFORMANCE_INTERVAL_KEY = "bonghos.performance.interval";
 const PERFORMANCE_INTERVAL_OPTIONS = [1, 2, 3, 5, 10, 30, 60];
 let demoOverviewTimer = null;
@@ -1131,14 +2161,21 @@ function wsSend(obj) {
   return false;
 }
 
-// syncPageSubscription unsubscribes the previous page topic and subscribes the
-// new one. Base topics are untouched.
+
+
+function syncConsoleAuthSubscription(page = S.page) {
+  const waiting = hytaleDeviceFlow && hytaleDeviceFlow.serverId === S.selectedServerId
+    && ["requesting", "waiting"].includes(hytaleDeviceFlow.phase);
+  wsSend({ action: can("server.console.use") && (page === "console" || waiting) ? "subscribe" : "unsubscribe", topic: "console_auth" });
+}
+
 function syncPageSubscription(page) {
   if (page !== "performance") {
     stopPerformanceInternetPolling();
     cancelPerformanceSpeedTest();
   }
   const next = PAGE_TOPICS[page] || null;
+  syncConsoleAuthSubscription(page);
   if (next === currentPageTopic) {
     if (next === "performance") wsSend(performanceSubscription());
     syncDemoPerformanceStream();
@@ -1156,17 +2193,20 @@ function connectWS() {
   if (DEMO_MODE) return;
   if (S.ws) try { S.ws.close(); } catch {}
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${location.host}/api/ws`);
+  const endpoint = S.selectedServerId ? `/api/servers/${S.selectedServerId}/ws` : "/api/ws";
+  const ws = new WebSocket(`${proto}//${location.host}${endpoint}`);
   S.ws = ws;
   ws.onopen = async () => {
     wsRetry = 1000;
     try {
       const me = await api("/auth/me");
+      if (S.ws !== ws) return;
       const changed = me.role !== S.me.role || JSON.stringify(me.permissions || []) !== JSON.stringify(S.me.permissions || []);
       S.me = me;
       syncCurrentUserUI();
       if (changed) {
-        closeActiveModal();
+        closeAllModals();
+        if (!can("server.console.use")) clearHytaleDeviceFlow();
         buildNav();
         if (!pageAllowed(S.page)) {
           navigate(defaultPage(), { replaceHash: true });
@@ -1175,7 +2215,7 @@ function connectWS() {
         }
       }
     } catch {
-      showLogin();
+      if (S.ws === ws) showLogin();
       return;
     }
     // Always-on topics: status and long-running operations must keep arriving
@@ -1185,31 +2225,68 @@ function connectWS() {
     // what we think is subscribed and re-send for the current page.
     currentPageTopic = null;
     syncPageSubscription(S.page);
+    if (hytaleDeviceFlow) {
+      const { serverId } = hytaleDeviceFlow;
+      api(`/servers/${serverId}/status`).then((status) =>
+        completeHytaleDeviceFlow(serverId, status.hytale_auth)).catch(() => {});
+    }
     updatePerformanceFreshness();
+    if (S.page === "servers") refreshServerCardStates();
   };
   ws.onmessage = (ev) => {
+    if (S.ws !== ws) return;
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     handleEvent(m);
   };
   ws.onclose = () => {
     updatePerformanceFreshness();
-    if (!S.me) return;
-    setTimeout(connectWS, wsRetry);
+    if (!S.me || S.ws !== ws) return;
+    setTimeout(() => { if (S.me && S.ws === ws) connectWS(); }, wsRetry);
     wsRetry = Math.min(wsRetry * 2, 15000);
   };
 }
 
 function handleEvent(m) {
   const { topic, type, data } = m;
-  if (topic === "console" && type === "line") {
-    S.consoleLines.push(data.line);
-    trimConsoleLines();
-    appendConsoleLine(data.line);
+  if ((topic === "console" || topic === "console_auth") && type === "line") {
+    if (topic === "console_auth") receiveHytaleDeviceCode(m.server_id, data.line);
+    if (S.page === "console") {
+      S.consoleLines.push(data.line);
+      trimConsoleLines();
+      appendConsoleLine(data.line);
+    }
+  } else if (topic === "servers" && type === "server_status") {
+    applyServerCardStatus(data);
+    if (data.hytale_update) showHytaleUpdate(data.server_id, data.hytale_update);
+  } else if (topic === "servers" && type === "hytale_update") {
+    showHytaleUpdate(data.server_id, data.update);
+  } else if (topic === "servers" && type === "hytale_auth") {
+    completeHytaleDeviceFlow(data.server_id, data.auth);
+    if (S.serverStates[data.server_id]) S.serverStates[data.server_id].hytale_auth = data.auth;
+    hytaleUpdateDialogs.get(data.server_id)?.({ hytale_auth: data.auth });
+    if (data.server_id === S.selectedServerId) {
+      S.status.hytale_auth = data.auth;
+      refreshHytaleAuthNotice();
+    }
+  } else if (topic === "servers" && type === "directories_changed") {
+    if (S.page === "servers") renderPage();
+    else refreshServers();
   } else if (type === "status") {
     S.status = data || S.status;
+    updateStartNotification(S.status.server_id || S.selectedServerId, S.status.state);
     markLifecyclePendingSettled(S.status.state);
     renderStatusPill();
+    refreshEULANotice();
+    refreshHytaleAuthNotice();
+    if (S.page === "console") {
+      syncConsoleControls();
+      refreshDiagnostics();
+    }
     if (S.page === "overview" && !S.lifecyclePending) renderPage();
+    if (S.page === "players") $(".players-table tbody")?.dispatchEvent(new Event("refresh"));
+  } else if (topic === "overview" && type === "event") {
+    if (S.page === "overview") renderPage();
+    if (S.page === "console") refreshDiagnostics();
   } else if (type === "sample" && topic === "overview_performance") {
     updateSidebarLiveStats(data);
     if (S.page !== "overview") return;
@@ -1225,8 +2302,9 @@ function handleEvent(m) {
   } else if (topic === "overview" && type === "players") {
     refreshOverviewPlayers();
   } else if (topic === "players") {
-    refreshPlayerCount();
-    if (S.page === "players") renderPage();
+    if (S.page === "players") $(".players-table tbody")?.dispatchEvent(new Event("refresh"));
+    else if (S.page === "overview") refreshOverviewPlayers();
+    else refreshPlayerCount();
   } else if (topic === "servers" && (type === "operation" || type === "installed")) {
     updateOperation(data, type);
   } else if (topic === "backups") {
@@ -1245,9 +2323,9 @@ function trimConsoleLines(lines = S.consoleLines) {
   return trimmed;
 }
 
-// ---------------------------------------------------------------------------
-// auth flow
-// ---------------------------------------------------------------------------
+
+
+
 const mobileNavQuery = window.matchMedia("(max-width: 980px)");
 const sidebarToggle = $("#sidebar-toggle");
 sidebarToggle.append(solarIcon("hamburger-menu-linear"));
@@ -1270,11 +2348,15 @@ function closeMobileSidebar() {
 
 let loginTurnstileToken = "";
 let loginTurnstileWidget = null;
-let loginTurnstileSiteKey = "";
+let loginTurnstileRender = 0;
 let turnstileScriptPromise = null;
 
 function turnstileEnabled() {
   return !DEMO_MODE && !!S.turnstile?.enabled && !!S.turnstile?.site_key;
+}
+
+function turnstileLoginBlocked() {
+  return !DEMO_MODE && (!!S.turnstile?.unavailable || (turnstileEnabled() && !loginTurnstileToken));
 }
 
 function setLoginTurnstileStatus(message, tone = "") {
@@ -1282,12 +2364,12 @@ function setLoginTurnstileStatus(message, tone = "") {
   if (!status) return;
   status.textContent = message;
   status.className = "hint login-turnstile-status" + (tone ? ` is-${tone}` : "");
+  $("#login-turnstile-retry")?.classList.toggle("hidden", tone !== "error");
 }
 
 function syncLoginTurnstileActions() {
-  const waiting = turnstileEnabled() && !loginTurnstileToken;
   const verify = $("#login-btn");
-  if (verify) verify.disabled = waiting;
+  if (verify) verify.disabled = turnstileLoginBlocked();
   updatePasskeyAvailability();
 }
 
@@ -1299,74 +2381,93 @@ function loadTurnstileScript() {
     script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
     script.async = true;
     script.defer = true;
-    script.onload = () => window.turnstile ? resolve(window.turnstile) : reject(new Error("Turnstile did not initialize"));
-    script.onerror = () => reject(new Error("Could not load Turnstile"));
+    const fail = () => {
+      clearTimeout(timeout);
+      script.remove();
+      reject(new Error("Could not load Turnstile"));
+    };
+    const timeout = setTimeout(fail, 12000);
+    script.onload = () => {
+      if (!window.turnstile) return fail();
+      clearTimeout(timeout);
+      resolve(window.turnstile);
+    };
+    script.onerror = fail;
     document.head.append(script);
+  }).catch((err) => {
+    turnstileScriptPromise = null;
+    throw err;
   });
   return turnstileScriptPromise;
 }
 
 function clearLoginTurnstileWidget() {
+  loginTurnstileRender++;
   if (loginTurnstileWidget !== null && window.turnstile) {
     try { window.turnstile.remove(loginTurnstileWidget); } catch {}
   }
   loginTurnstileWidget = null;
-  loginTurnstileSiteKey = "";
   loginTurnstileToken = "";
   const container = $("#login-turnstile-widget");
   if (container) container.innerHTML = "";
 }
 
-async function prepareLoginTurnstile() {
+async function refreshLoginTurnstile() {
   const wrap = $("#login-turnstile");
   if (!wrap) return;
-  const enabled = turnstileEnabled();
-  wrap.classList.toggle("hidden", !enabled);
-  if (!enabled) {
-    clearLoginTurnstileWidget();
-    syncLoginTurnstileActions();
-    return;
-  }
-  loginTurnstileToken = "";
-  setLoginTurnstileStatus("Checking browser…");
+  clearLoginTurnstileWidget();
+  if (DEMO_MODE) return;
+  const request = loginTurnstileRender;
+  S.turnstile = { unavailable: true };
+  wrap.classList.remove("hidden");
+  setLoginTurnstileStatus("Loading login protection…");
   syncLoginTurnstileActions();
   try {
-    const turnstile = await loadTurnstileScript();
-    const siteKey = S.turnstile.site_key;
-    if (loginTurnstileWidget !== null && loginTurnstileSiteKey !== siteKey) clearLoginTurnstileWidget();
-    if (loginTurnstileWidget === null) {
-      loginTurnstileSiteKey = siteKey;
-      loginTurnstileWidget = turnstile.render("#login-turnstile-widget", {
-        sitekey: siteKey,
-        action: "login",
-        theme: "auto",
-        appearance: "interaction-only",
-        callback: (token) => {
-          loginTurnstileToken = token;
-          setLoginTurnstileStatus("Browser verified", "ready");
-          syncLoginTurnstileActions();
-        },
-        "expired-callback": () => {
-          loginTurnstileToken = "";
-          setLoginTurnstileStatus("Checking browser…");
-          syncLoginTurnstileActions();
-        },
-        "error-callback": () => {
-          loginTurnstileToken = "";
-          setLoginTurnstileStatus("Security check could not load. Refresh and try again.", "error");
-          syncLoginTurnstileActions();
-        },
-      });
-    } else {
-      turnstile.reset(loginTurnstileWidget);
+    const config = await api("/auth/turnstile", { cache: "no-store" });
+    if (request !== loginTurnstileRender) return;
+    if (typeof config?.enabled !== "boolean" || (config.enabled && !config.site_key)) {
+      throw new Error("Invalid login protection configuration");
     }
+    S.turnstile = config;
+    wrap.classList.toggle("hidden", !config.enabled);
+    syncLoginTurnstileActions();
+    if (!config.enabled) return;
+    setLoginTurnstileStatus("Checking browser…");
+    const turnstile = await loadTurnstileScript();
+    if (request !== loginTurnstileRender) return;
+    loginTurnstileWidget = turnstile.render("#login-turnstile-widget", {
+      sitekey: config.site_key,
+      action: "login",
+      theme: "auto",
+      appearance: "interaction-only",
+      callback: (token) => {
+        if (request !== loginTurnstileRender) return;
+        loginTurnstileToken = token;
+        setLoginTurnstileStatus("Browser verified", "ready");
+        syncLoginTurnstileActions();
+      },
+      "expired-callback": () => {
+        if (request !== loginTurnstileRender) return;
+        loginTurnstileToken = "";
+        setLoginTurnstileStatus("Checking browser…");
+        syncLoginTurnstileActions();
+      },
+      "error-callback": () => {
+        if (request !== loginTurnstileRender) return;
+        loginTurnstileToken = "";
+        setLoginTurnstileStatus("Security check unavailable. Retry, or use the panel’s configured hostname.", "error");
+        syncLoginTurnstileActions();
+      },
+    });
   } catch {
-    setLoginTurnstileStatus("Security check could not load. Refresh and try again.", "error");
+    if (request !== loginTurnstileRender) return;
+    setLoginTurnstileStatus("Login protection could not load. Retry the security check.", "error");
     syncLoginTurnstileActions();
   }
 }
 
 function consumeLoginTurnstileToken() {
+  if (S.turnstile?.unavailable) throw new Error("Login protection could not load. Retry the security check.");
   if (!turnstileEnabled()) return "";
   if (!loginTurnstileToken) throw new Error("Complete the security check.");
   const token = loginTurnstileToken;
@@ -1376,12 +2477,11 @@ function consumeLoginTurnstileToken() {
 }
 
 function resetLoginTurnstile() {
-  if (!turnstileEnabled()) return;
+  if (S.me || !turnstileEnabled() || loginTurnstileWidget === null) return;
   loginTurnstileToken = "";
   setLoginTurnstileStatus("Checking browser…");
-  if (loginTurnstileWidget !== null && window.turnstile) {
-    try { window.turnstile.reset(loginTurnstileWidget); } catch {}
-  }
+  try { window.turnstile.reset(loginTurnstileWidget); }
+  catch { setLoginTurnstileStatus("Security check unavailable. Retry the security check.", "error"); }
   syncLoginTurnstileActions();
 }
 
@@ -1391,29 +2491,31 @@ $("#sidebar-scrim").addEventListener("click", closeMobileSidebar);
 mobileNavQuery.addEventListener("change", (event) => { if (!event.matches) setSidebarOpen(false); });
 
 function showLogin() {
+  clearHytaleDeviceFlow();
   setSidebarOpen(false);
   stopPerformanceInternetPolling();
   cancelPerformanceSpeedTest();
   S.me = null;
+  S.selectedServerId = null;
   if (S.ws) try { S.ws.close(); } catch {}
   $("#app-view").classList.add("hidden");
   $("#login-view").classList.remove("hidden");
   loginStep(1);
   updatePasskeyAvailability();
-  prepareLoginTurnstile();
+  refreshLoginTurnstile();
 }
 
 function updatePasskeyAvailability() {
   const button = $("#login-passkey");
   if (!button) return;
   const available = DEMO_MODE || passkeysSupported();
-  button.disabled = !available || (turnstileEnabled() && !loginTurnstileToken);
+  button.disabled = !available || turnstileLoginBlocked();
   button.title = available ? "Use a passkey, another device, or a security key" : "Passkeys require a supported browser over HTTPS or localhost";
 }
 
-// loginStep switches between the credential step and the authenticator step.
-// Step two is always reached, whatever was typed in step one: the interface
-// must not reveal whether an account exists any more than the API does.
+
+
+
 let loginCodeMode = "totp";
 
 function setLoginCodeMode(mode, focus = true) {
@@ -1481,7 +2583,6 @@ function installOTPControl(input = $("#login-code"), wrap = $(".otp-wrap")) {
 
 async function boot() {
   if (DEMO_MODE) {
-    csrfToken = "demo-csrf-token";
     if (DEMO_VIEW === "login") {
       showLogin();
       $("#login-form > .muted").textContent = "Demo sign-in · use any non-empty credentials and authenticator code.";
@@ -1494,15 +2595,15 @@ async function boot() {
     S.consoleLines = [...DEMO_CONSOLE];
     S.perf = [...DEMO_METRICS];
     enterApp();
-    setTimeout(() => toast("Demo mode uses local mock data. No server changes are made.", "ok"), 200);
+    setTimeout(() => {
+      toast("Demo mode uses local mock data. No server changes are made.");
+      toast("Warning toast preview", "warn");
+      toast("Success toast preview", "ok");
+      toast("Error toast preview", "err");
+    }, 200);
     return;
   }
-  const [c, turnstile] = await Promise.all([
-    api("/auth/csrf"),
-    api("/auth/turnstile").catch(() => ({ enabled: false })),
-  ]);
-  csrfToken = c.csrf;
-  S.turnstile = turnstile || { enabled: false };
+  await requestCSRF();
   try {
     S.me = await api("/auth/me");
     enterApp();
@@ -1510,6 +2611,7 @@ async function boot() {
 }
 
 $("#login-back").addEventListener("click", () => loginStep(1));
+$("#login-turnstile-retry").addEventListener("click", refreshLoginTurnstile);
 
 $("#login-code-mode").addEventListener("click", () => {
   setLoginCodeMode(loginCodeMode === "totp" ? "recovery" : "totp");
@@ -1544,8 +2646,7 @@ $("#login-passkey").addEventListener("click", async () => {
       method: "POST",
       json: passkeyCredentialJSON(credential),
     });
-    const nextCSRF = await api("/auth/csrf");
-    csrfToken = nextCSRF.csrf;
+    await requestCSRF();
     enterApp();
   } catch (error) {
     errorBox.textContent = passkeyError(error, "Passkey sign-in failed.");
@@ -1585,7 +2686,7 @@ $("#login-form").addEventListener("submit", async (e) => {
       code: currentLoginCode(),
       turnstile_token: turnstileToken,
     }});
-    const c = await api("/auth/csrf"); csrfToken = c.csrf;
+    await requestCSRF();
     $("#login-pass").value = ""; $("#login-code").value = ""; $("#login-recovery").value = "";
     enterApp();
   } catch (err) {
@@ -1612,33 +2713,35 @@ $("#logout-btn").addEventListener("click", async () => {
 });
 
 function enterApp() {
+  S.serversLoaded = false;
+  clearLoginTurnstileWidget();
   $("#login-view").classList.add("hidden");
   $("#app-view").classList.remove("hidden");
   syncCurrentUserUI();
   buildNav();
-  refreshPlayerCount();
   connectWS();
-  refreshServers().then(() => navigate(hashPage() || S.page, { replaceHash: true }));
+  refreshServers().then(navigateFromHash);
 }
 
-// ---------------------------------------------------------------------------
-// navigation
-// ---------------------------------------------------------------------------
+
+
+
 const PAGES = [
-  { section: "Operate", id: "overview", label: "Overview", icon: "home-2-linear", perm: "server.view" },
-  { section: "Operate", id: "console", label: "Console", icon: "command-linear", perm: "server.console.view" },
-  { section: "Operate", id: "performance", label: "Performance", icon: "chart-2-linear", perm: "server.performance.view" },
-  { section: "Operate", id: "players", label: "Players", icon: "users-group-rounded-linear", perm: "server.players.view" },
-  { section: "Manage", id: "servers", label: "Servers", icon: "server-square-linear", perm: "server.view" },
+  { section: "", id: "servers", label: "Servers", icon: "server-square-linear", perm: "server.view" },
+  { section: "Manage", id: "overview", label: "Overview", icon: "home-2-linear", perm: "server.view" },
+  { section: "Manage", id: "console", label: "Console", icon: "command-linear", perm: "server.console.view" },
+  { section: "Manage", id: "performance", label: "Performance", icon: "chart-2-linear", perm: "server.performance.view" },
+  { section: "Manage", id: "players", label: "Players", icon: "users-group-rounded-linear", perm: "server.players.view" },
   { section: "Manage", id: "files", label: "Files", icon: "folder-with-files-linear", perm: "server.files.manage" },
   { section: "Manage", id: "configuration", label: "Configuration", icon: "tuning-2-linear", perm: "server.configuration.manage" },
-  { section: "Manage", id: "backups", label: "Backups", icon: "archive-down-minimlistic-linear", perm: "server.backups.view" },
+  { section: "Manage", id: "backups", label: "Backups", icon: "archive-linear", perm: "server.backups.view" },
   { section: "Manage", id: "schedules", label: "Schedules", icon: "calendar-linear", perm: "server.schedules.manage" },
   { section: "System", id: "activity", label: "Activity", icon: "history-linear", perm: "activity.view" },
   { section: "System", id: "users", label: "Users", icon: "users-group-two-rounded-linear", anyPerm: ["users.manage", "roles.manage"] },
+  { section: "System", id: "settings", label: "Settings", icon: "settings-linear", anyPerm: ["host.view", "playit.manage", "bots.manage", "security.manage"] },
   { section: "Account", id: "account", label: "Account", icon: "users-group-rounded-linear", fallbackOnly: true, accountPage: true },
   { section: "Account", id: "security", label: "Security", icon: "shield-keyhole-linear", accountPage: true },
-  { section: "Account", id: "settings", label: "Settings", icon: "settings-linear", accountPage: true },
+  { section: "Account", id: "appearance", label: "Appearance", icon: "sun-2-linear", accountPage: true },
 ];
 
 function buildNav() {
@@ -1647,9 +2750,19 @@ function buildNav() {
   for (const page of PAGES) {
     if (!pageAvailable(page)) continue;
     if (page.section !== lastSection) {
-      nav.append(el("div", { class: "nav-section" }, page.section));
+      const showHint = page.section === "Manage" && !S.selectedServerId && can("server.view");
+      nav.append(el("div", { class: showHint ? "nav-section nav-section-with-hint" : "nav-section" },
+        page.section, showHint ? el("a", {
+          id: "manage-server-hint", class: "nav-select-server", href: "#servers", hidden: "",
+          onclick: (event) => {
+            event.preventDefault();
+            S.serverType = "all";
+            navigate("servers", { createServerIfEmpty: !S.servers.length });
+          },
+        }) : null));
       lastSection = page.section;
     }
+    const disabled = page.section === "Manage" && !S.selectedServerId;
     const label = el("span", { class: "nav-item-label" }, page.label,
       page.id === "players"
         ? el("span", { class: "nav-player-count", id: "nav-player-count" }, `· ${S.onlinePlayerCount ?? "—"}`)
@@ -1663,10 +2776,20 @@ function buildNav() {
       }
       navigate(page.id);
     };
-    nav.append(el("div", { class: "nav-item", "data-page": page.id, tabindex: "0", onclick: openPage, onkeydown: (e) => {
+    nav.append(el("div", { class: "nav-item", "data-page": page.id, tabindex: disabled ? null : "0",
+      "aria-disabled": disabled ? "true" : null, onclick: disabled ? null : openPage, onkeydown: disabled ? null : (e) => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPage(); }
     } }, el("span", { class: "nav-icon", "aria-hidden": "true" }, solarIcon(page.icon)), label));
   }
+  syncManageServerHint();
+}
+
+function syncManageServerHint() {
+  const hint = $("#manage-server-hint");
+  if (!hint) return;
+  const hasServers = S.servers.length > 0;
+  hint.hidden = !S.serversLoaded || (!hasServers && !can("server.import.manage"));
+  hint.textContent = hasServers ? "Select a server" : "Create a server";
 }
 
 function setOnlinePlayerCount(players) {
@@ -1685,17 +2808,25 @@ function updateSidebarLiveStats(sample) {
 
 async function refreshPlayerCount() {
   if (!can("server.players.view")) return;
-  try { setOnlinePlayerCount((await api("/players")).players || []); } catch {}
+  const selectedId = S.selectedServerId;
+  if (!selectedId) return;
+  try {
+    const data = await api("/players");
+    if (selectedId === S.selectedServerId) setOnlinePlayerCount(data.players || []);
+  } catch {}
 }
 
 async function refreshOverviewPlayers() {
   if (S.page !== "overview" || !can("server.players.view")) return;
+  const selectedId = S.selectedServerId;
+  const card = $("#overview-player-summary");
+  if (!card) return;
   try {
     const players = (await api("/players")).players || [];
+    if (S.page !== "overview" || S.selectedServerId !== selectedId || !card.isConnected) return;
     setOnlinePlayerCount(players);
     const onlinePlayers = players.filter((player) => player.online);
-    const card = $("#overview-player-summary");
-    if (card) card.replaceWith(playerSummaryCard(onlinePlayers, onlinePlayers.length, S.overviewMaxPlayers));
+    card.replaceWith(playerSummaryCard(onlinePlayers, onlinePlayers.length, S.overviewMaxPlayers));
   } catch {}
 }
 
@@ -1726,32 +2857,98 @@ function hashPage() {
   let page = "";
   try { page = decodeURIComponent((location.hash || "").replace(/^#/, "")).trim(); }
   catch { page = ""; }
+  if (page === "settings" && !pageAllowed(page)) return "appearance";
   return pageAllowed(page) ? page : "";
 }
 
 function syncHash(page, replace) {
-  if (location.hash === "#" + page) return;
+  const route = {
+    page,
+    serverId: S.selectedServerId,
+    fromOverview: S.overviewReturn,
+    fromServers: S.overviewFromServers || S.serverManagementReturn,
+    fromConsole: S.consoleReturn,
+    performanceTarget: S.performanceTarget,
+    configurationTarget: S.configurationTarget,
+    backupServerId: S.backupServerId,
+    scheduleServerId: S.scheduleServerId,
+  };
+  const previous = history.state?.bonghosRoute;
   const url = new URL(location.href);
   url.hash = page;
-  const fn = replace ? "replaceState" : "pushState";
-  history[fn](null, "", url);
+  const samePage = location.hash === url.hash && (previous?.serverId ?? null) === route.serverId;
+  const fn = replace || samePage ? "replaceState" : "pushState";
+  history[fn]({ bonghosRoute: route }, "", url);
+}
+
+function selectManagedServer(server) {
+  if (S.selectedServerId !== (server?.id ?? null)) {
+    closeAllModals();
+    clearHytaleDeviceFlow();
+    S.selectedServerId = server?.id ?? null;
+    if (DEMO_MODE) demoOverviewServerId = server?.id ?? 1;
+    S.status = S.serverStates[server?.id] || {};
+    S.onlinePlayerCount = null;
+    S.lifecyclePending = null;
+    S.consoleLines = [];
+    S.consoleHistoryRequest++;
+    S.perf = [];
+    renderServerPicker();
+    buildNav();
+    connectWS();
+  }
+  if (server) refreshPlayerCount();
+}
+
+function openServerOverview(server) {
+  selectManagedServer(server);
+  navigate("overview", { fromServers: true });
 }
 
 function navigate(page, opts = {}) {
-  const next = pageAllowed(page) ? page : defaultPage();
+  let next = pageAllowed(page) ? page : defaultPage();
+  const previousPage = S.page;
+  const manage = PAGES.find((entry) => entry.id === next)?.section === "Manage";
+  const needsServer = manage && (!S.selectedServerId || (opts.serverId && opts.fromServers));
+  if (opts.restoreRoute || needsServer) {
+    const server = can("server.view") && S.servers.find((entry) => entry.id === opts.serverId);
+    if (server || opts.restoreRoute) selectManagedServer(server);
+    if (manage && !server) {
+      next = defaultPage();
+      opts = { ...opts, replaceHash: true };
+    }
+  }
   S.page = next;
   S.performanceTarget = next === "performance" ? (opts.performanceTarget || "") : "";
+  S.configurationTarget = next === "configuration" ? (opts.configurationTarget || "") : "";
   S.serverTargetId = next === "servers" ? (opts.serverTargetId ?? null) : null;
-  S.managedServerId = next === "files" || next === "configuration" ? (opts.serverId ?? null) : null;
+  S.managedServerId = next === "files" || next === "configuration" ? (opts.serverId ?? S.selectedServerId) : null;
+  S.backupServerId = next === "backups" ? (opts.restoreRoute ? (opts.backupServerId ?? null) : (opts.fromServers ? opts.serverId : null)) : null;
+  S.scheduleServerId = next === "schedules" ? (opts.restoreRoute ? (opts.scheduleServerId ?? null) : (opts.fromServers ? opts.serverId : null)) : null;
   S.overviewReturn = !!opts.fromOverview && (next === "players" || next === "servers" || next === "configuration" || next === "performance");
+  S.overviewFromServers = !!opts.fromServers && next === "overview";
   S.serverManagementReturn = !!opts.fromServers && (next === "files" || next === "configuration");
   S.consoleReturn = !!opts.fromConsole && (next === "servers" || next === "files" || next === "configuration");
   setSidebarOpen(false);
-  if (!opts.fromHash) syncHash(next, !!opts.replaceHash);
+  syncHash(next, !!opts.replaceHash);
   syncPageSubscription(next);
   document.querySelectorAll(".nav-item").forEach((n) =>
     n.classList.toggle("active", n.dataset.page === next));
-  renderPage();
+  if (previousPage === "overview" && next === "overview") {
+    renderPage();
+    return;
+  }
+  const previous = $("#main");
+  const main = previous.cloneNode(false);
+  main.classList.remove("overview-switching");
+  main.removeAttribute("aria-busy");
+  const title = PAGES.find((entry) => entry.id === next)?.label || "Bonghos";
+  const loadingBack = next === "overview" ? overviewBackButton() : null;
+  main.append(pageHeader(title, null, [], loadingBack), el("p", { class: "muted", role: "status" }, "Loading…"));
+  // Async renderers on the previous page can no longer replace this view.
+  clearScreenCaption(previous);
+  previous.replaceWith(main);
+  renderPage({ createServerIfEmpty: opts.createServerIfEmpty });
 }
 
 function serverScopedPath(path) {
@@ -1761,32 +2958,154 @@ function serverScopedPath(path) {
 
 function navigateFromHash() {
   if (!S.me) return;
+  closeAllModals();
   const page = hashPage();
-  if (page) navigate(page, { fromHash: true });
-  else navigate(defaultPage(), { replaceHash: true });
+  const route = history.state?.bonghosRoute;
+  const restoreRoute = !!page && route?.page === page;
+  navigate(page || defaultPage(), { ...(restoreRoute ? route : {}), restoreRoute, replaceHash: true });
 }
 
 window.addEventListener("hashchange", navigateFromHash);
 window.addEventListener("popstate", navigateFromHash);
 
+let serverSelectionEscapeAction = null;
+
 function escapeBack() {
+  if (S.me && S.page === "servers" && serverSelectionEscapeAction?.()) return true;
   if (!S.me || S.page !== "files" || !fileEscapeAction) return false;
   fileEscapeAction();
   return true;
 }
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || event.defaultPrevented) return;
-  if (closeActiveModal() || closeMobileSidebar() || escapeBack()) event.preventDefault();
+  if (event.defaultPrevented) return;
+  if (event.key === "Escape") {
+    if (closeActiveModal() || closeMobileSidebar() || escapeBack()) event.preventDefault();
+  } else if (event.key === "Tab" && modalStack.length) {
+    const { overlay } = modalStack.at(-1);
+    const controls = modalFocusables(overlay);
+    const focused = document.activeElement;
+    const atBoundary = event.shiftKey ? focused === controls[0] : focused === controls.at(-1);
+    if (!controls.includes(focused) || atBoundary) {
+      event.preventDefault();
+      ((event.shiftKey ? controls.at(-1) : controls[0]) || overlay.firstElementChild).focus();
+    }
+  }
 });
+
+const blockedServerStarts = new Set();
+const isPortConflict = (error) => error.status === 409 &&
+  (/^(tcp|udp) port \d+ also belongs to running server /i.test(error.message) ||
+   /^cannot bind (tcp|udp)[46]? \S+:.*address already in use/i.test(error.message));
+const startNotifications = new Map();
+const stopNotifications = new Map();
+
+function lifecycleToastMessage(action, name) {
+  return [el("div", {}, action), el("div", { class: "server-name toast-server-name", title: name }, serverNameTrack(name))];
+}
+
+function stopNotification(server) {
+  if (!server?.id) return;
+  stopNotifications.set(String(server.id), server.display_name || server.slug || "Server");
+  toast(lifecycleToastMessage("Stopping", stopNotifications.get(String(server.id))));
+}
+
+function startNotification(server) {
+  if (!server?.id) return;
+  const name = server.display_name || server.slug || "Server";
+  if (S.serverStates[server.id]?.state === "running" ||
+      (server.id === S.selectedServerId && S.status.state === "running")) {
+    toast(lifecycleToastMessage("Started", name), "ok");
+    return;
+  }
+  startNotifications.set(String(server.id), name);
+  toast(lifecycleToastMessage("Starting", name));
+}
+
+function startupErrorMessage(error) {
+  if (error.status !== 409) return error.message;
+  const managed = /^(tcp|udp) port (\d+) also belongs to running server (.+)$/is.exec(error.message);
+  if (managed) {
+    const [, protocol, port, server] = managed;
+    return [
+      protocol.toUpperCase() + " port " + port + " is in use by " + server + ".",
+      " Stop that server or change this server’s port.",
+    ];
+  }
+  const occupied = /^cannot bind (tcp|udp)[46]? (\S+):.*address already in use/i.exec(error.message);
+  if (occupied) {
+    const [, protocol, address] = occupied;
+    return protocol.toUpperCase() + " address " + address +
+      " is already in use. Free that address or change this server’s port.";
+  }
+  return error.message;
+}
+
+function updateStartNotification(id, state) {
+  const key = String(id);
+  if (stopNotifications.has(key) && state === "stopped") {
+    toast(lifecycleToastMessage("Stopped", stopNotifications.get(key)), "stopped");
+    stopNotifications.delete(key);
+  }
+  if (state === "crashed" || state === "failed") stopNotifications.delete(key);
+  if (!startNotifications.has(key)) return;
+  if (state === "running") {
+    toast(lifecycleToastMessage("Started", startNotifications.get(key)), "ok");
+    startNotifications.delete(key);
+  } else if (state === "crashed" || state === "failed") {
+    startNotifications.delete(key);
+  }
+}
+
+function applyServerCardStatus(status) {
+  if (!status?.server_id || !status.state) return;
+  updateStartNotification(status.server_id, status.state);
+  if (["starting", "running", "restarting"].includes(status.state)) blockedServerStarts.delete(status.server_id);
+  const previous = S.serverStates[status.server_id]?.state;
+  S.serverStates[status.server_id] = status;
+  if (previous !== status.state) renderStatusPill();
+  if (S.page === "servers" && previous !== status.state) {
+    S.updateServerCard?.(status.server_id);
+    S.refreshServerPortConflicts?.();
+  }
+}
+
+function applyServerCardSnapshot(states, previous) {
+  for (const [id, status] of Object.entries(states || {})) {
+    // A WebSocket event received while the request was in flight takes precedence.
+    if (S.serverStates[id] === previous[id]) applyServerCardStatus(status);
+  }
+}
+
+async function refreshServerCardStates() {
+  const previous = { ...S.serverStates };
+  const data = await api("/servers").catch(() => null);
+  applyServerCardSnapshot(data?.states, previous);
+  S.refreshServerPortConflicts?.();
+}
 
 async function refreshServers() {
   try {
+    const previous = { ...S.serverStates };
     const d = await api("/servers");
     S.servers = d.servers || [];
+    S.serversLoaded = true;
+    syncManageServerHint();
+    S.serverDirectories = d.directories || [];
+    S.builtinServerDirectory = d.builtin_directory || "";
     S.activeId = d.active_id || 0;
-    const st = await api("/server/status").catch(() => null);
-    if (st) S.status = st;
+    if (S.selectedServerId && can("server.view") && !S.servers.some((server) => server.id === S.selectedServerId)) {
+      selectManagedServer(null);
+      if (PAGES.some((page) => page.id === S.page && page.section === "Manage")) navigate("servers", { replaceHash: true });
+      else syncHash(S.page, true);
+    }
+    applyServerCardSnapshot(d.states, previous);
+    const selectedId = S.selectedServerId;
+    const st = selectedId ? await api("/server/status").catch(() => null) : null;
+    if (st && selectedId === S.selectedServerId) {
+      S.status = st;
+      if (S.page === "console") syncConsoleControls();
+    }
     renderServerPicker();
   } catch (e) { /* server list may 403 for some roles */ }
 }
@@ -1828,11 +3147,17 @@ function markLifecyclePendingSettled(state = S.status.state) {
   return true;
 }
 
+function serverNameTrack(name) {
+  return el("div", { class: "server-name-track" },
+    el("span", { class: "server-name-text" }, name),
+    el("span", { class: "server-name-text server-name-clone", "aria-hidden": "true" }, name));
+}
+
 function updateServerNameTicker(ticker) {
   if (!ticker?.isConnected) return;
   const text = ticker.querySelector(".server-name-text:not(.server-name-clone)");
   if (!text) return;
-  const link = ticker.querySelector(".server-name-link");
+  const link = ticker.closest("a") || ticker.querySelector(".server-name-link");
   const textWidth = Math.max(text.scrollWidth, text.getBoundingClientRect().width);
   const overflowing = ticker.clientWidth > 0 && textWidth > ticker.clientWidth + 1;
   ticker.classList.toggle("is-overflowing", overflowing);
@@ -1847,73 +3172,88 @@ function updateServerNameTicker(ticker) {
 }
 
 let serverNameTickerResizeFrame = 0;
-let serverNameTickerObserver = null;
-function scheduleServerNameTickerUpdate(ticker = $(".server-name")) {
+const serverNameTickerObserver = typeof ResizeObserver === "function"
+  ? new ResizeObserver((entries, observer) => {
+    for (const { target } of entries) {
+      if (!target.isConnected) observer.unobserve(target);
+    }
+    scheduleServerNameTickerUpdate();
+  })
+  : null;
+function scheduleServerNameTickerUpdate() {
   cancelAnimationFrame(serverNameTickerResizeFrame);
-  serverNameTickerResizeFrame = requestAnimationFrame(() => updateServerNameTicker(ticker));
+  serverNameTickerResizeFrame = requestAnimationFrame(() =>
+    document.querySelectorAll(".server-name").forEach(updateServerNameTicker));
 }
-window.addEventListener("resize", () => {
+function observeServerNameTicker(ticker) {
+  serverNameTickerObserver?.observe(ticker);
   scheduleServerNameTickerUpdate();
-});
+  document.fonts?.ready.then(scheduleServerNameTickerUpdate);
+}
+window.addEventListener("resize", scheduleServerNameTickerUpdate);
 
 function renderServerPicker() {
   const host = $("#server-picker"); host.innerHTML = "";
   const header = $("#sidebar-project-header");
   header?.querySelector(":scope > .server-picker-icon")?.remove();
-  const active = S.servers.find((s) => s.id === S.activeId);
-  const name = active ? active.display_name : "None selected";
-  const icon = active
-    ? el("span", { class: "server-status-icon server-picker-icon", "aria-hidden": "true" }, serverCardIcon(active))
-    : null;
-  const track = el("div", { class: "server-name-track" },
-    el("span", { class: "server-name-text" }, name),
-    el("span", { class: "server-name-text server-name-clone", "aria-hidden": "true" }, name));
-  const ticker = el("div", { class: "server-name", title: name, "aria-label": name },
-    active ? el("a", {
+  const active = S.servers.find((s) => s.id === S.selectedServerId);
+  const art = active ? serverCardIcon(active) : el("span", { class: "server-type-art" });
+  const icon = el("span", { class: "server-status-icon server-picker-icon", "aria-hidden": "true" }, art);
+  const name = active?.display_name;
+  const track = active ? serverNameTrack(name) : null;
+  const ticker = active ? el("div", { class: "server-name", title: name, "aria-label": name },
+    can("server.view") ? el("a", {
       class: "server-name-link",
       href: "#servers",
-      "aria-label": `Open ${name} in Servers`,
+      "aria-label": `Switch server. Selected: ${name}`,
       onclick: (event) => {
         event.preventDefault();
-        navigate("servers", { serverTargetId: active.id });
+        S.serverType = "all";
+        navigate("servers");
       },
-    }, track) : track);
-  if (icon && header) header.prepend(icon);
+    }, track) : track) : el("div", { class: "server-name server-name-empty", "aria-hidden": "true" });
+  header?.prepend(icon);
   host.append(
-    el("div", { class: "server-picker-head" },
-      el("span", { class: "server-kicker" }, "Active project"),
-      renderStatusPillNode({ id: "status-pill" })),
+    el("div", { class: "server-picker-head" }, runningServerCountPill()),
     ticker);
-  serverNameTickerObserver?.disconnect();
-  serverNameTickerObserver = typeof ResizeObserver === "function"
-    ? new ResizeObserver(() => scheduleServerNameTickerUpdate(ticker))
-    : null;
-  serverNameTickerObserver?.observe(ticker);
-  scheduleServerNameTickerUpdate(ticker);
-  document.fonts?.ready.then(() => scheduleServerNameTickerUpdate(ticker));
+  if (active) observeServerNameTicker(ticker);
+}
+
+function serverStatusBadge(state, opts = {}) {
+  const status = String(state || "unknown").toLowerCase();
+  const icons = { running: "play-bold", stopped: "stop-bold", observed: "eye-linear", starting: "refresh-linear",
+    stopping: "stop-linear", restarting: "refresh-linear", crashed: "danger-triangle-linear" };
+  const attrs = { class: `server-status-badge ${status.replace(/[^a-z0-9-]+/g, "-")} ${opts.className || ""}`.trim() };
+  if (opts.id) attrs.id = opts.id;
+  if (opts.title) attrs.title = opts.title;
+  const icon = ["starting", "stopping"].includes(status)
+    ? lifecycleLoadingIcon()
+    : solarIcon(icons[status] || "danger-triangle-linear", "server-status-badge-icon");
+  icon.classList.add("server-status-badge-icon");
+  return el("span", attrs, icon, opts.label || capitalizeFirst(status));
 }
 
 function renderStatusPillNode(opts = {}) {
-  const st = S.status.state || "stopped";
-  const attrs = { class: "status-label " + st + (opts.compact ? " compact" : "") };
-  if (opts.id) attrs.id = opts.id;
-  return el("div", attrs,
-    el("span", { class: "status-square", "aria-hidden": "true" }), capitalizeFirst(st));
+  return serverStatusBadge(S.status.state || "stopped", { id: opts.id, className: opts.compact ? "compact" : "" });
 }
 
 function capitalizeFirst(value) {
   const text = String(value || "");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
+function runningServerCountPill() {
+  const count = S.servers.filter((server) => S.serverStates[server.id]?.state === "running").length;
+  return el("span", { id: "status-pill", class: "server-status-badge running" }, `${count} Running`);
+}
 function renderStatusPill() {
   const p = $("#status-pill");
-  if (p) p.replaceWith(renderStatusPillNode({ id: "status-pill" }));
+  if (p) p.replaceWith(runningServerCountPill());
 }
 
-// ---------------------------------------------------------------------------
-// pages
-// ---------------------------------------------------------------------------
-async function renderPage() {
+
+
+
+async function renderPage({ createServerIfEmpty = false } = {}) {
   const main = $("#main");
   document.body.classList.toggle("security-page-active", S.page === "security");
   try {
@@ -1926,20 +3266,27 @@ async function renderPage() {
       case "backups": return await pageBackups(main);
       case "schedules": return await pageSchedules(main);
       case "performance": return await pagePerformance(main);
-      case "servers": return await pageServers(main);
+      case "servers": return await pageServers(main, createServerIfEmpty);
       case "activity": return await pageActivity(main);
       case "users": return await pageUsers(main);
       case "account": return pageAccount(main);
       case "security": return await pageSecurity(main);
+      case "appearance": return pageAppearance(main);
       case "settings": return await pageSettings(main);
     }
   } catch (err) {
+    if (!main.isConnected) return;
     main.innerHTML = "";
     main.append(el("h1", {}, "Something went wrong"), el("p", { class: "muted" }, err.message));
   }
 }
 
 function overviewBackButton() {
+  if (S.page === "overview" && S.overviewFromServers) return el("button", {
+    class: "btn ghost page-back-button", type: "button",
+    "aria-label": "Back to Servers", title: "Back to Servers",
+    onclick: () => navigate("servers", { serverTargetId: S.selectedServerId }),
+  }, solarIcon("alt-arrow-left-linear"));
   if (S.consoleReturn) return el("button", {
     class: "btn ghost page-back-button", type: "button",
     "aria-label": "Back to Console", title: "Back to Console",
@@ -1962,12 +3309,13 @@ function managedPageBackButton() {
   }, solarIcon("alt-arrow-left-linear"));
 }
 
-function pageHeader(title, subtitle, actions = [], leading = null) {
+function pageHeader(title, subtitle, actions = [], leading = null, actionClassName = "") {
   const heading = el("h1", {}, title);
   const hasSearchFilter = actions.some((action) => action?.classList?.contains("page-search-filter-controls"));
   const neighboringActionCount = actions.filter((action) => action?.matches?.("button, a")).length;
   const actionsClass = [
     "actions",
+    actionClassName,
     hasSearchFilter ? "has-search-filter" : "",
     hasSearchFilter && neighboringActionCount > 1 ? "has-many-actions" : "",
   ].filter(Boolean).join(" ");
@@ -1992,150 +3340,307 @@ function projectContextSubtitle(prefix, project, isActive, includeArticle = true
     includeArticle ? (isActive ? " an " : " a ") : " ",
     el("strong", { class: "project-context-state" }, state),
     " project “",
-    el("span", { class: "project-context-name" }, project.display_name),
+    el("a", { class: "project-context-name", href: "#servers", onclick: (event) => { event.preventDefault(); navigate("servers", { serverTargetId: project.id }); } }, project.display_name),
     "”.");
 }
 
-// ----- overview -------------------------------------------------------------
+
 async function pageOverview(main) {
-  const d = await api("/overview");
-  S.status = { state: d.state, detail: d.supervisor };
-  renderStatusPill();
+  const request = {};
+  const selectedId = S.selectedServerId;
+  main.overviewRequest = request;
+  const isCurrent = () => main.isConnected && main.overviewRequest === request && S.selectedServerId === selectedId;
+  const switching = main.overviewServerId !== undefined && main.overviewServerId !== selectedId;
+  if (switching) {
+    main.classList.add("overview-switching");
+    main.setAttribute("aria-busy", "true");
+    for (const section of main.children) {
+      if (!section.matches(".demo-overview-arrow")) section.inert = true;
+    }
+  }
+  const overviewRequest = api("/overview");
   const showPerformance = can("server.performance.view");
   const showPlayers = can("server.players.view");
   const showBackups = can("server.backups.view");
   const showSchedules = can("server.schedules.manage");
+  const hostRequest = showPerformance && can("host.view") ? api("/host").catch(() => null) : null;
+  const eventsRequest = api("/events?limit=25").catch(() => null);
+  const historyRequest = showPerformance ? api("/metrics?hours=1").catch(() => null) : null;
+  const playersRequest = showPlayers ? api("/players").catch(() => null) : null;
+  let d;
+  try {
+    d = await overviewRequest;
+    if (switching && isCurrent()) await Promise.all([hostRequest, eventsRequest, historyRequest, playersRequest]);
+  }
+  catch (err) {
+    if (!isCurrent()) return;
+    main.classList.remove("overview-switching");
+    main.removeAttribute("aria-busy");
+    delete main.overviewServerId;
+    throw err;
+  }
+  if (!isCurrent()) return;
+  S.status = { state: d.state, detail: d.supervisor, eula: d.eula, hytale_auth: d.hytale_auth };
+  renderStatusPill();
   const s = d.sample || {};
   if (showPerformance) setUptimeBaseline(s);
   else S.uptimeBase = null;
   const inst = d.instance;
 
-  // Health, host and trends live here together. Knowing whether the server is
-  // healthy should not require visiting three tabs.
-  let host = null, events = [], history = [], players = null;
-  if (showPerformance && can("host.view")) try { host = await api("/host"); } catch {}
-  try { events = (await api("/events?limit=25")).events || []; } catch {}
-  if (showPerformance) try { history = await api("/metrics?hours=1") || []; } catch {}
-  if (showPlayers) try { players = (await api("/players")).players || []; } catch {}
-  if (players) setOnlinePlayerCount(players);
   S.perf = [];
-  if (showPerformance) {
-    history.forEach(appendPerformanceSample);
-    appendPerformanceSample(s);
-  }
+  if (showPerformance) appendPerformanceSample(s);
 
-  const hostMemTotal = Number(s.host_mem_total || host?.mem_total) || 0;
-  const hostMemAvailable = Number(s.host_mem_avail || host?.mem_available) || 0;
-  const memUsed = hostMemTotal > 0 ? hostMemTotal - hostMemAvailable : 0;
-  const diskTotal = Number(host?.disk_total || s.disk_total) || 0;
-  const diskFree = Number(host?.disk_free || s.disk_free) || 0;
+  const diskCard = (sample, host) => {
+    const total = Number(sample.disk_total || host?.disk_total) || 0;
+    const free = Number(sample.disk_free ?? host?.disk_free) || 0;
+    return statCard("Disk free", total > 0 ? fmtBytes(free) : "—",
+      total > 0 ? "of " + fmtBytes(total) : "Visit Performance to measure",
+      "overview-live-disk-free", "performance-machine-storage-card");
+  };
+  const hostMemoryCard = (sample, host) => {
+    const total = Number(sample.host_mem_total || host?.mem_total) || 0;
+    const available = Number(sample.host_mem_avail ?? host?.mem_available) || 0;
+    return statCard("Host memory", total > 0 ? fmtBytes(total - available) : "—",
+      total > 0 ? "of " + fmtBytes(total) : "", "overview-live-host-memory", "host-memory-card");
+  };
   const hostCPU = Number(s.host_cpu_percent);
-  const loadAverage = Number(s.load1 ?? host?.load1);
-  const onlinePlayers = (players || []).filter((player) => player.online);
-  const onlineCount = players ? onlinePlayers.length : Number(s.online_players || 0);
   const maxPlayers = Number(d.max_players || s.max_players || 20);
+  const playersCard = showPlayers ? playerSummaryCard([], Number(s.online_players || 0), maxPlayers) : null;
+  const initialDisk = showPerformance ? diskCard(s) : null;
+  const initialMemory = showPerformance ? hostMemoryCard(s) : null;
   S.overviewMaxPlayers = maxPlayers;
-  const summaryCards = [serverStatusCard(d.state, inst)];
-  if (showPerformance) {
-    summaryCards.push(
-      statCard("Uptime", currentUptimeSeconds() === null ? "—" : fmtDur(currentUptimeSeconds()), s.java_pid ? "Java PID " + s.java_pid : "not running", "uptime-value"),
-    );
+  const statusCard = serverStatusCard(d.state, inst, d.endpoints || []);
+  const uptime = currentUptimeSeconds();
+  const uptimeCard = showPerformance
+    ? statCard("Uptime", uptime === null ? "—" : fmtDur(uptime), s.java_pid ? "Java PID " + s.java_pid : s.process_pid ? "Server PID " + s.process_pid : "not running", "uptime-value")
+    : null;
+  const gameType = serverGameType(inst || {});
+  const liveEndpoint = ["running", "stopping", "restarting", "orphaned"].includes(d.state)
+    ? d.supervisor?.endpoints?.[0]
+    : null;
+  const loopback = ["127.0.0.1", "::1", "localhost"].includes(liveEndpoint?.address);
+  const overviewLanIP = d.lan_ip || "";
+  let overviewPort = liveEndpoint?.port || d.endpoints?.[0]?.port || (gameType.startsWith("minecraft-") ? d.port : "");
+  if (!overviewPort && gameType === "hytale" && can("server.files.manage")) {
+    const path = `/files/content?server_id=${encodeURIComponent(inst.id)}&path=hytale-network.properties`;
+    const network = await api(path).catch(() => null);
+    if (!isCurrent()) return;
+    const port = Number(network?.content?.match(/^\s*port\s*[=:]\s*(\d{1,5})\s*$/m)?.[1]);
+    if (port >= 1 && port <= 65535) overviewPort = port;
   }
-  if (showPlayers) summaryCards.push(playerSummaryCard(onlinePlayers, onlineCount, maxPlayers));
-  if (showPerformance) {
-    summaryCards.push(statCard("Disk free", diskTotal > 0 ? fmtBytes(diskFree) : "—",
-      diskTotal > 0 ? "of " + fmtBytes(diskTotal) : "Visit Performance to measure",
-      "overview-live-disk-free", "performance-machine-storage-card"));
-  }
+  const publicAddress = d.public_address || d.playit_address;
+  const publicAddressLabel = publicAddress === d.playit_address ? "Playit address" : "Public address";
   const projectDetails = [
-    el("dt", {}, "MOTD"), el("dd", {}, d.motd || "—"),
-    ...(d.playit_address ? [
-      el("dt", {}, "Playit IP"), el("dd", {}, el("button", {
-        class: "copy-value mono", type: "button", title: "Copy Playit IP",
-        "aria-label": `Copy Playit IP ${d.playit_address}`,
-        onclick: () => copyText(d.playit_address, "Playit IP copied"),
-      }, el("span", {}, d.playit_address), solarIcon("copy-linear"))),
+    ...(gameType === "hytale" ? [] : [
+      el("dt", {}, "MOTD"), el("dd", {}, d.motd || "—"),
+    ]),
+    ...(publicAddress ? [
+      el("dt", {}, publicAddressLabel), el("dd", {}, copyAddressButton(publicAddress, publicAddressLabel)),
     ] : []),
     el("dt", {}, "LAN IP"), el("dd", {},
-      d.lan_ip ? el("button", {
+      overviewLanIP ? el("button", {
         class: "copy-value mono", type: "button", title: "Copy LAN IP",
-        "aria-label": `Copy LAN IP ${d.lan_ip}`,
-        onclick: () => copyText(d.lan_ip, "LAN IP copied"),
-      }, el("span", {}, d.lan_ip), solarIcon("copy-linear")) : "—"),
-    el("dt", {}, "Port"), el("dd", {}, d.port || "25565"),
-    el("dt", {}, "Modloader"), el("dd", {}, inst?.modloader || "unknown"),
-    el("dt", {}, "Startup script"), el("dd", { class: "mono" }, inst?.startup_script || "not selected"),
-    el("dt", {}, "Restart policy"), el("dd", {}, inst?.restart_policy || "never"),
-    el("dt", {}, "Autostart"), el("dd", {}, inst?.autostart_enabled ? "enabled" : "disabled"),
+        "aria-label": `Copy LAN IP ${overviewLanIP}`,
+        onclick: () => copyText(overviewLanIP, "LAN IP copied"),
+      }, el("span", {}, overviewLanIP), solarIcon("copy-linear")) : "—",
+      loopback ? el("span", { class: "muted overview-loopback-note" }, " Local only") : null),
+    el("dt", {}, "Port"), el("dd", {},
+      overviewPort && inst?.id && can("server.configuration.manage") ? el("button", {
+        class: "copy-value mono", type: "button", title: "Edit port in Configuration",
+        "aria-label": "Edit port " + overviewPort,
+        onclick: () => navigate("configuration", { serverId: inst.id, fromOverview: true, configurationTarget: "port" }),
+      }, el("span", {}, overviewPort), solarIcon("pen-new-square-linear")) : overviewPort || "—"),
+    ...(gameType.startsWith("minecraft-java-") ? [
+      el("dt", {}, "Modloader"), el("dd", {}, inst?.modloader || "unknown"),
+      el("dt", {}, "Startup script"), el("dd", { class: "mono" }, inst?.startup_script || "not selected"),
+    ] : []),
+    el("dt", {}, "After a crash"), el("dd", {}, ["on-failure", "always"].includes(inst?.restart_policy) ? "Restart server" : "Stay stopped"),
+    el("dt", {}, "After host reboot"), el("dd", {}, inst?.autostart_enabled ? "Resume if running" : "Stay stopped"),
   ];
   if (showBackups) projectDetails.push(
     el("dt", {}, "Last backup"), el("dd", {}, d.last_backup ? fmtTime(d.last_backup.created_at) : "none yet"));
   if (showSchedules) projectDetails.push(
     el("dt", {}, "Next schedule"), el("dd", {}, d.next_schedule_at ? fmtTime(d.next_schedule_at) : "none"));
 
-  const overviewSections = [
-    pageHeader(inst ? inst.display_name : "Overview", "Server state, resource pressure, backups, and recent events for the active project.", [
-      lifecycleButtons(true),
-    ]),
-
-    // What is happening right now.
-    el("div", { class: "grid cols-4 overview-stat-grid" }, ...summaryCards),
-  ];
-  if (showPerformance) overviewSections.push(
-    // Host health, previously a separate tab.
-    el("div", { class: "grid cols-4 flow-section overview-stat-grid" },
-      statCard("CPU", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—", "whole-machine average",
-        "overview-live-cpu", "performance-host-cpu-card"),
-      statCard("Load average", Number.isFinite(loadAverage) ? loadAverage.toFixed(2) : "—", "1 minute",
-        "overview-live-load", "performance-load-card"),
-      statCard("Process memory", fmtBytes(s.rss_bytes), "resident set (not Java heap)",
-        "overview-live-rss", "allocated-memory-card"),
-      statCard("Host memory", hostMemTotal > 0 ? fmtBytes(memUsed) : "—",
-        hostMemTotal > 0 ? "of " + fmtBytes(hostMemTotal) : "",
-        "overview-live-host-memory", "host-memory-card")),
-
-    // Trends, previously the Performance tab.
-    el("div", { class: "grid cols-2 flow-section" },
-      overviewCPUTrendCard(),
-      overviewMemoryTrendCard()));
-  overviewSections.push(
-    el("div", { class: "grid cols-2 flow-section" },
+  const cpuCard = showPerformance ? statCard("CPU", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—",
+    "whole-machine average", "overview-live-cpu", "performance-host-cpu-card") : null;
+  const temperatureCard = showPerformance ? statCard("CPU temperature", formatCPUTemperature(s.cpu_temp_celsius),
+    "Avg of CPU sensors", "overview-live-cpu-temp", "performance-chart-cpu-temp") : null;
+  const processCard = showPerformance ? statCard("Process memory", fmtBytes(s.rss_bytes), nativeServer() ? "Resident memory" : "resident set (not Java heap)",
+    "overview-live-rss", "allocated-memory-card") : null;
+  const trends = showPerformance ? el("div", { class: "grid cols-2 flow-section" },
+    overviewCPUTrendCard(), overviewMemoryTrendCard()) : null;
+  const controls = lifecycleButtons(true);
+  const back = overviewBackButton();
+  const activityContent = el("p", { class: "muted", role: "status" }, "Loading recent activity…");
+  const details = el("div", { class: "grid cols-2 flow-section" },
       // The timeline: what the server did, in its own words.
       el("div", { class: "card" },
         el("h3", {}, "Recent activity"),
-        events.length
-          ? el("ul", { class: "timeline" }, ...events.map(eventRow))
-          : el("p", { class: "muted" }, "Nothing recorded yet.")),
+        activityContent),
 
       el("div", { class: "card" },
         el("h3", {}, "Project"),
         inst ? el("dl", { class: "kv" }, ...projectDetails)
-            : el("p", { class: "muted" }, "No active project selected."))));
+            : el("p", { class: "muted" }, "No active project selected.")));
+  const overviewSections = [
+    pageHeader("Overview", null, [controls], back),
+    el("div", { class: "grid cols-4 overview-stat-grid" }, statusCard, uptimeCard, playersCard, initialDisk),
+    ...(showPerformance ? [
+      el("div", { class: "grid cols-4 flow-section overview-stat-grid" }, cpuCard, temperatureCard, processCard, initialMemory),
+      trends,
+    ] : []),
+    details,
+  ];
+  if (DEMO_MODE) {
+    const running = DEMO_SERVERS.filter((server) => demoServerState[server.id] === "running");
+    const selectOverviewServer = (id) => {
+      const server = S.servers.find((entry) => entry.id === id);
+      if (server) openServerOverview(server);
+    };
+    const arrow = (direction, icon, offset) => el("button", {
+      type: "button", class: `btn demo-overview-arrow ${direction}`,
+      "aria-label": offset < 0 ? "Previous running server" : "Next running server",
+      title: offset < 0 ? "Previous running server" : "Next running server",
+      onclick: () => {
+        const index = running.findIndex((server) => server.id === demoOverviewServerId);
+        selectOverviewServer(running[(index + offset + running.length) % running.length].id);
+      },
+    }, solarIcon(icon));
+    if (running.length > 1) overviewSections.push(
+      arrow("previous", "alt-arrow-left-linear", -1),
+      arrow("next", "alt-arrow-right-linear", 1));
+  }
+  overviewSections.splice(1, 0, el("div", { id: "eula-region" }, eulaNotice(d.eula)), hytaleAuthRegion(), el("div", { id: "diagnostics-region" }));
+  const focusedArrow = main.contains(document.activeElement) && document.activeElement.matches(".demo-overview-arrow")
+    ? document.activeElement.classList.contains("next") ? ".next" : ".previous"
+    : "";
+  clearScreenCaption(main);
   main.replaceChildren(...overviewSections);
+  main.overviewServerId = selectedId;
+  main.classList.remove("overview-switching");
+  main.removeAttribute("aria-busy");
+  if (focusedArrow) main.querySelector(`.demo-overview-arrow${focusedArrow}`)?.focus({ preventScroll: true });
+  observeServerNameTicker(statusCard.querySelector(".server-name"));
+  refreshDiagnostics();
+  eventsRequest.then((data) => {
+    if (!isCurrent()) return;
+    const events = data?.events || [];
+    if (events.length) activityContent.replaceWith(el("ul", { class: "timeline" }, ...events.map(eventRow)));
+    else activityContent.textContent = data ? "Nothing recorded yet." : "Recent activity unavailable.";
+  });
+  playersRequest?.then((data) => {
+    if (!isCurrent() || !data) return;
+    const players = data.players || [];
+    setOnlinePlayerCount(players);
+    const online = players.filter((player) => player.online);
+    playersCard.replaceWith(playerSummaryCard(online, online.length, maxPlayers));
+  });
+  hostRequest?.then((host) => {
+    if (!isCurrent() || !host) return;
+    const sample = { ...s, ...latestPerformanceSample() };
+    initialDisk.replaceWith(diskCard(sample, host));
+    initialMemory.replaceWith(hostMemoryCard(sample, host));
+  });
+  historyRequest?.then((history) => {
+    if (!isCurrent() || !Array.isArray(history)) return;
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    const byTimestamp = new Map();
+    for (const sample of history.concat(S.perf)) {
+      const timestamp = sampleTimestamp(sample);
+      if (!timestamp || timestamp < cutoff) continue;
+      byTimestamp.set(timestamp, { ...byTimestamp.get(timestamp), ...sample });
+    }
+    S.perf = [...byTimestamp.keys()].sort((a, b) => a - b).slice(-5000)
+      .map((timestamp) => byTimestamp.get(timestamp));
+    updateOverviewTrendCharts();
+  });
 }
 
 async function copyText(value, successMessage) {
+  let copied = false;
   try {
     await navigator.clipboard.writeText(value);
+    copied = true;
   } catch {
-    const input = el("textarea", { style: "position:fixed;opacity:0;pointer-events:none" });
+    const focus = document.activeElement;
+    const input = el("textarea", { style: "position:fixed;opacity:0;pointer-events:none", readonly: "" });
     input.value = value;
     document.body.append(input);
-    input.select();
-    document.execCommand("copy");
-    input.remove();
+    try {
+      input.select();
+      copied = document.execCommand("copy");
+    } catch {
+      // Some browsers restrict clipboard access on non-HTTPS origins.
+    } finally {
+      input.remove();
+      focus?.focus({ preventScroll: true });
+    }
   }
-  toast(successMessage, "ok", "copy-linear");
+  if (copied) toast(successMessage, "ok", "copy-linear");
+  else toast("Couldn’t copy to the clipboard.", "err");
 }
 
-// eventRow renders one timeline entry, coloured by severity.
+
 function eventRow(e) {
+  const message = e.detail && e.detail.diagnostic
+    ? el("details", { class: "timeline-msg" }, el("summary", {}, e.message), diagnosticDetails(e))
+    : el("span", { class: "timeline-msg" }, e.message || e.event);
   return el("li", { class: "timeline-item sev-" + (e.severity || "info") },
     el("span", { class: "timeline-time mono" }, fmtTime(e.occurred_at)),
-    el("span", { class: "timeline-msg" }, e.message || e.event));
+    message);
 }
 
-// trendCard draws a compact interactive sparkline plus the latest value.
+function diagnosticDetails(e) {
+  const detail = e.detail || {}, d = detail.diagnostic || {};
+  return el("div", { class: "diagnostic-detail" },
+    el("p", {}, d.explanation || ""),
+    el("strong", {}, "Suggested steps"),
+    el("ol", {}, ...(d.suggestions || []).map((s) => el("li", {}, s))),
+    detail.jvm_source ? el("p", {}, "Detected JVM configuration: ", el("code", {}, detail.jvm_source)) : null,
+    detail.evidence ? el("details", {}, el("summary", {}, "Matching log line"), el("pre", {}, detail.evidence)) : null);
+}
+
+async function refreshDiagnostics() {
+  const region = $("#diagnostics-region");
+  if (!region) return;
+  // Ignore responses for a page or request that has since been replaced.
+  const request = {};
+  region.diagnosticRequest = request;
+  try {
+    const data = await api("/server/diagnostics");
+    if (!region.isConnected || region.diagnosticRequest !== request) return;
+    const findings = data.findings || [];
+    if (!findings.length) { region.replaceChildren(); return; }
+    const copyReport = async () => {
+      const report = findings.map((e) => {
+        const detail = e.detail || {}, d = detail.diagnostic || {};
+        return [fmtTime(e.occurred_at) + " — " + e.message, d.explanation,
+          ...(d.suggestions || []).map((s, i) => (i + 1) + ". " + s),
+          detail.jvm_source ? "JVM configuration: " + detail.jvm_source : "",
+          detail.evidence ? "Log: " + detail.evidence : ""].filter(Boolean).join("\n");
+      }).join("\n\n");
+      try { await navigator.clipboard.writeText(report); toast("Diagnostic report copied", "ok"); }
+      catch { toast("Copy failed in this browser", "err"); }
+    };
+    region.replaceChildren(el("section", { class: "card diagnostics", "aria-label": "Server log diagnostics" },
+      el("div", { class: "diagnostics-heading" },
+        el("h3", {}, "Problems detected in this run"),
+        el("div", { class: "row-actions" },
+          el("button", { class: "btn ghost small", onclick: copyReport }, "Copy report"),
+          can("server.configuration.manage") ? el("button", { class: "btn ghost small", onclick: () => navigate("configuration") }, "Configuration") : null)),
+      el("p", { class: "muted" }, "Based on recorded log messages. These may explain a failure; fixes are suggestions and have not been applied."),
+      ...findings.map((e) => el("article", { class: "diagnostic-finding" },
+        el("h4", {}, e.message),
+        el("p", { class: "muted mono" }, fmtTime(e.occurred_at)),
+        diagnosticDetails(e)))));
+  } catch {
+    if (region.isConnected && region.diagnosticRequest === request)
+      region.replaceChildren(el("p", { class: "notice" }, "Log diagnostics are unavailable. Check the console and server logs for errors."));
+  }
+}
+
+
 function trendCard(title, samples, pick, fmt, id = "", chartOptions = {}) {
   const { headerControl = null, ...sparklineOptions } = chartOptions;
   const points = (samples || []).map((sample) => ({
@@ -2192,7 +3697,7 @@ function overviewCPUTrendCard() {
       axisFormat: (value) => value.toFixed(0) + "%",
       headerControl: overviewTrendSelect("CPU graph source", S.overviewCPUTrend, [
         ["machine", "Machine Usage"],
-        ["java", "Java Process"],
+        ["java", nativeServer() ? "Server process" : "Java Process"],
       ], (value) => { S.overviewCPUTrend = value; }, "overview-trend-cpu"),
     });
 }
@@ -2212,7 +3717,7 @@ function overviewMemoryTrendCard() {
       axisFormat: fmtBytes,
       headerControl: overviewTrendSelect("Memory graph source", S.overviewMemoryTrend, [
         ["machine", "Machine"],
-        ["java", "Java memory"],
+        ["java", nativeServer() ? "Server memory" : "Java memory"],
       ], (value) => { S.overviewMemoryTrend = value; }, "overview-trend-memory"),
     });
 }
@@ -2241,7 +3746,9 @@ function statCard(title, value, sub, valueId = "", performanceTarget = "") {
       navigate("performance", { performanceTarget, fromOverview: true });
     };
   }
+  const metricIcons = { "uptime-value": "clock-circle-bold", "overview-live-disk-free": "ssd-square-bold", "overview-live-cpu": "cpu-bold", "overview-live-cpu-temp": "temperature-bold", "overview-live-rss": "server-bold", "overview-live-host-memory": "server-bold" };
   return el(performanceTarget ? "a" : "div", attrs,
+    metricIcons[valueId] ? solarIcon(metricIcons[valueId], "overview-metric-icon") : null,
     el("div", { class: "metric-label" + (performanceTarget ? " overview-performance-label-row" : "") },
       title, performanceTarget ? solarIcon("alt-arrow-right-linear", "player-summary-arrow") : null),
     el("div", valueAttrs, String(value)),
@@ -2252,11 +3759,7 @@ function overviewPlayerFace(player, moreCount = 0) {
   const username = player?.username || "MHF_Steve";
   const fallback = el("span", { class: "overview-player-face-fallback", "aria-hidden": "true" },
     String(username).charAt(0).toUpperCase());
-  const image = el("img", {
-    src: getPlayerFaceUrl(username), alt: "", width: "36", height: "36",
-    loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
-    onerror: () => handlePlayerFaceError(image, fallback, username, 64),
-  });
+  const image = player?.terraria ? fallback : playerFaceImage(player?.username, player?.hytale, fallback, 36);
   return el("span", {
     class: "overview-player-face" + (moreCount ? " is-more" : ""),
     title: moreCount ? `${moreCount} more online` : username,
@@ -2293,9 +3796,34 @@ function playerSummaryCard(players, onlineCount, maxPlayers) {
   el("div", { class: "metric-note" }, ""));
 }
 
-function serverStatusCard(state, server) {
-  const normalized = String(state || "stopped").toLowerCase();
-  const label = normalized.charAt(0).toUpperCase() + normalized.slice(1);
+function overlappingServerPort(serverId, endpoints) {
+  for (const [id, status] of Object.entries(S.serverStates)) {
+    if (Number(id) === serverId || status.state !== "running") continue;
+    const server = S.servers.find((entry) => entry.id === Number(id));
+    if (!server) continue;
+    for (const active of status.detail?.endpoints || []) {
+      for (const endpoint of endpoints) {
+        const port = Math.max(endpoint.port, active.port);
+        if (endpoint.protocol !== active.protocol ||
+            !(port <= Math.min(endpoint.end_port || endpoint.port, active.end_port || active.port))) continue;
+        const address = endpoint.address || "";
+        const bound = active.address || "";
+        if (address && bound && address.includes(":") !== bound.includes(":")) continue;
+        if (address === bound || ["", "0.0.0.0", "::"].includes(address) || ["", "0.0.0.0", "::"].includes(bound)) {
+          return endpoint.protocol.toUpperCase() + " port " + port + " is in use by " + server.display_name + ".";
+        }
+      }
+    }
+  }
+  return "";
+}
+
+function serverStatusCard(state, server, endpoints = []) {
+  const conflict = state === "crashed" && server ? overlappingServerPort(server.id, endpoints) : "";
+  const blocked = ["stopped", "crashed"].includes(state) && (blockedServerStarts.has(server?.id) || conflict);
+  const normalized = blocked ? "blocked" : String(state || "stopped").toLowerCase();
+  const label = capitalizeFirst(normalized);
+  const name = server?.display_name || "No active project";
   const icons = server ? [
     el("span", { class: "server-status-icon server-status-icon-ambient", "aria-hidden": "true" }, serverCardIcon(server)),
     el("span", { class: "server-status-icon server-status-icon-main", "aria-hidden": "true" }, serverCardIcon(server)),
@@ -2304,19 +3832,17 @@ function serverStatusCard(state, server) {
   return el("a", {
     class: "card metric server-status-card " + normalized,
     href: "#servers",
-    "aria-label": `Server status: ${label}. Open ${server?.display_name || "the active server"} in Servers.`,
+    "aria-label": `${name}, ${label}. Open Servers.`,
     onclick: (event) => {
       event.preventDefault();
       navigate("servers", { fromOverview: true, serverTargetId: targetId });
     },
   },
     ...icons,
-    el("div", { class: "metric-label server-status-label-row" },
-      "Server status", solarIcon("alt-arrow-right-linear", "player-summary-arrow")),
-    el("div", { class: "metric-value server-status-value" },
-      el("span", { class: "server-status-state" },
-        el("span", { class: "status-square", "aria-hidden": "true" }), label)),
-    el("div", { class: "metric-note" }, ""));
+    el("div", { class: "server-status-name-row" },
+      el("div", { class: "server-name", title: name }, serverNameTrack(name)),
+      solarIcon("alt-arrow-right-linear", "player-summary-arrow")),
+    el("div", { class: "metric-note server-status-state" }, serverStatusBadge(normalized, { title: conflict })));
 }
 
 function lifecycleButtons(includeServers = false, managementSource = "overview") {
@@ -2337,18 +3863,27 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
     if (pendingAction?.settled) armLifecycleCompletionFallback(pendingAction);
   };
   const act = async (path, label, action = "", target = "", button = null) => {
+    const server = S.servers.find((item) => item.id === S.selectedServerId);
+    if (action === "stop") stopNotification(server);
     if (action && target) S.lifecyclePending = { action, target, departed: action !== "restart", settled: false, completionTimer: null };
+    const request = S.lifecyclePending;
     if (button) showLoading(button);
     try {
       await api(path, { method: "POST", json: {} });
-      toast(label + " requested", "ok");
+      if (action === "start" && server) blockedServerStarts.delete(server.id);
+      if (action === "start") startNotification(server);
+      else if (action !== "stop") toast(label + " requested", "ok");
+      else if (DEMO_MODE && server) updateStartNotification(server.id, S.status.state);
+      if (action === "restart" && request && S.lifecyclePending === request) request.departed = true;
       if (target) markLifecyclePendingSettled(S.status.state);
     } catch (e) {
+      if (action === "stop" && server) stopNotifications.delete(String(server.id));
       if (action && S.lifecyclePending?.action === action) {
         if (S.lifecyclePending.completionTimer) clearTimeout(S.lifecyclePending.completionTimer);
         S.lifecyclePending = null;
       }
-      toast(e.message, "err");
+      if (server && action === "start" && isPortConflict(e)) blockedServerStarts.add(server.id);
+      toast(action === "start" || action === "restart" ? startupErrorMessage(e) : e.message, "err");
       if (S.page === "overview" || S.page === "console") renderPage();
     }
   };
@@ -2362,7 +3897,7 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
   };
   const forceStop = () => confirmModal(
     "Force stop",
-    "Force stop kills the Java process immediately. Unsaved world data may be lost. Continue?",
+    "Force stop ends the server process immediately. Unsaved world data may be lost. Continue?",
     "Force stop",
     async () => {
       try { await api("/server/force-stop", { method: "POST", json: { confirm: true } }); toast("Force stop sent", "ok"); }
@@ -2371,14 +3906,32 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
   );
   const appendOverviewManagementActions = () => {
     if (!includeServers) return;
+    if (managementSource === "overview" && can("server.console.view")) {
+      wrap.append(attachScreenCaption(el("button", {
+        class: "btn ghost mobile-icon-only overview-console-button",
+        type: "button",
+        title: "Console",
+        "aria-label": "Console",
+        onclick: () => navigate("console"),
+      }, solarIcon("command-linear")), "Console"));
+    }
+    if (managementSource === "console" && can("server.view")) {
+      wrap.append(attachScreenCaption(el("button", {
+        class: "btn ghost mobile-icon-only console-overview-button",
+        type: "button",
+        title: "Overview",
+        "aria-label": "Overview",
+        onclick: () => navigate("overview"),
+      }, solarIcon("home-2-linear")), "Overview"));
+    }
     if (can("server.configuration.manage")) {
-      wrap.append(el("button", {
+      wrap.append(attachScreenCaption(el("button", {
         class: "btn ghost mobile-icon-only overview-configuration-button",
         type: "button",
         title: "Configuration",
         "aria-label": "Configuration",
         onclick: () => navigate("configuration", managementSource === "console" ? { fromConsole: true } : { fromOverview: true }),
-      }, solarIcon("tuning-2-linear")));
+      }, solarIcon("tuning-2-linear")), "Configuration"));
     }
     const menuItems = [
       el("button", {
@@ -2386,12 +3939,18 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
         onclick: () => navigate("servers", managementSource === "console" ? { fromConsole: true } : { fromOverview: true }),
       }, solarIcon("server-square-linear"), "Servers"),
     ];
+    const server = S.servers.find((entry) => entry.id === S.selectedServerId);
+    if (server) {
+      menuItems.push(...[serverUpdateMenuItem(server), serverBackupMenuItem(server), serverDownloadMenuItem(server), serverRenameMenuItem(server)].filter(Boolean));
+    }
     if (can("server.force_stop") && st !== "stopped") {
       menuItems.push(el("button", {
         class: "action-menu-item danger", type: "button", role: "menuitem", onclick: forceStop,
       }, solarIcon("danger-triangle-linear"), "Force stop"));
     }
-    wrap.append(overflowActionsMenu("More server actions", menuItems, "overview-lifecycle-menu"));
+    const menu = overflowActionsMenu("More server actions", menuItems, "overview-lifecycle-menu");
+    attachScreenCaption($(".action-menu-trigger", menu), "More actions");
+    wrap.append(menu);
   };
   if (pending) {
     if (pending.action === "start" && can("server.start"))
@@ -2403,9 +3962,9 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
     appendOverviewManagementActions();
     return wrap;
   }
-  if (can("server.start") && !running)
+  if (can("server.start") && !running && st !== "restarting" && st !== "stopping")
     wrap.append(lifecycleButton("start", "/server/start", "Start", "running", "btn primary"));
-  if (can("server.stop") && running)
+  if (can("server.stop") && (running || st === "restarting"))
     wrap.append(lifecycleButton("stop", "/server/stop", "Stop", "stopped", "btn"));
   if (can("server.restart") && running)
     wrap.append(lifecycleButton("restart", "/server/restart", "Restart", "running", "btn"));
@@ -2415,14 +3974,41 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
   return wrap;
 }
 
-// ----- console --------------------------------------------------------------
+
+function syncConsoleControls() {
+  const input = $(".console-input input");
+  if (!input) return;
+  const permitted = can("server.console.use");
+  const ready = S.status.state === "running";
+  input.disabled = !permitted || !ready;
+  input.placeholder = !permitted ? "Read-only console"
+    : ready ? "Command, for example: say hello"
+    : S.status.state === "stopped" ? "Start the server to send commands"
+    : "Commands available when the server is running";
+  for (const button of $$(".console-quick-commands button")) button.disabled = input.disabled;
+}
+
 async function pageConsole(main) {
+  const quickCommands = currentGameType() === "terraria-vanilla" ? ["playing", "save"] : ["list", "save-all"];
+  clearScreenCaption(main);
   main.innerHTML = "";
-  const stopped = (S.status.state || "stopped") === "stopped";
-  const box = el("div", { class: "console" + (S.consolePaused ? " paused" : "") + (S.consoleWrap ? " is-wrapped" : ""), id: "console-box", role: "log", "aria-live": S.consolePaused ? "off" : "polite" });
+  const box = el("div", { class: "console" + (S.consolePaused ? " paused" : "") + (S.consoleWrap ? " is-wrapped" : ""), id: "console-box", role: "log", tabindex: "0", "aria-label": "Console output", "aria-live": S.consolePaused ? "off" : "polite" });
+  const jumpToLatest = el("button", {
+    class: "btn console-jump-latest",
+    type: "button",
+    hidden: true,
+    "aria-label": "Jump to latest console output",
+    title: "Jump to latest",
+    "aria-controls": "console-box",
+    onclick: () => {
+      box.scrollTop = box.scrollHeight;
+      updateConsoleJump(box);
+    },
+  }, solarIcon("alt-arrow-down-linear"));
+  const viewport = el("div", { class: "console-viewport" }, box, jumpToLatest);
+  box.addEventListener("scroll", () => updateConsoleJump(box), { passive: true });
   const search = el("input", { class: "page-search", type: "search", value: S.consoleSearch, placeholder: "Search buffer", "aria-label": "Search console buffer" });
-  const input = el("input", { placeholder: can("server.console.use") ? (stopped ? "Start the server to send commands" : "Command, for example: say hello") : "Read-only console", spellcheck: "false", autocomplete: "off" });
-  if (!can("server.console.use") || stopped) input.disabled = true;
+  const input = el("input", { "aria-label": "Console command", spellcheck: "false", autocomplete: "off" });
   search.addEventListener("input", () => { S.consoleSearch = search.value; renderConsoleLines(box); });
   const filter = pageFilterMenu("Filter console", [
     ["all", "All lines"],
@@ -2452,7 +4038,7 @@ async function pageConsole(main) {
     }
     if (e.key !== "Enter" || !input.value.trim()) return;
     const cmd = input.value.trim(); input.value = "";
-    S.commandHistory.push(cmd);
+    if (!/^\/?(?:discovery\s+link|password)\b/i.test(cmd)) S.commandHistory.push(cmd);
     S.commandHistoryAt = -1;
     try { await api("/server/command", { method: "POST", json: { command: cmd } }); }
     catch (err) { toast(err.message, "err"); }
@@ -2465,6 +4051,7 @@ async function pageConsole(main) {
     S.consoleWrap = !S.consoleWrap;
     const actionLabel = S.consoleWrap ? "Disable text wrapping" : "Wrap text";
     box.classList.toggle("is-wrapped", S.consoleWrap);
+    updateConsoleJump(box);
     mobileWrapButton.classList.toggle("is-active", S.consoleWrap);
     desktopWrapButton.classList.toggle("is-on", S.consoleWrap);
     [mobileWrapButton, desktopWrapButton].forEach((button) => {
@@ -2492,10 +4079,13 @@ async function pageConsole(main) {
   el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
   el("span", { class: "bot-power-label" }, S.consoleWrap ? "On" : "Off"));
   main.append(
-    pageHeader("Console", "Live Minecraft output and command entry for the active server.", [renderStatusPillNode(), lifecycleButtons(true, "console")]),
+    pageHeader("Console", null, [lifecycleButtons(true, "console")]),
+    el("div", { id: "eula-region" }, eulaNotice(S.status.eula)),
+    hytaleAuthRegion(),
+    el("div", { id: "diagnostics-region" }),
     el("div", { class: "console-shell" },
       el("div", { class: "console-toolbar" },
-        el("div", { class: "page-search-filter-controls console-search-controls" }, search, filter),
+        el("div", { class: "page-search-filter-controls" }, search, filter),
         el("button", {
           class: "btn ghost console-icon-control",
           "aria-label": S.consolePaused ? "Resume console" : "Pause console",
@@ -2507,19 +4097,32 @@ async function pageConsole(main) {
           try { await navigator.clipboard.writeText(S.consoleLines.join("\n")); toast("Console buffer copied", "ok", "copy-linear"); }
           catch { toast("Copy failed in this browser", "err", "copy-linear"); }
         } }, "Copy"),
-        el("button", { class: "btn ghost console-clear-control", onclick: () => { S.consoleHistoryRequest++; box.innerHTML = ""; S.consoleLines = []; } }, "Clear"),
+        el("button", { class: "btn ghost console-clear-control", onclick: () => { S.consoleHistoryRequest++; box.innerHTML = ""; S.consoleLines = []; updateConsoleJump(box); } }, "Clear"),
         el("span", { class: "console-wrap-desktop-group" },
           el("span", { class: "console-wrap-desktop-label" }, "Wrap text"),
           desktopWrapButton)),
-      box,
+      viewport,
       el("div", { class: "console-input" },
         input,
-        can("server.console.use") && !stopped ? [
-          el("button", { class: "btn ghost", onclick: () => sendQuick("list") }, "list"),
-          el("button", { class: "btn ghost", onclick: () => sendQuick("save-all") }, "save-all"),
-        ] : null)));
+        can("server.console.use") ? el("div", { class: "console-quick-commands" },
+          quickCommands.map((cmd) => el("button", { class: "btn ghost", onclick: () => sendQuick(cmd) }, cmd)),
+        ) : null)));
+  syncConsoleControls();
   box.scrollTop = box.scrollHeight;
+  updateConsoleJump(box);
   loadConsoleHistory(box);
+}
+
+function consoleAtBottom(box) {
+  return box.scrollHeight - box.scrollTop - box.clientHeight <= 1;
+}
+
+function updateConsoleJump(box) {
+  const button = box.nextElementSibling;
+  if (!button) return;
+  const atBottom = consoleAtBottom(box);
+  if (atBottom && document.activeElement === button) box.focus({ preventScroll: true });
+  button.hidden = atBottom;
 }
 
 async function loadConsoleHistory(box) {
@@ -2528,7 +4131,7 @@ async function loadConsoleHistory(box) {
   try {
     const d = await api(`/server/console/history?limit=${CONSOLE_LINE_LIMIT}`);
     if (requestId !== S.consoleHistoryRequest || S.page !== "console") return;
-    const history = Array.isArray(d.lines) ? d.lines : [];
+    const history = (Array.isArray(d) ? d : d.lines || []).slice(-CONSOLE_LINE_LIMIT);
     const liveTail = S.consoleLines.slice(liveStart);
     S.consoleLines = trimConsoleLines(history.concat(liveTail));
     const target = box && box.isConnected ? box : $("#console-box");
@@ -2536,11 +4139,13 @@ async function loadConsoleHistory(box) {
     renderConsoleLines(target);
     if (!S.consoleLines.length) renderConsolePlaceholder(target, "No console history yet.");
     if (!S.consolePaused) target.scrollTop = target.scrollHeight;
+    updateConsoleJump(target);
   } catch (err) {
     console.warn("Console history unavailable:", err);
     const target = box && box.isConnected ? box : $("#console-box");
     if (target && !S.consoleLines.length) renderConsolePlaceholder(target, "Console history unavailable.");
   }
+  refreshDiagnostics();
 }
 
 function consoleLineNode(line) {
@@ -2558,6 +4163,7 @@ function renderConsoleLines(box) {
     box.append(consoleLineNode(line));
   }
   if ((q || S.consoleFilterMode !== "all") && !box.childNodes.length) renderConsolePlaceholder(box, "No matching console lines.");
+  updateConsoleJump(box);
 }
 
 function consoleLineMatchesFilter(line, query = (S.consoleSearch || "").toLowerCase()) {
@@ -2566,8 +4172,14 @@ function consoleLineMatchesFilter(line, query = (S.consoleSearch || "").toLowerC
   if (S.consoleFilterMode === "errors") return /ERROR|SEVERE|FATAL/i.test(text);
   if (S.consoleFilterMode === "warnings") return /WARN(?:ING)?/i.test(text);
   if (S.consoleFilterMode === "info") return /(?:\[|\/)INFO(?:\]|:)/i.test(text);
-  if (S.consoleFilterMode === "players") return /joined the game|left the game|logged in with entity id|lost connection:/i.test(text);
-  if (S.consoleFilterMode === "chat") return /(?:\]:|\[CHAT\])\s*(?:\[Not Secure\]\s*)?<[^>]+>\s+/i.test(text);
+  if (S.consoleFilterMode === "players") {
+    if (currentGameType() === "terraria-vanilla") return /^(?:: )?[^<>\[\]:\p{C}]{1,20} has (joined|left)\.$/u.test(text);
+    return /joined the game|left the game|logged in with entity id|lost connection:|\[World\|[^\]]+\] Player '.+' joined world |\[Universe\|P\] Removing player '/i.test(text);
+  }
+  if (S.consoleFilterMode === "chat") {
+    return /(?:\]:|\[CHAT\])\s*(?:\[Not Secure\]\s*)?(?:<[^>]+>|\[Server\])\s+/i.test(text)
+      || /^(?:\[[^\]]*\bINFO\]\s+)?\[Server\]\s+/i.test(text);
+  }
   return true;
 }
 
@@ -2581,24 +4193,62 @@ function appendConsoleLine(line) {
   if (!box) return;
   if (!consoleLineMatchesFilter(line)) return;
   if (box.querySelector(".console-placeholder")) box.innerHTML = "";
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const atBottom = consoleAtBottom(box);
   box.append(consoleLineNode(line));
   while (box.childNodes.length > CONSOLE_LINE_LIMIT) box.firstChild.remove();
   if (!S.consolePaused && atBottom) box.scrollTop = box.scrollHeight;
+  updateConsoleJump(box);
 }
 
-// ----- players --------------------------------------------------------------
+
 async function pagePlayers(main) {
+  const serverId = S.selectedServerId;
   const d = await api("/players");
-  const players = d.players || [];
-  setOnlinePlayerCount(players);
+  if (!main.isConnected || S.page !== "players" || S.selectedServerId !== serverId) return;
+  const server = S.servers.find((entry) => entry.id === serverId);
+  const hytale = server && serverGameType(server) === "hytale";
+  const terraria = server && serverGameType(server) === "terraria-vanilla";
+  const manageByUsername = server && (hytale || serverGameType(server).startsWith("minecraft-java-")) && can("server.players.manage");
+  let players = [];
+  const counts = el("div", { class: "toolbar" });
+  const warning = el("p", { class: "muted", role: "status" });
   const search = el("input", { class: "page-search", type: "search", placeholder: "Search players", "aria-label": "Search players" });
   const tbody = el("tbody");
+  let request = 0;
+  const isCurrent = () => tbody.isConnected && S.page === "players" && S.selectedServerId === serverId;
+  const refresh = async () => {
+    if (!isCurrent()) return;
+    const id = ++request;
+    try {
+      const data = await api("/players");
+      if (isCurrent() && request === id) update(data);
+    } catch (err) {
+      if (isCurrent() && request === id) toast(err.message, "err");
+    }
+  };
+  tbody.addEventListener("refresh", refresh);
+  const afterAction = (result) => {
+    if (!hytale && !terraria) return draw();
+    // A running Hytale server persists commands asynchronously. Only show
+    // badges reported by the server, including when profile lookup fails.
+    if (result.saved_for_next_start || DEMO_MODE) return refresh();
+    for (const delay of [500, 2500]) setTimeout(refresh, delay);
+  };
+  const update = (data) => {
+    players = data.players || [];
+    setOnlinePlayerCount(players);
+    counts.replaceChildren(
+      serverStatusBadge("running", { label: `${players.filter((p) => p.online).length} Online` }),
+      serverStatusBadge("observed", { label: `${players.filter((p) => !hytale || p.first_seen_at).length} Observed` }));
+    warning.textContent = data.access_warning || "";
+    warning.hidden = !data.access_warning;
+    draw();
+  };
   let filterMode = "name-asc";
   const byName = (a, b) => String(a.username || "").localeCompare(String(b.username || ""), undefined, { sensitivity: "base" });
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    let visible = players.filter((p) => !q || String(p.username).toLowerCase().includes(q));
+    let visible = players.filter((p) => !q || String(p.username).toLowerCase().includes(q) || (hytale && p.uuid?.toLowerCase().includes(q)));
     if (filterMode === "online-only") visible = visible.filter((p) => p.online);
     if (filterMode === "offline-only") visible = visible.filter((p) => !p.online);
     if (filterMode === "op-only") visible = visible.filter((p) => p.op);
@@ -2615,7 +4265,7 @@ async function pagePlayers(main) {
       return byName(a, b);
     });
     tbody.innerHTML = "";
-    tbody.append(...(visible.length ? visible.map((player) => playerRow(player, draw)) : [el("tr", {}, el("td", { colspan: "5", class: "muted" }, players.length ? "No matching players." : "No players seen yet."))]));
+    tbody.append(...(visible.length ? visible.map((player) => playerRow(player, server, afterAction)) : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, players.length ? "No matching players." : "No players seen yet."))]));
   };
   const filterModes = [
     ["name-asc", "Name: A-Z"],
@@ -2632,43 +4282,95 @@ async function pagePlayers(main) {
     ["whitelisted-only", "Whitelisted only"],
     ["banned-only", "BANNED only"],
   ];
-  const filterControl = pageFilterMenu("Filter players", filterModes, (value) => {
+  const filterControl = pageFilterMenu("Filter players", terraria ? filterModes.slice(0, -3) : filterModes, (value) => {
     filterMode = value;
     draw();
   }, filterMode);
   search.addEventListener("input", draw);
   main.innerHTML = "";
   main.append(
-    pageHeader("Players", "Observed online and recent players with their server access state.", [
-      el("div", { class: "page-search-filter-controls players-search-controls" }, search, filterControl),
-    ], overviewBackButton()),
-    el("div", { class: "toolbar" },
-      el("span", { class: "status-label running" }, el("span", { class: "status-square" }), players.filter((p) => p.online).length + " Online"),
-      el("span", { class: "status-label" }, el("span", { class: "status-square" }), players.length + " Observed")),
+    pageHeader("Players", terraria ? "Online and recent Terraria characters." : "Observed online and recent players with their server access state.", [
+      el("div", { class: "page-search-filter-controls players-search-controls" }, search, filterControl,
+        manageByUsername ? attachScreenCaption(el("button", {
+          class: "btn small icon-button player-name-action", type: "button",
+          title: "Manage player", "aria-label": "Manage player",
+          onclick: () => playerUsernameAction(server, afterAction),
+        }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), "Manage player") : null),
+    ], overviewBackButton(), "mobile-header-action-row"),
+    counts, warning,
     el("div", { class: "table-wrap players-table" },
       el("table", {},
         el("thead", {}, el("tr", {},
-          el("th", {}, "Player"), el("th", {}, "Status"), el("th", { class: "mobile-hide" }, "Last seen"),
+          el("th", {}, "Player"), el("th", {}, "Status"),
+          el("th", { class: "mobile-hide" }, "First seen"), el("th", { class: "mobile-hide" }, "Last seen"),
           el("th", { class: "mobile-hide player-observed-playtime" }, "Playtime"), el("th", {}, ""))),
         tbody)));
-  draw();
+  update(d);
 }
 
-function playerRow(p, onUpdated) {
+function playerUsernameAction(server, afterAction) {
+  const hytale = serverGameType(server) === "hytale";
+  const actions = { ban: "Ban", whitelist_add: "Whitelist", op: "OP" };
+  const icons = { ban: "lock-keyhole-linear", whitelist_add: "shield-check-linear", op: "key-linear" };
+  const username = el("input", { type: "text", required: "",
+    pattern: hytale ? "[A-Za-z0-9_]{1,32}|[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}" : "[A-Za-z0-9_]{1,16}",
+    autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+  const reason = el("input", { type: "text", placeholder: "Optional" });
+  const reasonRow = el("div", { class: "field-row hidden" }, el("label", {}, "Ban reason", reason));
+  let selectedAction = "";
+  const actionButtons = el("div", { class: "row-actions player-username-actions", role: "group", "aria-label": "Action" },
+    ...Object.entries(actions).map(([value, label]) => el("button", {
+      class: "btn ghost", type: "button", "aria-pressed": "false",
+      onclick: (event) => {
+        selectedAction = value;
+        for (const button of actionButtons.children) {
+          const selected = button === event.currentTarget;
+          button.setAttribute("aria-pressed", String(selected));
+          button.classList.toggle("ghost", !selected);
+          button.classList.toggle("danger", selected && value === "ban");
+          button.classList.toggle("primary", selected && value !== "ban");
+        }
+        reasonRow.classList.toggle("hidden", value !== "ban");
+      },
+    }, solarIcon(icons[value]), label)));
+
+  modal("Manage player", [
+    el("p", { class: "muted" }, `Manage player access for ${server.display_name}. ` + (hytale
+      ? "For someone who hasn't joined yet, use their UUID when granting OP or while the server is stopped."
+      : "Changes made while the server is stopped take effect on its next start.")),
+    el("div", { class: "field-row" }, el("label", {}, hytale ? "Hytale username or UUID" : "Minecraft username", username)),
+    el("div", { class: "field-row" }, el("span", {}, "Action"), actionButtons),
+    reasonRow,
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Apply", "primary", async (close, event) => {
+      username.value = username.value.trim();
+      if (!username.reportValidity()) return;
+      if (!selectedAction) { actionButtons.firstElementChild.focus(); toast("Choose an action", "err"); return; }
+      const name = username.value;
+      const command = selectedAction;
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const result = await api(`/servers/${server.id}/players/action`, { method: "POST", json: {
+          username: name, action: command, reason: command === "ban" ? reason.value.trim() : "",
+        } });
+        if (button.isConnected) close();
+        if (hytale) afterAction(result);
+        toast(result.saved_for_next_start ? `${actions[command]} saved for ${name}` : `${actions[command]} sent for ${name}`, "ok");
+      } catch (error) { toast(error.message, "err"); }
+      finally { button.disabled = false; }
+    }],
+  ]);
+}
+
+function playerRow(p, server, onUpdated) {
+  const hytale = p.hytale || (server && serverGameType(server) === "hytale");
   const fallback = el("span", { class: "player-avatar player-avatar-fallback", "aria-hidden": "true" },
     String(p.username || "?").charAt(0).toUpperCase());
-  const avatar = el("img", {
-    class: "player-avatar",
-    src: getPlayerFaceUrl(p.username),
-    alt: "",
-    width: "32",
-    height: "32",
-    loading: "lazy",
-    decoding: "async",
-    referrerpolicy: "no-referrer",
-    onerror: () => handlePlayerFaceError(avatar, fallback, p.username),
-  });
-  const profileURL = playerNameMCProfileURL(p.uuid, p.username);
+  const terraria = p.terraria || (server && serverGameType(server) === "terraria-vanilla");
+  const avatar = terraria ? fallback : playerFaceImage(p.username, hytale, fallback, 32, "player-avatar");
+  const profileURL = hytale || terraria ? "" : playerNameMCProfileURL(p.uuid, p.username);
   const playerSkin = profileURL
     ? el("a", {
       class: "player-avatar-link",
@@ -2682,6 +4384,7 @@ function playerRow(p, onUpdated) {
   const username = String(p.username || "Unknown");
   const usernameTicker = el("span", {
     class: "player-name-ticker",
+    title: hytale && p.uuid ? p.uuid : username,
     "aria-label": username,
     onpointerenter: () => updatePlayerNameTicker(usernameTicker),
     onfocus: () => updatePlayerNameTicker(usernameTicker),
@@ -2708,9 +4411,10 @@ function playerRow(p, onUpdated) {
           p.banned ? el("span", { class: "player-tag" }, "BANNED") : null),
         el("span", { class: "mobile-only mobile-row-detail player-status" + (p.online ? "" : " is-offline") }, p.online ? "Online" : "Offline")))),
     el("td", {}, el("span", { class: "player-status" + (p.online ? "" : " is-offline") }, p.online ? "Online" : "Offline")),
+    el("td", { class: "mobile-hide" }, fmtTime(p.first_seen_at)),
     el("td", { class: "mobile-hide" }, fmtTime(p.last_seen_at)),
-    el("td", { class: "mobile-hide player-observed-playtime" }, fmtDur(p.observed_playtime_seconds)),
-    el("td", { class: "table-actions" }, can("server.players.manage") ? playerActions(p, onUpdated) : ""));
+    el("td", { class: "mobile-hide player-observed-playtime" }, hytale && !p.first_seen_at ? "—" : fmtDur(p.observed_playtime_seconds)),
+    el("td", { class: "table-actions" }, can("server.players.manage") ? playerActions(p, server, hytale, onUpdated) : ""));
   requestAnimationFrame(() => updatePlayerNameTicker(usernameTicker));
   document.fonts?.ready.then(() => updatePlayerNameTicker(usernameTicker));
   return row;
@@ -2764,33 +4468,34 @@ function pageAccount(main) {
       solarIcon("shield-keyhole-linear"),
       el("div", {},
         el("h3", {}, "No primary workspace assigned"),
-        el("p", { class: "muted" }, `The ${capitalizeFirst(S.me.role)} role currently has no server, activity, or user-management page. An Owner can change the role configuration.`)),
+        el("p", { class: "muted" }, `The ${capitalizeFirst(S.me.role)} role currently has no workspace pages assigned. An Owner can change the role configuration.`)),
       el("div", { class: "actions" },
         el("button", { class: "btn ghost", onclick: () => navigate("security") }, "Account security"),
-        el("button", { class: "btn ghost", onclick: () => navigate("settings") }, "Appearance"))),
+        el("button", { class: "btn ghost", onclick: () => navigate("appearance") }, "Appearance"))),
   );
 }
 
-function getPlayerFaceUrl(username, size = 64) {
+function playerFaceImage(username, hytale, fallback, displaySize, className = "") {
+  // Hyvatar takes usernames. A UUID-only entry has no known name yet.
+  if (hytale && !/^[A-Za-z0-9_]{1,32}$/.test(username || "")) return fallback;
   const name = encodeURIComponent(String(username || "MHF_Steve"));
-  if (DEMO_MODE) return directPlayerFaceUrl(username, size);
-  return `/api/players/avatar?username=${name}&size=${encodeURIComponent(size)}`;
+  const local = hytale ? `/api/players/avatar?game=hytale&username=${name}` : `/api/players/avatar?username=${name}&size=64`;
+  const direct = hytale ? `https://hyvatar.io/render/${name}?size=256&rotate=45` : `https://minotar.net/helm/${name}/64.png`;
+  const image = el("img", {
+    class: hytale ? (className + " hytale-player-face").trim() : className,
+    src: DEMO_MODE ? direct : local, alt: "", width: displaySize, height: displaySize,
+    loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
+    onerror: () => {
+      if (!hytale && !DEMO_MODE && image.src !== direct) image.src = direct;
+      else image.replaceWith(fallback);
+    },
+  });
+  return image;
 }
 
-function directPlayerFaceUrl(username, size = 64) {
-  return `https://minotar.net/helm/${encodeURIComponent(String(username || "MHF_Steve"))}/${size}.png`;
-}
-
-function handlePlayerFaceError(image, fallback, username, size = 64) {
-  if (!DEMO_MODE && !image.dataset.directFallback) {
-    image.dataset.directFallback = "true";
-    image.src = directPlayerFaceUrl(username, size);
-    return;
-  }
-  image.replaceWith(fallback);
-}
-
-function playerActions(p, onUpdated) {
+function playerActions(p, server, hytale, onUpdated) {
+  const terraria = p.terraria || (server && serverGameType(server) === "terraria-vanilla");
+  if (terraria && !p.online) return null;
   const act = (label, apiAction, needsReason, onSuccess = null, buttonStyle = "danger") => () => {
     const reason = el("input", { placeholder: "Reason (optional)" });
     modal(`${label} ${p.username}`,
@@ -2799,18 +4504,23 @@ function playerActions(p, onUpdated) {
        [label, buttonStyle, async (c) => {
          c();
          try {
-           await api("/players/action", { method: "POST", json: { action: apiAction, username: p.username, reason: reason.value || "" } });
-           if (onSuccess) onSuccess();
-           toast(`${label} sent for ${p.username}`, "ok");
+           const path = server ? `/servers/${server.id}/players/action` : "/players/action";
+           const result = await api(path, { method: "POST", json: { action: apiAction, username: hytale && p.uuid ? p.uuid : p.username, reason: reason.value || "" } });
+           if (hytale || terraria) onUpdated(result);
+           else if (onSuccess) onSuccess();
+           toast(result.saved_for_next_start ? `${label} saved for ${p.username}` : `${label} sent for ${p.username}`, "ok");
          } catch (e) { toast(e.message, "err"); }
        }]]);
   };
-  const actions = [
-    p.online ? { slot: "kick", label: "Kick", icon: "close-circle-linear", danger: true, run: act("Kick", "kick", true) } : null,
+  const actions = terraria ? [
+    { slot: "kick", label: "Kick", icon: "sport-shoe-bold", danger: true, run: act("Kick", "kick", false) },
+    { slot: "ban", label: "Ban", icon: "sledgehammer-bold", danger: true, run: act("Ban", "ban", false) },
+  ] : [
+    p.online ? { slot: "kick", label: "Kick", icon: "sport-shoe-bold", danger: true, run: act("Kick", "kick", !hytale) } : null,
     {
       slot: "ban",
       label: p.banned ? "Unban" : "Ban",
-      icon: p.banned ? "check-circle-linear" : "lock-keyhole-linear",
+      icon: p.banned ? "adhesive-plaster-bold" : "sledgehammer-bold",
       danger: !p.banned,
       run: act(p.banned ? "Unban" : "Ban", p.banned ? "pardon" : "ban", !p.banned, () => {
         p.banned = !p.banned;
@@ -2820,7 +4530,7 @@ function playerActions(p, onUpdated) {
     {
       slot: "whitelist",
       label: p.whitelisted ? "Unwhitelist" : "Whitelist",
-      icon: p.whitelisted ? "shield-keyhole-linear" : "shield-check-linear",
+      icon: p.whitelisted ? "shield-cross-bold" : "shield-check-linear",
       run: act(p.whitelisted ? "Unwhitelist" : "Whitelist", p.whitelisted ? "whitelist_remove" : "whitelist_add", false, () => {
         p.whitelisted = !p.whitelisted;
         if (onUpdated) onUpdated();
@@ -2829,7 +4539,7 @@ function playerActions(p, onUpdated) {
     {
       slot: "op",
       label: p.op ? "Deop" : "Op",
-      icon: "key-linear",
+      icon: p.op ? "crown-broken" : "crown-bold",
       danger: p.op,
       run: act(p.op ? "Deop" : "Op", p.op ? "deop" : "op", false, () => {
         p.op = !p.op;
@@ -2837,7 +4547,7 @@ function playerActions(p, onUpdated) {
       }, p.op ? "danger" : "primary"),
     },
   ];
-  const desktop = el("div", { class: "desktop-row-actions player-action-grid" },
+  const desktop = el("div", { class: terraria ? "desktop-row-actions" : "desktop-row-actions player-action-grid" },
     ...actions.map((action) => action
       ? el("button", { class: `btn ghost player-action-${action.slot}`, onclick: action.run },
         action.slot === "whitelist" ? solarIcon(action.icon) : null, action.label)
@@ -2850,7 +4560,7 @@ function playerActions(p, onUpdated) {
   return el("div", { class: "responsive-row-actions" }, desktop, mobile);
 }
 
-// ----- files ----------------------------------------------------------------
+
 let filePath = "";
 let fileEscapeAction = null;
 let fileBrowseRoot = "project";
@@ -2862,10 +4572,25 @@ function currentFileProject() {
 }
 
 function projectServersPath(project) {
-  if (!project || project.external_directory) return "";
-  const fallback = project.slug ? `servers/minecraft-java/modded/${project.slug}` : "";
+  if (!project || project.directory_missing) return "";
+  const fallback = project.slug ? defaultServerStoragePath(serverGameType(project)) + "/" + project.slug : "";
   const directory = String(project.server_directory || fallback).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (project.external_directory) return directory ? "Linked servers/" + directory : "";
   return directory.startsWith("servers/") ? directory.slice("servers/".length) : "";
+}
+
+function registeredServerFolders(path, servers = S.servers) {
+  const prefix = path ? path + "/" : "";
+  const entries = new Map();
+  for (const server of servers) {
+    const directory = projectServersPath(server);
+    if (!directory.startsWith(prefix)) continue;
+    const name = directory.slice(prefix.length).split("/")[0];
+    if (name && !entries.has(name)) {
+      entries.set(name, { name, is_dir: true, mod_time: server.updated_at });
+    }
+  }
+  return Array.from(entries.values());
 }
 
 function projectFolderName(project) {
@@ -2885,8 +4610,8 @@ function appendFileQuery(path, key, value) {
   return `${path}${path.includes("?") ? "&" : "?"}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 }
 
-function fileRequestScope(path = filePath) {
-  if (fileBrowseRoot === "servers") {
+function fileRequestScope(path = filePath, root = fileBrowseRoot, project = currentFileProject()) {
+  if (root === "servers") {
     const match = projectAtServersPath(path);
     if (match) {
       const relative = path.slice(match.directory.length).replace(/^\/+/, "");
@@ -2894,7 +4619,7 @@ function fileRequestScope(path = filePath) {
     }
     return { path, project: null, serversRoot: true, writable: false };
   }
-  return { path, project: currentFileProject(), serversRoot: false, writable: true };
+  return { path, project, serversRoot: false, writable: true };
 }
 
 function fileScopeEndpoint(endpoint, scope) {
@@ -2903,9 +4628,9 @@ function fileScopeEndpoint(endpoint, scope) {
   return serverScopedPath(endpoint);
 }
 
-function filePathEndpoint(endpoint, path) {
-  const scope = fileRequestScope(path);
-  return { scope, url: appendFileQuery(fileScopeEndpoint(endpoint, scope), "path", scope.path) };
+function filePathEndpoint(endpoint, path, scope = fileRequestScope(path)) {
+  const pathWithQuery = appendFileQuery(fileScopeEndpoint(endpoint, scope), "path", scope.path);
+  return { scope, url: DEMO_MODE ? pathWithQuery : selectedServerAPIPath(pathWithQuery) };
 }
 
 function parentFileLocation(path) {
@@ -2924,19 +4649,19 @@ function fileContextSubtitle(scope) {
     return el("span", { class: "project-context" },
       el("strong", { class: "project-context-state" }, state),
       " project “",
-      el("span", { class: "project-context-name" }, scope.project.display_name),
+      el("a", { class: "project-context-name", href: "#servers", onclick: (event) => { event.preventDefault(); navigate("servers", { serverTargetId: scope.project.id }); } }, scope.project.display_name),
       "”.");
   }
   return "Browsing outside of project.";
 }
 
 function activeProjectFilesButton(main, scope) {
-  const activeProject = S.servers.find((server) => server.id === S.activeId);
+  const activeProject = S.servers.find((server) => server.id === S.selectedServerId);
   if (!activeProject || scope.project?.id === activeProject.id) return null;
   return el("button", {
     class: "btn ghost small file-active-project-button",
     type: "button",
-    title: `Back to active project: ${activeProject.display_name}`,
+    title: `Back to selected server: ${activeProject.display_name}`,
     onclick: () => {
       S.managedServerId = activeProject.id;
       filePath = "";
@@ -2945,7 +4670,7 @@ function activeProjectFilesButton(main, scope) {
       S.pendingFileOpen = null;
       pageFiles(main, "", "project");
     },
-  }, solarIcon("arrow-left-linear"), "Active");
+  }, solarIcon("arrow-left-linear"), "Selected server");
 }
 
 const FILE_ICON_GROUPS = [
@@ -2985,12 +4710,50 @@ function fileIconName(entry) {
   return "document-text-linear";
 }
 
-function fileIdentity(entry, modified = "") {
+function fileIdentity(entry, modified = "", icon = fileIconName(entry)) {
   return el("span", { class: "file-identity" },
-    el("span", { class: "file-type-icon", "aria-hidden": "true" }, solarIcon(fileIconName(entry))),
+    el("span", { class: "file-type-icon", "aria-hidden": "true" }, solarIcon(icon)),
     el("span", { class: "file-identity-copy" },
       el("span", { class: "file-name" }, entry.name),
       modified ? el("small", { class: "file-modified-mobile mobile-only" }, modified) : null));
+}
+
+function bindFileDirectoryDrop(surface, hint, canUpload, queueFiles) {
+  let dragDepth = 0;
+  const isFileDrag = (event) => event.dataTransfer?.types.includes("Files");
+  const showDropTarget = (visible) => {
+    surface.classList.toggle("is-file-drop-target", visible);
+    hint.hidden = !visible;
+  };
+  surface.addEventListener("dragenter", (event) => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    showDropTarget(canUpload());
+  });
+  surface.addEventListener("dragover", (event) => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    const allowed = canUpload();
+    event.dataTransfer.dropEffect = allowed ? "copy" : "none";
+    showDropTarget(allowed);
+  });
+  surface.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) showDropTarget(false);
+  });
+  surface.addEventListener("drop", (event) => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    showDropTarget(false);
+    if (!canUpload()) return;
+    if (Array.from(event.dataTransfer.items).some((item) => item.webkitGetAsEntry?.()?.isDirectory)) {
+      toast("Drop individual files, or zip the folder first.", "err");
+      return;
+    }
+    queueFiles(Array.from(event.dataTransfer.files));
+  });
 }
 
 async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
@@ -3001,22 +4764,43 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     S.pendingFileOpen = null;
     return openFile(main, pending.path, pending.returnTo);
   }
+  let project = currentFileProject();
   if (root === "servers") {
     const projectMatch = projectAtServersPath(path);
     if (projectMatch) {
-      S.managedServerId = projectMatch.project.id;
+      project = projectMatch.project;
       path = path.slice(projectMatch.directory.length).replace(/^\/+/, "");
       root = "project";
     }
   }
+  const scope = fileRequestScope(path, root, project);
+  const directoryRequest = filePathEndpoint("/files", path, scope);
+  main.fileOpenRequest = null;
+  const previousDirectoryRequest = main.fileDirectoryRequest;
+  main.fileDirectoryRequest = directoryRequest;
+  let entries;
+  try {
+    // The folders above projects come from the server list. Only ask the
+    // Files API for paths inside a registered server's own directory.
+    entries = scope.serversRoot ? registeredServerFolders(path) : await api(directoryRequest.url);
+  } catch (err) {
+    if (!main.isConnected || main.fileDirectoryRequest !== directoryRequest) return;
+    main.fileDirectoryRequest = previousDirectoryRequest;
+    if (previousDirectoryRequest) {
+      toast(err.message, "err");
+      return;
+    }
+    throw err;
+  }
+  if (!main.isConnected || main.fileDirectoryRequest !== directoryRequest) return;
   filePath = path;
   fileBrowseRoot = root;
+  if (scope.project) S.managedServerId = scope.project.id;
   const parentLocation = parentFileLocation(path);
   fileEscapeAction = parentLocation
     ? () => pageFiles(main, parentLocation.path, parentLocation.root)
     : null;
-  const directoryRequest = filePathEndpoint("/files", path);
-  const entries = await api(directoryRequest.url);
+  clearScreenCaption(main);
   main.innerHTML = "";
   let selectionMode = false;
   const selectedPaths = new Map();
@@ -3042,18 +4826,75 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
   const locationBar = el("div", { class: "file-location-bar" },
     crumbs,
     activeProjectFilesButton(main, directoryRequest.scope));
+  const surface = el("div", { class: "file-directory" });
+  const dropHint = el("div", { class: "file-drop-hint", hidden: "", "aria-hidden": "true" },
+    el("span", {}, solarIcon("upload-linear"), "Drop files to upload here"));
+  const uploadStatus = el("p", { class: "file-upload-status muted", role: "status" });
   const upInput = el("input", { type: "file", multiple: true, style: "display:none" });
-  upInput.addEventListener("change", async () => {
+  const uploadScope = directoryRequest.scope;
+  const writable = uploadScope.writable && !!uploadScope.project?.id;
+  const uploadURL = appendFileQuery(fileScopeEndpoint("/files/upload", uploadScope), "path", uploadScope.path);
+  const uploadButton = el("button", {
+    class: "btn",
+    type: "button",
+    title: writable ? "Upload" : "Upload is available inside a project",
+    disabled: writable ? null : "",
+    onclick: () => upInput.click(),
+  }, solarIcon("upload-linear"), "Upload");
+  let uploading = false;
+  const isCurrentDirectory = () => surface.isConnected && !main.fileOpenRequest && main.fileDirectoryRequest === directoryRequest;
+  const canUpload = () => writable && !uploading && isCurrentDirectory();
+  const uploadFiles = async (files) => {
+    if (!canUpload()) return;
+    uploading = true;
+    uploadButton.disabled = true;
+    const countLabel = files.length === 1 ? "1 file" : `${files.length} files`;
+    uploadStatus.textContent = `Uploading ${countLabel}…`;
     const fd = new FormData();
-    for (const f of upInput.files) fd.append("file", f);
+    for (const file of files) fd.append("file", file);
     try {
-      const uploadScope = fileRequestScope(path);
-      const uploadURL = appendFileQuery(fileScopeEndpoint("/files/upload", uploadScope), "path", uploadScope.path);
-      await fetch("/api" + uploadURL,
-        { method: "POST", body: fd, headers: { "X-Bonghos-CSRF": csrfToken }, credentials: "same-origin" });
-      toast("Uploaded", "ok"); pageFiles(main, path, fileBrowseRoot);
+      const result = await api(uploadURL, { method: "POST", body: fd });
+      const saved = result?.saved?.length || 0;
+      if (saved !== files.length) throw new Error(`Uploaded ${saved} of ${countLabel}. Check the directory before retrying.`);
+      toast(`Uploaded ${countLabel}`, "ok");
     } catch (e) { toast(e.message, "err"); }
+    finally {
+      uploading = false;
+      uploadButton.disabled = false;
+      uploadStatus.textContent = "";
+    }
+    if (isCurrentDirectory()) {
+      try { await pageFiles(main, path, root); }
+      catch (e) { toast(`Could not refresh the directory: ${e.message}`, "err"); }
+    }
+  };
+  const queueFiles = (files) => {
+    if (!files.length || !canUpload()) return;
+    const names = new Set(files.map((file) => file.name));
+    if (names.size !== files.length) {
+      toast("Choose files with unique names.", "err");
+      return;
+    }
+    const conflicts = (entries || []).filter((entry) => names.has(entry.name));
+    if (conflicts.some((entry) => entry.is_dir)) {
+      toast("A folder already uses one of these file names.", "err");
+      return;
+    }
+    if (conflicts.length) {
+      const message = conflicts.length === 1
+        ? `Replace “${conflicts[0].name}” in this directory?`
+        : `Replace ${conflicts.length} existing files in this directory?`;
+      confirmModal("Replace existing files?", message, "Replace and upload", () => uploadFiles(files));
+      return;
+    }
+    uploadFiles(files);
+  };
+  upInput.addEventListener("change", () => {
+    const files = Array.from(upInput.files);
+    upInput.value = "";
+    queueFiles(files);
   });
+  bindFileDirectoryDrop(surface, dropHint, canUpload, queueFiles);
   const entryPath = (entry) => (path ? path + "/" : "") + entry.name;
   const syncRenderedSelection = (rel) => {
     const row = renderedFileRows.get(rel);
@@ -3309,6 +5150,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
       ? visible.map((entry, index) => fileRow(entry, index))
       : [el("tr", { class: "file-empty-row" }, el("td", { colspan: "4", class: "muted file-empty-cell" }, (entries || []).length ? "No matching files." : "Empty directory"))];
     if (parentLocation) rows.unshift(parentRow());
+    clearScreenCaption(tbody);
     tbody.replaceChildren(...rows);
     updateSelectionUI();
   };
@@ -3343,19 +5185,14 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     },
   });
   nameHeader = el("th", {}, el("span", { class: "file-name-heading" }, selectAllInput, "Name"));
-  bulkCopyButton.addEventListener("click", () => fileDestinationPicker(main, path, selectedPaths, "copy"));
-  bulkMoveButton.addEventListener("click", () => fileDestinationPicker(main, path, selectedPaths, "move"));
+  bulkCopyButton.addEventListener("click", () => fileDestinationPicker(main, path, selectedPaths.keys(), "copy"));
+  bulkMoveButton.addEventListener("click", () => fileDestinationPicker(main, path, selectedPaths.keys(), "move"));
   bulkDeleteButton.addEventListener("click", () => bulkDeleteEntries(main, path, selectedPaths));
   const createMenu = fileCreateMenu(main, path, directoryRequest.scope.writable);
   const subtitle = fileContextSubtitle(directoryRequest.scope);
   const headerActions = [
     el("div", { class: "page-search-filter-controls" }, search, filter),
-    el("button", {
-      class: "btn",
-      title: directoryRequest.scope.writable ? "Upload" : "Upload is available inside a project",
-      disabled: directoryRequest.scope.writable ? null : "disabled",
-      onclick: () => upInput.click(),
-    }, solarIcon("upload-linear"), "Upload"),
+    uploadButton,
     el("div", { class: "file-select-create-group" }, selectButton, createMenu),
     upInput,
   ];
@@ -3363,11 +5200,14 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     el("table", {},
       el("thead", {}, el("tr", {}, nameHeader, el("th", { class: "file-size-column" }, "Size"), el("th", { class: "mobile-hide" }, "Modified"), el("th", {}, ""))),
       tbody));
-  main.append(
-    pageHeader("Files", subtitle, headerActions, managedPageBackButton()),
+  surface.append(
+    dropHint,
+    pageHeader("Files", subtitle, headerActions, managedPageBackButton(), "mobile-header-action-row"),
     locationBar,
+    uploadStatus,
     selectionBar,
     fileList);
+  main.append(surface);
   draw();
 }
 
@@ -3376,26 +5216,38 @@ function fileActions(main, path, entry, writable = true) {
   const download = !entry.is_dir ? "/api" + filePathEndpoint("/files/download", rel).url : "";
   const editItems = () => writable ? [
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => renameEntry(main, path, entry.name) }, solarIcon("pen-new-square-linear"), "Rename"),
+    ...(!entry.is_dir ? [el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+      onclick: () => fileDestinationPicker(main, path, [rel], "copy", entry),
+    }, solarIcon("copy-linear"), "Copy")] : []),
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => fileDestinationPicker(main, path, [rel], "move", entry) }, solarIcon("folder-open-linear"), "Move"),
     el("button", { class: "action-menu-item danger", type: "button", role: "menuitem", onclick: () => deleteEntry(main, path, entry.name) }, solarIcon("trash-bin-trash-linear"), "Delete"),
   ] : [];
-  const desktopEditItems = editItems();
+  const actionsMenu = (items, className = "") => {
+    const menu = overflowActionsMenu(`Actions for ${entry.name}`, items, className);
+    if (menu) attachScreenCaption($(".action-menu-trigger", menu), "More actions");
+    return menu;
+  };
   const desktop = el("div", { class: "row-actions desktop-row-actions" },
-    download ? el("a", {
+    download ? attachScreenCaption(el("a", {
       class: "btn ghost small icon-button file-desktop-download",
-      href: download, title: "Download", "aria-label": `Download ${entry.name}`,
-    }, solarIcon("download-linear")) : "",
-    desktopEditItems.length ? overflowActionsMenu(`Edit ${entry.name}`, desktopEditItems) : "");
+      href: download, "aria-label": `Download ${entry.name}`,
+    }, solarIcon("download-linear")), "Download") : null,
+    actionsMenu(editItems()));
   const mobileItems = download ? [el("a", {
     class: "action-menu-item", role: "menuitem",
     href: download, title: "Download", "aria-label": `Download ${entry.name}`,
   }, solarIcon("download-linear"), "Download"), ...editItems()] : editItems();
   if (!mobileItems.length && !download) return "";
   return el("div", { class: "responsive-row-actions" }, desktop,
-    mobileItems.length ? overflowActionsMenu(`Actions for ${entry.name}`, mobileItems, "mobile-row-actions") : "");
+    actionsMenu(mobileItems, "mobile-row-actions"));
 }
 
 function openFile(main, rel, returnTo = null) {
-  if (isPreviewableImage(rel)) return openFileImagePreview(main, rel, returnTo);
+  if (isPreviewableImage(rel)) {
+    main.fileOpenRequest = null;
+    main.fileDirectoryRequest = null;
+    return openFileImagePreview(main, rel, returnTo);
+  }
   return openFileEditor(main, rel, returnTo);
 }
 
@@ -3425,7 +5277,7 @@ function openFileImagePreview(main, rel, returnTo = null) {
   fileEscapeAction = back;
   main.innerHTML = "";
   main.append(
-    el("div", { class: "toolbar" },
+    el("div", { class: "toolbar file-viewer-toolbar" },
       el("h1", { class: "mono", style: "font-size:1rem" }, rel),
       el("div", { class: "spacer" }),
       el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("folder-open-linear"), "Back"),
@@ -3434,20 +5286,36 @@ function openFileImagePreview(main, rel, returnTo = null) {
 }
 
 async function openFileEditor(main, rel, returnTo = null) {
+  const request = {};
+  main.fileOpenRequest = request;
+  const isCurrent = () => main.isConnected && main.fileOpenRequest === request;
   const fileRequest = filePathEndpoint("/files/content", rel);
   let data;
   try { data = await api(fileRequest.url); }
-  catch (e) { toast(e.message, "err"); return; }
+  catch (e) {
+    if (isCurrent()) {
+      main.fileOpenRequest = null;
+      toast(e.message, "err");
+    }
+    return;
+  }
+  if (!isCurrent()) return;
+  main.fileOpenRequest = null;
+  main.fileDirectoryRequest = null;
   main.innerHTML = "";
-  const ta = el("textarea", {
-    class: "editor" + (S.fileEditorWrap ? " is-wrapped" : ""),
-    spellcheck: "false", wrap: S.fileEditorWrap ? "soft" : "off",
-    readonly: fileRequest.scope.writable ? null : "readonly",
-  });
-  ta.value = data.content;
+  const editor = window.BonghosEditor.create(rel, data.content);
+  const ta = editor.textarea;
+  ta.readOnly = !fileRequest.scope.writable;
+  const syncEditorWrap = () => {
+    editor.element.querySelector('.editor-surface').classList.toggle('is-wrapped', S.fileEditorWrap);
+    ta.classList.toggle('is-wrapped', S.fileEditorWrap);
+    ta.setAttribute('wrap', S.fileEditorWrap ? 'soft' : 'off');
+  };
+  syncEditorWrap();
   let baseline = data.content;
   const toggleEditorWrap = () => {
     S.fileEditorWrap = !S.fileEditorWrap;
+    syncEditorWrap();
     const actionLabel = S.fileEditorWrap ? "Disable text wrapping" : "Wrap text";
     ta.classList.toggle("is-wrapped", S.fileEditorWrap);
     ta.setAttribute("wrap", S.fileEditorWrap ? "soft" : "off");
@@ -3478,6 +5346,11 @@ async function openFileEditor(main, rel, returnTo = null) {
   },
   el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
   el("span", { class: "bot-power-label" }, S.fileEditorWrap ? "On" : "Off"));
+  editor.element.querySelector(".editor-controls").append(
+    el("span", { class: "file-editor-wrap-desktop-group" },
+      el("span", { class: "file-editor-wrap-desktop-label" }, "Wrap text"),
+      desktopWrapButton),
+    mobileWrapButton);
   const finishLeaving = () => {
     if (returnTo?.page === "configuration") {
       fileEscapeAction = null;
@@ -3495,15 +5368,20 @@ async function openFileEditor(main, rel, returnTo = null) {
   };
   fileEscapeAction = leaveEditor;
   main.append(
-    el("div", { class: "toolbar" },
+    el("div", { class: "toolbar file-viewer-toolbar" },
       el("h1", { class: "mono", style: "font-size:1rem" }, rel),
       fileRequest.scope.writable ? null : el("span", { class: "tag" }, "Read only"),
       el("div", { class: "spacer" }),
-      el("span", { class: "file-editor-wrap-desktop-group" },
-        el("span", { class: "file-editor-wrap-desktop-label" }, "Wrap text"),
-        desktopWrapButton),
-      mobileWrapButton,
-      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: leaveEditor }, solarIcon("folder-open-linear"), "Back"),
+      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: leaveEditor }, solarIcon("arrow-left-linear"), "Back"),
+      DEMO_MODE ? el("button", { class: "btn ghost", type: "button", title: "Download saved file", onclick: () => {
+        const url = URL.createObjectURL(new Blob([baseline], { type: "text/plain;charset=utf-8" }));
+        const link = el("a", { href: url, download: rel.split("/").pop() || "file" });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } }, solarIcon("download-linear"), "Download") : el("a", {
+        class: "btn ghost", href: "/api" + filePathEndpoint("/files/download", rel).url,
+        download: rel.split("/").pop() || "file", title: "Download saved file",
+      }, solarIcon("download-linear"), "Download"),
       fileRequest.scope.writable ? el("button", { class: "btn primary", title: "Save file", onclick: async () => {
         try {
           await api(fileScopeEndpoint("/files/content", fileRequest.scope), { method: "POST", json: { path: fileRequest.scope.path, content: ta.value } });
@@ -3511,7 +5389,7 @@ async function openFileEditor(main, rel, returnTo = null) {
           toast("Saved (a .bonghos-backup copy of important files is kept)", "ok");
         } catch (e) { toast(e.message, "err"); }
       } }, solarIcon("diskette-linear"), "Save") : null),
-    ta);
+    editor.element);
 }
 
 function fileCreateMenu(main, path, writable) {
@@ -3524,11 +5402,11 @@ function fileCreateMenu(main, path, writable) {
       class: "action-menu-item", type: "button", role: "menuitem",
       onclick: () => newFilePrompt(main, path),
     }, solarIcon("document-text-linear"), "New file"),
-  ], "file-create-menu", el("span", { class: "file-create-plus", "aria-hidden": "true" }, "+"));
+  ], "file-create-menu", el("span", { class: "button-plus", "aria-hidden": "true" }, "+"));
   const trigger = menu.querySelector(".action-menu-trigger");
   trigger.classList.remove("ghost");
   trigger.disabled = !writable;
-  trigger.title = writable ? "Create" : "Create is available inside a project";
+  attachScreenCaption(trigger, writable ? "Create" : "Create is available inside a project");
   return menu;
 }
 
@@ -3550,99 +5428,118 @@ function newFilePrompt(main, path) {
   ]);
 }
 
-function fileDestinationPicker(main, path, selectedPaths, operation) {
+function fileDestinationPicker(main, path, selectedPaths, operation, singleEntry = null) {
   const scope = fileRequestScope(path);
-  if (!scope.writable || !scope.project || !selectedPaths.size) return;
+  if (!scope.writable || !scope.project) return;
   const sourceProject = scope.project;
-  const sources = [...selectedPaths.keys()].map((rel) => fileRequestScope(rel).path);
+  const sources = [...selectedPaths].map((rel) => fileRequestScope(rel).path);
+  if (!sources.length) return;
   const sourceServersPath = projectServersPath(sourceProject);
-  let destinationServersPath = sourceServersPath
-    ? [sourceServersPath, scope.path].filter(Boolean).join("/")
-    : "";
-  let destinationProject = sourceServersPath ? sourceProject : null;
-  let destination = sourceServersPath ? scope.path : "";
+  const projectOnly = !sourceServersPath;
+  const initialPath = [sourceServersPath, scope.path].filter(Boolean).join("/");
+  let destinationProject;
+  let destination;
   const destinationLabel = el("span", { class: "mono" });
   const crumbs = el("div", { class: "breadcrumb file-picker-breadcrumb" });
   const folders = el("div", { class: "file-destination-list" });
   let confirmDestinationButton;
   let renderVersion = 0;
-  const renderDestination = async (nextServersPath = "") => {
+  let submitting = false;
+  let browsePath = initialPath;
+  const sourceBrowsePath = [sourceServersPath, sources[0]].filter(Boolean).join("/");
+  const insideSource = (target) => singleEntry?.is_dir && (target === sourceBrowsePath || target.startsWith(sourceBrowsePath + "/"));
+  const renderDestination = async (nextPath = "") => {
     const version = ++renderVersion;
-    destinationServersPath = String(nextServersPath || "").replace(/^\/+|\/+$/g, "");
-    const projectMatch = projectAtServersPath(destinationServersPath);
-    destinationProject = projectMatch?.project || null;
-    destination = projectMatch
-      ? destinationServersPath.slice(projectMatch.directory.length).replace(/^\/+/, "")
-      : "";
+    browsePath = String(nextPath).replace(/^\/+|\/+$/g, "");
+    const projectMatch = projectOnly ? null : projectAtServersPath(browsePath);
+    const browsingProject = projectOnly ? sourceProject : projectMatch?.project;
+    const otherProject = singleEntry && browsingProject && browsingProject.id !== sourceProject.id;
+    destinationProject = otherProject ? null : browsingProject;
+    destination = projectOnly ? browsePath : (projectMatch ? browsePath.slice(projectMatch.directory.length).replace(/^\/+/, "") : "");
     if (confirmDestinationButton) {
       const sameFolder = destinationProject
         && String(destinationProject.id) === String(sourceProject.id)
         && destination === scope.path;
-      confirmDestinationButton.disabled = !destinationProject || sameFolder;
-      confirmDestinationButton.title = !destinationProject
+      confirmDestinationButton.disabled = submitting || !destinationProject || sameFolder || insideSource(browsePath);
+      confirmDestinationButton.title = otherProject ? "Choose a folder in the source server" : !destinationProject
         ? "Open a managed project to choose a destination"
         : (sameFolder ? "Choose a different destination folder" : `${operation === "copy" ? "Copy" : "Move"} here`);
     }
     destinationLabel.textContent = !destinationProject
-      ? (destinationServersPath ? `Servers/${destinationServersPath} (read only)` : "Servers (read only)")
+      ? (browsePath ? `Servers/${browsePath} (read only)` : "Servers (read only)")
       : (destination ? `${destinationProject.display_name}/${destination}` : destinationProject.display_name);
     crumbs.innerHTML = "";
-    crumbs.append(el("span", { onclick: () => renderDestination("") }, "Servers"));
+    crumbs.append(el("span", { onclick: () => renderDestination("") }, projectOnly ? projectFolderName(sourceProject) : "Servers"));
     let acc = "";
-    for (const part of destinationServersPath.split("/").filter(Boolean)) {
+    for (const part of browsePath.split("/").filter(Boolean)) {
       acc += (acc ? "/" : "") + part;
       const target = acc;
       crumbs.append(" / ", el("span", { onclick: () => renderDestination(target) }, part));
     }
-    folders.replaceChildren(el("p", { class: "muted" }, "Loading folders…"));
+    const rows = [];
+    if (browsePath) {
+      const parent = browsePath.split("/").slice(0, -1).join("/");
+      rows.push(el("button", { class: "file-destination-row", type: "button", onclick: () => renderDestination(parent) },
+        solarIcon("folder-linear"), el("span", { class: "mono" }, "..")));
+    }
+    folders.replaceChildren(...rows, el("p", { class: "muted" }, "Loading folders…"));
     try {
-      const destinationScope = destinationProject
-        ? { project: destinationProject, serversRoot: false }
-        : { project: null, serversRoot: true };
-      const endpoint = appendFileQuery(fileScopeEndpoint("/files", destinationScope), "path",
-        destinationProject ? destination : destinationServersPath);
-      const entries = await api(endpoint);
-      if (version !== renderVersion) return;
-      const rows = [];
-      if (destinationServersPath) {
-        const parent = destinationServersPath.split("/").filter(Boolean).slice(0, -1).join("/");
-        rows.push(el("button", { class: "file-destination-row", type: "button", onclick: () => renderDestination(parent) },
-          solarIcon("folder-linear"), el("span", { class: "mono" }, "..")));
+      let entries;
+      if (!browsingProject) {
+        entries = registeredServerFolders(browsePath, singleEntry ? [sourceProject] : S.servers);
+      } else if (otherProject) {
+        entries = [];
+      } else {
+        const endpoint = fileScopeEndpoint("/files", { project: browsingProject });
+        entries = await api(appendFileQuery(endpoint, "path", destination));
       }
+      if (version !== renderVersion) return;
       for (const entry of entries.filter((item) => item.is_dir)) {
-        const target = (destinationServersPath ? destinationServersPath + "/" : "") + entry.name;
+        const target = (browsePath ? browsePath + "/" : "") + entry.name;
+        if (insideSource(target)) continue;
         rows.push(el("button", { class: "file-destination-row", type: "button", onclick: () => renderDestination(target) },
           solarIcon("folder-linear"), el("span", { class: "mono" }, entry.name)));
       }
       folders.replaceChildren(...(rows.length ? rows : [el("p", { class: "muted" }, "No folders here.")]));
     } catch (error) {
       if (version !== renderVersion) return;
-      folders.replaceChildren(el("p", { class: "error" }, error.message));
+      folders.replaceChildren(...rows, el("p", { class: "error" }, error.message));
     }
   };
   const verb = operation === "copy" ? "Copy" : "Move";
-  modal(`${verb} ${sources.length} selected item${sources.length === 1 ? "" : "s"}`, [
+  modal(singleEntry ? `${verb} ${singleEntry.name}` : `${verb} ${sources.length} selected item${sources.length === 1 ? "" : "s"}`, [
     el("p", { class: "muted" }, `${verb} to `, destinationLabel),
     crumbs,
     folders,
   ], [
     ["Cancel", "ghost", (c) => c()],
     [`${verb} here`, "primary", async (c) => {
-      if (!destinationProject) return;
+      if (!destinationProject || submitting || confirmDestinationButton.disabled) return;
+      submitting = true;
+      confirmDestinationButton.disabled = true;
       try {
-        await api(fileScopeEndpoint(`/files/${operation}`, scope), {
-          method: "POST", json: {
-            paths: sources, destination, destination_server_id: destinationProject.id,
-          },
-        });
-        c();
+        if (singleEntry) {
+          const to = [destination, singleEntry.name].filter(Boolean).join("/");
+          const endpoint = operation === "copy" ? "/files/copy-file" : "/files/rename";
+          await api(fileScopeEndpoint(endpoint, scope), { method: "POST", json: { from: sources[0], to } });
+        } else {
+          const result = await api(fileScopeEndpoint(`/files/${operation}`, scope), {
+            method: "POST", json: { paths: sources, destination, destination_server_id: destinationProject.id },
+          });
+          if (!result?.ok) throw new Error(`Bulk ${operation} is unavailable on this Bonghos build.`);
+        }
+        if (confirmDestinationButton.isConnected) c();
         toast(`${sources.length} item${sources.length === 1 ? "" : "s"} ${operation === "copy" ? "copied" : "moved"}`, "ok");
-        pageFiles(main, path, fileBrowseRoot);
-      } catch (error) { toast(error.message, "err"); }
+        if (main.isConnected) pageFiles(main, path, fileBrowseRoot);
+      } catch (error) {
+        toast(error.message, "err");
+        submitting = false;
+        if (confirmDestinationButton.isConnected) renderDestination(browsePath);
+      }
     }],
   ]);
-  confirmDestinationButton = $("#modal-host .modal .actions .btn.primary");
-  renderDestination(destinationServersPath);
+  confirmDestinationButton = destinationLabel.closest(".modal").querySelector(".actions .btn.primary");
+  renderDestination(initialPath);
 }
 
 function bulkDeleteEntries(main, path, selectedPaths) {
@@ -3700,16 +5597,16 @@ function deleteEntry(main, path, name) {
   });
 }
 
-// ----- configuration --------------------------------------------------------
-// jvmSourceNote explains which file actually controls the memory settings and
-// offers a direct route to it. Some packs regenerate their argument file at
-// launch, so saying "detected in user_jvm_args.txt" without that context leads
-// people to edit a file whose contents are discarded on the next restart.
+
+
+
+
+
 function jvmSourceNote(jvm) {
-  if (!jvm || !jvm.source_file) {
+  if (!configurationValue(jvm?.source_file)) {
     return el("p", { class: "muted" }, "No JVM configuration detected.");
   }
-  const where = jvm.variable
+  const where = configurationValue(jvm.variable)
     ? `${jvm.variable} in ${jvm.source_file}`
     : jvm.source_file;
 
@@ -3717,18 +5614,19 @@ function jvmSourceNote(jvm) {
     class: "btn ghost small",
     title: "Open this file in the file editor",
     onclick: () => openFileInEditor(jvm.source_file),
-  }, "Open " + jvm.source_file);
+  }, jvm.source_file);
 
   return el("div", { class: "jvm-source" },
     el("p", { class: "muted" },
-      `Controlled by ${where} (${(jvm.source_kind || "").replace(/_/g, " ")})`,
+      `Controlled by ${where}`,
+      configurationValue(jvm.source_kind) ? ` (${jvm.source_kind.replace(/_/g, " ")})` : "",
       jvm.editable ? "" : " — not safely editable here"),
-    jvm.note ? el("p", { class: "notice" }, jvm.note) : null,
+    configurationValue(jvm.note) ? el("p", { class: "notice" }, jvm.note) : null,
     can("server.files.manage") ? openBtn : null);
 }
 
-// openFileInEditor jumps to the Files page with the given path already open,
-// so the authoritative file is one click away from where it is named.
+
+
 function openFileInEditor(path) {
   if (!can("server.files.manage")) {
     return toast("You do not have permission to edit files", "err");
@@ -3885,7 +5783,11 @@ async function openServerIconCropper(file, onCropped) {
 }
 
 function serverIconConfigurationCard(server, onChange) {
-  const preview = el("div", { class: "configuration-server-icon-preview" }, serverCardIcon(server));
+  const hytale = serverGameType(server) === "hytale";
+  const preview = el("div", { class: "configuration-server-icon-preview" });
+  const download = hytale ? attachScreenCaption(el("a", {
+    class: "btn icon-button hidden", download: "server-icon.png", "aria-label": "Download saved icon",
+  }, solarIcon("download-linear")), "Download saved icon") : null;
   const showPending = (pending) => preview.replaceChildren(el("img", {
     class: "server-card-icon",
     src: pending.previewURL,
@@ -3903,6 +5805,7 @@ function serverIconConfigurationCard(server, onChange) {
     const file = input.files && input.files[0];
     input.value = "";
     if (file) openServerIconCropper(file, (pending) => {
+      download?.classList.add("hidden");
       showPending(pending);
       onChange(pending);
     });
@@ -3912,52 +5815,483 @@ function serverIconConfigurationCard(server, onChange) {
   const card = el("div", { class: "card configuration-server-icon-card" },
     preview,
     el("div", { class: "configuration-server-icon-copy" },
-      el("strong", {}, "Minecraft server icon"),
-      el("p", { class: "muted" }, "Upload a PNG, JPEG, or WebP image. This will be converted to a 64×64 PNG."),
-      can("server.icon.manage") ? el("div", { class: "actions" }, changeButton, input) :
+      el("strong", {}, hytale || serverGameType(server) === "terraria-vanilla" ? "Bonghos icon" : "Minecraft server icon"),
+      el("p", { class: "muted" }, hytale || serverGameType(server) === "terraria-vanilla"
+        ? "Shown only in Bonghos. Choose a PNG, JPEG, or WebP to crop to 64×64."
+        : "Upload a PNG, JPEG, or WebP image. This will be converted to a 64×64 PNG."),
+      can("server.icon.manage") ? el("div", { class: "actions" }, changeButton, download, input) :
         el("p", { class: "hint" }, "You do not have permission to change this icon.")));
-  card.resetPreview = () => preview.replaceChildren(serverCardIcon(server));
+  card.resetPreview = () => {
+    const icon = serverCardIcon(server);
+    download?.classList.add("hidden");
+    if (download && !icon.classList.contains("server-card-icon-fallback")) {
+      icon.addEventListener("load", () => {
+        if (!preview.contains(icon)) return;
+        download.href = icon.src;
+        download.classList.remove("hidden");
+      }, { once: true });
+    }
+    preview.replaceChildren(icon);
+  };
+  card.resetPreview();
   return card;
 }
 
+function hytaleDiscoveryCard(server, configured) {
+  const canManage = can("server.console.use") && !DEMO_MODE;
+  const link = el("button", { class: "btn", onclick: () => changeHytaleDiscovery(server, false, render) },
+    solarIcon("key-linear"), "Link server");
+  const unlink = el("button", { class: "btn danger", onclick: () => changeHytaleDiscovery(server, true, render) },
+    solarIcon("unlink-linear"), "Unlink server");
+  const note = el("p", { class: "hint", role: "status" });
+  function render(saved, pending = false) {
+    const focused = [link, unlink].includes(document.activeElement) ||
+      (link.disabled && document.activeElement === document.body);
+    link.classList.toggle("hidden", saved === true);
+    unlink.classList.toggle("hidden", saved === false);
+    link.disabled = unlink.disabled = pending;
+    note.textContent = pending ? "Waiting for Hytale to save the change…" :
+      typeof saved !== "boolean" ? "Couldn’t read the saved Discovery status." : "";
+    note.classList.toggle("hidden", !note.textContent);
+    if (focused && !pending) (saved ? unlink : link).focus({ preventScroll: true });
+  }
+  render(configured);
+  return el("div", { class: "card configuration-server-icon-copy hytale-discovery" },
+    el("strong", {}, "Hytale Server Discovery"),
+    el("p", { class: "muted" }, "Upload your in-game image in Server Profiles. Hytale reviews it before it appears in the public server browser."),
+    el("div", { class: "actions" },
+      el("a", { class: "btn", href: "https://accounts.hytale.com/servers", target: "_blank", rel: "noopener noreferrer" },
+        solarIcon("global-bold"), "Server Profiles"),
+      canManage ? [link, unlink] : null),
+    canManage ? note : el("p", { class: "hint" }, DEMO_MODE
+      ? "Linking is unavailable in the demo." : "Managing Discovery requires permission to use the console."));
+}
+
+function changeHytaleDiscovery(server, unlink, render) {
+  const path = "/servers/" + server.id;
+  const readStatus = () => api(path + "/configuration?view=discovery", { cache: "no-store" });
+  const name = server.display_name || server.slug;
+  const action = unlink ? "Unlink" : "Link";
+  const targetConfigured = !unlink;
+  const input = unlink ? null : el("input", { type: "password", autocomplete: "off", autocapitalize: "off",
+    spellcheck: "false", "aria-describedby": "discovery-hint discovery-status" });
+  const status = el("p", { id: "discovery-status", class: "muted", role: "status" }, "Checking server status…");
+  const form = el("div", { class: "hytale-dialog-content hidden" }, unlink
+    ? el("p", { class: "muted" }, "Unlinking ", el("strong", {}, name), " clears its Discovery token. The server stays online and signed in.")
+    : [
+      el("p", { class: "muted" }, "Link ", el("strong", {}, name), " to an approved Server Profile on the same Hytale account so players can find it in the public server browser."),
+      el("div", { class: "hytale-discovery-field" }, el("label", {}, "Discovery token", input),
+        el("p", { class: "muted", id: "discovery-hint" }, "Paste the token or the full /discovery link command from the listing.")),
+    ]);
+  const body = el("div", { class: "hytale-dialog-content" }, form, status);
+  let saved;
+  const submit = async (close, event) => {
+    const button = event.currentTarget;
+    const token = input?.value.trim().replace(/^\/?discovery[ \t]+link[ \t]+/i, "");
+    const command = unlink ? "discovery unlink" : "discovery link " + token;
+    if (!unlink && (!/^[!-~]+$/.test(token) || command.length > 1024)) {
+      status.className = "error";
+      status.textContent = "Enter a single discovery token or the link command from Hytale.";
+      input.focus();
+      return;
+    }
+    button.disabled = true;
+    if (input) input.disabled = true;
+    render(saved, true);
+    status.className = "muted";
+    status.textContent = "Sending request…";
+    try {
+      await api(path + "/command", { method: "POST", json: { command } });
+    } catch {
+      render(saved);
+      status.className = "error";
+      status.textContent = "Couldn’t send the request. Check that the server is running and you have console access.";
+      button.disabled = false;
+      if (input) input.disabled = false;
+      if (body.isConnected) (input || button).focus();
+      else toast(status.textContent, "err");
+      return;
+    }
+    close();
+    // Console acknowledgement only means the command reached the game.
+    for (const delay of [200, 400, 800, 1600, 2400]) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      const result = await readStatus().catch(() => null);
+      if (!result) break;
+      saved = result.discovery_configured;
+      if (saved === targetConfigured) {
+        render(saved);
+        toast(name + (unlink ? " unlinked from" : " linked to") + " Hytale Server Discovery.", "ok");
+        return;
+      }
+    }
+    render(saved);
+    toast("Couldn’t confirm the Discovery change for " + name + ". Check Console for Hytale’s response.", "warn");
+  };
+  const close = modal(action + " server", [body], [
+    ["Cancel", "ghost", (close) => close(), "close-circle-bold"],
+    [action, unlink ? "danger" : "primary", submit, unlink ? "unlink-linear" : "key-linear"],
+  ], () => { if (input) input.value = ""; }, "hytale-discovery-modal");
+  const actions = body.nextElementSibling;
+  const cancel = actions.querySelector(".modal-bottom-action");
+  const button = actions.querySelector(".primary, .danger");
+  button.classList.add("hidden");
+  const showUnavailable = (message, isError = false) => {
+    status.className = isError ? "error" : "muted";
+    status.textContent = message;
+    cancel.textContent = "Close";
+  };
+  input?.addEventListener("input", () => {
+    if (status.className === "error") status.textContent = "";
+  });
+  input?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) button.click();
+  });
+  readStatus().then(({ state, discovery_configured }) => {
+    if (!body.isConnected) return;
+    saved = discovery_configured;
+    if (saved === targetConfigured) {
+      close();
+      render(saved);
+      toast(name + (saved ? " already has a Discovery token." : " is already unlinked."));
+      return;
+    }
+    if (state === "running") {
+      status.textContent = "";
+      form.classList.remove("hidden");
+      button.classList.remove("hidden");
+      if (input && [cancel, body.parentElement].includes(document.activeElement)) input.focus();
+    } else {
+      showUnavailable("Start " + name + ", then reopen this dialog to " + action.toLowerCase() + " it.");
+    }
+  }).catch(() => {
+    if (body.isConnected) showUnavailable("Couldn’t check server status. Close this dialog and try again.", true);
+  });
+}
+
+const hytaleGameSettings = [
+  { key: "ServerName", label: "Server name", kind: "text" },
+  { key: "MOTD", label: "Message of the day", kind: "text" },
+  { key: "Password", label: "Server password", kind: "password" },
+  { key: "MaxPlayers", label: "Maximum players", kind: "number", fallback: 100 },
+  { key: "MaxViewRadius", label: "Maximum view radius", kind: "number", fallback: 32 },
+  { key: "World", group: "Defaults", label: "Default world", kind: "text", fallback: "default" },
+  { key: "GameMode", group: "Defaults", label: "Default game mode", options: ["Adventure", "Creative"] },
+  { key: "HardcoreMode", group: "Defaults", label: "Hardcore mode", options: ["None", "PerPlayer", "Global"] },
+  { key: "RequireJoinPermission", label: "Require join permission", kind: "checkbox" },
+];
+
+const hytaleNetworkSettings = [
+  { key: "port", label: "Port (UDP)", kind: "number", fallback: 5520, max: 65535 },
+  { key: "bind-address", label: "Bind address", kind: "text" },
+];
+
+function hytaleSettingsDocument(content, network) {
+  if (network) {
+    return Object.fromEntries(content.split(/\r?\n/).flatMap((line) => {
+      const property = /^\s*([^#=]+?)\s*=\s*(.*?)\s*$/.exec(line);
+      return property ? [property.slice(1)] : [];
+    }));
+  }
+  const config = JSON.parse(content);
+  if (!config || typeof config !== "object" || Array.isArray(config) ||
+      (config.Defaults != null && (typeof config.Defaults !== "object" || Array.isArray(config.Defaults)))) {
+    throw new Error("Hytale configuration must contain a JSON object.");
+  }
+  return config;
+}
+
+// Older configuration data can contain the string "null" as a missing value.
+function configurationValue(value) {
+  return value == null || (typeof value === "string" && value.trim() === "null") ? undefined : value;
+}
+
+function configurationPaths(paths) {
+  return (Array.isArray(paths) ? paths : []).filter((path) =>
+    typeof path === "string" && path.trim() && configurationValue(path) !== undefined);
+}
+
+function hytaleSettingValue(document, field) {
+  const data = field.group ? document[field.group] : document;
+  return configurationValue(data?.[field.key]) ?? field.fallback ?? field.options?.[0] ?? (field.kind === "checkbox" ? false : "");
+}
+
+function setHytaleNetworkProperties(content, changes) {
+  const newline = content.includes("\r\n") ? "\r\n" : "\n";
+  const lines = content.split(/\r?\n/);
+  for (const [key, value] of Object.entries(changes)) {
+    const position = lines.findLastIndex((line) => line.includes("=") && line.split("=")[0].trim() === key);
+    if (position >= 0) lines[position] = lines[position].slice(0, lines[position].indexOf("=") + 1) + value;
+    else {
+      if (lines.at(-1) === "") lines.pop();
+      lines.push(key + "=" + value, "");
+    }
+  }
+  return lines.join(newline);
+}
+
+function validHytaleBindAddress(value) {
+  if (!value) return true;
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) {
+    return value.split(".").every((part) => Number(part) <= 255 && String(Number(part)) === part);
+  }
+  if (!/^[\da-f:.]+$/i.test(value) || !value.includes(":")) return false;
+  try { return new URL("http://[" + value + "]").hostname.startsWith("["); }
+  catch { return false; }
+}
+
+function manageHytaleMods(server, directory) {
+  const endpoint = (suffix = "") => fileScopeEndpoint("/files" + suffix, { project: server });
+  const list = el("div", { class: "hytale-mod-list" });
+  const status = el("p", { class: "muted", role: "status" }, "Loading mods…");
+  const input = el("input", { type: "file", accept: ".jar,.zip", multiple: true, hidden: "" });
+  const upload = el("button", { class: "btn primary small", disabled: "", onclick: () => input.click() },
+    solarIcon("upload-linear"), "Upload mods");
+  let entries = [];
+  let busy = false;
+  modal("Hytale mods", [
+    el("div", { class: "hytale-mod-row" }, el("span", { class: "mono" }, directory), upload, input),
+    list, status,
+  ], [["Done", "ghost", (close) => close()]], () => clearScreenCaption(list));
+  async function refresh(action) {
+    if (busy) return;
+    busy = true;
+    upload.disabled = true;
+    list.inert = true;
+    const focused = document.activeElement?.dataset.mod;
+    try {
+      if (action) await action();
+      entries = await api(appendFileQuery(appendFileQuery(endpoint(), "path", directory), "view", "mods")) || [];
+      clearScreenCaption(list);
+      list.replaceChildren();
+      for (const entry of entries) {
+        if (entry.is_dir || !/\.(jar|zip)(\.disabled)?$/i.test(entry.name)) continue;
+        const name = entry.name.replace(/\.disabled$/i, "");
+        const enabled = entry.name === name;
+        const toggle = el("button", {
+          class: "bot-power" + (enabled ? " is-on" : ""), role: "switch", "aria-checked": String(enabled),
+          "aria-label": "Enable " + name, "data-mod": name,
+          onclick: () => refresh(() => api(endpoint("/rename"), { method: "POST", json: {
+            from: entry.path, to: directory + "/" + name + (enabled ? ".disabled" : ""),
+          } })),
+        }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
+        el("span", { class: "bot-power-label" }, enabled ? "On" : "Off"));
+        const remove = attachScreenCaption(el("button", {
+          class: "btn small danger icon-button", "aria-label": "Remove " + name,
+          onclick: () => confirmModal("Remove mod", "Delete " + name + " from " + server.display_name + "?", "Delete",
+            () => refresh(() => api(endpoint("/delete"), { method: "POST", json: { path: entry.path, confirm: true } }))),
+        }, solarIcon("trash-bin-trash-linear")), "Remove mod");
+        list.append(el("div", { class: "hytale-mod-row" }, el("strong", { title: name }, name), toggle, remove));
+      }
+      const hint = serverIsOnline(server) ? "Restart Hytale to apply changes." : "Changes apply on the next start.";
+      status.textContent = list.childElementCount ? hint : "No mods yet. Upload a trusted .jar or .zip file.";
+    } catch (error) { status.textContent = error.message; }
+    finally {
+      busy = false;
+      list.inert = false;
+      upload.disabled = false;
+      if (focused) list.querySelector('[data-mod="' + CSS.escape(focused) + '"]')?.focus();
+    }
+  }
+  input.onchange = () => {
+    const files = [...input.files];
+    input.value = "";
+    if (!files.length) return;
+    if (files.some((file) => !/\.(jar|zip)$/i.test(file.name))) return toast("Choose .jar or .zip mods.", "err");
+    const replace = files.some((file) => entries.some((entry) => entry.name === file.name));
+    if (files.some((file) => entries.some((entry) => entry.name === file.name + ".disabled"))) {
+      return toast("Enable the disabled mod before replacing it.", "err");
+    }
+    const send = () => refresh(async () => {
+      const body = new FormData();
+      for (const file of files) body.append("file", file);
+      status.textContent = "Uploading mods…";
+      await api(appendFileQuery(endpoint("/upload"), "path", directory), { method: "POST", body });
+    });
+    if (replace) confirmModal("Replace mods", "Replace existing mods with matching filenames?", "Replace", send);
+    else void send();
+  };
+  void refresh();
+}
+
+const TERRARIA_SIZES = [["1", "Small"], ["2", "Medium"], ["3", "Large"]];
+const TERRARIA_DIFFICULTY = [["0", "Classic"], ["1", "Expert"], ["2", "Master"], ["3", "Journey"]];
+
+function terrariaConfiguration(settings) {
+  const labels = {
+    world: "World file (.wld)", motd: "Message of the day", password: "Server password", maxplayers: "Maximum players",
+    port: "Port (TCP)", ip: "Bind address", autocreate: "Create missing world", difficulty: "Difficulty",
+    worldname: "World name", seed: "Seed", worldrollbackstokeep: "World rollbacks", secure: "Cheat protection",
+    npcstream: "NPC updates", slowliquids: "Slow liquids",
+  };
+  const values = {
+    world: "Worlds/world.wld", motd: "", password: "", maxplayers: "8", port: "7777", ip: "",
+    autocreate: settings ? "" : "1", difficulty: "0", worldname: "Terraria", seed: "",
+    worldrollbackstokeep: "2", secure: "0", npcstream: "60", slowliquids: "0",
+  };
+  const toggle = [["0", "Off"], ["1", "On"]];
+  const options = {
+    difficulty: TERRARIA_DIFFICULTY, autocreate: [["", "Use existing file only"], ...TERRARIA_SIZES],
+    secure: toggle, slowliquids: toggle,
+  };
+  const numbers = {
+    maxplayers: { min: "1", max: "255" }, port: { min: "1", max: "65535" },
+    worldrollbackstokeep: { min: "0", max: "99" }, npcstream: { min: "0", max: "60" },
+  };
+  const groups = [
+    ["Game settings", ["world", "maxplayers", "motd", "password"]],
+    ["Network", ["port", "ip"]],
+    ["New worlds only", ["autocreate", "difficulty", "worldname", "seed"]],
+    ["Advanced settings", ["worldrollbackstokeep", "secure", "npcstream", "slowliquids"], true],
+  ];
+  const special = {
+    celebration: "Celebration", theconstant: "The Constant", notthebees: "Not the Bees", notraps: "No Traps",
+    fortheworthy: "For the Worthy", remix: "Remix", drunk: "Drunk World", zenith: "Zenith",
+  };
+  const powers = {
+    time_setfrozen: "Freeze time", time_setdawn: "Dawn", time_setnoon: "Noon", time_setdusk: "Dusk",
+    time_setmidnight: "Midnight", time_setspeed: "Time speed", godmode: "Godmode", wind_setstrength: "Wind strength",
+    rain_setstrength: "Rain intensity", rain_setfrozen: "Freeze rain", wind_setfrozen: "Freeze wind",
+    increaseplacementrange: "Placement range", setdifficulty: "Difficulty", biomespread_setfrozen: "Freeze biome spread",
+    setspawnrate: "Enemy spawn rate",
+  };
+  for (const [title, prefix, names] of [["Special seeds", "seed_", special], ["Journey permissions", "journeypermission_", powers]]) {
+    const keys = [];
+    for (const [suffix, label] of Object.entries(names)) {
+      const key = prefix + suffix;
+      keys.push(key);
+      labels[key] = label;
+      values[key] = names === special ? "0" : "2";
+      options[key] = names === special ? toggle : [["0", "Locked"], ["1", "Host only"], ["2", "Everyone"]];
+    }
+    groups.push([title, keys, true]);
+  }
+  for (const key of Object.keys(values)) values[key] = configurationValue(settings?.[key]) ?? values[key];
+  return { groups, labels, numbers, options, values };
+}
+
 async function pageConfiguration(main) {
-  const d = await api(serverScopedPath("/configuration"));
+  const d = await api(serverScopedPath("/configuration?view=summary"));
+  if (!main.isConnected) return;
   const inst = d.instance;
+  const bedrock = serverGameType(inst) === "minecraft-bedrock-vanilla";
+  const hytale = serverGameType(inst) === "hytale";
+  const terraria = serverGameType(inst) === "terraria-vanilla";
+  const suppliedFiles = configurationPaths(d.configuration_files);
+  const hytaleFiles = [...suppliedFiles];
+  const hasHytaleConfig = hytaleFiles.some((path) => path.split("/").pop() === "config.json");
+  const hasHytaleNetwork = hytaleFiles.includes("hytale-network.properties");
+  if (hytale && can("server.files.manage") && (!hasHytaleConfig || !hasHytaleNetwork)) {
+    const listFiles = async (path) => {
+      const entries = await api("/files?server_id=" + encodeURIComponent(inst.id) + "&path=" + encodeURIComponent(path)).catch(() => []);
+      return Array.isArray(entries) ? entries : [];
+    };
+    const rootFiles = await listFiles("");
+    const hasFile = (files, name) => files.some((entry) => !entry.is_dir && entry.name === name);
+    if (!hasHytaleConfig) {
+      if (hasFile(rootFiles, "config.json")) {
+        hytaleFiles.unshift("config.json");
+      } else if (rootFiles.some((entry) => entry.is_dir && entry.name === "Server") &&
+                 hasFile(await listFiles("Server"), "config.json")) {
+        hytaleFiles.unshift("Server/config.json");
+      }
+    }
+    if (!hasHytaleNetwork && hasFile(rootFiles, "hytale-network.properties")) hytaleFiles.push("hytale-network.properties");
+    if (!main.isConnected) return;
+  }
+  const hytaleDocuments = [];
+  if (hytale && can("server.files.manage")) {
+    for (const path of hytaleFiles) {
+      const network = path === "hytale-network.properties";
+      if (!network && path.split("/").pop() !== "config.json") continue;
+      const url = "/files/content?server_id=" + encodeURIComponent(inst.id) + "&path=" + encodeURIComponent(path);
+      let data;
+      try {
+        const result = await api(url);
+        if (typeof result?.content !== "string") throw new Error("Could not load file.");
+        data = hytaleSettingsDocument(result.content, network);
+      } catch {
+        hytaleDocuments.push({ path, error: "Could not read " + path + ". The file editor is available below." });
+        continue;
+      }
+      hytaleDocuments.push({ path, url, network, data, fields: (network ? hytaleNetworkSettings : hytaleGameSettings).map((field) => {
+        const value = hytaleSettingValue(data, field);
+        let input;
+        if (field.options) {
+          const options = field.options.includes(value) ? field.options : [String(value), ...field.options];
+          input = el("select", { "aria-label": field.label }, options.map((option) => el("option", { value: option }, option === "PerPlayer" ? "Per player" : option)));
+          input.value = value;
+        } else {
+          input = el("input", {
+            type: field.kind,
+            "aria-label": field.label,
+            autocomplete: field.kind === "password" ? "new-password" : null,
+            value: field.kind === "checkbox" ? null : value,
+            min: field.kind === "number" ? 1 : null, max: field.max,
+            step: field.kind === "number" ? 1 : null, required: field.kind === "number" ? "" : null,
+          });
+          if (field.kind === "checkbox") input.checked = value === true;
+        }
+        return { ...field, input };
+      }) });
+    }
+    if (!main.isConnected) return;
+  }
+  const hytaleControls = hytaleDocuments.flatMap((document) => document.fields || []);
+  const showJava = d.has_java ?? !(bedrock || terraria);
+  const configPath = (suffix = "") => `/configuration${suffix}?server_id=${encodeURIComponent(inst.id)}`;
   main.innerHTML = "";
 
-  const jvmEditable = !!(d.jvm && d.jvm.editable);
+  const jvmEditable = hytale || !!(d.jvm && d.jvm.editable);
   const memoryInputAttrs = {
     disabled: jvmEditable ? null : "disabled",
     title: jvmEditable ? "" : "Open the detected JVM source to change this value",
   };
-  const xms = el("input", { ...memoryInputAttrs, value: (d.jvm && d.jvm.xms) || inst.jvm_xms || "", placeholder: "e.g. 2G" });
-  const xmx = el("input", { ...memoryInputAttrs, value: (d.jvm && d.jvm.xmx) || inst.jvm_xmx || "", placeholder: "e.g. 6G" });
-  const scriptSel = el("select", {},
-    ...(d.scripts || []).map((s) => el("option", { value: s.path, selected: s.path === inst.startup_script ? "" : null },
-      `${s.path} (${s.modloader || "unknown"}, score ${s.score})`)));
-  const javaSel = el("select", {},
-    el("option", { value: "auto", selected: inst.java_selection === "auto" || !inst.java_selection ? "" : null }, "Automatic"),
-    ...(d.java || []).map((j) => el("option", { value: j.path, selected: inst.java_selection === j.path ? "" : null },
-      `${j.version} — ${j.path}`)));
+  const xms = el("input", { ...memoryInputAttrs, value: configurationValue(d.jvm?.xms) || configurationValue(inst.jvm_xms) || "", placeholder: "e.g. 2G" });
+  const xmx = el("input", { ...memoryInputAttrs, value: configurationValue(d.jvm?.xmx) || configurationValue(inst.jvm_xmx) || "", placeholder: "e.g. 6G" });
+  const startupScript = configurationValue(inst.startup_script) || "";
+  const javaSelection = configurationValue(inst.java_selection) || "auto";
+  const scriptSel = el("select", { disabled: "" },
+    el("option", { value: startupScript, disabled: startupScript ? null : "" }, startupScript || "No script selected"));
+  const javaSel = el("select", { disabled: "" },
+    el("option", { value: javaSelection }, javaSelection === "auto" ? "Automatic" : javaSelection));
+  const discoveryStatus = el("p", { class: "hint", role: "status" }, hytale ? "Finding Java 25 installations…" : "Finding startup scripts and Java installations…");
+  scriptSel.value = startupScript;
 
-  const props = d.properties || {};
-  const commonProps = ["motd", "server-port", "max-players", "difficulty", "gamemode", "white-list", "pvp", "view-distance", "simulation-distance", "online-mode"];
+  const terra = terraria ? terrariaConfiguration(d.properties) : null;
+  const props = terra?.values || d.properties || {};
+  const commonProps = hytale ? [] : terraria ? Object.keys(terra.values) : bedrock ? [
+    "server-name", "level-name", "level-seed", "gamemode", "force-gamemode", "difficulty",
+    "allow-cheats", "max-players", "allow-list", "online-mode", "default-player-permission-level",
+    "server-port", "server-portv6", "enable-lan-visibility", "transport", "server-udp-ports",
+    "view-distance", "tick-distance", "player-idle-timeout", "max-threads", "texturepack-required",
+  ] : ["motd", "server-port", "max-players", "difficulty", "gamemode", "white-list", "pvp", "view-distance", "simulation-distance", "online-mode"];
   const numericPropertyRules = {
+    ...terra?.numbers,
     "server-port": { min: "1", max: "65535" },
-    "max-players": { min: "0" },
-    "view-distance": { min: "0" },
+    "server-portv6": { min: "1", max: "65535" },
+    "max-players": { min: bedrock ? "1" : "0" },
+    "view-distance": { min: bedrock ? "5" : "0" },
+    "tick-distance": { min: "4", max: "12" },
+    "player-idle-timeout": { min: "0" },
+    "max-threads": { min: "0" },
     "simulation-distance": { min: "0" },
   };
   const propertyOptions = {
     difficulty: [["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]],
-    gamemode: [["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"], ["spectator", "Spectator"]],
+    gamemode: [["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"], ...(!bedrock ? [["spectator", "Spectator"]] : [])],
+    "default-player-permission-level": [["visitor", "Visitor"], ["member", "Member"], ["operator", "Operator"]],
     "white-list": [["true", "True"], ["false", "False"]],
     pvp: [["true", "True"], ["false", "False"]],
     "online-mode": [["true", "True"], ["false", "False"]],
+    ...terra?.options,
   };
+  for (const key of ["allow-list", "allow-cheats", "force-gamemode", "enable-lan-visibility", "texturepack-required"]) {
+    propertyOptions[key] = propertyOptions["online-mode"];
+  }
   const propInputs = {};
   const propRows = commonProps.filter((k) => k in props).map((k) => {
-    const current = esc(props[k]);
+    const current = esc(configurationValue(props[k]));
     let v;
     if (propertyOptions[k]) {
       const options = [...propertyOptions[k]];
@@ -3970,42 +6304,33 @@ async function pageConfiguration(main) {
         ...numericPropertyRules[k],
       });
     } else {
-      v = el("input", { value: current });
+      v = el("input", { value: current, ...(k === "password" ? { type: "password", autocomplete: "new-password" } : {}) });
     }
     propInputs[k] = v;
-    return el("div", { class: "field-row" }, el("label", {}, k, v));
+    if (terraria && k === "ip") v.placeholder = "0.0.0.0";
+    if (terraria && k === "world") {
+      v.required = true;
+      v.setAttribute("list", "terraria-world-files");
+      return el("div", { class: "field-row" }, el("label", {}, terra.labels[k], v),
+        el("datalist", { id: "terraria-world-files" }, configurationPaths(d.world_files).map((path) => el("option", { value: path }))));
+    }
+    return el("div", { class: "field-row" }, el("label", {}, terra?.labels[k] || k, v));
   });
 
   const auto = el("input", { type: "checkbox" }); auto.checked = !!inst.autostart_enabled;
   const recover = el("input", { type: "checkbox" }); recover.checked = !!inst.recover_after_unclean_shutdown;
   const delay = el("input", { type: "number", min: "0", value: inst.boot_delay_seconds || 0, style: "width:110px" });
   const policy = el("select", {},
-    ...["never", "on-failure", "always"].map((p) => el("option", { value: p, selected: p === (inst.restart_policy || "never") ? "" : null }, p)));
+    el("option", { value: "never" }, "Stay stopped"),
+    el("option", { value: "on-failure" }, "Restart server"));
+  policy.value = ["on-failure", "always"].includes(inst.restart_policy) ? "on-failure" : "never";
 
   const automationCard = el("div", { class: "card configuration-automation-card" },
     el("div", { class: "configuration-automation-controls" },
-      el("div", { class: "field-row" }, el("label", { class: "check-row" }, auto, " Start this server when the machine boots")),
-      el("div", { class: "field-row" }, el("label", { class: "check-row" }, recover, " Recover after unclean shutdown (power loss)")),
-      el("div", { class: "field-row" }, el("label", {}, "Boot delay (seconds)", delay)),
-      el("div", { class: "field-row" }, el("label", {}, "Crash restart policy", policy))),
-    el("div", { class: "configuration-automation-help-column" },
-      el("div", { class: "configuration-automation-help" },
-        el("div", { class: "configuration-automation-help-group" },
-          el("h3", {}, "Start this server when the machine boots"),
-          el("p", { class: "muted" }, "Automatically launches this project after Bonghos starts and the boot delay finishes.")),
-        el("div", { class: "configuration-automation-help-group" },
-          el("h3", {}, "Recover after unclean shutdown"),
-          el("p", { class: "muted" }, "Allows autostart after a power loss or another unclean shutdown. When disabled, Bonghos leaves the server stopped for review.")),
-        el("div", { class: "configuration-automation-help-group" },
-          el("h3", {}, "Boot delay"),
-          el("p", { class: "muted" }, "Waits this many seconds after Bonghos starts before automatically launching this server.")),
-        el("div", { class: "configuration-automation-help-group" },
-          el("h3", {}, "Crash restart policy"),
-          el("ul", { class: "configuration-automation-policy-list" },
-            el("li", {}, el("strong", {}, "Never:"), " Leave the server stopped after a crash."),
-            el("li", {}, el("strong", {}, "On failure:"), " Restart after an unexpected non-zero exit."),
-            el("li", {}, el("strong", {}, "Always:"), " Keep automatic crash recovery enabled; requested and clean stops remain stopped.")),
-          el("p", { class: "hint" }, "Crash-loop protection pauses automatic restarts after repeated rapid crashes.")))));
+      el("div", { class: "field-row" }, el("label", {}, "After a crash", policy)),
+      el("div", { class: "field-row" }, el("label", { class: "check-row" }, auto, " Resume after host reboots")),
+      el("div", { class: "field-row" }, el("label", { class: "check-row" }, recover, " Resume after power loss")),
+      el("div", { class: "field-row configuration-boot-delay" }, el("label", {}, "Boot delay (seconds)", delay))));
 
   let pendingIcon = null;
   let iconChangeVersion = 0;
@@ -4018,6 +6343,8 @@ async function pageConfiguration(main) {
   const currentState = () => ({
     xms: xms.value,
     xmx: xmx.value,
+    hytaleSettings: Object.fromEntries(hytaleControls.map(({ key, kind, input }) =>
+      [key, kind === "checkbox" ? input.checked : input.value])),
     startupScript: scriptSel.value,
     javaSelection: javaSel.value,
     properties: Object.fromEntries(Object.entries(propInputs).map(([key, input]) => [key, input.value])),
@@ -4039,6 +6366,7 @@ async function pageConfiguration(main) {
   }
 
   function updateActions() {
+    recover.disabled = delay.disabled = !auto.checked;
     const dirty = isDirty();
     saveButtons.forEach((button) => {
       button.disabled = saving || !dirty;
@@ -4054,6 +6382,10 @@ async function pageConfiguration(main) {
     scriptSel.value = baseline.startupScript;
     javaSel.value = baseline.javaSelection;
     Object.entries(propInputs).forEach(([key, input]) => { input.value = baseline.properties[key]; });
+    for (const { key, kind, input } of hytaleControls) {
+      if (kind === "checkbox") input.checked = baseline.hytaleSettings[key];
+      else input.value = baseline.hytaleSettings[key];
+    }
     auto.checked = baseline.autostartEnabled;
     recover.checked = baseline.recoverAfterUncleanShutdown;
     delay.value = baseline.bootDelaySeconds;
@@ -4066,8 +6398,12 @@ async function pageConfiguration(main) {
 
   async function saveChanges() {
     if (saving || !isDirty()) return;
-    const invalidProperty = Object.values(propInputs).find((input) => !input.checkValidity());
+    const bindInput = hytaleControls.find(({ key }) => key === "bind-address")?.input;
+    bindInput?.setCustomValidity(validHytaleBindAddress(bindInput?.value.trim()) ? "" : "Enter an IPv4 or IPv6 address.");
+    const invalidProperty = [...Object.values(propInputs), ...hytaleControls.map(({ input }) => input)].find((input) => !input.checkValidity());
     if (invalidProperty) {
+      const group = invalidProperty.closest("details");
+      if (group) group.open = true;
       invalidProperty.reportValidity();
       invalidProperty.focus();
       return;
@@ -4077,12 +6413,58 @@ async function pageConfiguration(main) {
     updateActions();
     try {
       let restartRequired = false;
+      const hytaleEdits = hytaleDocuments.filter(({ fields }) => fields?.some(
+        ({ key }) => next.hytaleSettings[key] !== baseline.hytaleSettings[key]));
+      if (hytaleEdits.some(({ network }) => !network) && !DEMO_MODE) {
+        const status = await api("/servers/" + inst.id + "/status");
+        if (!["stopped", "crashed"].includes(status?.state)) {
+          throw new Error("Stop this Hytale server before saving changes to config.json.");
+        }
+      }
+      const hytaleWrites = await Promise.all(hytaleEdits.map(async (document) => {
+        const current = await api(document.url);
+        if (typeof current?.content !== "string") throw new Error("Could not reload " + document.path + ".");
+        const data = hytaleSettingsDocument(current.content, document.network);
+        const changes = {};
+        for (const field of document.fields) {
+          const { key, kind, group } = field;
+          const value = next.hytaleSettings[key];
+          if (value === baseline.hytaleSettings[key]) continue;
+          if (hytaleSettingValue(data, field) !== hytaleSettingValue(document.data, field)) {
+            throw new Error(document.path + " changed since it was opened. Reload Configuration before saving.");
+          }
+          changes[key] = kind === "number" ? Number(value) : key === "bind-address" ? value.trim() : value;
+          if (!document.network) {
+            const target = group ? (data[group] ??= {}) : data;
+            target[key] = changes[key];
+          }
+        }
+        if (!document.network) {
+          const numbers = current.content.matchAll(/"(?:[^"\\]|\\.)*"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g);
+          if (Array.from(numbers).some(([, literal]) => {
+            const value = Number(literal);
+            return literal && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)));
+          })) {
+            throw new Error("Use the file editor for " + document.path + " to preserve numbers outside the form’s supported range.");
+          }
+        }
+        const content = document.network ? setHytaleNetworkProperties(current.content, changes)
+          : JSON.stringify(data, null, 2) + "\n";
+        return { document, changes, content, data: hytaleSettingsDocument(content, document.network) };
+      }));
+      for (const { document, changes, content, data } of hytaleWrites) {
+        const result = await api(document.url.split("&path=")[0], { method: "POST", json: { path: document.path, content } });
+        if (!result?.ok) throw new Error("Could not save " + document.path + ".");
+        document.data = data;
+        for (const key of Object.keys(changes)) baseline.hytaleSettings[key] = next.hytaleSettings[key];
+        restartRequired = true;
+      }
       if (next.xms !== baseline.xms || next.xmx !== baseline.xmx) {
-        await api(serverScopedPath("/configuration/jvm"), { method: "POST", json: { xms: next.xms, xmx: next.xmx } });
+        await api(configPath("/jvm"), { method: "POST", json: { xms: next.xms, xmx: next.xmx } });
         restartRequired = true;
       }
       if (next.startupScript !== baseline.startupScript) {
-        await api(serverScopedPath("/configuration/startup-script"), { method: "POST", json: { script: next.startupScript } });
+        await api(configPath("/startup-script"), { method: "POST", json: { script: next.startupScript } });
       }
 
       const instanceChanges = {};
@@ -4090,14 +6472,20 @@ async function pageConfiguration(main) {
       if (next.autostartEnabled !== baseline.autostartEnabled) instanceChanges.autostart_enabled = next.autostartEnabled;
       if (next.recoverAfterUncleanShutdown !== baseline.recoverAfterUncleanShutdown) instanceChanges.recover_after_unclean_shutdown = next.recoverAfterUncleanShutdown;
       if (next.bootDelaySeconds !== baseline.bootDelaySeconds) instanceChanges.boot_delay_seconds = Number(next.bootDelaySeconds);
-      if (next.restartPolicy !== baseline.restartPolicy) instanceChanges.restart_policy = next.restartPolicy;
+      if (next.restartPolicy !== baseline.restartPolicy) {
+        instanceChanges.restart_policy = next.restartPolicy;
+        restartRequired = true;
+      }
       if (Object.keys(instanceChanges).length) {
         await api(`/servers/${inst.id}`, { method: "PATCH", json: instanceChanges });
       }
 
-      for (const [key, value] of Object.entries(next.properties)) {
-        if (value === baseline.properties[key]) continue;
-        await api(serverScopedPath("/configuration/property"), { method: "POST", json: { key, value } });
+      const changedProperties = Object.entries(next.properties).filter(([key, value]) => value !== baseline.properties[key]);
+      if (terraria && changedProperties.length) {
+        await api(configPath("/property"), { method: "POST", json: { properties: Object.fromEntries(changedProperties) } });
+        restartRequired = true;
+      } else for (const [key, value] of changedProperties) {
+        await api(configPath("/property"), { method: "POST", json: { key, value } });
         restartRequired = true;
       }
 
@@ -4123,7 +6511,7 @@ async function pageConfiguration(main) {
         iconCard.resetPreview();
       }
 
-      baseline = currentState();
+      baseline = next;
       toast("Configuration saved" + (restartRequired ? " - restart required to apply some changes" : ""), "ok");
     } catch (e) {
       toast(e.message, "err");
@@ -4145,68 +6533,282 @@ async function pageConfiguration(main) {
   const bottomSave = actionButton("Save changes", "primary", saveChanges, saveButtons);
   bottomActions.append(bottomDiscard, bottomSave);
 
-  const controls = [xms, xmx, scriptSel, javaSel, auto, recover, delay, policy, ...Object.values(propInputs)];
+  const controls = [xms, xmx, scriptSel, javaSel, auto, recover, delay, policy, ...Object.values(propInputs),
+    ...hytaleControls.map(({ input }) => input)];
   controls.forEach((control) => {
-    control.addEventListener("input", updateActions);
+    control.addEventListener("input", () => { control.setCustomValidity(""); updateActions(); });
     control.addEventListener("change", updateActions);
   });
 
-  const openServerProperties = () => {
-    if (!isDirty()) return openFileInEditor("server.properties");
+  const openConfigurationFile = (path) => {
+    if (!isDirty()) return openFileInEditor(path);
     confirmModal(
-      "Open server.properties",
-      "Open server.properties and discard the unsaved changes on this page?",
+      `Open ${path}`,
+      `Open ${path} and discard the unsaved changes on this page?`,
       "Open file",
-      async () => openFileInEditor("server.properties"),
+      async () => openFileInEditor(path),
       false,
     );
   };
 
+  const configurationFiles = hytale ? hytaleFiles
+    : terraria ? (suppliedFiles.length ? suppliedFiles : ["serverconfig.txt"])
+    : ["server.properties", ...(bedrock ? ["allowlist.json", "permissions.json"] : showJava ? ["whitelist.json", "ops.json"] : [])];
+  const portFile = hytale ? "hytale-network.properties" : terraria ? "serverconfig.txt" : "server.properties";
+  let portShortcut;
   const serverPropertiesCard = el("div", { class: "card server-properties-card" },
-    can("server.files.manage")
+    can("server.files.manage") && configurationFiles.length
       ? el("div", { class: "server-properties-card-actions" },
-        el("button", { class: "btn ghost small", onclick: openServerProperties }, "Open server.properties"))
+        configurationFiles.map((path) => {
+          const button = el("button", { class: "btn ghost small", title: "Open " + path,
+            onclick: () => openConfigurationFile(path) }, solarIcon("document-text-linear"), path.split("/").pop());
+          if (path === portFile) portShortcut = button;
+          return button;
+        }))
       : null,
-    propRows.length
+    hytale ? [
+      ...hytaleDocuments.map(({ path, network, fields, error }) => el("section", { class: "flow-section hytale-configuration-file" },
+        el("h3", {}, network ? "Network" : "Game settings"), el("p", { class: "muted mono" }, path),
+        error ? el("p", { class: "notice" }, error) :
+          el("div", { class: "server-properties-fields" }, fields.map(({ label, kind, input }) =>
+            el("div", { class: "field-row" }, kind === "checkbox"
+              ? el("label", { class: "check-row" }, input, label)
+              : el("label", {}, label, input)))))),
+      can("server.files.manage") && !hytaleDocuments.some(({ network }) => network === false)
+        ? el("p", { class: "muted" }, "Hytale creates its game settings on first start.") : null,
+    ] : terraria ? terra.groups.map(([title, keys, advanced]) =>
+      el(advanced ? "details" : "section", { class: "flow-section hytale-configuration-file terraria-section" },
+        el(advanced ? "summary" : "h3", {}, title),
+        el("div", { class: "server-properties-fields" }, keys.map((key) => propInputs[key].closest(".field-row")))))
+      : propRows.length
       ? el("div", { class: "server-properties-fields" }, ...propRows)
       : el("p", { class: "muted" }, "No server.properties found yet (it is created on first start)."));
 
+  const notice = eulaNotice(d.eula, inst.id);
   main.append(
-    pageHeader("Configuration", projectContextSubtitle("Editing", inst, inst.id === S.activeId, false), [headerDiscard, headerSave], managedPageBackButton()),
-    d.eula ? document.createDocumentFragment() : el("div", { class: "notice" },
-      "The Minecraft EULA has not been accepted for this project. The server will not start until it is. ",
-      el("button", { class: "btn inline-offset", onclick: () =>
-        confirmModal("Accept Minecraft EULA",
-          "By accepting you agree to the Minecraft End User License Agreement (https://aka.ms/MinecraftEULA). Bonghos never accepts it silently on your behalf.",
-          "I accept the EULA", async () => {
-            try { await api(serverScopedPath("/configuration/eula"), { method: "POST", json: { accept: true } }); toast("EULA accepted", "ok"); renderPage(); }
-            catch (e) { toast(e.message, "err"); }
-          }, false) }, "Review & accept")),
-    el("div", { class: "grid cols-2" },
+    pageHeader("Configuration", projectContextSubtitle("Editing", inst, inst.id === S.activeId, false), [headerDiscard, headerSave], managedPageBackButton(), "mobile-header-action-row"),
+    ...(notice ? [notice] : []),
+    ...(showJava ? [el("div", { class: "grid cols-2" },
       el("div", { class: "card" },
         el("h3", {}, "JVM memory"),
-        jvmSourceNote(d.jvm),
+        hytale ? null : jvmSourceNote(d.jvm),
         el("div", { class: "configuration-memory-fields" },
           el("div", { class: "field-row" }, el("label", {}, "Minimum (-Xms)", xms)),
           el("div", { class: "field-row" }, el("label", {}, "Maximum (-Xmx)", xmx)))),
       el("div", { class: "card" },
         el("h3", {}, "Startup"),
-        el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
-        el("div", { class: "field-row flow-section" }, el("label", {}, "Java installation", javaSel)))),
-    el("h2", {}, "Server icon"),
-    iconCard,
-    el("h2", {}, "server.properties"),
+        hytale ? null : el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
+        el("div", { class: "field-row flow-section" }, el("label", {}, "Java installation", javaSel)),
+        discoveryStatus))] : []),
+    el("h2", {}, hytale ? "Server images" : "Server icon"),
+    hytale ? el("div", { class: "grid cols-2 hytale-images" }, iconCard, hytaleDiscoveryCard(inst, d.discovery_configured)) : iconCard,
+    el("h2", {}, hytale || terraria ? "Configuration files" : "server.properties"),
     serverPropertiesCard,
+    ...(hytale && can("server.files.manage") ? [el("div", { class: "hytale-mod-row" },
+      el("h2", {}, "Mods"),
+      el("button", { class: "btn small", onclick: () => manageHytaleMods(inst,
+        d.mods_path || (d.configuration_path?.startsWith("Server/") ? "Server/mods" : "mods")) },
+        solarIcon("folder-linear"), "Manage mods"))] : []),
     el("h2", {}, "Automation"),
     automationCard,
     bottomActions);
 
   updateActions();
+  if (S.configurationTarget === "port") {
+    S.configurationTarget = "";
+    const control = hytaleControls.find(({ key }) => key === "port")?.input || propInputs["server-port"] || propInputs.port || portShortcut;
+    control?.focus({ preventScroll: true });
+    (control?.closest(".field-row") || control || serverPropertiesCard).scrollIntoView({ block: "center" });
+  }
+  if (!showJava) return;
+  const { scripts, java } = d;
+  const availableScripts = (scripts || []).filter((script) => configurationValue(script?.path));
+  const scriptOptions = availableScripts.map((script) => {
+    const loader = configurationValue(script.modloader) || "unknown";
+    const score = Number.isFinite(script.score) ? `, score ${script.score}` : "";
+    return el("option", { value: script.path }, `${script.path} (${loader}${score})`);
+  });
+  if (!scriptOptions.some((option) => option.value === startupScript)) scriptOptions.unshift(scriptSel.options[0]);
+  const javaOptions = [el("option", { value: "auto" }, hytale ? "Automatic (Java 25)" : "Automatic"),
+    ...(java || []).filter((install) => configurationValue(install?.path) && (!hytale || install.version === "25"))
+      .map((install) => {
+        const version = configurationValue(install.version);
+        return el("option", { value: install.path }, version ? `${version} — ${install.path}` : install.path);
+      })];
+  if (!javaOptions.some((option) => option.value === javaSelection)) javaOptions.push(javaSel.options[0]);
+  scriptSel.replaceChildren(...scriptOptions);
+  javaSel.replaceChildren(...javaOptions);
+  scriptSel.value = startupScript;
+  javaSel.value = javaSelection;
+  scriptSel.disabled = !availableScripts.length;
+  javaSel.disabled = false;
+  if (hytale && javaOptions.length === 1) discoveryStatus.textContent = "Install Java 25 on the host before starting the server.";
+  else discoveryStatus.remove();
 }
 
-// ----- backups --------------------------------------------------------------
+
+function gameTypesForServers(results) {
+  const types = [{ id: "all", name: "All", mark: "All", theme: "other" }, ...SERVER_TYPES];
+  if (DEMO_MODE) types.push({ id: "demo-placeholder", name: "Example game", mark: "E", theme: "other" });
+  for (const { server } of results) {
+    const id = serverGameType(server);
+    if (!types.some((type) => type.id === id)) types.push({ id, name: id.replaceAll("-", " "), mark: id[0].toUpperCase(), theme: "other" });
+  }
+  return types;
+}
+
+function serverGameFilter(types, results, gameType, label, controls, onChange) {
+  const typeStrip = el("div", { class: "server-type-strip", role: "group", "aria-label": label },
+    ...types.map((type) => {
+      const count = type.id === "all" ? results.length : results.filter(({ server }) => serverGameType(server) === type.id).length;
+      return attachScreenCaption(el("button", {
+        type: "button", class: `server-type-card${type.logo ? " has-art" : ""}`, "data-server-type": type.id,
+        "aria-label": `${type.name}, ${count} ${count === 1 ? "server" : "servers"}`,
+        "aria-controls": controls, "aria-pressed": String(type.id === gameType),
+        onclick: () => {
+          for (const card of typeStrip.children) card.setAttribute("aria-pressed", String(card.dataset.serverType === type.id));
+          onChange(type.id);
+        },
+      }, el("span", { class: `server-type-art ${type.theme}`, "aria-hidden": "true" }, type.mark),
+      el("span", { class: "server-type-badges", "aria-hidden": "true" },
+        type.badge ? el("span", { class: "server-type-badge" }, type.badge) : null,
+        el("span", { class: "server-type-badge server-type-count" }, count)),
+      type.logo ? el("img", { class: "server-type-logo", src: type.logo, alt: "", draggable: "false" })
+        : type.id === "all" ? null : el("strong", { class: "server-type-name" }, type.name)), type.name);
+    }));
+  return typeStrip;
+}
+
+function serverRecordGameSections(types, results, gameType, { pathFor, renderCard, empty }) {
+  const sections = [];
+  for (const type of types) {
+    if (type.id === "all" || (gameType !== "all" && gameType !== type.id)) continue;
+    const servers = results.filter(({ server }) => serverGameType(server) === type.id);
+    if (!servers.length && gameType === "all") continue;
+    const path = pathFor(type, servers);
+    sections.push(el("section", { class: "server-directory-group" },
+      el("div", { class: "server-directory-heading" }, el("div", {},
+        el("h2", {}, type.name), path ? el("span", { class: "muted mono" }, path) : null)),
+      servers.length ? el("div", { class: "server-record-stack" }, ...servers.map(renderCard)) : el("p", { class: "muted" }, empty)));
+  }
+  return sections;
+}
+
+function tableScrollSync(container, selector) {
+  let scrollLeft = 0;
+  const syncedScrollPositions = new WeakMap();
+  return () => {
+    const tables = [...container.querySelectorAll(selector)];
+    for (const table of tables) {
+      table.addEventListener("scroll", () => {
+        const expected = syncedScrollPositions.get(table);
+        syncedScrollPositions.delete(table);
+        if (expected !== undefined && Math.abs(table.scrollLeft - expected) < 1) return;
+        scrollLeft = table.scrollLeft;
+        for (const other of tables) {
+          if (other === table) continue;
+          const target = Math.min(scrollLeft, other.scrollWidth - other.clientWidth);
+          if (Math.abs(other.scrollLeft - target) < 1) continue;
+          syncedScrollPositions.set(other, target);
+          other.scrollLeft = target;
+        }
+      }, { passive: true });
+      const target = Math.min(scrollLeft, table.scrollWidth - table.clientWidth);
+      if (target > 0) {
+        syncedScrollPositions.set(table, target);
+        table.scrollLeft = target;
+      }
+    }
+  };
+}
+
+function archivePreviewGroups(root, entries) {
+  const groups = new Map();
+  for (const entry of entries || []) {
+    const parts = entry.path.split("/");
+    const name = parts.pop();
+    const parent = parts.join("/");
+    if (!groups.has(parent)) groups.set(parent, []);
+    groups.get(parent).push({ ...entry, name });
+  }
+  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([parent, rows]) => {
+    const location = [root, parent].filter(Boolean).join("/");
+    const parts = location.split("/").filter(Boolean);
+    const crumbs = el("div", { class: "breadcrumb", "aria-label": "Archive path" },
+      location.startsWith("/") ? "/" : null,
+      parts.flatMap((name, index) => [index ? " / " : null, el("span", {}, name)]));
+    rows.sort((a, b) => Number(!!b.is_dir) - Number(!!a.is_dir) || a.name.localeCompare(b.name));
+    return el("section", {}, crumbs, el("ul", {},
+      rows.map((entry) => el("li", { class: "archive-preview-row mono" },
+        fileIdentity(entry, "", entry.is_dir == null ? "archive-linear" : undefined)))));
+  });
+}
+
+function confirmArchive({ title, previewPath, label, icon, message, run }) {
+  const trigger = $(".action-menu:not([hidden])")?.actionTrigger;
+  closeActionMenus();
+  trigger?.focus({ preventScroll: true });
+  const request = new AbortController();
+  const preview = el("div", { class: "archive-preview", role: "region", "aria-label": "Files in this archive" });
+  const status = el("p", { class: "muted", role: "status" }, "Loading files…");
+  modal(title, [
+    message ? el("p", { class: "muted" }, message) : null,
+    status, preview,
+  ], [
+    ["Cancel", "ghost", (dismiss) => dismiss(), "close-circle-linear"],
+    [label, "primary", (dismiss) => {
+      dismiss();
+      run();
+    }, icon],
+  ], () => request.abort(), "archive-preview-modal");
+  const button = preview.nextElementSibling.querySelector(".primary");
+  button.disabled = true;
+  api(previewPath, { signal: request.signal, cache: "no-store" }).then(({ root, entries }) => {
+    if (!preview.isConnected) return;
+    const groups = archivePreviewGroups(root, entries);
+    if (groups.length) {
+      preview.replaceChildren(...groups);
+      preview.tabIndex = 0;
+    }
+    status.textContent = groups.length ? "" : "No files are listed for this archive.";
+    button.disabled = false;
+  }).catch((error) => {
+    if (!preview.isConnected) return;
+    status.textContent = error.message;
+    status.className = "error";
+  });
+}
+
+function confirmArchiveDownload(title, path, href, filename = "") {
+  confirmArchive({
+    title, previewPath: `${path}?preview=true`, label: "Download", icon: "download-linear", run: () => {
+      if (!href) {
+        toast("This archive is unavailable in demo mode.", "ok");
+        return;
+      }
+      const link = el("a", { href, download: filename, hidden: "" });
+      document.body.append(link);
+      link.click();
+      link.remove();
+    },
+  });
+}
+
 async function pageBackups(main) {
-  const [list, storage] = await Promise.all([api("/backups"), api("/backups/storage")]);
+  await refreshServers();
+  const [results, storage] = await Promise.all([
+    Promise.all(S.servers.map(async (server) => {
+      try { return { server, ...await api(`/servers/${server.id}/backups?view=details`) }; }
+      catch (error) { return { server, error }; }
+    })),
+    api("/backups/storage").catch(() => null),
+  ]);
+  if (!main.isConnected || S.page !== "backups") return;
+  const types = gameTypesForServers(results);
+  const scopedServer = results.find(({ server }) => server.id === S.backupServerId)?.server;
+  if (!scopedServer) S.backupServerId = null;
+  let gameType = scopedServer ? serverGameType(scopedServer) : "all";
+  clearScreenCaption(main);
   main.innerHTML = "";
   const integrityIcon = (status) => {
     if (status !== "verified" && status !== "failed") return null;
@@ -4218,55 +6820,106 @@ async function pageBackups(main) {
       "aria-label": label,
     }, solarIcon(failed ? "danger-triangle-linear" : "check-circle-linear"));
   };
-  const createBackup = async (type, label) => {
-    try { await api("/backups", { method: "POST", json: { type } }); toast(label + " backup started", "ok"); }
+  const createBackup = async (server, type, label) => {
+    try { await api(`/servers/${server.id}/backups`, { method: "POST", json: { type } }); toast(`${label} started for ${server.display_name}`, "ok"); }
     catch (e) { toast(e.message, "err"); }
   };
-  const backupConfirmation = {
-    world: "Create a backup of the world and player data? Online backups briefly pause world saving while a consistent archive is created.",
-    full: "Create a full server backup? This includes the world, player data, configuration, mods, and other server files. Online backups briefly pause world saving.",
+  const backupMenu = (server, availableTypes) => {
+    const game = serverGameType(server);
+    const java = game.startsWith("minecraft-java-");
+    const configDescription = game === "hytale" ? "Settings, access lists, and mods."
+      : game === "minecraft-bedrock-vanilla" ? "Settings, access lists, and packs." : "Settings and configuration files.";
+    const options = [
+      ["world_and_player_data", "world", "World backup", game === "terraria-vanilla" ? "World files and their rollbacks." : "Worlds and player saves.", "mountains-bold"],
+      ["full_server", "full", "Server backup", "Complete server files.", "server-square-linear"],
+      ["configuration_only", "configuration", "Config backup", configDescription, "tuning-2-linear"],
+    ].filter(([kind]) => availableTypes?.includes(kind));
+    if (!options.length) return null;
+    const items = options.map(([, type, label, description, icon]) => el("button", {
+      class: "action-menu-item backup-create-option", type: "button", role: "menuitem",
+      onclick: () => {
+        closeActionMenus();
+        trigger.focus({ preventScroll: true });
+        if (!java && game !== "hytale" && serverIsOnline(server)) {
+          toast("Stop the server before creating a backup.", "err");
+          return;
+        }
+        confirmArchive({
+          title: label, previewPath: `/servers/${server.id}/backups/preview?type=${type}`,
+          label: "Create", icon: "archive-linear",
+          message: java ? "Online backups briefly pause world saving."
+            : game === "hytale" && serverIsOnline(server) && type !== "configuration" ? "Hytale will save all worlds and take a snapshot while players stay connected." : "",
+          run: () => createBackup(server, type, label),
+        });
+      },
+    }, solarIcon(icon), el("span", {}, label, el("small", { class: "muted" }, description))));
+    const menu = overflowActionsMenu(`Create backup for ${server.display_name}`, items, "backup-create-menu", [
+      "Backup", solarIcon("alt-arrow-down-linear"),
+    ]);
+    const trigger = menu.querySelector(".action-menu-trigger");
+    trigger.classList.remove("ghost", "icon-button", "small");
+    trigger.classList.add("primary");
+    return menu;
   };
-  const mkBtn = (type, label) => el("button", { class: "btn backup-create-button", onclick: () => {
-    const message = backupConfirmation[type];
-    if (!message) return createBackup(type, label);
-    confirmModal(
-      label,
-      message,
-      `Create ${label.toLowerCase()}`,
-      () => createBackup(type, label),
-      false,
-    );
-  } }, label);
-  const backupRow = (b) => el("tr", {},
+  const backupRow = (b, server) => el("tr", {},
     el("td", { class: "mono" },
       el("span", { class: "backup-id-line" },
         el("span", {}, b.backup_id),
         integrityIcon(b.verification_status)),
-      el("span", { class: "mobile-only mobile-row-detail" }, `${b.backup_type.replace(/_/g, " ")} · ${fmtBytes(b.compressed_size)}`)),
-    el("td", {}, b.backup_type.replace(/_/g, " ")),
+      el("span", { class: "mobile-only mobile-row-detail" }, `${backupTypeLabel(b.backup_type)} · ${fmtBytes(b.compressed_size)}`)),
+    el("td", {}, backupTypeLabel(b.backup_type)),
     el("td", { class: "mobile-hide" }, b.consistency_mode + " / " + b.trigger_type),
     el("td", {}, fmtBytes(b.compressed_size)),
     el("td", { class: "mobile-hide" }, fmtTime(b.created_at)),
-    el("td", { class: "table-actions" }, backupActions(b)));
-  const tbody = el("tbody");
+    el("td", { class: "table-actions" }, backupActions(b, server)));
+  const groupsHost = el("div", { id: "backup-server-groups" });
+  const syncTableScroll = tableScrollSync(groupsHost, ".backups-table");
   let filterMode = "newest";
   const byNewest = (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
+  const backupRoot = (storage?.path || "backups").replace(/\/+$/, "");
   const draw = (query = "") => {
-    let visible = (list || []).filter((backup) => recordMatchesSearch(backup, query, fmtBytes(backup.compressed_size), fmtTime(backup.created_at)));
-    if (filterMode === "full") visible = visible.filter((backup) => backup.backup_type === "full_server");
-    if (filterMode === "world") visible = visible.filter((backup) => String(backup.backup_type).includes("world"));
-    if (filterMode === "configuration") visible = visible.filter((backup) => String(backup.backup_type).includes("configuration"));
-    if (filterMode === "protected") visible = visible.filter((backup) => backup.protected);
-    if (filterMode === "unprotected") visible = visible.filter((backup) => !backup.protected);
-    visible.sort((a, b) => {
-      if (filterMode === "oldest") return -byNewest(a, b);
-      if (filterMode === "size-largest") return Number(b.compressed_size || 0) - Number(a.compressed_size || 0) || byNewest(a, b);
-      if (filterMode === "size-smallest") return Number(a.compressed_size || 0) - Number(b.compressed_size || 0) || byNewest(a, b);
-      return byNewest(a, b);
-    });
-    tbody.replaceChildren(...(visible.length
-      ? visible.map(backupRow)
-      : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, (list || []).length ? "No matching backups." : "No backups yet."))]));
+    const serverGroup = ({ server, backups, error, available_types }) => {
+      let visible = (backups || []).filter((backup) => recordMatchesSearch(backup, query, server.display_name, fmtBytes(backup.compressed_size), fmtTime(backup.created_at)));
+      if (filterMode === "full") visible = visible.filter((backup) => backup.backup_type === "full_server");
+      if (filterMode === "world") visible = visible.filter((backup) => String(backup.backup_type).includes("world"));
+      if (filterMode === "configuration") visible = visible.filter((backup) => String(backup.backup_type).includes("configuration"));
+      if (filterMode === "protected") visible = visible.filter((backup) => backup.protected);
+      if (filterMode === "unprotected") visible = visible.filter((backup) => !backup.protected);
+      visible.sort((a, b) => {
+        if (filterMode === "oldest") return -byNewest(a, b);
+        if (filterMode === "size-largest") return Number(b.compressed_size || 0) - Number(a.compressed_size || 0) || byNewest(a, b);
+        if (filterMode === "size-smallest") return Number(a.compressed_size || 0) - Number(b.compressed_size || 0) || byNewest(a, b);
+        return byNewest(a, b);
+      });
+      const backupCount = backups?.length || 0;
+      return el("section", { class: "server-record-card", "aria-label": `${server.display_name} backups` },
+        el("div", { class: "server-record-heading" },
+          el("div", { class: "server-record-identity" }, serverCardIcon(server),
+            el("div", { class: "server-record-label" },
+              el("h2", { title: server.display_name }, server.display_name),
+              el("p", { class: "muted" }, error ? "Backup count unavailable" : `${backupCount} ${backupCount === 1 ? "backup" : "backups"}`))),
+          can("server.backups.create") ? backupMenu(server, available_types) : null),
+        error ? el("p", { class: "muted server-record-message" }, `Could not load backups: ${error.message}`) :
+        !backupCount ? el("p", { class: "muted server-record-message" }, "No backups yet.") :
+        el("div", { class: "table-wrap backups-table" }, el("table", {},
+          el("thead", {}, el("tr", {}, el("th", { "aria-label": "ID" }, el("span", { class: "backup-id-heading" }, "ID")), el("th", {}, "Type"), el("th", { class: "mobile-hide" }, "State"), el("th", {}, "Size"), el("th", { class: "mobile-hide" }, "Created"), el("th", {}, ""))),
+          el("tbody", {}, ...(visible.length ? visible.map((backup) => backupRow(backup, server)) :
+            [el("tr", {}, el("td", { colspan: "6", class: "muted backup-empty-cell" }, el("span", {}, "No matching backups.")))])))));
+    };
+    const gameGroups = scopedServer
+      ? results.filter(({ server }) => server.id === scopedServer.id).map(serverGroup)
+      : serverRecordGameSections(types, results, gameType, {
+        pathFor: (type) => {
+          const folder = type.id === "terraria-vanilla" || type.id === "minecraft-java-modded"
+            ? defaultServerStoragePath(type.id).slice("servers/".length) : type.id;
+          return `${backupRoot}/${folder}`;
+        },
+        renderCard: serverGroup,
+        empty: "No backups yet.",
+      });
+    clearScreenCaption(groupsHost);
+    groupsHost.replaceChildren(...(gameGroups.length ? gameGroups : [el("p", { class: "muted" }, "No backups yet.")]));
+    syncTableScroll();
   };
   const search = pageSearchInput("backups", draw);
   const filter = pageFilterMenu("Filter backups", [
@@ -4280,86 +6933,124 @@ async function pageBackups(main) {
     ["protected", "Protected only"],
     ["unprotected", "Unprotected only"],
   ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
-  main.append(
-    pageHeader("Backups", "Verified archives, retention decisions, and restore controls. Online backups briefly pause world saving.", [
-      el("div", { class: "page-search-filter-controls" }, search, filter),
-      can("server.backups.create") ? mkBtn("world", "World backup") : null,
-      can("server.backups.create") ? mkBtn("full", "Full backup") : null,
-      can("server.backups.create") ? mkBtn("configuration", "Config backup") : null,
-    ]),
-    el("div", { class: "notice backup-storage-location" },
-      el("strong", {}, storage.external ? "External backup storage" : "Backup storage"),
-      el("span", { class: "mono" }, storage.path),
-      storage.external ? el("span", { class: "muted" }, "Excluded from Bonghos disk size.") : null),
-    el("div", { class: "progress hidden", id: "backup-progress" }, el("div", { style: "width:0%" })),
-    el("div", { class: "table-wrap backups-table" },
-      el("table", {},
-        el("thead", {}, el("tr", {}, el("th", {}, "ID"), el("th", {}, "Type"), el("th", { class: "mobile-hide" }, "Mode"), el("th", {}, "Size"), el("th", { class: "mobile-hide" }, "Created"), el("th", {}, ""))),
-        tbody)),
-    el("div", { class: "backup-action-help", "aria-label": "Backup actions explained" },
+  const typeStrip = serverGameFilter(types, results, gameType, "Filter backups by game", "backup-server-groups", (type) => {
+    gameType = type;
+    S.backupServerId = null;
+    syncHash("backups", true);
+    draw(search.value.trim().toLowerCase());
+  });
+  const backupTips = el("div", { id: "backup-action-tips", class: "backup-action-help hidden", "aria-label": "Backup actions explained" },
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Restore"),
-        el("p", { class: "muted" }, "Replaces the selected server data. The server must be stopped; Bonghos first makes an emergency backup.")),
+        el("p", { class: "muted" }, "Replaces the backup’s server data. The server must be stopped; Bonghos first makes an emergency backup.")),
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Check"),
         el("p", { class: "muted" }, "Check integrity of this backup to ensure it is readable and unchanged.")),
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Protect"),
-        el("p", { class: "muted" }, "Blocks manual deletion and automatic cleanup. Restoring still works.")),
+        el("p", { class: "muted" }, "Blocks manual and automatic deletion. Restoring still works.")),
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Delete"),
-        el("p", { class: "muted" }, "Permanently removes an unprotected backup."))));
+        el("p", { class: "muted" }, "Permanently removes an unprotected backup.")));
+  const tipsToggle = el("button", {
+    class: "btn ghost small", type: "button", "aria-controls": "backup-action-tips", "aria-expanded": "false",
+    onclick: (event) => {
+      const showing = !backupTips.classList.toggle("hidden");
+      event.currentTarget.setAttribute("aria-expanded", String(showing));
+      event.currentTarget.textContent = showing ? "Hide tips" : "Show tips";
+    },
+  }, "Show tips");
+  main.append(
+    pageHeader("Backups", scopedServer && !serverGameType(scopedServer).startsWith("minecraft-java-")
+      ? "Stop the server before creating a backup." : "Create and manage server backups.", [
+      el("div", { class: "page-search-filter-controls" }, search, filter),
+    ], scopedServer ? el("button", {
+      class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",
+      onclick: () => navigate("servers", { serverTargetId: scopedServer.id }),
+    }, solarIcon("alt-arrow-left-linear")) : null, "mobile-header-action-row"),
+    ...(scopedServer ? [] : [typeStrip]),
+    el("div", { class: "progress hidden", id: "backup-progress" }, el("div", { style: "width:0%" })),
+    groupsHost,
+    el("div", { class: "security-yapping-toggle-row" }, tipsToggle),
+    backupTips);
   draw();
 }
 
 function backupActionIcon(name) {
-  if (name !== "shield-cross-linear" && name !== "file-magnifying-glass") return solarIcon(name);
+  if (name !== "file-magnifying-glass") return solarIcon(name);
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "icon");
-  svg.setAttribute("viewBox", name === "shield-cross-linear" ? "0 0 24 24" : "0 0 256 256");
+  svg.setAttribute("viewBox", "0 0 256 256");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
-  svg.innerHTML = name === "shield-cross-linear"
-    ? `<path d="M0 0h24v24H0z" fill="none"/><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 10.417c0-3.198 0-4.797.378-5.335c.377-.537 1.88-1.052 4.887-2.081l.573-.196C10.405 2.268 11.188 2 12 2s1.595.268 3.162.805l.573.196c3.007 1.029 4.51 1.544 4.887 2.081C21 5.62 21 7.22 21 10.417v1.574c0 5.638-4.239 8.375-6.899 9.536C13.38 21.842 13.02 22 12 22s-1.38-.158-2.101-.473C7.239 20.365 3 17.63 3 11.991z"/><path stroke-linecap="round" d="m14.5 9.5l-5 5m0-5l5 5"/></g>`
-    : `<path d="M0 0h256v256H0z" fill="none"/><path fill="currentColor" d="m213.66 82.34l-56-56A8 8 0 0 0 152 24H56a16 16 0 0 0-16 16v176a16 16 0 0 0 16 16h144a16 16 0 0 0 16-16V88a8 8 0 0 0-2.34-5.66M160 51.31L188.69 80H160ZM200 216H56V40h88v48a8 8 0 0 0 8 8h48zm-45.54-48.85a36.05 36.05 0 1 0-11.31 11.31l11.19 11.2a8 8 0 0 0 11.32-11.32ZM104 148a20 20 0 1 1 20 20a20 20 0 0 1-20-20"/>`;
+  svg.innerHTML = `<path fill="currentColor" fill-rule="evenodd" d="M56 24h96l64 64v128a16 16 0 0 1-16 16H56a16 16 0 0 1-16-16V40a16 16 0 0 1 16-16zm96 8v48h48zm-48 80a36 36 0 1 0 21.3 65l17.1 17.1a8 8 0 0 0 11.3-11.3l-17.1-17.1A36 36 0 0 0 104 112zm0 16a20 20 0 1 1 0 40 20 20 0 0 1 0-40z"/>`;
   return svg;
 }
 
-function backupActions(backup) {
+function backupTypeLabel(type) {
+  switch (type) {
+    case "world_and_player_data": return "World backup";
+    case "full_server": return "Server backup";
+    case "configuration_only": return "Config backup";
+    default: return "Backup";
+  }
+}
+
+function backupActions(backup, server) {
+  const backupPath = `/servers/${server.id}/backups/${encodeURIComponent(backup.backup_id)}`;
   const actions = [];
+  if (can("server.files.manage")) {
+    const sample = DEMO_MODE && backup.backup_type === "world_and_player_data";
+    const label = `Download ${backupTypeLabel(backup.backup_type).toLowerCase()}`;
+    actions.push({
+      slot: "download", label, icon: "download-linear",
+      run: () => confirmArchiveDownload(label, `${backupPath}/download`,
+        DEMO_MODE ? (sample ? "/demo-world.zip" : null) : `/api${backupPath}/download`,
+        sample ? `${server.slug}-world-sample.zip` : ""),
+    });
+  }
   if (can("server.backups.restore")) actions.push({
-    slot: "restore", label: "Restore", icon: "archive-down-minimlistic-linear", run: () => restoreBackup(backup),
+    slot: "restore", label: "Restore", icon: "archive-down-minimlistic-linear", run: () => restoreBackup(backup, server),
   });
   if (can("server.backups.create")) actions.push(
     { slot: "check", label: "Check", title: "Check integrity of this backup to ensure it is readable and unchanged", icon: "file-magnifying-glass", run: async () => {
       try {
-        await api(`/backups/${backup.backup_id}/verify`, { method: "POST", json: {} });
+        await api(`${backupPath}/verify`, { method: "POST", json: {} });
         toast("Backup integrity check passed", "ok");
         renderPage();
       } catch (error) { toast(`Backup integrity check failed: ${error.message}`, "err"); }
     } },
-    { slot: "protect", label: backup.protected ? "Unprotect" : "Protect", icon: backup.protected ? "shield-cross-linear" : "shield-check-linear", run: async () => {
-      try { await api(`/backups/${backup.backup_id}/protect`, { method: "POST", json: { protected: !backup.protected } }); renderPage(); }
+    { slot: "protect", label: backup.protected ? "Unprotect" : "Protect", icon: backup.protected ? "shield-cross-bold" : "shield-check-linear", run: async () => {
+      try { await api(`${backupPath}/protect`, { method: "POST", json: { protected: !backup.protected } }); renderPage(); }
       catch (error) { toast(error.message, "err"); }
     } },
     { slot: "delete", label: "Delete", icon: "trash-bin-trash-linear", danger: true, run: () =>
       confirmModal("Delete backup", `Delete backup ${backup.backup_id}?` + (backup.protected ? " It is PROTECTED." : ""), "Delete", async () => {
-        try { await api(`/backups/${backup.backup_id}`, { method: "DELETE" }); renderPage(); }
+        try { await api(backupPath, { method: "DELETE" }); renderPage(); }
         catch (error) { toast(error.message, "err"); }
       }) });
 
   if (!actions.length) return el("span", { class: "muted" }, "View only");
 
+  const actionOrder = ["check", "protect", "restore", "download", "delete"];
+  actions.sort((a, b) => actionOrder.indexOf(a.slot) - actionOrder.indexOf(b.slot));
+
   const desktop = el("div", { class: "desktop-row-actions backup-action-grid" },
-    ...actions.map((action) => el("button", {
-      class: `btn ${action.danger ? "danger" : "ghost"} backup-action-${action.slot}`,
-      title: action.title,
-      onclick: action.run,
-    }, backupActionIcon(action.icon), action.label)));
+    ...actions.map((action) => {
+      const iconOnly = action.slot === "delete" || action.slot === "download";
+      const button = el("button", {
+        class: `btn ${action.danger ? "danger" : "ghost"} backup-action-${action.slot}`,
+        title: action.title || action.label,
+        "aria-label": iconOnly ? `${action.label} ${backup.backup_id}` : null,
+        type: "button", onclick: action.run,
+      }, backupActionIcon(action.icon), iconOnly ? "" : action.label);
+      return iconOnly ? attachScreenCaption(button, action.label) : button;
+    }));
   const mobile = overflowActionsMenu(`Actions for backup ${backup.backup_id}`,
     actions.map((action) => el("button", {
       class: "action-menu-item" + (action.danger ? " danger" : ""),
-      type: "button", role: "menuitem", title: action.title, onclick: action.run,
+      role: "menuitem", title: action.title,
+      type: "button", onclick: action.run,
     }, backupActionIcon(action.icon), action.label)), "mobile-row-actions");
   return el("div", { class: "responsive-row-actions" }, desktop, mobile);
 }
@@ -4373,30 +7064,36 @@ function updateBackupProgress(d) {
   else p.classList.add("indeterminate");
 }
 
-function restoreBackup(b) {
+function restoreBackup(b, server) {
   // Default to the narrowest scope the archive actually supports, so a
   // world-only backup never quietly triggers a full-server restore.
   const defaultScope =
     b.backup_type === "world_and_player_data" ? "world_only" :
     b.backup_type === "configuration_only" ? "configuration_only" : "full_server";
 
+  const scopes = [
+    ["full_server", "Full server — everything in the archive"],
+    ["world_only", serverGameType(server) === "terraria-vanilla" ? "World only — world files and rollbacks" : "World only — worlds and player saves"],
+    ["configuration_only", "Configuration only — server settings and related files"],
+  ];
   const scopeSel = el("select", { class: "input" },
-    el("option", { value: "full_server", selected: defaultScope === "full_server" }, "Full server — everything in the archive"),
-    el("option", { value: "world_only", selected: defaultScope === "world_only" }, "World only — world, dimensions and player data"),
-    el("option", { value: "configuration_only", selected: defaultScope === "configuration_only" }, "Configuration only — settings, mod config and scripts"));
+    ...scopes.filter(([scope]) => defaultScope === "full_server" || scope === defaultScope)
+      .map(([value, label]) => el("option", { value, selected: value === defaultScope ? "" : null }, label)));
 
   modal("Restore backup", [
-    el("p", {}, `Restore ${b.backup_id} (${b.backup_type.replace(/_/g, " ")}) created ${fmtTime(b.created_at)}.`),
+    el("p", {}, `Restore ${b.backup_id} for ${server.display_name} (${backupTypeLabel(b.backup_type)}) created ${fmtTime(b.created_at)}.`),
     el("label", { class: "field" }, el("span", {}, "Restore scope"), scopeSel),
     el("p", { class: "muted modal-control-note" },
-      "The server must be stopped. Bonghos takes a verified emergency backup of the current state first — that backup is how you undo this, and it appears in the list below. Files in the selected scope are then replaced. If a world-only restore brings back a world under a different name, level-name is repointed at it so the server actually loads it."),
+      "The server must be stopped. Bonghos creates a verified backup of the current server before replacing files in the selected scope.",
+      serverGameType(server).startsWith("minecraft-java-")
+        ? " A world-only restore updates level-name if needed so the server loads the restored world." : ""),
   ], [
     ["Cancel", "ghost", (c) => c()],
     ["Restore", "danger", async (c) => {
       c();
       toast("Creating emergency pre-restore backup…", "ok");
       try {
-        const r = await api(`/backups/${b.backup_id}/restore`,
+        const r = await api(`/servers/${server.id}/backups/${encodeURIComponent(b.backup_id)}/restore`,
           { method: "POST", json: { scope: scopeSel.value, confirm: true } });
         let msg = "Restore complete (" + (r.scope || scopeSel.value).replace(/_/g, " ") + ")";
         if (r.level_name_updated) {
@@ -4408,23 +7105,46 @@ function restoreBackup(b) {
     }]]);
 }
 
-// ----- schedules ------------------------------------------------------------
+
+function scheduleGamePath(type, servers) {
+  const folders = servers.map(({ server }) => {
+    const path = (server.server_directory || "").replace(/\/+$/, "");
+    const separator = path.lastIndexOf("/");
+    return separator < 0 ? "" : (path.slice(0, separator) || "/");
+  });
+  const managedFolder = defaultServerStoragePath(type.id);
+  if (folders.includes(managedFolder)) return managedFolder;
+  return folders.every((folder) => folder === folders[0]) ? folders[0] : "";
+}
+
 async function pageSchedules(main) {
-  const list = await api("/schedules");
+  await refreshServers();
+  if (!main.isConnected || S.page !== "schedules") return;
+  const scope = S.servers.find((server) => server.id === S.scheduleServerId);
+  const servers = scope ? [scope] : S.servers;
+  const results = await Promise.all(servers.map(async (server) => {
+    try { return { server, list: await api(`/servers/${server.id}/schedules`) || [] }; }
+    catch (error) { return { server, list: [], error }; }
+  }));
+  if (!main.isConnected || S.page !== "schedules") return;
+  const types = gameTypesForServers(results);
+  const groups = el("div", { id: "schedule-server-groups" });
+  const syncTableScroll = tableScrollSync(groups, ".schedules-table");
+  let gameType = "all";
+  clearScreenCaption(main);
   main.innerHTML = "";
-  const scheduleRow = (s) => el("tr", {},
+  const scheduleRow = (s, server) => el("tr", {},
     el("td", {}, s.name, s.enabled ? "" : el("span", { class: "tag inline-offset" }, "Disabled")),
     el("td", {}, s.action.replace(/_/g, " ")),
     el("td", { class: "mono" }, s.schedule_type + ": " + s.schedule_expression + " (" + (s.timezone || "UTC") + ")"),
     el("td", {}, fmtTime(s.next_run_at)),
     el("td", { class: "schedule-last-result" }, s.last_result || "—"),
     el("td", { class: "table-actions schedule-actions-cell" },
-      can("server.schedules.manage") ? scheduleActions(s) : ""));
-  const tbody = el("tbody");
+      can("server.schedules.manage") ? scheduleActions(s, server) : ""));
   let filterMode = "next-run";
   const byName = (a, b) => String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" });
-  const draw = (query = "") => {
-    let visible = (list || []).filter((schedule) => recordMatchesSearch(schedule, query, fmtTime(schedule.next_run_at)));
+  const serverGroup = ({ server, list, error }, query) => {
+    let visible = (list || []).filter((schedule) => recordMatchesSearch(schedule, query, server.display_name, fmtTime(schedule.next_run_at)));
     if (filterMode === "enabled") visible = visible.filter((schedule) => schedule.enabled);
     if (filterMode === "disabled") visible = visible.filter((schedule) => !schedule.enabled);
     if (filterMode === "result-success") visible = visible.filter((schedule) => String(schedule.last_result || "").toLowerCase() === "success");
@@ -4443,9 +7163,31 @@ async function pageSchedules(main) {
       if (filterMode === "action-desc") return String(b.action || "").localeCompare(String(a.action || ""), undefined, { sensitivity: "base" }) || byName(a, b);
       return byName(a, b);
     });
-    tbody.replaceChildren(...(visible.length
-      ? visible.map(scheduleRow)
-      : [el("tr", {}, el("td", { colspan: "6", class: "muted" }, (list || []).length ? "No matching schedules." : "No schedules yet."))]));
+    const count = list.length;
+    return el("section", { class: "server-record-card", "aria-label": `${server.display_name} schedules` },
+      el("div", { class: "server-record-heading" },
+        el("div", { class: "server-record-identity" }, serverCardIcon(server),
+          el("div", { class: "server-record-label" },
+            el("h2", { title: server.display_name }, server.display_name),
+            el("p", { class: "muted" }, error ? "Schedule count unavailable" : `${count} ${count === 1 ? "schedule" : "schedules"}`))),
+        can("server.schedules.manage") ? el("button", {
+          class: "btn primary", type: "button", onclick: () => scheduleForm(server),
+        }, solarIcon("add-circle-linear"), "Schedule") : null),
+      error || !visible.length
+        ? el("p", { class: "muted server-record-message" }, error ? `Could not load schedules: ${error.message}` : count ? "No matching schedules." : "No schedules yet.")
+        : el("div", { class: "table-wrap schedules-table" }, el("table", {},
+          el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Action"), el("th", {}, "When"), el("th", {}, "Next run"), el("th", { class: "schedule-last-result" }, "Last result"), el("th", {}, ""))),
+          el("tbody", {}, ...visible.map((schedule) => scheduleRow(schedule, server))))));
+  };
+  const draw = (query = "") => {
+    const renderCard = (result) => serverGroup(result, query);
+    const empty = "No servers for this view.";
+    const cards = scope ? results.map(renderCard) : serverRecordGameSections(types, results, gameType, {
+      pathFor: scheduleGamePath, renderCard, empty,
+    });
+    clearScreenCaption(groups);
+    groups.replaceChildren(...(cards.length ? cards : [el("p", { class: "muted" }, empty)]));
+    syncTableScroll();
   };
   const search = pageSearchInput("schedules", draw);
   const filter = pageFilterMenu("Filter schedules", [
@@ -4461,36 +7203,44 @@ async function pageSchedules(main) {
     ["result-failed", "Result: Failed only"],
     ["result-skipped", "Result: Skipped only"],
   ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
-  main.append(
-    pageHeader("Schedules", "Persistent Linux-host schedules with next run, last result, and manual run controls.", [
-      el("div", { class: "page-search-filter-controls" }, search, filter),
-      can("server.schedules.manage") ? el("button", { class: "btn primary", onclick: () => scheduleForm(null) }, "New schedule") : null,
-    ]),
-    el("div", { class: "table-wrap schedules-table" },
-      el("table", {},
-        el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Action"), el("th", {}, "When"), el("th", {}, "Next run"), el("th", { class: "schedule-last-result" }, "Last result"), el("th", {}, ""))),
-        tbody)));
+  const typeStrip = scope ? [] : [serverGameFilter(types, results, gameType, "Filter schedules by game", groups.id, (type) => {
+    gameType = type;
+    draw(search.value.trim().toLowerCase());
+  })];
+  const back = scope ? el("button", {
+    class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",
+    onclick: () => navigate("servers", { serverTargetId: scope.id }),
+  }, solarIcon("alt-arrow-left-linear")) : null;
+  main.append(pageHeader("Schedules", "Automate server tasks and review their next run and last result.", [
+    el("div", { class: "page-search-filter-controls" }, search, filter),
+  ], back, "mobile-header-action-row"), ...typeStrip, groups);
   draw();
 }
 
-function scheduleActions(schedule) {
+function scheduleActions(schedule, server) {
+  const schedulePath = `/servers/${server.id}/schedules/${schedule.id}`;
   const actions = [
     { label: "Run now", icon: "play-linear", run: async () => {
-      try { await api(`/schedules/${schedule.id}/run`, { method: "POST", json: {} }); toast("Running now", "ok"); }
+      try { await api(`${schedulePath}/run`, { method: "POST", json: {} }); toast("Running now", "ok"); }
       catch (error) { toast(error.message, "err"); }
     } },
-    { label: "Edit", icon: "pen-new-square-linear", run: () => scheduleForm(schedule) },
-    { label: "Duplicate", icon: "copy-linear", run: () => scheduleForm(schedule, true) },
+    { label: "Duplicate", icon: "copy-linear", run: () => scheduleForm(server, schedule, true) },
+    { label: "Edit", icon: "pen-new-square-linear", run: () => scheduleForm(server, schedule) },
     { label: "Delete", icon: "trash-bin-trash-linear", danger: true, run: () =>
       confirmModal("Delete schedule", `Delete schedule "${schedule.name}"?`, "Delete", async () => {
-        try { await api(`/schedules/${schedule.id}`, { method: "DELETE" }); renderPage(); }
+        try { await api(schedulePath, { method: "DELETE" }); renderPage(); }
         catch (error) { toast(error.message, "err"); }
       }) },
   ];
   const desktop = el("div", { class: "desktop-row-actions schedule-row-actions schedule-action-grid" },
-    ...actions.map((action) => el("button", {
-      class: "btn " + (action.danger ? "danger" : "ghost"), onclick: action.run,
-    }, action.label)));
+    ...actions.map((action) => {
+      const iconOnly = action.danger || action.label === "Edit";
+      const button = el("button", {
+        class: "btn " + (action.danger ? "danger" : "ghost"),
+        "aria-label": iconOnly ? `${action.label} schedule ${schedule.name}` : null, onclick: action.run,
+      }, iconOnly ? solarIcon(action.icon) : action.label);
+      return iconOnly ? attachScreenCaption(button, action.label) : button;
+    }));
   const mobile = overflowActionsMenu(`Actions for ${schedule.name}`,
     actions.map((action) => el("button", {
       class: "action-menu-item" + (action.danger ? " danger" : ""),
@@ -4530,7 +7280,7 @@ function timezoneSelect(selected) {
     ...records.map((record) => el("option", { value: record.zone, selected: record.zone === selected ? "" : null }, record.label)));
 }
 
-function scheduleForm(s, duplicate = false) {
+function scheduleForm(server, s = null, duplicate = false) {
   const editing = !!s && !duplicate;
   const typeAliases = { interval: "fixed_interval", cron: "advanced_cron" };
   const offlineAliases = { skip: "skip_when_offline", start_first: "start_then_execute", run_anyway: "skip_when_offline" };
@@ -4613,7 +7363,8 @@ function scheduleForm(s, duplicate = false) {
   const action = el("select", {},
     ...[["restart_server", "Restart server"], ["stop_server", "Stop server"], ["start_server", "Start server"],
       ["send_console_command", "Run console command"], ["broadcast_message", "Broadcast message"],
-      ["save_all", "Save world"], ["create_backup", "Create backup"]]
+      ["save_all", serverGameType(server) === "hytale" ? "Save all worlds" : "Save world"], ["create_backup", "Create backup"]]
+      .filter(([value]) => value !== "save_all" || serverGameType(server) !== "minecraft-bedrock-vanilla")
       .map(([value, label]) => el("option", { value, selected: initialAction === value ? "" : null }, label)));
   const actionDetailHost = el("div", { class: "schedule-action-detail" });
   const command = el("input", { value: initialPayload.command || "", placeholder: "say Server restart in 5 minutes", spellcheck: "false" });
@@ -4621,7 +7372,7 @@ function scheduleForm(s, duplicate = false) {
   const backupAliases = { world: "world_and_player_data", configuration: "configuration_only", full: "full_server" };
   const initialBackupType = backupAliases[initialPayload.backup_type || initialPayload.type] || initialPayload.backup_type || "full_server";
   const backupType = el("select", {},
-    ...[["full_server", "Full server"], ["world_and_player_data", "World and player data"], ["configuration_only", "Configuration only"]]
+    ...[["full_server", "Server backup"], ["world_and_player_data", "World backup"], ["configuration_only", "Config backup"]]
       .map(([value, label]) => el("option", { value, selected: initialBackupType === value ? "" : null }, label)));
   const offline = el("select", {},
     ...[["skip_when_offline", "Skip when server is offline"], ["start_then_execute", "Start server, then run"], ["wait_until_online", "Wait up to 10 minutes"]]
@@ -4631,7 +7382,10 @@ function scheduleForm(s, duplicate = false) {
     actionDetailHost.innerHTML = "";
     if (action.value === "send_console_command") actionDetailHost.append(el("div", { class: "field-row" }, el("label", {}, "Command", command)));
     if (action.value === "broadcast_message") actionDetailHost.append(el("div", { class: "field-row" }, el("label", {}, "Message", message)));
-    if (action.value === "create_backup") actionDetailHost.append(el("div", { class: "field-row" }, el("label", {}, "Backup scope", backupType)));
+    if (action.value === "create_backup") {
+      actionDetailHost.append(el("div", { class: "field-row" }, el("label", {}, "Backup scope", backupType),
+        serverGameType(server) === "terraria-vanilla" ? el("p", { class: "muted" }, "The server must be stopped when the backup runs.") : null));
+    }
     offlineRow.classList.toggle("hidden", !["send_console_command", "broadcast_message", "save_all"].includes(action.value));
   };
   action.addEventListener("change", renderActionDetail);
@@ -4647,13 +7401,14 @@ function scheduleForm(s, duplicate = false) {
   renderActionDetail();
 
   modal(editing ? "Edit schedule" : (duplicate ? "Duplicate schedule" : "New schedule"), [
+    el("p", { class: "muted" }, server.display_name),
     el("h3", {}, "Schedule"),
     el("div", { class: "field-row" }, el("label", {}, "Name", name)),
     el("div", { class: "field-row" }, el("label", {}, "Description", description)),
     el("div", { class: "field-row" }, el("label", {}, "Repeats", type)),
     el("div", { class: "field-row" }, expressionHost),
     el("div", { class: "field-row" }, el("label", {}, "Timezone", timezone)),
-    el("h3", {}, "Minecraft action"),
+    el("h3", {}, "Server action"),
     el("div", { class: "field-row" }, el("label", {}, "Action", action)),
     actionDetailHost,
     el("h3", {}, "Run behavior"),
@@ -4680,19 +7435,21 @@ function scheduleForm(s, duplicate = false) {
         offline_policy: offline.value, missed_run_policy: missed.value, conflict_policy: conflict.value,
       };
       try {
-        if (editing) await api(`/schedules/${s.id}`, { method: "PATCH", json: body });
-        else await api("/schedules", { method: "POST", json: body });
+        const schedulesPath = `/servers/${server.id}/schedules`;
+        if (editing) await api(`${schedulesPath}/${s.id}`, { method: "PATCH", json: body });
+        else await api(schedulesPath, { method: "POST", json: body });
         close(); renderPage();
       } catch (error) { toast(error.message, "err"); }
     }]]);
 }
 
-// ----- performance ----------------------------------------------------------
+
 async function pagePerformance(main) {
   const [history, overview] = await Promise.all([
     api("/metrics?hours=1"),
     api("/overview").catch(() => null),
   ]);
+  if (!main.isConnected) return;
   S.perf = [];
   S.perfStorage = null;
   S.perfInternet = null;
@@ -4715,7 +7472,7 @@ async function pagePerformance(main) {
 
   main.innerHTML = "";
   main.append(
-    pageHeader("Performance", "Live Java process and Linux host telemetry for the active server. History covers the last hour.", [
+    pageHeader("Performance", "Live server process and Linux host telemetry for the active server. History covers the last hour.", [
       el("div", { class: "performance-interval-control" },
         el("label", { for: "performance-interval" }, "Update interval"),
         el("span", { class: "performance-interval-row" },
@@ -4740,15 +7497,15 @@ async function pagePerformance(main) {
     el("section", { class: "performance-domain performance-cpu-domain", "aria-labelledby": "performance-cpu-title" },
       el("div", { class: "performance-section-heading" },
         performanceSectionTitle("performance-cpu-title", "CPU",
-          "Whole-machine load, Java process usage, temperatures, and every logical CPU.", "command-linear")),
+          "Whole-machine load, server process usage, temperatures, and every logical CPU.", "cpu-bold")),
       el("div", { class: "performance-domain-readouts" },
         performanceReadout("Machine usage", "performance-host-cpu", "Average across all logical CPUs"),
         performanceReadout("Average temperature", "performance-cpu-temp", "Best available Linux CPU sensors"),
-        performanceReadout("Java process", "performance-process-cpu", "100% = one full CPU core"),
+        performanceReadout(nativeServer() ? "Server process" : "Java process", "performance-process-cpu", "100% = one full CPU core"),
         performanceReadout("Load average", "performance-load", "1 minute")),
       el("div", { class: "grid cols-2 performance-domain-charts" },
         performanceChartPanel("Machine CPU usage", "Average utilization across all logical CPUs", "performance-chart-host-cpu"),
-        performanceChartPanel("CPU temperature", "Average of available CPU sensors", "performance-chart-cpu-temp")),
+        performanceChartPanel("CPU temperature", "Avg of CPU sensors", "performance-chart-cpu-temp")),
       el("div", { class: "performance-core-heading" },
         el("h3", {}, "Logical CPUs"),
         el("span", { class: "metric-note" }, "Temperature is shown only when Linux exposes a matching per-core sensor.")),
@@ -4757,13 +7514,13 @@ async function pagePerformance(main) {
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-memory-title" },
       el("div", { class: "performance-section-heading" },
         performanceSectionTitle("performance-memory-title", "Memory",
-          "Host physical memory, Java process RSS, and configured Java heap limits.", "server-2-linear")),
+          nativeServer() ? "Host memory and server resident memory." : "Host physical memory, Java process RSS, and configured Java heap limits.", "server-2-linear")),
       el("div", { class: "performance-meter-grid" },
         performanceMeter("Machine memory", "host-memory"),
-        performanceMeter("Java process memory (RSS / machine)", "allocated-memory")),
+        performanceMeter(nativeServer() ? "Server memory (RSS / machine)" : "Java process memory (RSS / machine)", "allocated-memory")),
       el("div", { class: "grid cols-2 performance-domain-charts" },
         performanceChartPanel("Machine memory", "Physical memory used by the host", "performance-chart-host-memory"),
-        performanceChartPanel("Java resident memory", "RSS includes heap and native memory; -Xmx limits only the heap", "performance-chart-rss"))),
+        performanceChartPanel(nativeServer() ? "Server resident memory" : "Java resident memory", nativeServer() ? "Physical memory used by the server process" : "RSS includes heap and native memory; -Xmx limits only the heap", "performance-chart-rss"))),
 
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-storage-title" },
       el("div", { class: "performance-section-heading has-action" },
@@ -4782,7 +7539,7 @@ async function pagePerformance(main) {
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-internet-title" },
       el("div", { class: "performance-section-heading has-action" },
         performanceSectionTitle("performance-internet-title", "Internet",
-          "Checks follow the update interval while this page is open. Speed tests are manual.", "global-linear"),
+          "Connectivity checks run about every 15 seconds while this page is open. Speed tests are manual.", "global-linear"),
         el("button", {
           class: "btn ghost icon-button performance-storage-refresh",
           id: "performance-internet-refresh",
@@ -4962,6 +7719,11 @@ function updatePerformanceMeter(id, used, total, detail) {
   setNodeText(id + "-detail", valid ? detail : "Not available");
 }
 
+function formatCPUTemperature(value, fallback = "—") {
+  const temperature = value == null ? NaN : Number(value);
+  return Number.isFinite(temperature) ? temperature.toFixed(1) + " °C" : fallback;
+}
+
 function updateLiveStats(sample) {
   if (S.page === "performance") updatePerformanceView(sample);
   if (S.page === "overview" && sample) {
@@ -4971,12 +7733,11 @@ function updateLiveStats(sample) {
     const hostAvail = Number(sample.host_mem_avail);
     const diskTotal = Number(sample.disk_total);
     const diskFree = Number(sample.disk_free);
-    const load = Number(sample.load1);
     setNodeText("overview-live-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—");
     setNodeText("overview-live-rss", Number.isFinite(rss) ? fmtBytes(rss) : "—");
     setNodeText("overview-live-host-memory", hostTotal > 0 && Number.isFinite(hostAvail) ? fmtBytes(hostTotal - hostAvail) : "—");
     setNodeText("overview-live-disk-free", diskTotal > 0 && Number.isFinite(diskFree) ? fmtBytes(diskFree) : "—");
-    setNodeText("overview-live-load", Number.isFinite(load) ? load.toFixed(2) : "—");
+    setNodeText("overview-live-cpu-temp", formatCPUTemperature(sample.cpu_temp_celsius));
     updateOverviewTrendCharts();
   }
 }
@@ -4988,7 +7749,6 @@ function updatePerformanceView(sample = latestPerformanceSample()) {
   }
   const processCPU = Number(sample.cpu_percent);
   const hostCPU = Number(sample.host_cpu_percent);
-  const cpuTemp = sample.cpu_temp_celsius == null ? NaN : Number(sample.cpu_temp_celsius);
   const rss = Number(sample.rss_bytes);
   const xms = Number(sample.jvm_xms_bytes);
   const xmx = Number(sample.jvm_xmx_bytes);
@@ -4997,7 +7757,7 @@ function updatePerformanceView(sample = latestPerformanceSample()) {
   const hostUsed = hostTotal - hostAvail;
 
   setNodeText("performance-host-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—");
-  setNodeText("performance-cpu-temp", Number.isFinite(cpuTemp) ? cpuTemp.toFixed(1) + " °C" : "Unavailable");
+  setNodeText("performance-cpu-temp", formatCPUTemperature(sample.cpu_temp_celsius, "Unavailable"));
   setNodeText("performance-process-cpu", Number.isFinite(processCPU) ? processCPU.toFixed(1) + "%" : "—");
   setNodeText("performance-load", Number.isFinite(Number(sample.load1)) ? Number(sample.load1).toFixed(2) : "—");
 
@@ -5007,7 +7767,7 @@ function updatePerformanceView(sample = latestPerformanceSample()) {
   if (xms > 0) heapLimits.push(`${fmtBytes(xms)} min heap (-Xms)`);
   if (xmx > 0) heapLimits.push(`${fmtBytes(xmx)} max heap (-Xmx)`);
   updatePerformanceMeter("allocated-memory", rss, hostTotal,
-    `${fmtBytes(rss)} resident · ${heapLimits.length ? heapLimits.join(" · ") : "configured heap limits not detected"}`);
+    nativeServer() ? `${fmtBytes(rss)} resident` : `${fmtBytes(rss)} resident · ${heapLimits.length ? heapLimits.join(" · ") : "configured heap limits not detected"}`);
 
   renderCPUCoreGrid(sample);
   renderPerformanceCharts();
@@ -5031,10 +7791,10 @@ function renderPerformanceCharts() {
       series: [{ label: "Machine used", tone: "accent", area: true, value: (s) => Number(s.host_mem_total) - Number(s.host_mem_avail), format: fmtBytes }],
     }],
     ["#performance-chart-rss", samples, {
-      label: "Java resident memory and configured maximum over the last hour", min: 0, axisFormat: fmtBytes,
+      label: nativeServer() ? "Server resident memory over the last hour" : "Java resident memory and configured maximum over the last hour", min: 0, axisFormat: fmtBytes,
       series: [
-        { label: "Java RSS", tone: "info", area: true, value: (s) => Number(s.rss_bytes), format: fmtBytes },
-        { label: "Max heap (-Xmx)", tone: "warning", value: (s) => Number(s.jvm_xmx_bytes) || configuredXmx, format: fmtBytes },
+        { label: nativeServer() ? "Server RSS" : "Java RSS", tone: "info", area: true, value: (s) => Number(s.rss_bytes), format: fmtBytes },
+        ...(nativeServer() ? [] : [{ label: "Max heap (-Xmx)", tone: "warning", value: (s) => Number(s.jvm_xmx_bytes) || configuredXmx, format: fmtBytes }]),
       ],
     }],
   ];
@@ -5141,7 +7901,7 @@ function renderStorageVisual(sample = S.perfStorage) {
     }),
     storageDonutChart({
       title: "Bonghos",
-      description: "Servers, backups, system files, and other managed data",
+      description: "Files under the Bonghos home; linked folders are excluded",
       total: bonghosTotal,
       centerTotal: bonghosTotal,
       centerLabel: "used",
@@ -5177,14 +7937,14 @@ function internetSpeedTestPanel() {
       performanceReadout("Upload", "performance-speed-upload", "Not tested")),
     el("div", { class: "performance-speed-test-detail metric-note", id: "performance-speed-test-detail" },
       allowed
-        ? "Manual only · transfers up to about 53 MB · results are approximate"
+        ? "Manual only · transfers about 14 MB · results are approximate"
         : "Requires the Test internet speed permission."));
 }
 
 function confirmInternetSpeedTest() {
   confirmModal(
     "Test Internet speed",
-    "This test transfers up to about 53 MB through Cloudflare and may temporarily slow a running Minecraft server.",
+    "This test transfers about 14 MB through Cloudflare and may temporarily slow running servers.",
     "Run test",
     runInternetSpeedTest,
     false,
@@ -5357,7 +8117,7 @@ function renderInternetVisual(snapshot = S.perfInternet) {
     : "Checking");
   setNodeText("performance-internet-https-note", diagnosticsReady
     ? `${httpsSuccessful}/${httpsTotal} diagnostic targets reachable`
-    : "Follows the selected update interval");
+    : "Checking connectivity");
 
   const reliabilitySuccessful = Number(snapshot.reliability_successful || 0);
   const reliabilityTotal = Number(snapshot.reliability_total || 0);
@@ -5671,7 +8431,8 @@ function updatePerformanceFreshness() {
   state.className = "performance-feed-state " + (connected && fresh ? "is-live" : connected ? "is-waiting" : "is-offline");
   label.textContent = DEMO_MODE ? "Demo live" : !connected ? "Reconnecting" : fresh ? "Live" : "Waiting for sample";
   if (detail) {
-    const process = latest?.java_pid ? `PID ${latest.java_pid} · uptime ${fmtDur(currentUptimeSeconds() ?? latest.uptime_seconds)}` : "Java process stopped";
+    const pid = latest?.process_pid || latest?.java_pid;
+    const process = pid ? `PID ${pid} · uptime ${fmtDur(currentUptimeSeconds() ?? latest.uptime_seconds)}` : "Server process stopped";
     detail.textContent = latest
       ? `Last sample ${relativeSampleAge(age)} · ${fmtTime(latest.collected_at || latest.at)} · ${process}`
       : "No sample received yet";
@@ -5734,8 +8495,8 @@ function syncDemoPerformanceStream() {
 
 setInterval(updatePerformanceFreshness, 1000);
 
-// overviewSparklineNode keeps Overview graphs visually light while exposing
-// exact samples through pointer and keyboard interaction.
+
+
 function overviewSparklineNode(title, points, fmt, options = {}) {
   const W = 320, H = 56, pad = 2;
   const values = points.map((point) => point.value);
@@ -5827,17 +8588,31 @@ function overviewSparklineNode(title, points, fmt, options = {}) {
   return wrapper;
 }
 
-// ----- servers (projects + import) ------------------------------------------
-function serverCardIcon(server) {
+
+function serverCardIcon(server, { fallbackOnly = false } = {}) {
+  const gameArt = {
+    "minecraft-java-modded": "/minecraft-java-modded-placeholder.webp",
+    "minecraft-java-vanilla": "/minecraft-java-placeholder.webp",
+    "minecraft-bedrock-vanilla": "/minecraft-bedrock-placeholder.webp",
+    hytale: "/hytale-placeholder.webp",
+    "terraria-vanilla": "/terraria-placeholder.webp",
+  };
+  const type = serverGameType(server);
+  if (type === "demo-placeholder" && DEMO_MODE && (!server.demo_icon || server.demo_icon === "server-placeholder.png")) {
+    return el("span", { class: "server-card-icon server-icon-example server-type-card", "data-server-type": "demo-placeholder", "aria-hidden": "true" },
+      el("span", { class: "server-type-art other" }, el("span", { class: "server-icon-example-letter" }, "E")));
+  }
   const fallback = el("img", {
-    class: "server-card-icon",
-    src: "/server-placeholder.png",
+    class: "server-card-icon server-card-icon-fallback",
+    src: gameArt[type] || "/server-placeholder.png",
+    "data-server-type": type,
     alt: "",
     width: 64,
     height: 64,
     loading: "lazy",
     decoding: "async",
   });
+  if (fallbackOnly || (DEMO_MODE && (!server.demo_icon || server.demo_icon === "server-placeholder.png"))) return fallback;
   const revision = encodeURIComponent(server.icon_revision || 0);
   const icon = el("img", {
     class: "server-card-icon",
@@ -5917,7 +8692,8 @@ function serverProviderLabel(server) {
   } else if (sourceHint.includes("quiltmc")) {
     inferredProvider = "quilt";
   }
-  const raw = String(server.modloader || (server.minecraft_version ? "vanilla" : "") || server.provider || inferredProvider || "unknown").trim();
+  const fallback = ["hytale", "terraria-vanilla"].includes(serverGameType(server)) ? "vanilla" : "unknown";
+  const raw = String(server.modloader || (server.minecraft_version ? "vanilla" : "") || server.provider || inferredProvider || fallback).trim();
   const key = normalizedProviderKey(raw);
   const favicon = PROVIDER_FAVICONS[key];
   const icon = favicon
@@ -5931,13 +8707,13 @@ function serverProviderLabel(server) {
   return el("span", { class: "server-provider" }, icon, names[key] || raw, version ? " " + version : "");
 }
 
-function serverVersionSummary(server) {
+function serverVersionSummary(server, playerCount = null) {
   const items = [serverProviderLabel(server)];
-  const gameVersion = String(server.minecraft_version || "").trim();
+  const gameVersion = String(server.game_version || server.minecraft_version || "").trim();
   if (gameVersion) items.push(el("span", { class: "server-game-version" }, gameVersionIcon(), gameVersion));
-  const modifiedAt = server.updated_at || server.created_at;
-  if (modifiedAt) items.push(el("span", { class: "server-game-version" },
-    solarIcon("history-linear"), "Modified " + fmtTimeToMinute(modifiedAt)));
+  if (playerCount) items.push(playerCount);
+  if (server.created_at) items.push(el("span", { class: "server-game-version" },
+    solarIcon("history-linear"), "Created " + fmtTimeToMinute(server.created_at)));
   const children = [];
   items.forEach((item, index) => {
     if (index) children.push(el("span", { "aria-hidden": "true" }, "·"));
@@ -5946,10 +8722,21 @@ function serverVersionSummary(server) {
   return el("div", { class: "server-provider-row muted" }, children);
 }
 
+function serverIsOnline(server) {
+  return ["running", "starting", "stopping", "restarting", "orphaned"].includes(S.serverStates[server.id]?.state);
+}
+
 function worldDownloadMenuItem(server) {
-  const href = DEMO_MODE ? "demo-world.zip" : `/api/servers/${server.id}/world.zip`;
-  return el("a", { class: "action-menu-item", role: "menuitem", href, download: `${server.slug}-world.zip` },
-    solarIcon("download-linear"), "Download world");
+  const offlineOnly = ["hytale", "terraria-vanilla"].includes(serverGameType(server));
+  const path = `/servers/${server.id}/world.zip`;
+  return el("button", { class: "action-menu-item", role: "menuitem", type: "button", onclick: () => {
+    if (offlineOnly && serverIsOnline(server)) {
+      toast("Stop the server before downloading its world.", "err");
+      return;
+    }
+    const href = DEMO_MODE ? (!offlineOnly ? "/demo-world.zip" : null) : `/api${path}`;
+    confirmArchiveDownload("Download world", path, href, `${server.slug}-world.zip`);
+  } }, solarIcon("download-linear"), "Download world");
 }
 
 function closeActionMenus(except = null) {
@@ -5970,11 +8757,18 @@ function positionActionMenu(menu, trigger) {
   const triggerRect = trigger.getBoundingClientRect();
   const gap = 4;
   const edge = 8;
+  menu.style.maxHeight = "";
+  menu.style.overflowY = "auto";
   const width = menu.offsetWidth;
   const height = menu.offsetHeight;
   const left = Math.max(edge, Math.min(window.innerWidth - width - edge, triggerRect.right - width));
-  let top = triggerRect.bottom + gap;
-  if (top + height > window.innerHeight - edge) top = Math.max(edge, triggerRect.top - height - gap);
+  const below = Math.max(0, window.innerHeight - edge - triggerRect.bottom - gap);
+  const above = Math.max(0, triggerRect.top - gap - edge);
+  const openAbove = height > below && above > below;
+  const available = openAbove ? above : below;
+  menu.style.maxHeight = `${available}px`;
+  const actualHeight = menu.offsetHeight;
+  const top = openAbove ? triggerRect.top - gap - actualHeight : triggerRect.bottom + gap;
   Object.assign(menu.style, { position: "fixed", left: left + "px", right: "auto", top: top + "px" });
 }
 
@@ -6003,7 +8797,7 @@ function overflowActionsMenu(label, items, className = "", triggerChildren = nul
       menu.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
       positionActionMenu(menu, trigger);
-      menu.querySelector('[role="menuitem"]')?.focus();
+      menu.querySelector('[role="menuitem"]')?.focus({ preventScroll: true });
     },
   }, ...triggerContent);
 
@@ -6036,29 +8830,592 @@ function overflowActionsMenu(label, items, className = "", triggerChildren = nul
   return owner;
 }
 
+function serverRenameMenuItem(server) {
+  if (!can("server.configuration.manage")) return null;
+  return el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => renameProject(server) },
+    solarIcon("pen-new-square-linear"), "Rename");
+}
+
+function serverUpdateMenuItem(server) {
+  const hytale = serverGameType(server) === "hytale";
+  const java = serverGameType(server).startsWith("minecraft-java-");
+  if (server.directory_missing || !(hytale && can("server.console.use") || (java || serverGameType(server) === "terraria-vanilla") && can("server.import.manage"))) return null;
+  return el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+    onclick: () => hytale ? openHytaleUpdate(server) : updateProject(server) },
+    solarIcon("upload-linear"), "Update");
+}
+
+function serverBackupMenuItem(server) {
+  if (!can("server.backups.view")) return null;
+  return el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+    onclick: () => navigate("backups", { serverId: server.id, fromServers: true }) },
+    solarIcon("archive-linear"), "Backup");
+}
+
+function serverDownloadMenuItem(server) {
+  if (server.directory_missing || !can("server.files.manage")) return null;
+  const path = `/servers/${server.id}/download`;
+  return el("button", { class: "action-menu-item", role: "menuitem", type: "button", onclick: () => {
+    if (serverIsOnline(server)) {
+      toast("Stop the server before downloading it.", "err");
+      return;
+    }
+    confirmArchiveDownload("Download server", path, DEMO_MODE ? null : `/api${path}`, `${server.slug}-server.zip`);
+  } }, solarIcon("download-linear"), "Download server");
+}
+
 function serverActionsMenu(server) {
   const items = [];
-  if (can("server.configuration.manage")) items.push(
-    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => renameProject(server) },
-      solarIcon("pen-new-square-linear"), "Rename"));
-  if (can("server.files.manage")) items.push(worldDownloadMenuItem(server));
-  if (can("server.import.manage")) items.push(
+  if (server.directory_missing && can("server.import.manage")) items.push(
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => chooseRelinkDirectory(server) },
+      solarIcon("folder-open-linear"), "Relink folder"));
+  const rename = serverRenameMenuItem(server);
+  if (rename) items.push(rename);
+  if (!server.directory_missing && can("server.import.manage")) items.push(
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => moveProject(server) },
+      solarIcon("folder-open-linear"), "Move"),
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => duplicateProject(server) },
       solarIcon("copy-linear"), "Duplicate"));
-  if (can("server.configuration.manage")) items.push(
+  const javaWorld = serverGameType(server).startsWith("minecraft-java-");
+  const update = serverUpdateMenuItem(server);
+  if (update) items.push(update);
+  const backup = serverBackupMenuItem(server);
+  if (backup) items.push(backup);
+  const hytaleWorld = serverGameType(server) === "hytale" && (DEMO_MODE || S.serverStates[server.id]?.hytale_world_available);
+  const terrariaWorld = serverGameType(server) === "terraria-vanilla" && S.serverStates[server.id]?.terraria_world_available;
+  if ((javaWorld || hytaleWorld || terrariaWorld) && !server.directory_missing && can("server.files.manage")) {
+    items.push(worldDownloadMenuItem(server));
+  }
+  const download = serverDownloadMenuItem(server);
+  if (download) items.push(download);
+  if (server.server_directory_id && !server.directory_missing && can("server.import.manage")) items.push(
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => changeLinkedGame(server) },
+      gameVersionIcon(), "Correct game type"));
+  if (javaWorld && !server.directory_missing && can("server.configuration.manage")) items.push(
     el("button", { class: "action-menu-item danger", type: "button", role: "menuitem", onclick: () => resetWorld(server) },
       solarIcon("refresh-linear"), "Reset world"));
   if (can("server.import.manage")) items.push(
     el("button", { class: "action-menu-item danger", type: "button", role: "menuitem", onclick: () => deleteProject(server) },
       solarIcon("trash-bin-trash-linear"), "Delete"));
-  return overflowActionsMenu(`Actions for ${server.display_name}`, items, "server-actions");
+  const menu = overflowActionsMenu(`Actions for ${server.display_name}`, items, "server-actions");
+  if (menu) attachScreenCaption($(".action-menu-trigger", menu), "More actions");
+  return menu;
+}
+
+// Prepare holds a per-server lock and returns the operation ID only when the
+// review is ready. Route its live events to the open dialog in the meantime.
+const updatePreparations = new Map();
+function showUpdatePreparation(server, host, request) {
+  const { signal } = request;
+  const card = opCard({ kind: "update-server", id: "", instance_id: server.id,
+    display_name: server.display_name, stage: "preparing_update" }, { abortPreparation: () => request.abort() });
+  host.replaceChildren(card);
+  card.querySelector(".operation-state").focus();
+  let timer;
+  let revision = 0;
+  const receive = (op) => {
+    revision++;
+    operationCardUpdates.get(card)?.(op);
+    clearTimeout(timer);
+    timer = setTimeout(poll, 900);
+  };
+  const poll = async () => {
+    const before = revision;
+    const snapshots = await api(`/servers/${server.id}/operations?active=true`, { signal }).catch(() => []);
+    if (!card.isConnected || signal.aborted || before !== revision) return;
+    const active = snapshots?.find((op) => op.kind === "update-server" && op.cancellable && op.stage !== "update_review");
+    if (active) receive(active);
+    else timer = setTimeout(poll, 900);
+  };
+  updatePreparations.set(server.id, receive);
+  timer = setTimeout(poll, 200);
+  signal.addEventListener("abort", () => {
+    clearTimeout(timer);
+    if (updatePreparations.get(server.id) === receive) updatePreparations.delete(server.id);
+    clearScreenCaption(card);
+    card.remove();
+  }, { once: true });
+}
+
+const hytaleUpdateDialogs = new Map();
+const canCancelHytaleUpdate = (progress) => ["downloading", "staged"].includes(progress.stage);
+
+function confirmHytaleUpdate(serverName, version, onConfirm) {
+  const release = version ? `Hytale ${version}` : "the Hytale update";
+  confirmModal("Apply Hytale update", `Apply ${release} and restart ${serverName}?`,
+    "Apply update", onConfirm, true, "check-linear");
+}
+
+function openHytaleUpdate(server) {
+  const path = `/servers/${server.id}/hytale-update`;
+  const message = el("p", { class: "muted", role: "status" }, "Checking for updates…");
+  let details;
+  let busy = false;
+  const maintenance = el("div", { class: "field-row", hidden: "" });
+  const close = modal("Update Hytale", [
+    el("p", { class: "muted server-directory-path" }, server.display_name), message, maintenance,
+  ], [
+    ["Cancel", "ghost", (dismiss) => dismiss(), "close-circle-linear"],
+    ["Download update", "primary", () => {
+      if (button.disabled || busy) return;
+      if (details.stage === "staged") {
+        confirmHytaleUpdate(server.display_name, details.version, () => send("apply"));
+      } else {
+        void send("download");
+      }
+    }, "download-linear"],
+  ], () => hytaleUpdateDialogs.delete(server.id), "server-update-modal");
+  const button = message.closest(".modal").querySelector(".actions .primary");
+  const render = (status) => {
+    if (!message.isConnected || !details) return;
+    details = Object.hasOwn(status, "stage") || !Object.hasOwn(status, "hytale_auth")
+      ? { ...details, stage: "", version: "", error: "", ...status }
+      : { ...details, hytale_auth: status.hytale_auth };
+    const staged = details.stage === "staged";
+    const available = details.stage === "available" && !!details.version;
+    const needsAuth = !staged && details.hytale_auth === "required";
+    const active = ["downloading", "applying_update", "starting_after_update"].includes(details.stage);
+    const repair = !details.supported;
+    const rollback = !repair && details.rollback_version;
+    maintenance.hidden = !can("server.import.manage") || !(repair || rollback) || active || staged;
+    if (!maintenance.hidden) {
+      const label = repair ? "Repair layout" : "Roll back to " + rollback;
+      const action = el("button", { type: "button", class: "btn", disabled: details.running ? "" : null,
+        onclick: () => confirmModal(label, repair
+          ? "Move game files into Server/ and restore missing launcher scripts? Your worlds and settings will be kept."
+          : "Replace the game files with Hytale " + rollback + "? Current saves and mods will be kept. Back up your world first in case it requires a newer version.",
+        label, async () => {
+          try {
+            await api(path + (repair ? "/repair-layout" : "/rollback"), { method: "POST", json: { confirm: true, version: rollback || "" } });
+            close();
+            navigate("servers");
+          } catch (error) { toast(error.message, "err"); }
+        }),
+      }, label);
+      maintenance.replaceChildren(action);
+      if (details.running) maintenance.append(el("span", { class: "hint" }, repair ? "Stop Hytale to repair the layout." : "Stop Hytale to roll back."));
+    }
+    message.textContent = repair ? "The Hytale updater needs a Server folder and launcher scripts."
+      : !details.running ? "Start the server to use Hytale’s updater."
+      : staged && !details.can_apply ? "Stop and start the server once to load the new supervisor. The update will stay ready to apply."
+      : needsAuth ? "Sign in to Hytale in Console before downloading updates."
+      : details.error || (staged ? `Hytale ${details.version || ""} is ready to apply.`
+        : active ? "Track this update on Servers."
+          : details.stage === "up_to_date" || details.stage === "completed" ? "Hytale is up to date."
+            : available ? `Hytale ${details.version} is available.` : "No update is available.");
+    button.disabled = busy || !details.running || !details.supported || active || needsAuth
+      || (staged ? !details.can_apply || !can("server.restart") : !available);
+    button.replaceChildren(solarIcon(staged ? "check-linear" : "download-linear"), staged ? "Apply update" : "Download update");
+  };
+  const send = async (action) => {
+    busy = true;
+    button.disabled = true;
+    try {
+      const progress = await api(`${path}/${action}`, { method: "POST", json: {} });
+      close();
+      if (S.page !== "servers") navigate("servers");
+      showHytaleUpdate(server.id, progress, true);
+    } catch (error) {
+      busy = false;
+      render(details);
+      message.textContent = error.message;
+    } finally {
+      busy = false;
+    }
+  };
+  button.disabled = true;
+  hytaleUpdateDialogs.set(server.id, render);
+  api(`${path}/check`, { method: "POST", json: {} }).then((status) => {
+    if (!message.isConnected) return;
+    details = status;
+    render(status);
+    showHytaleUpdate(server.id, status);
+  }).catch((error) => { message.textContent = error.message; });
+}
+
+function showHytaleUpdate(id, progress, reveal = false) {
+  if (!id || !progress) return;
+  const serverState = S.serverStates[id];
+  if (serverState) serverState.hytale_update = progress;
+  hytaleUpdateDialogs.get(id)?.(progress);
+  const host = $("#ops-host");
+  if (!host) return;
+  const key = `hytale-update-${id}`;
+  let card = host.querySelector(`[data-op="${CSS.escape(key)}"]`);
+  const previousStage = card?.dataset.stage;
+  if (!canCancelHytaleUpdate(progress) && !["applying_update", "starting_after_update"].includes(progress.stage) && !operationDone(progress.stage)) {
+    card?.remove();
+    return;
+  }
+  if (!card && operationDone(progress.stage) && !reveal) return;
+  const op = { ...progress, id: key, instance_id: id, kind: "hytale-update" };
+  if (card) {
+    operationCardUpdates.get(card)?.(op);
+  } else {
+    card = opCard(op);
+    host.prepend(card);
+  }
+  card.dataset.stage = progress.stage;
+  if (reveal) card.scrollIntoView({ block: "nearest" });
+  if (operationDone(progress.stage) && previousStage !== progress.stage) {
+    if (progress.stage === "completed") {
+      void api(`/servers/${id}`).then((updated) => {
+        const server = S.servers.find((entry) => entry.id === Number(id));
+        if (server && updated?.game_version) {
+          server.game_version = updated.game_version;
+          if (S.page === "servers") S.updateServerCard?.(server.id);
+        }
+      }).catch(() => {});
+    }
+    setTimeout(() => {
+      if (operationDone(S.serverStates[id]?.hytale_update?.stage)) card.remove();
+    }, 8000);
+  }
+}
+
+function updateProject(server) {
+  const terraria = serverGameType(server) === "terraria-vanilla";
+  const gameName = terraria ? "Terraria" : "Minecraft";
+  const path = `/servers/${server.id}/update`;
+  const modded = serverGameType(server) === "minecraft-java-modded";
+  const content = el("div", { class: "server-update-content" });
+  const serverName = el("p", { class: "muted server-directory-path" }, server.display_name);
+  const progress = el("div");
+  const message = el("p", { class: "muted", role: "status" }, "Loading update options…");
+  const versions = el("select", { required: "" });
+  const { method, url, localPath, dirPath, rows, selectedFile } = serverSourceFields({
+    vanilla: !modded, onFile: () => sourceChanged(),
+  });
+  if (terraria) method.replaceChildren(el("option", { value: "official" }, "Download from Terraria"));
+  const releaseRow = el("div", { class: "field-row" }, el("label", {}, "Target release", versions));
+  const sourceHint = el("span", { class: "hint" });
+  const startAfter = el("input", { type: "checkbox" });
+  startAfter.checked = can("server.start") && S.serverStates[server.id]?.state === "running";
+  const keepConfig = el("input", { type: "checkbox" });
+  let options;
+  let review;
+  let pending = true;
+  let request = null;
+  let primary;
+  const sourceReady = () => {
+    if (!options || (!modded && !options.versions.length)) return false;
+    switch (method.value) {
+      case "official": return !!versions.value;
+      case "url": return !!url.value.trim();
+      case "upload": return !!selectedFile();
+      case "local": return !!localPath.value.trim();
+      case "dir": return !!dirPath.value.trim();
+      default: return false;
+    }
+  };
+  const sync = () => {
+    primary.disabled = pending || (!review && !sourceReady());
+    content.inert = pending;
+    for (const element of [serverName, content, primary]) element.classList.toggle("hidden", !!request);
+    const running = S.serverStates[server.id]?.state === "running";
+    primary.replaceChildren(solarIcon(review ? "check-linear" : "refresh-linear"), review ? (running ? "Stop and update" : "Apply update") : "Next");
+  };
+  const sourceChanged = () => {
+    releaseRow.classList.toggle("hidden", method.value !== "official");
+    const folder = method.value === "dir";
+    if (modded) {
+      sourceHint.textContent = folder ? "Bonghos copies the server pack and keeps the original folder intact."
+        : "Use the dedicated server archive for the new release of this pack.";
+    } else {
+      sourceHint.textContent = folder ? "Bonghos copies server.jar from this folder and verifies it with Mojang."
+        : method.value === "official" ? "" : "Use an official Vanilla JAR or an archive containing server.jar. Bonghos verifies the release with Mojang.";
+    }
+    sourceHint.hidden = !sourceHint.textContent;
+    message.textContent = !modded && !options.versions.length
+      ? options.catalog_error || "No newer stable release is available." : "";
+    sync();
+  };
+  const preparePayload = () => {
+    if (method.value === "upload") {
+      const body = new FormData();
+      body.append("archive", selectedFile());
+      return { body };
+    }
+    const json = { method: method.value };
+    if (method.value === "official") json.version = versions.value;
+    else if (method.value === "url") json.url = url.value.trim();
+    else json.path = (method.value === "dir" ? dirPath : localPath).value.trim();
+    return { json };
+  };
+  const beginJob = (result, kind) => {
+    if (!result?.operation_id) throw new Error("Bonghos did not confirm the update operation.");
+    close();
+    if (S.page !== "servers") navigate("servers");
+    watchServerOperation({ id: result.operation_id, instance_id: server.id, display_name: server.display_name,
+      kind, stage: "preparing_update" }, true);
+  };
+  const rollbackButton = () => {
+    if (!options?.rollback || !can("server.backups.restore")) return null;
+    const saved = options.rollback;
+    return el("button", {
+      type: "button", class: "btn ghost", onclick: () => {
+        const detail = `Restore the pre-update files and world from ${fmtTime(saved.created_at)}? Game progress since that backup will be replaced. Bonghos first backs up the current server.`;
+        confirmModal("Roll back update", detail, "Roll back", async () => {
+          const result = await api(path + "/rollback", { method: "POST", json: { confirm: true, start_after: startAfter.checked } });
+          beginJob(result, "rollback-server-update");
+        });
+      },
+    }, solarIcon("undo-left-linear"), "Roll back previous update");
+  };
+  const diffSection = (label, mods) => mods?.length ? el("details", { class: "field-row" },
+    el("summary", {}, `${label} (${mods.length})`),
+    el("ul", { class: "server-update-mods" }, ...mods.map((mod) => el("li", { class: "mono" }, mod)))) : null;
+  const render = () => {
+    if (!content.isConnected) return;
+    const rollback = rollbackButton();
+    const installed = [options?.installed_version, terraria ? server.game_version : server.minecraft_version]
+      .map((value) => String(value ?? "").trim())
+      .find((value) => value && !/^(unknown|null|undefined|—)$/i.test(value));
+    if (review) {
+      const target = review.target;
+      const stopLabel = can("server.start") ? el("label", { class: "check-row" }, startAfter, " Start after update") : null;
+      content.replaceChildren(el("div", { class: "field-row" },
+        el("p", {}, modded ? review.archive : `${gameName} ${installed || "—"} → ${terraria ? target.game_version : target.minecraft_version}`),
+        ...(review.java_major ? [el("p", { class: "muted" }, `Java ${review.java_major} will be used.`)] : []),
+        ...(modded ? [
+          el("p", { class: "muted" }, [target.minecraft_version, [target.modloader, target.modloader_version].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || "Version details are unavailable for this pack."),
+          el("p", { class: "muted" }, "The update replaces the installed mods, scripts, and pack files. Bonghos carries forward the configured world, server settings, access lists, icon, and user JVM arguments."),
+          el("label", { class: "check-row" }, keepConfig, " Keep the existing config folder"),
+        ] : [el("p", { class: "muted" }, terraria ? "The Linux server files will be updated. Worlds, settings and bans stay in place." : "Bonghos replaces the server JAR and keeps your world and settings.")]),
+        el("p", { class: "muted" }, "Bonghos stops the server if it is running and creates a protected backup before applying the update."),
+        ...(stopLabel ? [stopLabel] : [])),
+      ...[diffSection("Mods added", review.added_mods), diffSection("Mods removed", review.removed_mods)].filter(Boolean),
+      el("button", { class: "btn ghost", type: "button", onclick: async (event) => {
+        if (pending) return;
+        pending = true;
+        const button = event.currentTarget;
+        button.disabled = true;
+        sync();
+        try {
+          const result = await api(`${path}/${encodeURIComponent(review.operation_id)}`, { method: "DELETE" });
+          if (!result?.ok) throw new Error("Could not discard the prepared update.");
+          review = null;
+          message.textContent = options.catalog_error || "";
+          render();
+        } catch (error) { message.textContent = error.message; }
+        finally {
+          button.disabled = false;
+          pending = false;
+          sync();
+        }
+      } }, "Discard prepared update"));
+    } else if (options) {
+      content.replaceChildren(
+        el("p", { class: "muted" }, installed ? `Installed ${gameName} version · ${installed}`
+          : `Couldn’t detect the installed ${gameName} version from the server files.`),
+        el("div", { class: "field-row" }, el("label", {}, "Method", method), sourceHint),
+        releaseRow, ...Object.values(rows),
+        ...(rollback ? [rollback] : []));
+      sourceChanged();
+    }
+    sync();
+  };
+  const close = modal("Update server", [
+    serverName, content, progress, message,
+  ], [
+    ["Cancel", "ghost", (dismiss) => dismiss(), "close-circle-linear"],
+    ["Next", "primary", async () => {
+      if (pending || (!review && !sourceReady())) return;
+      pending = true;
+      if (!review) request = new AbortController();
+      sync();
+      message.textContent = review ? "Queuing update…" : "";
+      try {
+        if (review) {
+          const result = await api(`${path}/${encodeURIComponent(review.operation_id)}/apply`, {
+            method: "POST", json: { confirm: true, start_after: startAfter.checked, keep_config: keepConfig.checked },
+          });
+          beginJob(result, "update-server");
+          return;
+        }
+        showUpdatePreparation(server, progress, request);
+        const prepared = await api(path + "/prepare", { method: "POST", signal: request.signal, ...preparePayload() });
+        if (!prepared?.operation_id || !prepared.target) throw new Error("Bonghos could not prepare the update.");
+        review = prepared;
+        message.textContent = "";
+        render();
+      } catch (error) {
+        if (content.isConnected) message.textContent = request?.signal.aborted ? "Update cancelled." : error.message;
+      } finally {
+        request?.abort();
+        request = null;
+        pending = false;
+        sync();
+        if (content.isConnected) primary.focus();
+      }
+    }, "refresh-linear"],
+  ], () => request?.abort(), "server-update-modal");
+  primary = content.closest(".modal").querySelector(".actions .primary");
+  method.addEventListener("change", sourceChanged);
+  versions.addEventListener("change", sourceChanged);
+  for (const input of [url, localPath, dirPath]) input.addEventListener("input", sourceChanged);
+  sync();
+  void (async () => {
+    try {
+      const result = await api(path);
+      if (!content.isConnected) return;
+      if (!Array.isArray(result?.versions)) throw new Error("Bonghos could not load update options.");
+      options = result;
+      review = result.review;
+      for (const release of result.versions) versions.append(el("option", { value: release }, release));
+      versions.disabled = !result.versions.length;
+      message.textContent = "";
+      render();
+    } catch (error) {
+      if (content.isConnected) message.textContent = error.message;
+    } finally {
+      pending = false;
+      sync();
+    }
+  })();
+}
+
+function defaultServerStoragePath(serverType) {
+  if (serverType === "minecraft-java-vanilla") return "servers/minecraft-java/vanilla";
+  if (serverType === "terraria-vanilla") return "servers/terraria/vanilla";
+  return serverType === "minecraft-java-modded" || !serverType
+    ? "servers/minecraft-java/modded" : `servers/${serverType}`;
+}
+
+function moveProject(server) {
+  const managedPath = `${defaultServerStoragePath(serverGameType(server))}/${server.slug}`;
+  const directories = S.serverDirectories.filter((dir) => dir.linked && dir.id !== server.server_directory_id);
+  const targets = [
+    ...(server.external_directory || server.server_directory !== managedPath
+      ? [{ id: 0, name: "Bonghos storage", path: managedPath }] : []),
+    ...directories.map((dir) => ({ id: dir.id, name: dir.path, path: `${dir.path}/${server.slug}` })),
+  ];
+  const choices = el("select", { id: "move-server-directory", required: "" },
+    el("option", { value: "" }, "Choose destination"),
+    targets.map((target) => el("option", { value: target.id }, target.name)));
+  const preview = el("p", { class: "muted mono server-directory-path", role: "status", hidden: "" });
+  const running = ["running", "starting", "stopping", "restarting", "orphaned"].includes(S.serverStates[server.id]?.state);
+  const description = running ? "Stop the server before moving it."
+    : `Move “${server.display_name}” to another storage location.`;
+  let submitting = false;
+  const destination = targets.length
+    ? el("div", { class: "field-row" }, el("label", { for: choices.id }, "Destination"), choices, preview)
+    : el("p", { class: "muted" }, "Link another directory on the Servers page to choose a destination.");
+  modal("Move server", [el("p", { class: "muted" }, description), destination], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Move", "primary", async (close, event) => {
+      if (submitting || !choices.value) return;
+      const submit = event.currentTarget;
+      submitting = true;
+      submit.disabled = true;
+      try {
+        const result = await api(`/servers/${server.id}/move`, {
+          method: "POST", json: { directory_id: Number(choices.value) },
+        });
+        close();
+        watchServerOperation(result.operation || {
+          id: result.operation_id, instance_id: server.id, kind: "move-server",
+          display_name: server.display_name, stage: "preparing_move",
+        }, true);
+      } catch (error) {
+        toast(error.message, "err");
+        submit.disabled = false;
+      } finally {
+        submitting = false;
+      }
+    }],
+  ]);
+  const submit = destination.closest(".modal").querySelector(".actions .btn.primary");
+  const update = () => {
+    const selected = targets.find((target) => String(target.id) === choices.value);
+    preview.textContent = selected?.path || "";
+    preview.hidden = !selected;
+    submit.disabled = submitting || running || !selected;
+  };
+  choices.addEventListener("change", update);
+  update();
+}
+
+function moveSelectedServers(servers) {
+  if (!servers.length) return;
+  const choices = el("select", { id: "bulk-server-destination", required: "" },
+    el("option", { value: "" }, "Choose destination"),
+    el("option", { value: "0" }, "Bonghos storage"),
+    (S.serverDirectories || []).filter((dir) => dir.linked).map((dir) => el("option", { value: dir.id }, dir.path)));
+  const field = el("div", { class: "field-row" }, el("label", { for: choices.id }, "Destination"), choices);
+  modal("Move servers", [
+    el("p", { class: "muted" }, `Move ${servers.length} selected ${servers.length === 1 ? "server" : "servers"}. Servers already in the destination are skipped.`),
+    field,
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Move", "primary", async (close, event) => {
+      if (!choices.value) return;
+      const button = event.currentTarget;
+      button.disabled = true;
+      const destinationID = Number(choices.value);
+      const errors = [];
+      let moved = 0;
+      for (const server of servers) {
+        if ((destinationID && server.server_directory_id === destinationID) ||
+            (!destinationID && !server.external_directory &&
+             server.server_directory === `${defaultServerStoragePath(serverGameType(server))}/${server.slug}`)) continue;
+        try {
+          const response = await api(`/servers/${server.id}/move`, { method: "POST", json: { directory_id: destinationID } });
+          watchServerOperation(response.operation || { id: response.operation_id, instance_id: server.id, kind: "move-server",
+            display_name: server.display_name, stage: "preparing_move" });
+          let operation;
+          do {
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            const list = await api(`/servers/${server.id}/operations`);
+            operation = list.find((item) => item.id === response.operation_id);
+            if (!operation) throw new Error("Could not find the move operation");
+          } while (!operationDone(operation.stage));
+          if (operation.stage !== "completed") throw new Error(operation.error || "Move failed");
+          moved++;
+        } catch (error) { errors.push(`${server.display_name}: ${error.message}`); }
+      }
+      close();
+      if (errors.length) modal("Some servers could not be moved", errors.map((error) => el("p", {}, error)), [["Close", "ghost", (done) => done()]]);
+      else toast(moved ? `Moved ${moved} ${moved === 1 ? "server" : "servers"}` : "Servers are already in that destination", "ok");
+      await rerenderServerDirectories();
+    }],
+  ]);
+  const button = field.closest(".modal").querySelector(".actions .btn.primary");
+  button.disabled = true;
+  choices.addEventListener("change", () => { button.disabled = !choices.value; });
+}
+
+function deleteSelectedServers(servers, afterDelete) {
+  if (!servers.length) return;
+  const deleteFiles = el("input", { type: "checkbox" });
+  modal("Delete servers", [
+    el("p", {}, `Delete ${servers.length} selected ${servers.length === 1 ? "server" : "servers"}? Backups are kept unless removed separately.`),
+    el("label", { class: "check-row" }, deleteFiles, " Also delete the server files on disk"),
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Delete", "danger", async (close, event) => {
+      event.currentTarget.disabled = true;
+      const errors = [];
+      let deleted = 0;
+      for (const server of servers) {
+        try {
+          await api(`/servers/${server.id}?delete_files=${deleteFiles.checked}`, { method: "DELETE" });
+          deleted++;
+        } catch (error) { errors.push(`${server.display_name}: ${error.message}`); }
+      }
+      close();
+      afterDelete();
+      await rerenderServerDirectories();
+      if (errors.length) modal("Some servers could not be deleted", errors.map((error) => el("p", {}, error)), [["Close", "ghost", (done) => done()]]);
+      else toast(`Deleted ${deleted} ${deleted === 1 ? "server" : "servers"}`, "ok");
+    }],
+  ]);
 }
 
 function serverManagementButton(server, page, label, icon) {
-  return el("button", {
+  const button = el("button", {
     class: "btn ghost icon-button server-card-quick-action",
     type: "button",
-    title: label,
     "aria-label": `${label} for ${server.display_name}`,
     onclick: () => {
       if (page === "files") {
@@ -6070,9 +9427,266 @@ function serverManagementButton(server, page, label, icon) {
       navigate(page, { serverId: server.id, fromServers: true });
     },
   }, solarIcon(icon));
+  return attachScreenCaption(button, label);
 }
 
 document.addEventListener("click", () => closeActionMenus());
+document.addEventListener("scroll", (event) => {
+  document.querySelectorAll(".action-menu:not([hidden])").forEach((menu) => {
+    if (event.target === menu || menu.contains(event.target)) return;
+    if (!menu.actionTrigger?.isConnected) closeActionMenu(menu);
+    else positionActionMenu(menu, menu.actionTrigger);
+  });
+}, true);
+window.addEventListener("resize", () => {
+  document.querySelectorAll(".action-menu:not([hidden])").forEach((menu) => {
+    if (menu.actionTrigger?.isConnected) positionActionMenu(menu, menu.actionTrigger);
+    else closeActionMenu(menu);
+  });
+});
+
+function serverDirectoryMenu(dir) {
+  const options = dir.linked ? [
+    ["Rescan", "refresh-linear", () => rescanServerDirectory(dir)],
+    ["Unlink", "unlink-linear", () => unlinkServerDirectory(dir)],
+  ] : [
+    ["Relink", "folder-open-linear", () => linkServerDirectory(dir)],
+    ["Dismiss", "close-linear", () => dismissServerDirectoryNotice(dir)],
+  ];
+  return overflowActionsMenu(`Actions for ${dir.path}`, options.map(([label, icon, click]) =>
+    el("button", { class: `action-menu-item${["Unlink", "Dismiss"].includes(label) ? " danger" : ""}`, type: "button", role: "menuitem", onclick: click },
+      solarIcon(icon), label)));
+}
+
+async function rerenderServerDirectories() {
+  await refreshServers();
+  if (S.page === "servers") await renderPage();
+}
+
+function directoryDiscoveryMessage(message, result) {
+  const remaining = result.candidates?.length || 0;
+  if (!remaining) return message;
+  return `${message} ${remaining} server ${remaining === 1 ? "folder needs" : "folders need"} manual linking. Use Create Server → Existing folder on host.`;
+}
+
+async function rescanServerDirectory(dir) {
+  try {
+    const result = await api(`/server-directories/${dir.id}/discover`, { method: "POST" });
+    rerenderServerDirectories();
+    const added = result.added || 0;
+    const message = added ? `Linked ${added} server ${added === 1 ? "folder" : "folders"}.` : "No new servers found.";
+    toast(directoryDiscoveryMessage(message, result), "ok");
+  } catch (error) { toast(error.message, "err"); }
+}
+
+async function dismissServerDirectoryNotice(dir) {
+  try {
+    await api(`/server-directories/${dir.id}/dismiss`, { method: "POST" });
+    rerenderServerDirectories();
+    toast("Notice dismissed", "ok");
+  } catch (error) { toast(error.message, "err"); }
+}
+
+function linkServerDirectory(existing = null, preferredProject = null) {
+  const path = el("input", { value: existing?.path || "", placeholder: "/mnt/hdd/servers", autocomplete: "off", readonly: existing ? "" : null });
+  let saving = false;
+  modal(existing ? "Relink" : "Link directory", [
+    el("p", { class: "muted" }, existing
+      ? "Make this directory’s projects available again."
+      : "Link a folder on host machine that contains all your server folders or folders you have previously unlinked"),
+    el("div", { class: "field-row" }, el("label", {}, "Directory path", path)),
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    [existing ? "Relink" : "Link directory", "primary", async (close) => {
+      if (saving) return;
+      const value = path.value.trim();
+      if (!value) return toast("Enter a directory path.", "err");
+      saving = true;
+      try {
+        const dir = await api("/server-directories", { method: "POST", json: { path: value, review_only: !!preferredProject } });
+        if (!path.isConnected) { rerenderServerDirectories(); return; }
+        close();
+        rerenderServerDirectories();
+        const message = existing ? "Directory relinked." : "Directory linked.";
+        if (preferredProject) {
+          toast(message, "ok");
+          browseDirectoryProjects(dir, preferredProject);
+        } else {
+          toast(directoryDiscoveryMessage(message, dir), "ok");
+        }
+      } catch (error) { toast(error.message, "err"); }
+      finally { saving = false; }
+    }],
+  ]);
+}
+
+function unlinkServerDirectory(dir) {
+  confirmModal("Unlink directory?",
+    `Bonghos will detach the projects in ${dir.path}. Their files, settings, and backup history are kept. Relink the directory to use those projects again.`,
+    "Unlink", async () => {
+      try {
+        await api(`/server-directories/${dir.id}`, { method: "DELETE" });
+        toast("Directory unlinked", "ok");
+        rerenderServerDirectories();
+      } catch (error) { toast(error.message, "err"); }
+    }, true, "unlink-linear");
+}
+
+function chooseRelinkDirectory(project) {
+  const dirs = (S.serverDirectories || []).filter((dir) => dir.linked);
+  if (!dirs.length) return linkServerDirectory(null, project);
+  const picker = el("select", {},
+    ...dirs.map((dir) => el("option", { value: dir.id }, dir.path)),
+    el("option", { value: "new" }, "Link another directory…"));
+  modal(`Relink ${project.display_name}`, [
+    el("p", { class: "muted" }, "Choose the parent directory where you moved this server."),
+    el("div", { class: "field-row" }, el("label", {}, "Directory", picker)),
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Continue", "primary", (close) => {
+      const selected = dirs.find((dir) => String(dir.id) === picker.value);
+      close();
+      if (selected) browseDirectoryProjects(selected, project);
+      else linkServerDirectory(null, project);
+    }],
+  ]);
+}
+
+function browseDirectoryProjects(dir, preferredProject) {
+  const route = `/server-directories/${dir.id}/projects`;
+  const status = el("p", { class: "hint", role: "status" }, "Finding server folders…");
+  const folder = el("select", { disabled: "" });
+  const project = el("select", { disabled: "" });
+  const game = linkedGameSelect();
+  const gameRow = el("div", { class: "field-row hidden" }, el("label", {}, "Game", game));
+  const fields = el("div", { class: "hidden" },
+    el("div", { class: "field-row" }, el("label", {}, "Server folder", folder)),
+    el("div", { class: "field-row" }, el("label", {}, "Link as", project)), gameRow);
+  const oldPath = el("p", { class: "hint mono server-directory-path" });
+  const content = el("div", {},
+    el("p", { class: "mono server-directory-path" }, dir.path),
+    DEMO_MODE ? el("p", { class: "hint" }, "Demo folders are examples; no host files are accessed.") : null,
+    status, fields, oldPath);
+  let candidates = [], missing = [];
+  let busy = true;
+  let linkButton;
+  function updateLinkButton() {
+    if (linkButton) linkButton.disabled = busy || !folder.value || !project.value || (project.value === "new" && !game.value);
+  }
+  function updateProjectOptions() {
+    oldPath.textContent = "";
+    const candidate = candidates.find((entry) => entry.folder === folder.value);
+    if (!candidate) {
+      project.replaceChildren();
+      project.disabled = true;
+      gameRow.classList.add("hidden");
+      updateLinkButton();
+      return;
+    }
+    const suggested = candidate.suggested_project_ids || [];
+    const options = [el("option", { value: "", disabled: "" }, "Choose how to link this folder"),
+      el("option", { value: "new" }, "Link as a new server"),
+      ...missing.map((item) => el("option", { value: item.id },
+        `Relink ${item.display_name}${suggested.includes(item.id) ? " (matching name)" : ""}`))];
+    project.replaceChildren(...options);
+    project.disabled = false;
+    const preferred = missing.find((item) => item.id === preferredProject.id);
+    if (preferred) project.value = String(preferred.id);
+    else if (suggested.length === 1) project.value = String(suggested[0]);
+    else project.value = suggested.length ? "" : "new";
+    game.value = candidate.server_type || "";
+    updateOldPath();
+    updateLinkButton();
+  }
+  function updateOldPath() {
+    gameRow.classList.toggle("hidden", project.value !== "new");
+    const original = missing.find((item) => String(item.id) === project.value);
+    oldPath.textContent = original ? `Previous folder: ${original.path}` : "";
+  }
+  async function load() {
+    busy = true;
+    updateLinkButton();
+    fields.classList.add("hidden");
+    folder.disabled = true;
+    project.disabled = true;
+    status.textContent = "Finding server folders…";
+    try {
+      const data = await api(route);
+      if (!content.isConnected) return;
+      candidates = (data.candidates || []).sort((a, b) => a.folder.localeCompare(b.folder));
+      missing = data.missing_projects || [];
+      if (!candidates.length) {
+        status.textContent = "No unregistered server folders found here.";
+        return;
+      }
+      folder.replaceChildren(el("option", { value: "", disabled: "" }, "Choose a folder"),
+        ...candidates.map((item) => el("option", { value: item.folder }, item.folder)));
+      folder.value = "";
+      folder.disabled = false;
+      updateProjectOptions();
+      status.textContent = "Choose the folder that contains the existing server.";
+      fields.classList.remove("hidden");
+    } catch (error) { if (content.isConnected) status.textContent = error.message; }
+    finally { busy = false; updateLinkButton(); }
+  }
+  folder.addEventListener("change", updateProjectOptions);
+  game.addEventListener("change", updateLinkButton);
+  project.addEventListener("change", () => { updateOldPath(); updateLinkButton(); });
+  modal("Find server folders", [content], [
+    ["Done", "ghost", (close) => close()],
+    ["Link server", "primary", async () => {
+      if (busy || !candidates.length) return;
+      if (!folder.value || !project.value) return toast("Choose a folder and how to link it.", "err");
+      busy = true;
+      updateLinkButton();
+      const asNew = project.value === "new";
+      try {
+        const server = await api(route, { method: "POST", json: {
+          folder: folder.value, project_id: asNew ? 0 : Number(project.value), confirm_new: asNew,
+          server_type: asNew ? game.value : undefined,
+        } });
+        toast(asNew ? `Linked ${server.display_name}` : `Relinked ${server.display_name}`, "ok");
+        rerenderServerDirectories();
+        if (content.isConnected) await load();
+      } catch (error) { toast(error.message, "err"); }
+      finally { busy = false; updateLinkButton(); }
+    }],
+  ]);
+  linkButton = content.closest(".modal").querySelector(".actions .btn.primary");
+  updateLinkButton();
+  load();
+}
+
+function linkedGameSelect() {
+  return el("select", { "aria-label": "Game" },
+    el("option", { value: "", disabled: "" }, "Choose a game"),
+    ...SERVER_TYPES.map((type) => el("option", { value: type.id }, type.name)));
+}
+
+function changeLinkedGame(server) {
+  const game = linkedGameSelect();
+  game.value = server.server_type;
+  let saving = false;
+  modal("Correct game type", [
+    el("p", { class: "muted" }, "Use this if Bonghos identified this linked server incorrectly. This does not convert the server."),
+    el("div", { class: "field-row" }, el("label", {}, "Game", game)),
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Save changes", "primary", async (close) => {
+      if (saving || !game.value) return;
+      saving = true;
+      try {
+        await api(`/servers/${server.id}/game`, { method: "PATCH", json: { server_type: game.value } });
+        if (S.serverTargetId === server.id) S.serverTargetId = 0;
+        S.serverType = serverGameType({ server_type: game.value });
+        close();
+        rerenderServerDirectories();
+        toast("Game updated", "ok");
+      } catch (error) { toast(error.message, "err"); }
+      finally { saving = false; }
+    }],
+  ]);
+}
 
 function renameProject(server) {
   const name = el("input", { value: server.display_name, maxlength: "120", autocomplete: "off" });
@@ -6089,6 +9703,7 @@ function renameProject(server) {
         const updated = await api(`/servers/${server.id}`, { method: "PATCH", json: { display_name: displayName } });
         close();
         toast(`Renamed server to ${updated.display_name}`, "ok");
+        if (S.page !== "servers") await refreshServers();
         await renderPage();
       } catch (error) { toast(error.message, "err"); }
     }],
@@ -6099,7 +9714,7 @@ function renameProject(server) {
 function duplicateProject(server) {
   const name = el("input", { value: server.display_name + " Copy", maxlength: "120" });
   modal("Duplicate server", [
-    el("p", { class: "muted" }, "Copies the complete server into a new managed project. Autostart stays disabled on the copy."),
+    el("p", { class: "muted" }, "The copy will be created beside this server. Autostart stays off."),
     el("div", { class: "field-row" }, el("label", {}, "New server name", name)),
   ], [
     ["Cancel", "ghost", (close) => close()],
@@ -6127,81 +9742,414 @@ function resetWorld(server) {
     });
 }
 
-async function pageServers(main) {
-  await refreshServers();
-  const ops = await api("/operations?active=true").catch(() => []);
+const SERVER_TYPES = [
+  { id: "minecraft-java-modded", name: "Minecraft Java Modded", logo: "/minecraft-java-edition-logo.png", theme: "modded", badge: "Modded" },
+  { id: "minecraft-java-vanilla", name: "Minecraft Java Vanilla", logo: "/minecraft-java-edition-logo.png", theme: "vanilla" },
+  { id: "minecraft-bedrock-vanilla", name: "Minecraft Bedrock", logo: "/minecraft-bedrock-edition-logo.png", theme: "bedrock" },
+  { id: "hytale", name: "Hytale", logo: "/hytale-logo.png", theme: "hytale" },
+  { id: "terraria-vanilla", name: "Terraria", logo: "/terraria-logo.png", theme: "terraria" },
+];
+
+function serverGameType(server) {
+  if (server.server_type === "minecraft-bedrock") return "minecraft-bedrock-vanilla";
+  if (server.server_type === "terraria") return "terraria-vanilla";
+  return server.server_type || "minecraft-java-modded";
+}
+
+async function pageServers(main, createServerIfEmpty = false) {
+  const [, ops] = await Promise.all([
+    refreshServers(),
+    api("/operations?active=true").catch(() => []),
+  ]);
+  if (!main.isConnected || S.page !== "servers") return;
+  const counts = new Map();
+  for (const server of S.servers) {
+    const type = serverGameType(server);
+    counts.set(type, (counts.get(type) || 0) + 1);
+  }
+  const types = [{ id: "all", name: "All", mark: "All", theme: "other" }, ...SERVER_TYPES];
+  if (DEMO_MODE) types.push({ id: "demo-placeholder", name: "Example game", mark: "E", theme: "other" });
+  for (const id of counts.keys()) {
+    if (!types.some((type) => type.id === id)) {
+      types.push({ id, name: id.replaceAll("-", " "), mark: id[0].toUpperCase(), theme: "other" });
+    }
+  }
+  if (!types.some((type) => type.id === S.serverType)) S.serverType = types[0].id;
+  clearScreenCaption(main);
   main.innerHTML = "";
-  const serverCard = (s2) => el("div", { class: "card server-card", id: `server-card-${s2.id}` },
-    serverCardIcon(s2),
-    s2.id === S.activeId ? el("span", { class: "tag server-card-active-mobile" }, "Active") : null,
+  const stateFor = (server) => S.serverStates[server.id]?.state || "unknown";
+  const playerCounts = new Map();
+  const playerCountNode = (server) => {
+    const count = playerCounts.get(server.id);
+    if (!can("server.players.view") || stateFor(server) !== "running") return null;
+    return el("span", { class: "server-game-version", title: "Players online", "aria-label": count
+      ? `${count.online} of ${count.max ?? "unknown"} players online` : "Player count unavailable" },
+      solarIcon("users-group-rounded-linear"), count ? `${count.online}/${count.max ?? "—"}` : "—/—");
+  };
+  let portConflicts = new Map();
+  const statusPill = (server, layout) => {
+    const actualState = stateFor(server);
+    const conflict = actualState === "crashed" ? portConflicts.get(server.id) : "";
+    const blocked = ["stopped", "crashed"].includes(actualState) && (blockedServerStarts.has(server.id) || conflict);
+    const state = S.serverCardRequests.get(server.id) || (blocked ? "blocked" : actualState);
+    return serverStatusBadge(state, { title: state === "blocked" ? conflict : "", className: `server-card-status-${layout}` });
+  };
+  const quickAction = (server) => {
+    const state = stateFor(server);
+    const pending = S.serverCardRequests.get(server.id);
+    const action = ["running", "restarting", "stopping"].includes(pending || state) ? "stop" : "start";
+    if ((server.directory_missing && action === "start") || !can(`server.${action}`)) return null;
+    const title = action === "start" ? "Start server" : "Stop server";
+    const button = el("button", {
+      class: "btn ghost icon-button server-card-quick-action",
+      type: "button", "aria-label": `${capitalizeFirst(action)} ${server.display_name}`,
+      onclick: async () => {
+        if (S.serverCardRequests.has(server.id) || stateFor(server) !== state) return;
+        const transition = action === "start" ? "starting" : "stopping";
+        S.serverCardRequests.set(server.id, transition);
+        S.updateServerCard?.(server.id);
+        if (action === "stop") stopNotification(server);
+        try {
+          await api(`/servers/${server.id}/${action}`, { method: "POST", json: {} });
+          if (action === "start") { blockedServerStarts.delete(server.id); startNotification(server); }
+        } catch (error) {
+          if (action === "start" && isPortConflict(error)) blockedServerStarts.add(server.id);
+          if (action === "stop") stopNotifications.delete(String(server.id));
+          toast(action === "start" ? startupErrorMessage(error) : error.message, "err");
+        } finally {
+          const previous = S.serverStates[server.id];
+          const status = await api(`/servers/${server.id}/status`).catch(() => null);
+          if (S.serverStates[server.id] === previous) applyServerCardStatus(status);
+          S.serverCardRequests.delete(server.id);
+          S.updateServerCard?.(server.id);
+        }
+      },
+    }, pending || ["starting", "stopping"].includes(state)
+      ? lifecycleLoadingIcon()
+      : solarIcon(action === "start" ? "power-linear" : "stop-linear", `server-card-action-${action}`));
+    button.disabled = !!pending || !["running", "restarting", "stopped", "crashed"].includes(state);
+    return attachScreenCaption(button, title);
+  };
+  let selectingServers = false;
+  let selectionBar;
+  const selectedServers = new Set();
+  let visibleServers = [];
+  const updateSelection = () => {
+    if (!selectionBar) return;
+    selectionBar.hidden = !selectingServers;
+    selectionBar.querySelector("strong").textContent = `Selected ${selectedServers.size}`;
+    selectionBar.querySelectorAll(".server-bulk-action").forEach((button) => { button.disabled = !selectedServers.size; });
+  };
+  const setSelectingServers = (enabled) => {
+    selectingServers = enabled;
+    if (!enabled) selectedServers.clear();
+    serverSelectionEscapeAction = enabled ? () => {
+      if (!selectionBar?.isConnected || !selectingServers) return false;
+      setSelectingServers(false);
+      return true;
+    } : null;
+    updateSelection();
+    draw(search.value.trim().toLowerCase());
+  };
+  const syncSelectedServer = (server, checked) => {
+    if (checked) selectedServers.add(server.id);
+    else selectedServers.delete(server.id);
+    cardsHost.querySelectorAll(`[data-selection-id="${server.id}"]`).forEach((input) => { input.checked = checked; });
+    updateSelection();
+  };
+  const selectionInput = (server) => selectingServers ? el("input", {
+    class: "server-selection-input", type: "checkbox", checked: selectedServers.has(server.id) ? "" : null,
+    "data-selection-id": server.id, "aria-label": `Select ${server.display_name}`,
+    onchange: (event) => syncSelectedServer(server, event.currentTarget.checked),
+  }) : null;
+  const serverCard = (server) => el("div", {
+    class: "card server-card" + (server.id === S.selectedServerId ? " is-selected" : ""), id: `server-card-${server.id}`,
+    onclick: (event) => {
+      if (event.defaultPrevented || event.target.closest("a, button, input, [role='menu']")) return;
+      if (selectingServers) {
+        syncSelectedServer(server, !selectedServers.has(server.id));
+      } else openServerOverview(server);
+    },
+  },
+    serverCardIcon(server),
+    el("span", { class: "server-card-mobile-status-group" }, statusPill(server, "mobile"), selectionInput(server)),
     el("div", { class: "server-card-body" },
       el("div", { class: "toolbar compact" },
-        el("strong", {}, s2.display_name),
-        s2.id === S.activeId ? el("span", { class: "tag server-card-active-desktop" }, "Active") : "",
-        s2.external_directory ? el("span", { class: "tag" }, "external link") : "",
-        el("div", { class: "spacer" })),
-      el("div", { class: "muted mono" }, s2.slug),
-      serverVersionSummary(s2),
+        el("strong", {}, el("a", {
+          class: "server-card-name", href: "#overview",
+          onclick: (event) => {
+            event.preventDefault();
+            if (selectingServers) {
+              syncSelectedServer(server, !selectedServers.has(server.id));
+            } else openServerOverview(server);
+          },
+        }, server.display_name)),
+        server.directory_missing ? el("span", { class: "tag warn" }, "Folder unavailable") : "",
+        el("div", { class: "spacer" }),
+        el("span", { class: "server-card-desktop-status-group" }, statusPill(server, "desktop"), selectionInput(server))),
+      el("div", { class: "muted mono" }, server.slug),
+      el("div", { class: "server-card-summary" }, serverVersionSummary(server, playerCountNode(server))),
       el("div", { class: "row-actions action-row-spaced server-card-actions" },
         el("div", { class: "spacer" }),
-        s2.id !== S.activeId && can("server.configuration.manage")
-          ? el("button", { class: "btn small", onclick: async () => {
-              try { await api(`/servers/${s2.id}/select`, { method: "POST", json: {} }); toast("Active project changed", "ok"); refreshServers().then(renderPage); }
-              catch (e) { toast(e.message, "err"); }
-            } }, "Make active") : "",
-        can("server.files.manage")
-          ? serverManagementButton(s2, "files", "Files", "folder-with-files-linear") : "",
-        can("server.configuration.manage")
-          ? serverManagementButton(s2, "configuration", "Configuration", "tuning-2-linear") : "",
-        serverActionsMenu(s2))));
-  const cardsHost = el("div", { class: "grid cols-2" });
-  let filterMode = "name-asc";
+        el("span", { class: "server-card-runtime-action" }, quickAction(server)),
+        can("server.backups.view")
+          ? serverManagementButton(server, "backups", "Backups", "archive-linear") : "",
+        can("server.schedules.manage")
+          ? serverManagementButton(server, "schedules", "Schedules", "calendar-linear") : "",
+        !server.directory_missing && can("server.files.manage")
+          ? serverManagementButton(server, "files", "Files", "folder-with-files-linear") : "",
+        !server.directory_missing && can("server.configuration.manage")
+          ? serverManagementButton(server, "configuration", "Configuration", "tuning-2-linear") : "",
+        serverActionsMenu(server))));
+  const cardsHost = el("div", { class: "server-directory-groups", id: "server-directory-groups" });
+  const directories = S.serverDirectories || [];
+  let filterMode = "running-first";
   const byName = (a, b) => String(a.display_name || "").localeCompare(String(b.display_name || ""), undefined, { sensitivity: "base", numeric: true });
   const draw = (query = "") => {
-    let visible = S.servers.filter((server) => recordMatchesSearch(server, query));
-    if (filterMode === "active-only") visible = visible.filter((server) => server.id === S.activeId);
-    if (filterMode === "non-active-only") visible = visible.filter((server) => server.id !== S.activeId);
+    const selected = types.find((type) => type.id === S.serverType) || types[0];
+    let visible = S.servers.filter((server) => (selected.id === "all" || serverGameType(server) === selected.id) && recordMatchesSearch(server, query));
+    if (filterMode === "running-only") visible = visible.filter((server) => stateFor(server) === "running");
+    if (filterMode === "stopped-only") visible = visible.filter((server) => stateFor(server) === "stopped");
     if (filterMode === "external-only") visible = visible.filter((server) => server.external_directory);
     if (filterMode === "managed-only") visible = visible.filter((server) => !server.external_directory);
     visible.sort((a, b) => {
       if (filterMode === "name-desc") return -byName(a, b);
-      if (filterMode === "active-first") return Number(b.id === S.activeId) - Number(a.id === S.activeId) || byName(a, b);
-      if (filterMode === "modified-newest") return (Date.parse(b.updated_at || b.created_at) || 0) - (Date.parse(a.updated_at || a.created_at) || 0) || byName(a, b);
-      if (filterMode === "modified-oldest") return (Date.parse(a.updated_at || a.created_at) || 0) - (Date.parse(b.updated_at || b.created_at) || 0) || byName(a, b);
-      if (filterMode === "game-version") return String(a.minecraft_version || "").localeCompare(String(b.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
-      if (filterMode === "game-version-desc") return String(b.minecraft_version || "").localeCompare(String(a.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
+      if (filterMode === "running-first") return Number(stateFor(b) === "running") - Number(stateFor(a) === "running") || byName(a, b);
+      if (filterMode === "created-newest") return (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0) || byName(a, b);
+      if (filterMode === "created-oldest") return (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0) || byName(a, b);
+      if (filterMode === "game-version") return String(a.game_version || a.minecraft_version || "").localeCompare(String(b.game_version || b.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
+      if (filterMode === "game-version-desc") return String(b.game_version || b.minecraft_version || "").localeCompare(String(a.game_version || a.minecraft_version || ""), undefined, { sensitivity: "base", numeric: true }) || byName(a, b);
       if (filterMode === "modloader") return String(a.modloader || "").localeCompare(String(b.modloader || ""), undefined, { sensitivity: "base" }) || String(a.modloader_version || "").localeCompare(String(b.modloader_version || ""), undefined, { numeric: true }) || byName(a, b);
       if (filterMode === "modloader-desc") return String(b.modloader || "").localeCompare(String(a.modloader || ""), undefined, { sensitivity: "base" }) || String(b.modloader_version || "").localeCompare(String(a.modloader_version || ""), undefined, { numeric: true }) || byName(a, b);
       return byName(a, b);
     });
-    cardsHost.replaceChildren(...(visible.length
-      ? visible.map(serverCard)
-      : [el("p", { class: "muted" }, S.servers.length ? "No matching servers." : "No servers imported yet — use “Import server”.")]));
+    visibleServers = visible;
+    const groups = [];
+    const builtIn = visible.filter((server) => !server.external_directory);
+    const standalone = visible.filter((server) => server.external_directory && !server.server_directory_id);
+    const section = (title, subtitle, servers, empty, actions = null, members = servers) => {
+      const identity = [el("h2", {}, title), subtitle ? el("span", { class: "muted mono" }, subtitle) : null];
+      const selectGroup = () => {
+        const select = members.some((server) => !selectedServers.has(server.id));
+        for (const server of members) {
+          if (select) selectedServers.add(server.id);
+          else selectedServers.delete(server.id);
+        }
+        draw(search.value.trim().toLowerCase());
+      };
+      return el("section", { class: "server-directory-group" },
+        el("div", { class: "server-directory-heading" },
+          selectingServers && members.length
+            ? el("button", { class: "server-directory-select", type: "button",
+              "aria-label": `Toggle selection for ${title}${subtitle ? " " + subtitle : ""}`,
+              "aria-pressed": String(members.every((server) => selectedServers.has(server.id))), onclick: selectGroup }, identity)
+            : el("div", {}, identity),
+          actions),
+        servers.length ? el("div", { class: "grid cols-2" }, ...servers.map(serverCard)) : el("p", { class: "muted" }, empty));
+    };
+    const filtered = !!query || filterMode.endsWith("-only");
+    const showStorage = selected.id === "minecraft-java-modded" || selected.id === "all";
+    const addBuiltInGroups = (type, showEmpty = false) => {
+      const defaultPath = defaultServerStoragePath(type.id);
+      const folder = (server) => type.id === "terraria-vanilla"
+        ? server.server_directory?.replace(/\/[^/]+$/, "") || defaultPath
+        : defaultPath;
+      const members = S.servers.filter((server) => !server.external_directory && serverGameType(server) === type.id);
+      const byFolder = new Map();
+      for (const server of builtIn) {
+        if (serverGameType(server) !== type.id) continue;
+        const path = folder(server);
+        if (!byFolder.has(path)) byFolder.set(path, []);
+        byFolder.get(path).push(server);
+      }
+      for (const [path, servers] of byFolder) {
+        groups.push(section(type.name, path, servers, "", null,
+          members.filter((server) => folder(server) === path)));
+      }
+      if (showEmpty && !byFolder.size) {
+        groups.push(section(type.name, defaultPath, [], `No ${type.name} servers yet.`));
+      }
+    };
+    if (selected.id === "all") {
+      for (const type of types) {
+        if (type.id !== "all") addBuiltInGroups(type);
+      }
+      if (!groups.length && !filtered && !visible.length) groups.push(section("Servers", "", [], "No servers yet."));
+    } else {
+      addBuiltInGroups(selected, !filtered);
+    }
+    for (const dir of directories) {
+      const servers = visible.filter((server) => server.server_directory_id === dir.id);
+      if (!servers.length && (!showStorage || (filtered && !(query && dir.path.toLowerCase().includes(query))))) continue;
+      groups.push(section(dir.linked ? "Linked" : "Unlinked", dir.path, servers,
+        dir.linked ? (filtered ? "No matching servers." : "No servers linked here yet.") : "Relink this directory to restore its projects. This notice remains visible for 24 hours after unlinking.",
+        can("server.import.manage") ? serverDirectoryMenu(dir) : null,
+        S.servers.filter((server) => server.server_directory_id === dir.id)));
+    }
+    if (standalone.length) groups.push(section("Individually linked servers", "", standalone, "", null,
+      S.servers.filter((server) => server.external_directory && !server.server_directory_id)));
+    const empty = selected.id === "all" ? (S.servers.length ? "No matching servers." : "No servers yet.")
+      : counts.get(selected.id) ? "No matching servers." : `No ${selected.name} servers yet.`;
+    clearScreenCaption(cardsHost);
+    cardsHost.replaceChildren(...(groups.length ? groups : [el("p", { class: "muted" }, empty)]));
+    updateSelection();
   };
   const search = pageSearchInput("servers", draw);
   const filter = pageFilterMenu("Filter servers", [
     ["name-asc", "Name: A-Z"],
     ["name-desc", "Name: Z-A"],
-    ["active-first", "Active project first"],
-    ["modified-newest", "Modified: Newest"],
-    ["modified-oldest", "Modified: Oldest"],
+    ["running-first", "Running servers first"],
+    ["created-newest", "Created: Newest"],
+    ["created-oldest", "Created: Oldest"],
     ["game-version", "Game version: Ascending"],
     ["game-version-desc", "Game version: Descending"],
     ["modloader", "Modloader: A-Z"],
     ["modloader-desc", "Modloader: Z-A"],
-    ["active-only", "Active project only"],
-    ["non-active-only", "Non-active projects only"],
+    ["running-only", "Running servers only"],
+    ["stopped-only", "Stopped servers only"],
     ["external-only", "External links only"],
     ["managed-only", "Bonghos storage only"],
   ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
+  S.updateServerCard = (id) => {
+    if (S.page !== "servers" || !cardsHost.isConnected) return;
+    if (S.serverStates[id]?.state !== "running") playerCounts.delete(id);
+    if (["running-only", "stopped-only", "running-first"].includes(filterMode)) {
+      draw(search.value.trim().toLowerCase());
+      return;
+    }
+    const card = document.getElementById(`server-card-${id}`);
+    const server = S.servers.find((entry) => entry.id === id);
+    if (!card || !server) return;
+    for (const layout of ["mobile", "desktop"]) {
+      card.querySelector(`.server-card-status-${layout}`).replaceWith(statusPill(server, layout));
+    }
+    const button = quickAction(server);
+    const runtimeAction = card.querySelector(".server-card-runtime-action");
+    clearScreenCaption(runtimeAction);
+    runtimeAction.replaceChildren(...(button ? [button] : []));
+    card.querySelector(".server-card-summary").replaceChildren(serverVersionSummary(server, playerCountNode(server)));
+  };
+  const selectedList = () => S.servers.filter((server) => selectedServers.has(server.id));
+  const bulkMove = () => moveSelectedServers(selectedList());
+  const bulkDelete = () => deleteSelectedServers(selectedList(), () => setSelectingServers(false));
+  selectionBar = el("div", { class: "file-selection-bar server-selection-bar", hidden: "" },
+    el("strong", { class: "file-selection-count" }, "Selected 0"),
+    can("server.import.manage") ? el("button", { class: "btn ghost small server-bulk-action", type: "button", disabled: "", onclick: bulkMove },
+      solarIcon("folder-open-linear"), "Move") : null,
+    can("server.import.manage") ? el("button", { class: "btn danger small server-bulk-action", type: "button", disabled: "", onclick: bulkDelete },
+      solarIcon("trash-bin-trash-linear"), "Delete") : null,
+    el("button", { class: "file-selection-close", type: "button", "aria-label": "Exit selection mode",
+      onclick: () => setSelectingServers(false) }, solarIcon("close-linear")));
+  const menu = overflowActionsMenu("Server page actions", [
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+      onclick: () => setSelectingServers(!selectingServers) }, solarIcon("check-circle-linear"), "Select"),
+    ...(can("server.import.manage") ? [el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+      onclick: () => linkServerDirectory() }, solarIcon("folder-open-linear"), "Link directory")] : []),
+  ], "server-page-menu");
+  attachScreenCaption($(".action-menu-trigger", menu), "More actions");
+  const actions = [el("div", { class: "row-actions server-page-actions" },
+    can("server.import.manage") ? el("button", { class: "btn primary", onclick: () => createServerWizard(S.serverType) }, "Create Server") : null,
+    menu)];
+  const typeStrip = el("div", { class: "server-type-strip", role: "group", "aria-label": "Server types" },
+    ...types.map((type) => {
+      const count = type.id === "all" ? S.servers.length : counts.get(type.id) || 0;
+      const label = `${type.name}, ${count} ${count === 1 ? "server" : "servers"}`;
+      return attachScreenCaption(el("button", {
+        type: "button", class: `server-type-card${type.logo ? " has-art" : ""}`, "data-server-type": type.id,
+        "aria-label": label,
+        "aria-controls": "server-directory-groups", "aria-pressed": "false",
+        onclick: () => {
+          if (S.serverType === type.id) return;
+          S.serverType = type.id;
+          syncServerTypes();
+          draw(search.value.trim().toLowerCase());
+        },
+      },
+      el("span", { class: `server-type-art ${type.theme}`, "aria-hidden": "true" }, type.mark),
+      el("span", { class: "server-type-badges", "aria-hidden": "true" },
+        type.badge ? el("span", { class: "server-type-badge" }, type.badge) : null,
+        el("span", { class: "server-type-badge server-type-count" }, count)),
+      type.logo ? el("img", { class: "server-type-logo", src: type.logo, alt: "", draggable: "false" })
+        : type.id === "all" ? null : el("strong", { class: "server-type-name" }, type.name)), type.name);
+    }));
+  function syncServerTypes() {
+    for (const card of typeStrip.children) {
+      card.setAttribute("aria-pressed", String(card.dataset.serverType === S.serverType));
+    }
+  }
+  const visibleOps = (ops || []).filter((op) => op.stage !== "update_review" && !browserUploadOwnsProgress(op));
   main.append(
-    pageHeader("Servers", "Project inventory, active-project selection, and persistent import progress.", [
+    pageHeader("Servers", "Manage your servers and see which ones are online.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
-      can("server.import.manage") ? el("button", { class: "btn primary", onclick: importWizard }, "Import server") : null,
-    ], overviewBackButton()),
-    el("div", { id: "ops-host" }, ...(ops || []).map(opCard)),
+      ...actions,
+    ], overviewBackButton(), "mobile-header-action-row"),
+    el("div", { id: "ops-host" },
+      ...browserUploadCards.values(), ...visibleOps.map((op) => opCard(op))),
+    typeStrip,
+    selectionBar,
     cardsHost);
+  for (const op of ops || []) {
+    if (op.kind === "move-server" || isUpdateOperation(op)) watchServerOperation(op);
+  }
+  for (const server of S.servers) {
+    if (serverGameType(server) === "hytale") showHytaleUpdate(server.id, S.serverStates[server.id]?.hytale_update);
+  }
+  const nextExpiry = directories.filter((dir) => !dir.linked && dir.unlinked_at)
+    .map((dir) => Date.parse(dir.unlinked_at) + 24 * 60 * 60 * 1000)
+    .filter((expiry) => Number.isFinite(expiry))
+    .sort((a, b) => a - b)[0];
+  if (nextExpiry !== undefined) {
+    setTimeout(() => {
+      if (main.isConnected && S.page === "servers") renderPage();
+    }, Math.min(Math.max(60000, nextExpiry - Date.now() + 100), 2147483647));
+  }
+  syncServerTypes();
+  const selectedCard = typeStrip.querySelector('[aria-pressed="true"]');
+  const overhang = selectedCard.getBoundingClientRect().right - typeStrip.getBoundingClientRect().right;
+  if (overhang > 0) typeStrip.scrollLeft += overhang + 4;
   draw();
+  if (createServerIfEmpty && !S.servers.length && can("server.import.manage")) {
+    createServerWizard(S.serverType, main);
+  }
+  const refreshPlayerCounts = async () => {
+    if (!cardsHost.isConnected || S.page !== "servers" || !can("server.players.view")) return;
+    const running = S.servers.filter((server) => stateFor(server) === "running" &&
+      ["minecraft-java-modded", "minecraft-java-vanilla", "hytale", "terraria-vanilla"].includes(serverGameType(server)));
+    await Promise.all(running.map(async (server) => {
+      const [result, overview] = await Promise.all([
+        api(`/servers/${server.id}/players`).catch(() => null),
+        api(`/servers/${server.id}/overview`).catch(() => null),
+      ]);
+      if (!cardsHost.isConnected || S.page !== "servers") return;
+      if (result && (result.players == null || Array.isArray(result.players))) {
+        const rawMax = String(overview?.max_players ?? "").trim();
+        const max = /^\d+$/.test(rawMax) ? Number(rawMax) : null;
+        playerCounts.set(server.id, { online: (result.players || []).filter((player) => player.online).length, max });
+      } else playerCounts.delete(server.id);
+      S.updateServerCard?.(server.id);
+    }));
+    if (cardsHost.isConnected && S.page === "servers") setTimeout(refreshPlayerCounts, 15000);
+  };
+  void refreshPlayerCounts();
+  let portCheckVersion = 0;
+  S.refreshServerPortConflicts = async () => {
+    if (!cardsHost.isConnected || S.page !== "servers") return;
+    const version = ++portCheckVersion;
+    const crashed = S.servers.filter((server) => stateFor(server) === "crashed" && !server.directory_missing);
+    const hasRunningPorts = Object.values(S.serverStates).some(
+      (status) => status.state === "running" && status.detail?.endpoints?.length);
+    const results = hasRunningPorts ? await Promise.all(crashed.map(async (server) => {
+      const overview = await api("/servers/" + server.id + "/overview").catch(() => null);
+      return [server.id, overview?.state === "crashed" ? overview.endpoints || [] : []];
+    })) : [];
+    if (!cardsHost.isConnected || S.page !== "servers" || version !== portCheckVersion) return;
+    const previous = portConflicts;
+    portConflicts = new Map(results.map(([id, endpoints]) => [id, overlappingServerPort(id, endpoints)]));
+    for (const id of new Set([...previous.keys(), ...portConflicts.keys()])) {
+      if ((previous.get(id) || "") !== (portConflicts.get(id) || "")) S.updateServerCard?.(id);
+    }
+  };
+  void S.refreshServerPortConflicts();
   activatePendingServerTarget();
 }
 
@@ -6214,31 +10162,295 @@ function activatePendingServerTarget() {
   return true;
 }
 
-function opCard(op) {
-  const pct = op.total_bytes > 0 ? Math.min(100, (op.bytes_processed / op.total_bytes) * 100) : null;
-  return el("div", { class: "card list-card", "data-op": op.id },
-    el("div", { class: "toolbar compact" },
-      el("strong", {}, op.kind), el("span", { class: "tag" }, op.stage.replace(/_/g, " ")),
-      el("div", { class: "spacer" }),
-      ["completed", "failed", "cancelled"].includes(op.stage) ? "" :
-        el("button", { class: "btn ghost", onclick: async () => {
-          try { await api(`/operations/${op.id}/cancel`, { method: "POST", json: {} }); } catch (e) { toast(e.message, "err"); }
-        } }, "Cancel")),
-    el("div", { class: "progress" + (pct === null ? " indeterminate" : "") },
-      el("div", { style: `width:${pct === null ? 35 : pct}%` })),
-    el("div", { class: "muted detail-note" },
-      op.message || "", pct !== null ? ` ${fmtBytes(op.bytes_processed)} / ${fmtBytes(op.total_bytes)}` : ` ${fmtBytes(op.bytes_processed || 0)}`),
-    op.error ? el("div", { class: "error" }, op.error) : "");
+const operationCardUpdates = new WeakMap();
+const browserUploadCards = new Map();
+const watchedServerOperations = new Map();
+const operationDone = (stage) => ["completed", "failed", "cancelled"].includes(stage);
+const isUpdateOperation = (op) => op.kind === "update-server" || op.kind === "rollback-server-update";
+
+function browserUploadOwnsProgress(op) {
+  if (!browserUploadCards.has(op.upload_key)) return false;
+  if (["queued", "receiving_upload"].includes(op.stage)) return true;
+  removeBrowserUpload(op.upload_key);
+  return false;
+}
+
+function removeBrowserUpload(key) {
+  const card = browserUploadCards.get(key);
+  if (!card) return;
+  clearScreenCaption(card);
+  card.remove();
+  browserUploadCards.delete(key);
+}
+
+function watchServerOperation(op, reveal = false) {
+  if (!op?.id || !S.me || S.page !== "servers" || operationDone(op.stage) || op.stage === "update_review") return;
+  const host = $("#ops-host");
+  let card = host?.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
+  if (!card && host) {
+    card = opCard(op);
+    host.prepend(card);
+  } else if (card && isUpdateOperation(op) && !reveal) {
+    operationCardUpdates.get(card)?.(op);
+  }
+  if (reveal && card) card.scrollIntoView({ block: "nearest" });
+  const current = watchedServerOperations.get(op.id);
+  if (current) {
+    if (isUpdateOperation(op) && !reveal) current.revision++;
+    return;
+  }
+  const watch = { revision: 0 };
+  watchedServerOperations.set(op.id, watch);
+
+  const poll = async () => {
+    if (watchedServerOperations.get(op.id) !== watch) return;
+    if (!S.me || S.page !== "servers") {
+      watchedServerOperations.delete(op.id);
+      return;
+    }
+    const revision = watch.revision;
+    const snapshots = await api(`/servers/${op.instance_id}/operations`).catch(() => []);
+    // A live update can arrive while an older snapshot is still in flight.
+    if (watchedServerOperations.get(op.id) !== watch) return;
+    if (watch.revision !== revision) {
+      setTimeout(poll, 900);
+      return;
+    }
+    const next = snapshots?.find((snapshot) => snapshot.id === op.id);
+    if (next && (operationDone(next.stage) || next.stage === "update_review")) {
+      if (next.stage === "completed" || (isUpdateOperation(next) && next.stage === "failed")) await rerenderServerDirectories();
+      watchedServerOperations.delete(op.id);
+      if (S.me) updateOperation(next, "server_operation_snapshot");
+      return;
+    }
+    if (next) updateOperation(next, "server_operation_snapshot");
+    setTimeout(poll, 900);
+  };
+  setTimeout(poll, 250);
+}
+
+function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
+  const moving = op.kind === "move-server";
+  const hytaleUpdate = op.kind === "hytale-update";
+  const updating = hytaleUpdate || isUpdateOperation(op);
+  const rollback = op.kind === "rollback-server-update";
+  const name = el("strong", { class: "operation-name" });
+  const stage = el("span", { class: "operation-stage", role: "status" });
+  const percent = el("span", { class: "muted", "aria-hidden": "true" });
+  const spinner = el("span", { class: "operation-spinner", "aria-hidden": "true", hidden: "" });
+  const state = el("div", { class: "operation-state", tabindex: "0" }, spinner, stage, percent);
+  const artwork = el("div", { class: "operation-artwork", "aria-hidden": "true" });
+  const fill = el("div");
+  const bar = el("div", { class: "progress", role: "progressbar",
+    "aria-label": moving ? "Server transfer progress" : rollback ? "Server rollback progress"
+      : updating ? "Server update progress" : "Operation progress" }, fill);
+  const sizes = el("span");
+  const speed = el("span");
+  const metrics = el("div", { class: "operation-metrics muted" }, sizes, speed);
+  const error = el("div", { class: "error" });
+  let current = op;
+  let pending = false;
+  let iconSource;
+  const action = async (button, path, options) => {
+    if (pending) return;
+    pending = true;
+    button.setAttribute("aria-busy", "true");
+    clearScreenCaption(button);
+    try {
+      const url = hytaleUpdate
+        ? `/servers/${op.instance_id}/hytale-update/${path}`
+        : `/operations/${encodeURIComponent(current.id)}/${path}`;
+      const result = await api(url, options);
+      if (hytaleUpdate) showHytaleUpdate(op.instance_id, result);
+      else if (result?.id) apply(result);
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      pending = false;
+      button.removeAttribute("aria-busy");
+    }
+  };
+  const pause = el("button", { class: "btn ghost icon-button", type: "button",
+    onclick: () => action(pause, "download", { method: "PUT", json: { paused: !current.download_paused } }) });
+  attachScreenCaption(pause, () => pause.getAttribute("aria-label"));
+  const cancel = attachScreenCaption(el("button", { class: "btn ghost icon-button", type: "button", "aria-label": "Cancel download",
+    onclick: () => {
+      if (pending) return;
+      if (abortPreparation) return abortPreparation();
+      if (cancelUpload) return cancelUpload();
+      const send = () => action(cancel, "cancel", { method: "POST", json: {} });
+      if (hytaleUpdate && current.stage === "staged") {
+        confirmModal("Discard update", "Discard this downloaded Hytale update?", "Discard update", send);
+      } else {
+        void send();
+      }
+    } }, solarIcon("close-linear")),
+    () => cancel.getAttribute("aria-label"));
+  const applyUpdate = hytaleUpdate ? attachScreenCaption(el("button", {
+    class: "btn primary icon-button operation-apply", type: "button", "aria-label": "Apply update",
+    onclick: () => {
+      if (pending || current.stage !== "staged") return;
+      confirmHytaleUpdate(name.textContent, current.version, () => {
+        if (current.stage === "staged") return action(applyUpdate, "apply", { method: "POST", json: {} });
+      });
+    },
+  }, solarIcon("check-linear")), "Apply update") : null;
+  const signIn = op.kind === "install-hytale" ? attachScreenCaption(el("button", {
+    class: "btn primary icon-button", type: "button", "aria-label": "Sign in to download Hytale",
+    onclick: () => showHytaleDownload(op.id),
+  }, solarIcon("key-linear")), "Sign in to download Hytale") : null;
+  const controls = el("div", { class: "operation-controls" }, signIn, pause, cancel, applyUpdate);
+  const card = el("div", { class: "card list-card operation-card transfer-pixels"
+    + (updating ? " operation-update" : ""), "data-op": op.id },
+    artwork, el("div", { class: "operation-body" },
+      name, state, el("div", { class: "operation-progress-row" }, bar, metrics), error),
+    controls);
+
+  function apply(next) {
+    const sameStage = current.stage === next.stage;
+    current = next;
+    if (abortPreparation && next.id) card.dataset.op = next.id;
+    const downloading = next.stage === "downloading";
+    const paused = downloading && next.download_paused;
+    const finished = operationDone(next.stage);
+    const checking = (updating || cancelUpload) && ["resolving_source", "verifying_download", "verifying_update_backup", "validating_installation"].includes(next.stage);
+    const total = checking ? 0 : Number(next.total_bytes) || 0;
+    const done = checking ? 0 : Number(next.bytes_processed) || 0;
+    const knownTotal = total > 0;
+    const pct = knownTotal ? Math.max(0, Math.min(100, hytaleUpdate && Number.isFinite(next.percentage) ? next.percentage : done / total * 100)) : 0;
+    const serverID = next.instance_id || op.instance_id;
+    const server = serverID ? S.servers.find((entry) => entry.id === serverID) : null;
+    const kinds = { "install-hytale": "Hytale", "install-vanilla-java": "Minecraft Java", "install-bedrock": "Minecraft Bedrock", "install-terraria": "Terraria", "import-url": "Server archive" };
+    const gameTypes = { "install-hytale": "hytale", "install-vanilla-java": "minecraft-java-vanilla", "install-bedrock": "minecraft-bedrock-vanilla", "install-terraria": "terraria-vanilla" };
+    const fallbackType = next.detail?.server_type || op.detail?.server_type || gameTypes[next.kind] || "other";
+    const nextIconSource = server
+      ? `${server.id}:${server.icon_revision}:${server.demo_icon}:${serverGameType(server)}`
+      : fallbackType;
+    if (iconSource !== nextIconSource) {
+      artwork.replaceChildren(serverCardIcon(server || { server_type: fallbackType }, { fallbackOnly: !server }));
+      iconSource = nextIconSource;
+    }
+    const titles = { awaiting_authorization: "Sign in to Hytale", receiving_upload: cancelUpload ? "Uploading" : "Receiving files", verifying_download: "Verifying",
+      validating_installation: "Checking files", moving_to_destination: next.kind === "duplicate-server" ? "Copying" : moving ? "Moving" : "Installing",
+      detecting_server_root: "Finding files", detecting_startup_script: "Checking startup",
+      detecting_java: "Checking Java", detecting_jvm_configuration: "Checking JVM",
+      preparing_move: "Preparing", copying_move: "Copying", finalizing_move: "Finalizing",
+      preparing_update: "Preparing", copying_update_source: "Copying", stopping_for_update: "Stopping",
+      backing_up_update: "Backing up", verifying_update_backup: "Verifying backup",
+      applying_update: rollback ? "Rolling back" : "Updating", finalizing_update: "Finalizing",
+      starting_after_update: "Starting", staged: "Ready to apply" };
+    if (updating) Object.assign(titles, { receiving_upload: "Uploading", resolving_source: "Checking release",
+      verifying_download: "Verifying", validating_installation: "Checking files" });
+    name.textContent = next.display_name || server?.display_name || next.detail?.display_name ||
+      op.display_name || kinds[next.kind] || (next.kind || "Operation").replace(/[-_]/g, " ");
+    name.title = name.textContent;
+    const stageLabel = paused ? "Paused" : titles[next.stage] || next.stage.replace(/_/g, " ").replace(/^./, char => char.toUpperCase());
+    if (stage.textContent !== stageLabel) stage.textContent = stageLabel;
+    const staged = next.stage === "staged";
+    bar.classList.toggle("indeterminate", !knownTotal && !paused && !finished && !staged);
+    bar.classList.toggle("is-paused", !!paused);
+    fill.style.width = knownTotal ? `${pct}%` : paused ? "35%" : (next.stage === "completed" || staged) ? "100%" : "0%";
+    const reportedPct = knownTotal ? Math.floor(pct) : next.stage === "completed" ? 100 : null;
+    percent.textContent = reportedPct === null ? "" : `${reportedPct}%`;
+    const finalizing = ["finalizing_move", "finalizing_update", "starting_after_update"].includes(next.stage);
+    percent.hidden = reportedPct === null || finalizing;
+    spinner.hidden = !finalizing;
+    const description = finished ? "" : next.status_message || next.message
+      || (hytaleUpdate && next.version ? `Hytale ${next.version}` : sameStage ? state.title : "");
+    state.title = description;
+    state.setAttribute("aria-label", [stageLabel, description].filter(Boolean).join(". "));
+    if (finalizing) {
+      bar.classList.remove("indeterminate");
+      fill.style.width = "100%";
+    }
+    bar.setAttribute("aria-valuetext", percent.hidden ? stageLabel : `${stageLabel} ${reportedPct}%`);
+    if (finalizing || staged) bar.setAttribute("aria-valuenow", "100");
+    else if (reportedPct === null) bar.removeAttribute("aria-valuenow");
+    else bar.setAttribute("aria-valuenow", String(reportedPct));
+    const canManage = can("server.import.manage");
+    pause.hidden = !canManage || !next.can_pause_download;
+    const canCancel = hytaleUpdate
+      ? can("server.console.use") && canCancelHytaleUpdate(next)
+      : canManage && (abortPreparation || next.cancellable);
+    cancel.hidden = finished || !canCancel;
+    if (applyUpdate) {
+      const serverState = S.serverStates[serverID];
+      const running = next.running ?? (serverState?.state === "running");
+      const supported = next.can_apply ?? (DEMO_MODE || serverState?.detail?.hytale_updates);
+      applyUpdate.hidden = !staged || !running || !supported || next.supported === false
+        || !can("server.console.use") || !can("server.restart");
+    }
+    if (signIn) signIn.hidden = next.stage !== "awaiting_authorization" || !canManage;
+    controls.hidden = pause.hidden && cancel.hidden && (!applyUpdate || applyUpdate.hidden) && (!signIn || signIn.hidden);
+    const pauseLabel = paused ? "Resume download" : "Pause download";
+    if (pause.getAttribute("aria-label") !== pauseLabel) {
+      pause.setAttribute("aria-label", pauseLabel);
+      pause.replaceChildren(solarIcon(paused ? "play-linear" : "pause-linear"));
+    }
+    cancel.setAttribute("aria-label", hytaleUpdate && staged ? "Discard update" : updating ? "Cancel update"
+      : downloading ? "Cancel download" : cancelUpload ? "Cancel upload" : "Cancel operation");
+    sizes.textContent = knownTotal ? `${fmtBytes(done)} / ${fmtBytes(total)}` : done ? fmtBytes(done) : "";
+    const rate = Number(next.current_speed_bytes_per_second) || 0;
+    speed.textContent = !paused && !finished && rate > 0 ? `${(rate / 1_000_000).toFixed(1)} MB/s` : "";
+    speed.hidden = !speed.textContent;
+    metrics.hidden = !sizes.textContent && speed.hidden;
+    metrics.title = rate > 0 && next.estimated_seconds_remaining > 0 ? `About ${fmtDur(next.estimated_seconds_remaining)} remaining` : "";
+    error.textContent = next.error || "";
+    error.hidden = !error.textContent;
+  }
+  operationCardUpdates.set(card, apply);
+  apply(op);
+  return card;
 }
 
 function updateOperation(op, type) {
+  if (type === "directory_changed") {
+    if (S.page === "servers") renderPage();
+    else refreshServers();
+    return;
+  }
   if (type === "installed") { toast("Server installed: " + (op.display_name || op.slug), "ok"); refreshServers().then(() => { if (S.page === "servers") renderPage(); }); return; }
+  if (browserUploadOwnsProgress(op)) return;
+  if (isUpdateOperation(op) && op.stage === "update_review") {
+    watchedServerOperations.delete(op.id);
+    const card = $(`#ops-host [data-op="${CSS.escape(op.id)}"]`);
+    if (card) {
+      clearScreenCaption(card);
+      card.remove();
+    }
+    return;
+  }
+  if ((op.kind === "move-server" || isUpdateOperation(op)) && type === "operation") {
+    const preparation = updatePreparations.get(op.instance_id);
+    if (preparation && op.kind === "update-server" && op.cancellable) {
+      preparation(op);
+      return;
+    }
+    watchServerOperation(op);
+    return;
+  }
+  if (op.kind === "move-server" && can("server.import.manage")) {
+    if (op.stage === "completed") toast(DEMO_MODE ? "Server moved in demo" : "Server moved", "ok");
+    if (op.stage === "failed") toast(op.error || "Could not move the server.", "err");
+  }
+  if (isUpdateOperation(op) && type === "server_operation_snapshot" && can("server.import.manage")) {
+    if (op.stage === "completed") toast(op.kind === "update-server" ? "Server updated" : "Server rolled back", "ok");
+    if (op.stage === "failed") toast(op.error || "Server update failed", "err");
+  }
+  if (["hytale-rollback", "hytale-repair-layout"].includes(op.kind) && op.stage === "completed") {
+    toast(op.kind === "hytale-rollback" ? "Hytale rolled back" : "Hytale layout repaired", "ok");
+    if (S.page === "servers") renderPage();
+  }
   const host = $("#ops-host");
   if (!host) return;
-  const existing = host.querySelector(`[data-op="${op.id}"]`);
-  const fresh = opCard(op);
-  if (existing) existing.replaceWith(fresh); else host.prepend(fresh);
-  if (["completed", "failed", "cancelled"].includes(op.stage)) setTimeout(() => fresh.remove(), 8000);
+  const existing = host.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
+  const card = existing || opCard(op);
+  if (existing) operationCardUpdates.get(existing)?.(op);
+  else host.prepend(card);
+  if (["completed", "failed", "cancelled"].includes(op.stage)) setTimeout(() => {
+    clearScreenCaption(card);
+    card.remove();
+  }, 8000);
 }
 
 function deleteProject(s2) {
@@ -6257,118 +10469,506 @@ function deleteProject(s2) {
     }]]);
 }
 
-function uploadArchiveChunk(operationID, offset, chunk, onProgress, onXHR) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    onXHR(xhr);
-    xhr.upload.addEventListener("progress", (event) => onProgress(event.loaded));
-    xhr.addEventListener("load", () => {
-      let data = {};
-      try { data = JSON.parse(xhr.responseText); } catch {}
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new Error(data.error || `Upload chunk failed (HTTP ${xhr.status})`));
-    });
-    xhr.addEventListener("error", () => reject(new Error("Upload failed: connection lost")));
-    xhr.addEventListener("abort", () => reject(new Error("Upload cancelled")));
-    xhr.open("PUT", `/api/imports/upload/${encodeURIComponent(operationID)}/chunk`);
-    xhr.withCredentials = true;
-    xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    xhr.setRequestHeader("X-Bonghos-CSRF", csrfToken);
-    xhr.setRequestHeader("X-Bonghos-Upload-Offset", String(offset));
-    xhr.send(chunk);
-  });
-}
-
-// Archives are uploaded as small, ordered requests. Besides making retries
-// cheaper, this stays below reverse-proxy request limits (Cloudflare rejects a
-// single request above the plan's upload cap) without loading the file into
-// browser or server memory.
-function uploadArchive(file, displayName) {
-  const host = $("#ops-host");
+function uploadCreateArchive(file, displayName, serverType, settings) {
+  if (DEMO_MODE) { toast("Archive uploads are unavailable in the demo.", "err"); return; }
+  const uploadKey = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
   const started = Date.now();
-  let lastTime = started, lastLoaded = 0, instantRate = 0;
-  let operationID = "";
-  let currentXHR = null;
+  let lastTime = started, lastLoaded = 0, rate = 0;
   let cancelled = false;
-
-  const bar = el("div", { style: "width:0%" });
-  const line = el("div", { class: "muted detail-note" }, "Preparing upload…");
-  const cancelBtn = el("button", { class: "btn ghost" }, "Cancel");
-  const card = el("div", { class: "card list-card" },
-    el("div", { class: "toolbar compact" },
-      el("strong", {}, "Uploading " + file.name),
-      el("span", { class: "tag" }, "browser → host"),
-      el("div", { class: "spacer" }), cancelBtn),
-    el("div", { class: "progress" }, bar), line);
-  if (host) host.prepend(card); else toast("Upload started", "ok");
-
-  function updateProgress(loaded) {
-    const now = Date.now();
-    const dt = (now - lastTime) / 1000;
-    if (dt >= 0.5) {
-      instantRate = (loaded - lastLoaded) / dt;
-      lastTime = now; lastLoaded = loaded;
-    }
-    const avg = loaded / Math.max(0.001, (now - started) / 1000);
-    const pct = (loaded / file.size) * 100;
-    bar.style.width = pct.toFixed(1) + "%";
-    const remaining = instantRate > 0 ? (file.size - loaded) / instantRate : null;
-    line.textContent =
-      `${fmtBytes(loaded)} / ${fmtBytes(file.size)} · ${pct.toFixed(0)}%` +
-      ` · ${fmtBytes(instantRate || avg)}/s` +
-      (remaining !== null && isFinite(remaining) ? ` · about ${fmtDur(remaining)} remaining` : "");
-  }
-
-  cancelBtn.addEventListener("click", async () => {
-    if (cancelled) return;
+  let retried = false;
+  const xhr = new XMLHttpRequest();
+  const op = { id: "browser-upload-" + uploadKey, kind: "import-upload", stage: "receiving_upload",
+    display_name: displayName.trim() || file.name, detail: { server_type: serverType },
+    status_message: file.name, total_bytes: file.size, cancellable: true };
+  const card = opCard(op, { cancelUpload: () => {
     cancelled = true;
-    currentXHR?.abort();
-    if (operationID) {
-      try { await api(`/operations/${operationID}/cancel`, { method: "POST" }); } catch {}
-    }
-    card.remove();
+    closeCard();
+    xhr.abort();
     toast("Upload cancelled", "ok");
+  } });
+  const closeCard = () => removeBrowserUpload(uploadKey);
+  browserUploadCards.set(uploadKey, card);
+  $("#ops-host")?.prepend(card);
+
+  xhr.upload.addEventListener("progress", (event) => {
+    const total = event.lengthComputable ? event.total : 0;
+    const now = Date.now();
+    const elapsed = (now - lastTime) / 1000;
+    if (elapsed >= 0.5) {
+      rate = (event.loaded - lastLoaded) / elapsed;
+      lastTime = now;
+      lastLoaded = event.loaded;
+    }
+    const average = event.loaded / Math.max(0.001, (now - started) / 1000);
+    operationCardUpdates.get(card)?.({ ...op, bytes_processed: event.loaded, total_bytes: total,
+      current_speed_bytes_per_second: rate || average,
+      estimated_seconds_remaining: rate > 0 && total > event.loaded ? (total - event.loaded) / rate : 0 });
   });
 
-  (async () => {
+  xhr.addEventListener("load", () => {
+    let result = {};
+    try { result = JSON.parse(xhr.responseText); } catch {}
+    if (!retried && isCSRFRejection(xhr.status, result)) {
+      retried = true;
+      void send();
+      return;
+    }
+    closeCard();
+    if (xhr.status >= 200 && xhr.status < 300) {
+      toast("Upload complete. The host is extracting and installing the archive.", "ok");
+    } else {
+      toast(result.error || "Upload failed (HTTP " + xhr.status + ")", "err");
+    }
+  });
+  xhr.addEventListener("error", () => {
+    closeCard();
+    toast("Upload failed: connection lost", "err");
+  });
+
+  const body = new FormData();
+  body.append("upload_key", uploadKey);
+  body.append("display_name", displayName);
+  if (serverType) body.append("server_type", serverType);
+  if (settings) body.append("settings", JSON.stringify(settings));
+  body.append("archive", file);
+  async function send() {
     try {
-      const session = await api("/imports/upload/start", {
-        method: "POST",
-        json: { display_name: displayName, filename: file.name, size: file.size },
-      });
-      operationID = session.operation_id;
-      const chunkSize = Number(session.chunk_size) || 16 * 1024 * 1024;
-      let offset = Number(session.offset) || 0;
-      while (offset < file.size) {
-        if (cancelled) return;
-        const end = Math.min(file.size, offset + chunkSize);
-        const baseOffset = offset;
-        const result = await uploadArchiveChunk(
-          operationID,
-          offset,
-          file.slice(offset, end),
-          (chunkLoaded) => updateProgress(baseOffset + chunkLoaded),
-          (xhr) => { currentXHR = xhr; },
-        );
-        currentXHR = null;
-        offset = Number(result.offset);
-        if (!Number.isFinite(offset) || offset !== end) throw new Error("Host returned an invalid upload offset");
-        updateProgress(offset);
-      }
-      cancelBtn.disabled = true;
-      line.textContent = "Upload received · verifying archive…";
-      await api(`/imports/upload/${operationID}/finish`, { method: "POST" });
-      card.remove();
-      toast("Upload complete — the host is now extracting and installing it", "ok");
+      const token = await requestCSRF(retried);
+      if (cancelled) return;
+      xhr.open("POST", "/api/imports/upload");
+      xhr.withCredentials = true;
+      xhr.setRequestHeader("X-Bonghos-CSRF", token);
+      xhr.send(body);
     } catch (error) {
       if (cancelled) return;
-      if (operationID) {
-        try { await api(`/operations/${operationID}/cancel`, { method: "POST" }); } catch {}
-      }
-      card.remove();
+      closeCard();
       toast(error.message, "err");
     }
-  })();
+  }
+  void send();
+}
+
+function serverSourceFields({ create = false, vanilla = false, onFile }) {
+  const method = el("select", {},
+    create ? el("option", { value: "hytale-download", hidden: "", disabled: "" }, "Download from Hytale") : null,
+    create || vanilla ? el("option", { value: "official" }, "Download from Minecraft") : null,
+    el("option", { value: "url" }, "Download from URL"),
+    create ? el("option", { value: "bedrock-zip", hidden: "" }, "Use a Bedrock ZIP on the host") : null,
+    el("option", { value: "upload" }, create ? "Upload archive from this device" : "Upload from this device"),
+    el("option", { value: "local" }, "Existing archive on host"),
+    el("option", { value: "dir" }, "Existing folder on host"));
+  const url = el("input", { placeholder: vanilla ? "https://…/server.jar" : "https://…/server-pack.zip" });
+  const localPath = el("input", { placeholder: vanilla ? "/home/user/Downloads/server.jar" : "/home/user/Downloads/pack.tar.gz" });
+  const dirPath = el("input", { placeholder: "/home/user/existing-server" });
+  const accept = ".zip,.tar,.gz,.tgz,.xz,.zst,.7z,.rar" + (vanilla ? ",.jar" : "");
+  const fileInput = el("input", { type: "file", accept, hidden: "" });
+  const chosen = el("div", { class: "hint mono", role: "status" });
+  const prompt = vanilla ? "Drag a server JAR or archive here" : "Drag a server-pack archive here";
+  const dropzone = el("div", { class: "dropzone", onclick: () => fileInput.click() },
+    el("p", {}, prompt),
+    el("p", { class: "muted" }, "or"),
+    el("button", { class: "btn ghost", type: "button" }, vanilla ? "Choose file" : "Choose Archive"),
+    chosen);
+  let file = null;
+  function setChosen(selected) {
+    file = selected;
+    chosen.textContent = file ? `${file.name} — ${fmtBytes(file.size)}` : "";
+    onFile(file);
+  }
+  fileInput.addEventListener("change", () => setChosen(fileInput.files[0]));
+  ["dragenter", "dragover"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
+    e.preventDefault(); e.stopPropagation(); dropzone.classList.add("dragover");
+  }));
+  ["dragleave", "drop"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
+    e.preventDefault(); e.stopPropagation(); dropzone.classList.remove("dragover");
+  }));
+  dropzone.addEventListener("drop", (e) => {
+    const file = e.dataTransfer?.files[0];
+    if (file) setChosen(file);
+  });
+  const rows = {
+    upload: el("div", { class: "field-row" },
+      el("span", { class: "field-label" }, vanilla ? "Server JAR or archive" : "Archive (.zip, .tar.gz, .tar.xz, .tar.zst, .7z, .rar)"), dropzone, fileInput),
+    url: el("div", { class: "field-row" }, el("label", {}, "URL", url)),
+    local: el("div", { class: "field-row" }, el("label", {}, vanilla ? "Absolute path to JAR or archive" : "Absolute path to archive", localPath)),
+    dir: el("div", { class: "field-row" }, el("label", {}, "Absolute path to directory", dirPath)),
+  };
+  const showMethod = () => {
+    for (const [key, row] of Object.entries(rows)) row.classList.toggle("hidden", method.value !== key);
+  };
+  method.addEventListener("change", showMethod);
+  showMethod();
+  return { method, url, localPath, dirPath, rows, selectedFile: () => file };
+}
+
+async function createServerWizard(initialType, sourcePage = $("#main")) {
+  const types = await api("/game-types").catch((e) => {toast(e.message,"err");return [];});
+  if (!types.length || !sourcePage?.isConnected || S.page !== "servers" || !can("server.import.manage")) return;
+  const game = el("select",{"aria-label":"Game"},...types.map((p)=>el("option",{value:p.id},p.name)));
+  const name = el("input", { placeholder: "My Minecraft Server", maxlength: "100" });
+  const linkedPaths = [...new Set((S.serverDirectories || []).filter((dir) => dir.linked && dir.path).map((dir) => dir.path))];
+  const serverPath = el("input", { placeholder: "/mnt/hdd/servers", autocomplete: "off", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "create-server-linked-paths" });
+  const linkedPathSuggestions = el("div", { id: "create-server-linked-paths", class: "path-suggestions", role: "listbox", hidden: "" });
+  let matchingPaths = [];
+  let highlightedPath = -1;
+  const hidePathSuggestions = () => { linkedPathSuggestions.hidden = true; serverPath.setAttribute("aria-expanded", "false"); serverPath.removeAttribute("aria-activedescendant"); highlightedPath = -1; };
+  const choosePath = (path) => { serverPath.value = path; serverPath.dispatchEvent(new Event("input", { bubbles: true })); hidePathSuggestions(); serverPath.focus(); };
+  const drawPathSuggestions = () => {
+    const query = serverPath.value.trim().toLowerCase();
+    matchingPaths = [...new Set([defaultServerPath, ...linkedPaths].filter(Boolean))]
+      .filter((path) => path.toLowerCase().includes(query) || (path === defaultServerPath && "bonghos storage".includes(query)));
+    highlightedPath = -1;
+    serverPath.removeAttribute("aria-activedescendant");
+    linkedPathSuggestions.replaceChildren(...matchingPaths.map((path, index) => el("div", {
+      id: `create-server-path-option-${index}`, class: "path-suggestion", role: "option", "aria-selected": "false",
+      onmousedown: (event) => event.preventDefault(), onclick: () => choosePath(path),
+    }, path === defaultServerPath ? el("span", { class: "path-suggestion-storage" }, el("span", {}, path), el("span", { class: "path-suggestion-storage-label" }, "Bonghos Storage")) : path)));
+    linkedPathSuggestions.hidden = !matchingPaths.length;
+    serverPath.setAttribute("aria-expanded", String(!!matchingPaths.length));
+  };
+  serverPath.addEventListener("focus", drawPathSuggestions);
+  serverPath.addEventListener("input", drawPathSuggestions);
+  serverPath.addEventListener("blur", () => setTimeout(hidePathSuggestions, 150));
+  serverPath.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !linkedPathSuggestions.hidden) { event.preventDefault(); event.stopPropagation(); hidePathSuggestions(); return; }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (linkedPathSuggestions.hidden) drawPathSuggestions();
+      if (!matchingPaths.length) return;
+      event.preventDefault();
+      highlightedPath = event.key === "ArrowDown" ? (highlightedPath + 1) % matchingPaths.length : (highlightedPath <= 0 ? matchingPaths.length - 1 : highlightedPath - 1);
+      [...linkedPathSuggestions.children].forEach((item, index) => item.setAttribute("aria-selected", String(index === highlightedPath)));
+      const active = linkedPathSuggestions.children[highlightedPath];
+      serverPath.setAttribute("aria-activedescendant", active.id);
+      active.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && !linkedPathSuggestions.hidden && highlightedPath >= 0) {
+      event.preventDefault(); choosePath(matchingPaths[highlightedPath]);
+    }
+  });
+  let defaultServerPath = "";
+  const serverPathRow = el("div", { class: "field-row official-install" },
+    el("label", {}, "Server path", el("span", { class: "path-suggestions-wrap" }, serverPath, linkedPathSuggestions)),
+    el("span", { class: "hint" }, "The server folder will be created in this parent folder"));
+  const slugPrev = el("div", { class: "hint mono" }, "");
+  name.addEventListener("input", async () => {
+    if (!name.value.trim()) { slugPrev.textContent = ""; return; }
+    try { const d = await api("/servers/slug-preview", { method: "POST", json: { name: name.value } });
+      slugPrev.textContent = "Folder name: " + d.slug; } catch {}
+  });
+  const { method, url, localPath, dirPath, rows, selectedFile } = serverSourceFields({
+    create: true,
+    onFile(file) {
+      if (file && !name.value.trim()) {
+        name.value = file.name.replace(/\.(zip|tar|tgz|gz|xz|zst|7z|rar)$/i, "").replace(/[._]+/g, " ").trim();
+        name.dispatchEvent(new Event("input"));
+      }
+    },
+  });
+  const dirMode = el("select", {},
+    el("option", { value: "copy" }, "Copy into Bonghos (source untouched)"),
+    el("option", { value: "move" }, "Move into Bonghos"),
+    el("option", { value: "link" }, "Link in place (advanced — excluded from Bonghos migration)"));
+  rows.dir.append(el("label", {}, "Mode", dirMode));
+  const moddedMotd = el("input", { placeholder: "Use server pack setting", maxlength: "160" });
+  const moddedPort = el("input", { type: "number", min: "1", max: "65535", placeholder: "Use server pack setting" });
+  const moddedPlayers = el("input", { type: "number", min: "1", max: "10000", placeholder: "Use server pack setting" });
+  const moddedSettings = el("div", { class: "field-row hidden" },
+    el("label", {}, "MOTD", moddedMotd),
+    el("div", { class: "grid cols-2" },
+      el("label", {}, "Game port", moddedPort), el("label", {}, "Max players", moddedPlayers)));
+  const javaID = "minecraft-java-vanilla";
+  const bedrockID = "minecraft-bedrock-vanilla";
+  const terrariaID = "terraria-vanilla";
+  const hytaleID = "hytale";
+  const officialChoice = method.querySelector('[value="official"]');
+  const version = el("select");
+  const bedrockZip = method.querySelector('[value="bedrock-zip"]');
+  const zipPath = el("input", { placeholder: "/path/to/bedrock-server-1.26.66.1.zip" });
+  const zipRow = el("label", { hidden: "" }, "Absolute path to Bedrock ZIP", zipPath);
+  const older = el("input", { placeholder: "1.26.63.1", inputmode: "decimal", maxlength: "23" });
+  const olderRow = el("label", { hidden: "" }, "Exact Bedrock version", older);
+  const versionStatus = el("span", { class: "hint", role: "status" });
+  const world = el("input", { value: "world", maxlength: "64" });
+  const message = el("input", { placeholder: "Uses the server folder name by default", maxlength: "160" });
+  const port = el("input", { type: "number", min: "1", max: "65535", value: "25565" });
+  const ipv6Port = el("input", { type: "number", min: "1", max: "65535", value: "19133" });
+  const ipv6Row = el("label", { hidden: "" }, "IPv6 port (RakNet)", ipv6Port);
+  const players = el("input", { type: "number", min: "1", max: "10000", value: "20" });
+  const options = (values) => el("select", {}, ...values.map((value) =>
+    el("option", { value: value.toLowerCase() }, value)));
+  const mode = options(["Survival", "Creative", "Adventure", "Spectator"]);
+  const difficulty = options(["Peaceful", "Easy", "Normal", "Hard"]);
+  difficulty.value = "easy";
+  const allowList = el("input", { type: "checkbox" });
+  const license = el("input", { type: "checkbox" });
+  const versionRow = el("label", {}, "Minecraft version", version);
+  const terrariaChoice = (items) => el("select", {}, items.map(([value, title]) => el("option", { value }, title)));
+  const worldSize = terrariaChoice(TERRARIA_SIZES);
+  const worldDifficulty = terrariaChoice(TERRARIA_DIFFICULTY);
+  const worldSeed = el("input", { maxlength: "512", placeholder: "Random" });
+  const joinPassword = el("input", { type: "password", autocomplete: "new-password", placeholder: "Optional" });
+  const rowVersion = el("div", { class: "field-row official-install hidden" },
+    versionRow, zipRow, olderRow, versionStatus,
+    el("label", {}, "World name", world),
+    el("label", {}, "MOTD", message),
+    el("div", { class: "grid cols-2" },
+      el("label", {}, "Game mode", mode), el("label", {}, "Difficulty", difficulty),
+      el("label", {}, "World size", worldSize), el("label", {}, "Difficulty", worldDifficulty),
+      el("label", {}, "Seed", worldSeed), el("label", {}, "Server password", joinPassword),
+      el("label", {}, "Game port", port), ipv6Row,
+      el("label", {}, "Max players", players)),
+    el("label", { class: "inline-option check-row" }, allowList, "Require an allowlist"),
+    el("label", { class: "inline-option check-row" }, license, el("span", {},
+      "I accept the ", el("a", { href: "https://www.minecraft.net/eula", target: "_blank", rel: "noopener noreferrer" }, "Minecraft EULA"),
+      " and have read the ", el("a", { href: "https://privacy.microsoft.com/privacystatement", target: "_blank", rel: "noopener noreferrer" }, "Microsoft Privacy Statement"), ".")));
+
+  const hytaleJava = el("select", {}, el("option", { value: "auto" }, "Automatic (Java 25)"));
+  const hytaleJavaStatus = el("span", { class: "hint", role: "status" });
+  const hytalePort = el("input", { type: "number", min: "1", max: "65535", placeholder: "5520" });
+  const hytalePortRow = el("label", {}, "Game port (UDP)", hytalePort);
+  const hytaleSourceHint = el("p", { class: "hint" });
+  const hytaleSetup = el("div", { class: "field-row official-install hidden" },
+    el("div", { class: "grid cols-2" },
+      el("label", {}, "Java installation", hytaleJava, hytaleJavaStatus), hytalePortRow),
+    el("span", { class: "hint" }, "If Hytale asks you to sign in on first start, run ", el("code", {}, "/auth login device"), " in Console."));
+
+  let hytaleJavaRequested = false;
+  async function loadHytaleJava() {
+    if (hytaleJavaRequested || !can("server.configuration.manage")) return;
+    hytaleJavaRequested = true;
+    try {
+      const installs = await api("/java?server_type=hytale");
+      for (const install of installs) {
+        hytaleJava.append(el("option", { value: install.path }, `Java 25 · ${install.path}`));
+      }
+      if (!installs.length) hytaleJavaStatus.textContent = "Install Java 25 on the host before starting the server.";
+    } catch {
+      hytaleJavaRequested = false;
+      hytaleJavaStatus.textContent = "Couldn’t look up installed Java runtimes.";
+    }
+  }
+  const syncHytaleSource = () => {
+    const hytale = game.value === hytaleID;
+    hytaleSourceHint.hidden = !hytale;
+    hytaleSetup.classList.toggle("hidden", !hytale);
+    if (!hytale) return;
+    const folder = method.value === "dir";
+    hytalePortRow.hidden = folder && dirMode.value === "link";
+    if (method.value === "hytale-download") {
+      hytaleSourceHint.textContent = "Sign in with Hytale to download the latest release. The downloader’s credentials are discarded after installation.";
+      return;
+    }
+    hytaleSourceHint.replaceChildren(...(folder
+      ? ["Choose the folder containing ", el("code", {}, "Assets.zip"), " and ", el("code", {}, "Server/HytaleServer.jar"), ". Flat layouts also work."]
+      : ["Use the server archive produced by the ",
+        el("a", { href: "https://support.hytale.com/hc/en-us/articles/45326769420827-Hytale-Server-Manual", target: "_blank", rel: "noopener noreferrer" }, "official Hytale Downloader guide"),
+        ". The archive needs the server JAR and ", el("code", {}, "Assets.zip"), "."]));
+  };
+  dirMode.addEventListener("change", syncHytaleSource);
+
+  let catalogRequest = 0;
+  const catalogs = new Map();
+  function updateVersionHint() {
+    const catalog = catalogs.get(game.value);
+    olderRow.hidden = version.value !== "older";
+    let hint = olderRow.hidden ? "" : "Exact versions install while Minecraft still hosts the Linux archive.";
+    if (game.value === javaID && catalog?.latest_java_major && catalog.recommended !== catalog.latest) {
+      if (version.value === catalog.recommended) hint = `${catalog.latest} requires Java ${catalog.latest_java_major}. This release matches the installed Java.`;
+      else if (version.value === catalog.latest) hint = `This release requires Java ${catalog.latest_java_major} on the host.`;
+    }
+    versionStatus.textContent = hint;
+  }
+  version.addEventListener("change", updateVersionHint);
+  async function loadVersions() {
+    const edition = game.value;
+    const request = ++catalogRequest;
+    version.disabled = true;
+    version.replaceChildren(el("option", {}, "Loading versions…"));
+    olderRow.hidden = true;
+    versionStatus.textContent = "";
+    try {
+      const catalog = catalogs.get(edition) || await api(`/official-versions?server_type=${encodeURIComponent(edition)}`);
+      if (request !== catalogRequest) return;
+      catalogs.set(edition, catalog);
+      const entries = catalog.versions || [];
+      const ordered = edition === javaID ? entries.filter((entry) => entry.channel === "release") : entries;
+      version.replaceChildren(...ordered.map(({ id, channel }) => el("option", { value: id },
+        id + (id === catalog.latest ? " (latest release)" : channel === "release" ? "" : ` (${channel})`))));
+      if (edition === bedrockID) version.append(el("option", { value: "older" }, "Specific Bedrock release…"));
+      if (catalog.latest) version.value = catalog.recommended || catalog.latest;
+      version.disabled = ordered.length === 0;
+      updateVersionHint();
+    } catch (error) {
+      if (request !== catalogRequest) return;
+      version.replaceChildren(el("option", {}, "Versions unavailable"));
+      versionStatus.textContent = error.message;
+    }
+  }
+  const syncGame = () => {
+    const useDefaultPath = !serverPath.value.trim() || serverPath.value === defaultServerPath;
+    defaultServerPath = defaultServerStoragePath(game.value);
+    if (useDefaultPath) serverPath.value = defaultServerPath;
+    const java = game.value === javaID;
+    const bedrock = game.value === bedrockID;
+    const hytale = game.value === hytaleID;
+    const terraria = game.value === terrariaID;
+    const hasOfficialDownload = java || bedrock || terraria;
+    officialChoice.textContent = terraria ? "Download from Terraria" : "Download from Minecraft";
+    versionRow.firstChild.nodeValue = terraria ? "Terraria version" : "Minecraft version";
+    for (const input of [mode, difficulty, allowList, license]) input.closest("label").hidden = terraria;
+    for (const input of [worldSize, worldDifficulty, worldSeed, joinPassword]) input.closest("label").hidden = !terraria;
+    port.closest("label").firstChild.nodeValue = terraria ? "Game port (TCP)" : "Game port";
+    players.max = terraria ? "255" : "10000";
+    message.placeholder = terraria ? "Optional" : "Uses the server folder name by default";
+    const downloader = method.querySelector('[value="hytale-download"]');
+    downloader.hidden = downloader.disabled = !hytale;
+    officialChoice.hidden = !hasOfficialDownload;
+    officialChoice.disabled = !hasOfficialDownload;
+    bedrockZip.hidden = !bedrock;
+    bedrockZip.disabled = !bedrock;
+    name.placeholder = terraria ? "My Terraria Server" : hytale ? "My Hytale Server" : "My Minecraft Server";
+    method.querySelector('[value="local"]').textContent = "Existing archive on host";
+    localPath.placeholder = hytale ? "/path/to/game.zip" : "/home/user/Downloads/pack.tar.gz";
+    dirPath.placeholder = hytale ? "/path/to/hytale-server" : "/home/user/existing-server";
+    method.value = hasOfficialDownload?"official":hytale?"upload":"url";
+    if (hytale) loadHytaleJava();
+    port.value = terraria ? "7777" : bedrock ? "19132" : "25565";
+    players.value = terraria ? "8" : bedrock ? "10" : "20";
+    ipv6Row.hidden = !bedrock;
+    mode.querySelector('[value="spectator"]').hidden = !java;
+    if (!java && mode.value === "spectator") mode.value = "survival";
+    method.dispatchEvent(new Event("change"));
+  };
+  game.addEventListener("change", syncGame);
+  method.addEventListener("change", () => {
+    const official = method.value === "official";
+    const local = method.value === "bedrock-zip";
+    serverPathRow.classList.toggle("hidden", game.value === hytaleID || (!DEMO_MODE && !official && !local));
+    rowVersion.classList.toggle("hidden", !official && !local);
+    moddedSettings.classList.toggle("hidden", game.value !== "minecraft-java-modded");
+    versionRow.hidden = local;
+    zipRow.hidden = !local;
+    olderRow.hidden = !local;
+    versionStatus.textContent = local ? "The version can be read from the official ZIP filename." : "";
+    syncHytaleSource();
+    if (official) loadVersions();
+    else catalogRequest++;
+  });
+  if (types.some((type) => type.id === initialType)) game.value = initialType;
+  else if (types.some((type) => type.id === javaID)) game.value = javaID;
+
+  const gameStrip = el("div", { class: "server-type-strip create-game-strip", role: "group", "aria-label": "Game" });
+  const gameTypes = [...types].sort((a, b) => {
+    const index = (id) => {
+      const position = SERVER_TYPES.findIndex((type) => type.id === id);
+      return position < 0 ? SERVER_TYPES.length : position;
+    };
+    return index(a.id) - index(b.id);
+  });
+  for (const type of gameTypes) {
+    const art = SERVER_TYPES.find((item) => item.id === type.id) || {};
+    const button = el("button", { type: "button", class: `server-type-card${art.logo ? " has-art" : ""}`,
+      "data-server-type": art.id || type.id, "aria-label": type.name, "aria-pressed": String(game.value === type.id),
+      onclick: () => {
+        game.value = type.id;
+        gameStrip.querySelectorAll("button").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+        game.dispatchEvent(new Event("change"));
+      } },
+      el("span", { class: `server-type-art ${art.theme || "other"}`, "aria-hidden": "true" }),
+      art.badge ? el("span", { class: "server-type-badges", "aria-hidden": "true" }, el("span", { class: "server-type-badge" }, art.badge)) : null,
+      art.logo ? el("img", { class: "server-type-logo", src: art.logo.replace("-logo.png", "-modal-logo.webp"), alt: "", draggable: "false" }) : el("strong", { class: "server-type-name" }, type.name));
+    attachScreenCaption(button, type.name);
+    gameStrip.append(button);
+  }
+
+  modal("Create Server", [
+    el("div", { class: "field-row" }, el("span", {}, "Game"), gameStrip),
+    el("div", { class: "field-row create-server-name" }, el("label", {}, "Server folder name", name), slugPrev),
+    serverPathRow,
+    el("div", { class: "field-row" }, el("label", {}, "Method", method), hytaleSourceHint),
+    rowVersion, ...Object.values(rows), moddedSettings, hytaleSetup,
+  ], [
+    ["Cancel", "ghost", (c) => c()],
+    ["Create Server", "primary", async (c, event) => {
+      try {
+        const modded = game.value === "minecraft-java-modded";
+        const hytale = game.value === hytaleID;
+        const link = method.value === "dir" && dirMode.value === "link";
+        if (hytale) {
+          if (!name.value.trim()) throw new Error("Enter a server folder name.");
+          if (method.value === "local" && !localPath.value.trim().startsWith("/")) throw new Error("Enter the absolute path of the Hytale archive.");
+          if (method.value === "dir" && !dirPath.value.trim().startsWith("/")) throw new Error("Enter the absolute path of the Hytale folder.");
+          if (!link && !hytalePort.checkValidity()) throw new Error("Enter a valid Hytale UDP port.");
+        }
+        const settings = modded ? {
+          motd: moddedMotd.value, port: moddedPort.value, max_players: moddedPlayers.value,
+        } : hytale ? { port: link ? "" : hytalePort.value, java_selection: hytaleJava.value } : undefined;
+        if (modded && ![moddedPort, moddedPlayers].every((input) => input.checkValidity())) {
+          throw new Error("Enter a valid game port and player limit.");
+        }
+        if (hytale && method.value === "hytale-download") {
+          if (DEMO_MODE) throw new Error("Hytale sign-in requires a real host.");
+          const submit = event.currentTarget;
+          submit.disabled = true;
+          try {
+            const op = await api("/imports/hytale", { method: "POST", json: { display_name: name.value, settings } });
+            c();
+            showHytaleDownload(op.operation_id);
+          } finally { submit.disabled = false; }
+        } else if (["official", "bedrock-zip"].includes(method.value)) {
+          const local = method.value === "bedrock-zip";
+          if (!local && version.disabled) throw new Error("Wait for the version list to load.");
+          if (local && !zipPath.value.trim()) throw new Error("Enter the absolute path of the Bedrock ZIP.");
+          if (game.value !== terrariaID && !license.checked) throw new Error("Accept the Minecraft EULA to continue.");
+          const selectedVersion = local || version.value === "older" ? older.value.trim() : version.value;
+          if (!local && !selectedVersion) throw new Error("Choose a server version.");
+          if (![port, players, ...(game.value === bedrockID ? [ipv6Port] : [])].every(input => input.value && input.checkValidity())) {
+            throw new Error("Enter valid listener ports and a player limit.");
+          }
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            await api("/servers/official", { method: "POST", json: {
+              display_name: name.value, server_type: game.value, version: selectedVersion,
+              ...(serverPath.value.trim() && serverPath.value.trim() !== defaultServerPath ? { server_path: serverPath.value.trim() } : {}),
+              world_name: world.value, server_message: message.value, port: Number(port.value), max_players: Number(players.value),
+              ...(game.value === terrariaID
+                ? { world_size: worldSize.value, difficulty: worldDifficulty.value, seed: worldSeed.value, password: joinPassword.value }
+                : { game_mode: mode.value, difficulty: difficulty.value, ipv6_port: Number(ipv6Port.value), allow_list: allowList.checked, accept_eula: true }),
+              ...(local ? { archive_path: zipPath.value.trim() } : {}),
+            }});
+          } finally { button.disabled = false; }
+          c(); navigate("servers");
+        } else if (method.value === "upload") {
+          const f = selectedFile();
+          if (!f) throw new Error("Choose or drop an archive file first.");
+          if (!name.value.trim()) throw new Error("Enter a display name for the project.");
+          c(); navigate("servers");
+          uploadCreateArchive(f, name.value, game.value, settings);
+        } else if (method.value === "url") {
+          await api("/imports/url", { method: "POST", json: { url: url.value, display_name: name.value, server_type: game.value, settings } });
+          c(); navigate("servers");
+          toast("Download started on the host — you can close this page", "ok");
+        } else if (method.value === "local") {
+          await api("/imports/local-archive", { method: "POST", json: { path: hytale ? localPath.value.trim() : localPath.value, display_name: name.value, server_type: game.value, settings } });
+          c(); navigate("servers");
+        } else {
+          if (dirMode.value === "link") {
+            confirmModal("Link external directory",
+              "Linked directories stay outside the Bonghos home: they are NOT included in exports or the normal Bonghos migration, and Bonghos will operate on files in place. Continue?",
+              "Link it", async () => {
+                await api("/imports/existing-directory", { method: "POST", json: { path: hytale ? dirPath.value.trim() : dirPath.value, display_name: name.value, server_type: game.value, mode: "link", confirm_link: true, settings } });
+                c();
+                navigate("servers");
+              });
+            return;
+          }
+          await api("/imports/existing-directory", { method: "POST", json: { path: hytale ? dirPath.value.trim() : dirPath.value, display_name: name.value, server_type: game.value, mode: dirMode.value, settings } });
+          c(); navigate("servers");
+        }
+      } catch (e) { toast(e.message, "err"); }
+    }]], () => clearScreenCaption(gameStrip));
+  syncGame();
 }
 
 function importWizard() {
@@ -6386,7 +10986,7 @@ function importWizard() {
     el("option", { value: "dir" }, "Existing server directory on the Linux machine"));
   const url = el("input", { placeholder: "https://…/server-pack.zip" });
   const localPath = el("input", { placeholder: "/home/user/Downloads/pack.tar.gz" });
-  const dirPath = el("input", { placeholder: "/home/user/old-server" });
+  const dirPath = el("input", { placeholder: "/home/user/existing-server" });
   const dirMode = el("select", {},
     el("option", { value: "copy" }, "Copy into Bonghos (source untouched)"),
     el("option", { value: "move" }, "Move into Bonghos"),
@@ -6429,7 +11029,7 @@ function importWizard() {
   });
   const rowUpload = el("div", { class: "field-row" },
     el("label", {}, "Archive (.zip, .tar, .tar.gz, .tar.zst)", dropzone), fileInput);
-  const rowURL = el("div", { class: "field-row hidden" }, el("label", {}, "URL", url), el("span", { class: "hint" }, "HTTPS only by default. The download runs on the Linux host and continues if you close this page."));
+  const rowURL = el("div", { class: "field-row hidden" }, el("label", {}, "URL", url));
   const rowLocal = el("div", { class: "field-row hidden" }, el("label", {}, "Absolute path to archive", localPath));
   const rowDir = el("div", { class: "field-row hidden" }, el("label", {}, "Absolute path to directory", dirPath), el("label", {}, "Mode", dirMode));
   method.addEventListener("change", () => {
@@ -6456,7 +11056,7 @@ function importWizard() {
             toast("Demo import simulated for " + f.name, "ok");
             return;
           }
-          uploadArchive(f, name.value);
+          uploadCreateArchive(f, name.value);
         } else if (method.value === "url") {
           await api("/imports/url", { method: "POST", json: { url: url.value, display_name: name.value } });
           c(); navigate("servers");
@@ -6466,11 +11066,11 @@ function importWizard() {
           c(); navigate("servers");
         } else {
           if (dirMode.value === "link") {
-            c();
             confirmModal("Link external directory",
               "Linked directories stay outside Bonghos storage: they are NOT included in exports or the normal Bonghos migration, and Bonghos will operate on files in place. Continue?",
               "Link it", async () => {
                 await api("/imports/existing-directory", { method: "POST", json: { path: dirPath.value, display_name: name.value, mode: "link", confirm_link: true } });
+                c();
                 navigate("servers");
               });
             return;
@@ -6482,8 +11082,8 @@ function importWizard() {
     }]]);
 }
 
-// ----- activity --------------------------------------------------------------
-const SECURITY_ACTIVITY_ACTION = /^(login_|passkey_|invitation_|role_|account_|sessions_|user_)/;
+
+const SECURITY_ACTIVITY_ACTION = /^(login_|passkey_|invitation_|role_|account_|sessions_|user_|turnstile_)/;
 const isSecurityActivity = (event) => SECURITY_ACTIVITY_ACTION.test(String(event?.action || ""));
 
 async function pageActivity(main) {
@@ -6529,14 +11129,14 @@ async function pageActivity(main) {
     pageHeader("Activity", "Audit trail of account and server-management actions.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
     ]),
-    el("div", { class: "table-wrap" },
+    el("div", { class: "table-wrap activity-table" },
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "When"), el("th", {}, "User"), el("th", {}, "Action"), el("th", {}, "Target"), el("th", {}, "Detail"))),
         tbody)));
   draw();
 }
 
-// ----- users -----------------------------------------------------------------
+
 function groupedPermissionCatalog(catalog) {
   const groups = new Map();
   for (const definition of catalog || []) {
@@ -6792,7 +11392,7 @@ async function pageUsers(main) {
       el("div", { class: "page-search-filter-controls" }, search, filter),
       can("roles.manage") ? el("button", { class: "btn ghost", onclick: manageRolePermissions }, solarIcon("shield-keyhole-linear"), "Role permissions") : null,
       can("users.manage") ? el("button", { class: "btn primary", onclick: inviteUser }, "Invite user") : null,
-    ]),
+    ], null, "users-header-actions"),
     el("div", { class: "table-wrap users-table" },
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Username"), el("th", {}, "Role"), el("th", {}, "Status"), el("th", {}, ""))),
@@ -6825,7 +11425,7 @@ function userActions(user) {
     { label: "Delete", icon: "trash-bin-trash-linear", danger: true, run: deleteUser },
   ];
   const desktop = el("div", { class: "desktop-row-actions user-action-grid" },
-    ...actions.map((action) => el("button", { class: "btn " + (action.danger ? "danger" : "ghost"), onclick: action.run }, action.label)));
+    ...actions.map((action) => el("button", { class: "btn " + (action.danger ? "danger" : "ghost"), title: action.danger ? "Delete" : null, "aria-label": action.danger ? `Delete user ${user.Username}` : null, onclick: action.run }, action.danger ? solarIcon(action.icon) : action.label)));
   const mobile = overflowActionsMenu(`Actions for ${user.Username}`,
     actions.map((action) => el("button", {
       class: "action-menu-item" + (action.danger ? " danger" : ""), type: "button", role: "menuitem", onclick: action.run,
@@ -6843,7 +11443,7 @@ function inviteUser() {
       el("span", { class: "hint" }, "The invitation link is valid for 72 hours and works once. The new user sets their own password and authenticator during activation.")),
   ], [
     ["Cancel", "ghost", (c) => c()],
-    ["Create invitation", "primary", async (c) => {
+    ["Create invite", "primary", async (c) => {
       try {
         const d = await api("/users/invite", { method: "POST", json: { role: role.value } });
         c();
@@ -6863,7 +11463,7 @@ function changeRole(u) {
   const role = el("select", {},
     ...availableRoles
       .map(([v, r]) => el("option", { value: v, selected: v === u.Role ? "" : null }, r)));
-  modal("Change role", [el("div", { class: "field-row" }, el("label", {}, u.Username, role))], [
+  modal("Change role", [el("div", { class: "field-row" }, el("label", {}, "Role", role))], [
     ["Cancel", "ghost", (c) => c()],
     ["Save", "primary", async (c) => {
       c();
@@ -7209,10 +11809,14 @@ function passkeyRowActions(passkey, hasLocalPasskey) {
     { label: "Remove", icon: "trash-bin-trash-linear", danger: true, run: () => removePasskey(passkey, hasLocalPasskey) },
   ];
   const desktop = el("div", { class: "row-actions desktop-row-actions" },
-    ...actions.map((action) => el("button", {
-      class: "btn " + (action.danger ? "danger" : "ghost") + " small",
-      type: "button", onclick: action.run,
-    }, action.label)));
+    ...actions.map((action) => {
+      const control = el("button", {
+        class: "btn " + (action.danger ? "danger passkey-remove" : "ghost") + " small",
+        type: "button", "aria-label": action.danger ? `Remove ${passkey.name || "passkey"}` : null,
+        onclick: action.run,
+      }, action.danger ? solarIcon(action.icon) : action.label);
+      return action.danger ? attachScreenCaption(control, "Remove") : control;
+    }));
   const mobile = overflowActionsMenu(`Actions for ${passkey.name || "passkey"}`,
     actions.map((action) => el("button", {
       class: "action-menu-item" + (action.danger ? " danger" : ""),
@@ -7273,21 +11877,13 @@ function passkeyCard(passkeys, hasLocalPasskey) {
 }
 
 async function pageSecurity(main) {
-  const canViewActivity = can("activity.view");
-  const canViewHost = can("host.view");
-  const [activity, host, passkeys, recoveryCodes, turnstile] = await Promise.all([
-    canViewActivity ? api("/activity").catch(() => []) : Promise.resolve([]),
-    canViewHost ? api("/host").catch(() => null) : Promise.resolve(null),
+  const [host, passkeys, recoveryCodes] = await Promise.all([
+    can("host.view") ? api("/host").catch(() => null) : Promise.resolve(null),
     api("/passkeys").catch(() => []),
     api("/account/recovery-codes").catch(() => []),
-    S.me?.role === "owner" ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
   ]);
   const hasLocalPasskey = accountHasLocalPasskey(passkeys || []);
-  const securityActivity = (activity || []).filter(isSecurityActivity).slice(0, 8);
   const secureConnection = location.protocol === "https:";
-  const bindAddress = String(host?.bind_address || "").trim();
-  const localListener = /^(localhost|127(?:\.|$)|::1$)/i.test(bindAddress);
-  const listenerAddress = host ? `${bindAddress || "0.0.0.0"}:${host.port}` : "";
   const sessionHours = Number(host?.session_hours);
   const postureItem = (icon, title, status, note, warning = false) => el("div", { class: "security-posture-item" },
     el("span", { class: "security-posture-icon", "aria-hidden": "true" }, solarIcon(icon)),
@@ -7307,16 +11903,11 @@ async function pageSecurity(main) {
       secureConnection ? "Traffic between this browser and the panel is encrypted." : "Traffic is not encrypted. Use HTTPS before exposing the panel.",
       !secureConnection),
   ];
-  if (host) {
-    protectionItems.push(postureItem("server-square-linear", "Panel listener", localListener ? "Local only" : "Network",
-      `${listenerAddress}. ${localListener ? "A tunnel or reverse proxy may still provide external access." : "Restrict access with a firewall or trusted reverse proxy."}`,
-      !localListener));
-  }
   const protectionSection = el("section", {
     id: "account-protection-details",
     class: "security-protection-details hidden",
   },
-    securitySectionHead("Account protection", "Security controls currently protecting your account and this panel."),
+    securitySectionHead("Account protection", "Protections for your sign-in and current session."),
     el("div", { class: "card security-posture-card" },
       el("div", { class: "security-posture-list" }, protectionItems)));
   const protectionToggle = el("button", {
@@ -7339,29 +11930,15 @@ async function pageSecurity(main) {
     ...passkeyCard(passkeys || [], hasLocalPasskey),
     securitySectionHead("Recovery codes", "One-time fallback codes. Their plaintext is shown only when generated and cannot be viewed again."),
     recoveryCodeCard(recoveryCodes || [], hasLocalPasskey),
-    ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
-    ...(canViewActivity ? [securitySectionHead("Recent security activity", "Latest sign-in and account-management events.",
-      el("button", { class: "btn ghost small", onclick: () => navigate("activity") }, solarIcon("history-linear"), "View all")),
-    securityActivity.length
-      ? el("div", { class: "table-wrap security-activity-table" },
-        el("table", {},
-          el("thead", {}, el("tr", {}, el("th", {}, "When"), el("th", {}, "Actor"), el("th", {}, "Event"), el("th", {}, "Target"), el("th", {}, "Address"))),
-          el("tbody", {}, securityActivity.map((entry) => el("tr", {},
-            el("td", {}, fmtTime(entry.at)),
-            el("td", {}, entry.username || "System"),
-            el("td", {}, String(entry.action || "").replace(/_/g, " ")),
-            el("td", {}, entry.target || "Not available"),
-            el("td", { class: "mono" }, entry.remote_addr || "Not available"))))))
-      : el("div", { class: "card" }, el("p", { class: "muted" }, "No recent sign-in or account-management activity."))] : []),
     el("div", { class: "security-yapping-toggle-row" }, protectionToggle),
     protectionSection);
 }
 
 const BOT_EVENT_FIELDS = [
-  ["notify_server_started", "Server started", "After Minecraft is fully ready"],
-  ["notify_server_stopped", "Server stopping", "As soon as shutdown begins"],
-  ["notify_player_joined", "Player joins", "Includes player and server names"],
-  ["notify_player_left", "Player leaves", "Includes player and server names"],
+  ["notify_server_started", "Server started", "When the game server is ready", "Start"],
+  ["notify_server_stopped", "Server stopping", "As soon as shutdown begins", "Stop"],
+  ["notify_player_joined", "Player joins", "Includes player and server names", "Joins"],
+  ["notify_player_left", "Player leaves", "Includes player and server names", "Leaves"],
 ];
 
 function botProviderName(provider) {
@@ -7377,36 +11954,7 @@ function botProviderMark(provider) {
     }));
 }
 
-async function patchBot(bot, patch, control = null) {
-  if (control) control.disabled = true;
-  try {
-    const updated = await api(`/bots/${bot.id}`, { method: "PATCH", json: patch });
-    Object.assign(bot, updated);
-    return updated;
-  } finally {
-    if (control) control.disabled = false;
-  }
-}
-
-function botEventToggle(bot, field, label, note) {
-  const input = el("input", { type: "checkbox", "aria-label": `${label} for ${bot.name}` });
-  input.checked = !!bot[field];
-  input.addEventListener("change", async () => {
-    const previous = !input.checked;
-    try {
-      await patchBot(bot, { [field]: input.checked }, input);
-      toast(`${label} notifications ${input.checked ? "enabled" : "disabled"}`, "ok");
-    } catch (error) {
-      input.checked = previous;
-      toast(error.message, "err");
-    }
-  });
-  return el("label", { class: "bot-event-option check-row" },
-    el("span", { class: "bot-event-copy" }, el("strong", {}, label), el("small", {}, note)),
-    input);
-}
-
-function botPowerButton(bot) {
+function botPowerButton(bot, syncRoutes) {
   const button = el("button", {
     class: "bot-power" + (bot.enabled ? " is-on" : ""),
     type: "button",
@@ -7414,24 +11962,28 @@ function botPowerButton(bot) {
     "aria-label": `${bot.enabled ? "Turn off" : "Turn on"} ${bot.name}`,
     onclick: async () => {
       const next = !bot.enabled;
+      button.disabled = true;
       try {
-        await patchBot(bot, { enabled: next }, button);
+        const updated = await api(`/bots/${bot.id}`, { method: "PATCH", json: { enabled: next } });
+        bot.enabled = updated.enabled;
         button.classList.toggle("is-on", next);
+        syncRoutes?.();
         button.closest(".bot-card")?.classList.toggle("is-disabled", !next);
-        const testButton = button.closest(".bot-card")?.querySelector(".bot-test-button");
-        if (testButton) {
-          testButton.disabled = !next;
-          testButton.title = next ? "Send a test notification" : "Turn on the bot to send a test notification";
-        }
         button.setAttribute("aria-pressed", String(next));
         button.setAttribute("aria-label", `${next ? "Turn off" : "Turn on"} ${bot.name}`);
         button.querySelector(".bot-power-label").textContent = next ? "On" : "Off";
         toast(`${bot.name} turned ${next ? "on" : "off"}`, "ok");
       } catch (error) { toast(error.message, "err"); }
+      finally { button.disabled = false; }
     },
   }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
   el("span", { class: "bot-power-label" }, bot.enabled ? "On" : "Off"));
   return button;
+}
+
+function botDiscoveredContainers(bot) {
+  return (bot.discovered_destinations || []).filter((entry) => entry?.id &&
+    (bot.provider !== "discord" || entry.type === "guild"));
 }
 
 function botDestinations(bot) {
@@ -7441,9 +11993,7 @@ function botDestinations(bot) {
   } else if (bot.destination_id) {
     configured = [{ id: bot.destination_id, name: "", type: "" }];
   }
-  const discovered = Array.isArray(bot?.discovered_destinations)
-    ? bot.discovered_destinations.filter((destination) => destination && destination.id)
-    : [];
+  const discovered = botDiscoveredContainers(bot);
   if (!discovered.length) return configured;
   return configured.map((destination) => {
     const match = bot.provider === "discord"
@@ -7451,36 +12001,6 @@ function botDestinations(bot) {
       : discovered.find((container) => String(container.id) === String(destination.id));
     return match ? { ...match, ...destination, discovered_at: destination.discovered_at || match.discovered_at } : destination;
   });
-}
-
-function botKnownContainers(bot) {
-  const configured = botDestinations(bot);
-  const discovered = Array.isArray(bot?.discovered_destinations)
-    ? bot.discovered_destinations.filter((destination) => destination && destination.id)
-    : [];
-  if (bot?.provider === "telegram") {
-    const byID = new Map(discovered.map((group) => [String(group.id), { ...group, configured: null }]));
-    for (const destination of configured) {
-      const key = String(destination.id);
-      const current = byID.get(key) || {};
-      byID.set(key, { ...current, ...destination, configured: destination });
-    }
-    return [...byID.values()];
-  }
-  const byGuild = new Map();
-  for (const guild of discovered) {
-    const guildID = String(guild.guild_id || guild.id);
-    byGuild.set(guildID, [{ ...guild, guild_id: guildID, configured: null }]);
-  }
-  for (const destination of configured) {
-    const guildID = String(destination.guild_id || "");
-    const existing = byGuild.get(guildID);
-    const base = existing?.[0] || {};
-    const row = { ...base, ...destination, guild_id: guildID, configured: destination };
-    if (existing?.[0]?.configured) existing.push(row);
-    else byGuild.set(guildID, [row]);
-  }
-  return [...byGuild.values()].flat();
 }
 
 function botGroupInitials(destination) {
@@ -7510,7 +12030,8 @@ function botGroupAvatar(destination, bot = null) {
 function discordServerAvatar(destination) {
   const guildID = String(destination?.guild_id || "");
   const icon = String(destination?.guild_icon || "");
-  const source = /^\d{10,25}$/.test(guildID) && /^[A-Za-z0-9_]+$/.test(icon)
+  const source = DEMO_MODE && destination?.photo_url?.startsWith("/") ? destination.photo_url :
+    /^\d{10,25}$/.test(guildID) && /^[A-Za-z0-9_]+$/.test(icon)
     ? `https://cdn.discordapp.com/icons/${guildID}/${icon}.png?size=64`
     : "";
   const avatar = el("span", { class: "bot-group-avatar", "aria-hidden": "true" }, botGroupInitials({ name: destination?.guild_name }));
@@ -7570,54 +12091,312 @@ function botInviteControls(bot, style = "primary") {
     }, solarIcon("copy-linear")));
 }
 
+function botDate(label, timestamp) {
+  return el("span", {}, timestamp
+    ? [`${label} on `, el("time", { datetime: timestamp }, fmtTimeToMinute(timestamp))]
+    : `${label} date unavailable`);
+}
+
+const botTestCooldowns = new Map();
+
+function botRouteManager(bot) {
+  const root = el("section", { class: "bot-route-manager", "aria-label": "Destinations" });
+  const list = el("div", { class: "bot-route-list" }, el("p", { class: "muted" }, "Loading destinations…"));
+  const telegram = bot.provider === "telegram";
+  const routePath = `/bots/${bot.id}/routes`;
+  const routeExpansion = new Map();
+  const expandedDestinations = new Set();
+  const expandedContainers = new Set();
+  let servers = [];
+  let refreshInFlight = false;
+  let pendingChanges = 0;
+  let syncTestButtons = [];
+
+  async function refresh() {
+    if (refreshInFlight || pendingChanges) return;
+    refreshInFlight = true;
+    refreshButton.disabled = true;
+    try {
+      const [bots, options] = await Promise.all([api("/bots"), api("/bots/options")]);
+      const latest = bots.find((entry) => entry.id === bot.id);
+      if (!latest) throw new Error("Notification bot not found");
+      if (pendingChanges) return;
+      Object.assign(bot, latest);
+      servers = options.servers;
+      render();
+    } catch (error) {
+      if (!list.querySelector(".bot-container")) list.replaceChildren(el("p", { class: "muted" }, error.message));
+      toast(error.message, "err");
+    } finally {
+      refreshInFlight = false;
+      refreshButton.disabled = false;
+    }
+  }
+
+  const refreshButton = el("button", { class: "btn ghost small", type: "button", onclick: refresh }, "Refresh");
+  root.append(
+    el("div", { class: "bot-group-heading" }, el("span", { class: "bot-destinations-label" }, "Destinations"),
+      el("div", { class: "bot-group-heading-actions" }, botInviteControls(bot, "ghost"), refreshButton)),
+    el("p", { class: "hint" }, "Run ", el("span", { class: "bot-command-hint" }, "/bonghos here"), ` in the ${telegram ? "group or topic" : "channel"}, then assign a game server. Route changes save immediately.`),
+    list);
+
+  async function change(control, action, onError = null) {
+    pendingChanges++;
+    control.disabled = true;
+    try {
+      await action();
+    } catch (error) {
+      onError?.();
+      toast(error.message, "err");
+    } finally {
+      pendingChanges--;
+      control.disabled = false;
+    }
+  }
+
+  function serverPicker(destination, routes, route = null) {
+    const assigned = new Set(routes.map((entry) => entry.server_id));
+    const available = servers.filter((server) => !assigned.has(server.id));
+    const placeholder = available.length ? "Choose game server" : (servers.length ? "All game servers assigned" : "No game servers available");
+    const select = el("select", { "aria-label": "Game server", disabled: available.length ? null : "" },
+      el("option", { value: "" }, placeholder),
+      available.map((server) => el("option", { value: server.id }, server.name)));
+    const actionLabel = route ? "Assign game server" : "Add game server";
+    const add = attachScreenCaption(el("button", {
+      class: "btn ghost small bot-route-add", type: "button", disabled: "",
+      "aria-label": actionLabel, title: actionLabel,
+    }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), actionLabel);
+    select.addEventListener("change", () => { add.disabled = !select.value; });
+    add.addEventListener("click", () => change(add, async () => {
+      const serverID = Number(select.value);
+      const result = route
+        ? await api(`${routePath}/${route.id}`, { method: "PATCH", json: { server_id: serverID } })
+        : await api(routePath, { method: "POST", json: {
+          destination_id: destination.id, thread_id: destination.thread_id || 0, server_id: serverID,
+        } });
+      bot.routes = route ? bot.routes.map((entry) => entry.id === result.id ? result : entry) : [...bot.routes, result];
+      routeExpansion.set(result.id, !!add.closest("details")?.open);
+      render();
+      list.querySelector(`[data-route-id="${result.id}"] .bot-route-toggle`)?.focus({ preventScroll: true });
+    }));
+    return el("div", { class: "bot-route-picker" }, select, add);
+  }
+
+  function routeRow(destination, route, server, routes, destinationName) {
+    const name = server?.name || (route.server_id ? "Game server unavailable" : "No game server assigned");
+    const row = el("div", { class: "bot-route", "data-route-id": route.id });
+    const eventsSummary = el("span", { class: "muted", "aria-live": "polite" });
+    const eventAvailable = (field) => server?.events.includes(field.slice("notify_".length));
+    const updateSummary = () => {
+      eventsSummary.textContent = !route.enabled ? "Off" : BOT_EVENT_FIELDS
+        .filter(([field]) => route[field] && eventAvailable(field)).map(([, , , label]) => label).join(", ") || "Muted";
+    };
+    updateSummary();
+
+    const open = routeExpansion.get(route.id) ?? false;
+    const body = el("div", { class: "bot-route-body", id: `bot-route-body-${route.id}`, hidden: open ? null : "" });
+    const toggle = el("button", {
+      class: "bot-route-toggle", type: "button", "aria-expanded": String(open), "aria-controls": body.id,
+      onclick: () => {
+        body.hidden = !body.hidden;
+        toggle.setAttribute("aria-expanded", String(!body.hidden));
+        routeExpansion.set(route.id, !body.hidden);
+      },
+    }, el("span", { class: "bot-route-identity" },
+      server ? serverCardIcon(server) : null,
+      el("span", { class: "bot-route-copy" }, el("strong", {}, name),
+        el("span", { class: "bot-route-meta" },
+          server?.created_at ? el("span", { class: "muted" }, botDate("Server added", server.created_at)) : null,
+          eventsSummary))), solarIcon("alt-arrow-down-linear"));
+    const testReason = () => !destination.connected ? "Reconnect the destination to send a test"
+      : !server ? "Assign a game server to send a test" : !bot.enabled || !route.enabled
+        ? "Turn on the bot and route to send a test" : "";
+    let sending = false;
+    const cooldownKey = `${bot.id}:${route.id}`;
+    let cooldownTimer = null;
+    const testButton = el("button", {
+      class: "btn ghost small", type: "button", "aria-label": `Send test for ${name} to ${destinationName}`,
+      onclick: async () => {
+        sending = true;
+        let reload = false;
+        pendingChanges++;
+        syncTest();
+        try {
+          await api(`${routePath}/${route.id}/test`, { method: "POST", json: {} });
+          botTestCooldowns.set(cooldownKey, Date.now() + 5000);
+          toast(`Test sent to ${destinationName}`, "ok");
+        } catch (error) {
+          toast(error.message, "err");
+          reload = error.status === 409;
+        } finally {
+          sending = false;
+          pendingChanges--;
+          syncTest();
+          if (reload) void refresh();
+        }
+      },
+    }, "Send test");
+    function syncTest() {
+      clearTimeout(cooldownTimer);
+      const reason = testReason();
+      const remaining = Math.ceil(((botTestCooldowns.get(cooldownKey) || 0) - Date.now()) / 1000);
+      if (remaining <= 0) botTestCooldowns.delete(cooldownKey);
+      testButton.disabled = sending || !!reason || remaining > 0;
+      testButton.title = reason || "Send a test notification";
+      setButtonLabel(testButton, remaining > 0 ? `Send test (${remaining}s)` : "Send test");
+      if (remaining > 0) cooldownTimer = setTimeout(syncTest, Math.min(1000, (botTestCooldowns.get(cooldownKey) || 0) - Date.now()));
+    }
+    syncTest();
+    syncTestButtons.push(syncTest);
+
+    const patch = async (values) => {
+      Object.assign(route, await api(`${routePath}/${route.id}`, { method: "PATCH", json: values }));
+      updateSummary();
+      syncTest();
+    };
+    if (server) {
+      const options = BOT_EVENT_FIELDS.map(([field, label, note]) => {
+        const supported = eventAvailable(field);
+        const input = el("input", { type: "checkbox", disabled: supported ? null : "", "aria-label": `${label} for ${name}` });
+        input.checked = supported && !!route[field];
+        input.addEventListener("change", () => change(input, () => patch({ [field]: input.checked }),
+          () => { input.checked = !!route[field]; }));
+        return el("label", { class: "bot-event-option check-row" + (supported ? "" : " is-unavailable") },
+          el("span", { class: "bot-event-copy" }, el("strong", {}, label),
+            el("small", {}, supported ? note : "This game doesn’t report this event yet")), input);
+      });
+      body.append(el("div", { class: "bot-events-title" }, "Notify when"),
+        el("div", { class: "bot-event-grid", role: "group", "aria-label": `Notify when for ${name}` }, options));
+    } else if (route.server_id) {
+      body.append(serverPicker(destination, routes, route));
+    }
+    const enabled = el("input", { type: "checkbox" });
+    enabled.checked = route.enabled;
+    enabled.addEventListener("change", () => change(enabled, () => patch({ enabled: enabled.checked }),
+      () => { enabled.checked = route.enabled; }));
+
+    const remove = attachScreenCaption(el("button", {
+      class: "btn danger small bot-route-remove", type: "button",
+      "aria-label": "Remove route", title: "Remove route",
+    }, solarIcon("trash-bin-trash-linear")), "Remove route");
+    remove.addEventListener("click", () => {
+      modal("Remove route", [
+        el("p", {}, `Remove the route for “${name}” to ${destinationName}?`),
+      ], [
+        ["Cancel", "ghost", (close) => close()],
+        ["Remove", "danger", async (close, event) => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            await api(`${routePath}/${route.id}`, { method: "DELETE" });
+            bot.routes = bot.routes.filter((entry) => entry.id !== route.id);
+            routeExpansion.delete(route.id);
+            render();
+            if (close()) refreshButton.focus({ preventScroll: true });
+          } catch (error) {
+            button.disabled = false;
+            toast(error.message, "err");
+          }
+        }],
+      ]);
+    });
+    body.append(el("div", { class: "bot-route-actions" },
+      el("label", { class: "check-row" }, enabled, "Route enabled"),
+      el("div", { class: "bot-route-buttons" }, remove, testButton)));
+    row.append(toggle, body);
+    return row;
+  }
+
+  function render() {
+    syncTestButtons = [];
+    const destinations = botDestinations(bot);
+    const containers = new Map(botDiscoveredContainers(bot).map((entry) =>
+      [String(telegram ? entry.id : entry.guild_id || entry.id), { ...entry, targets: [] }]));
+    for (const destination of destinations) {
+      const key = String(telegram ? destination.id : destination.guild_id || destination.id);
+      if (!containers.has(key)) containers.set(key, { ...destination, targets: [] });
+      containers.get(key).targets.push(destination);
+    }
+    if (!containers.size) {
+      list.replaceChildren(el("p", { class: "muted bot-container-empty" }, "No destinations yet."));
+      return;
+    }
+    const sections = [...containers].map(([containerKey, container]) => {
+      const name = (telegram ? container.name : container.guild_name || (container.type === "guild" ? container.name : "")) ||
+        (telegram ? container.id : "Discord group");
+      const heading = el("summary", { class: "bot-container-heading" },
+        telegram ? botGroupAvatar(container, bot) : discordServerAvatar({ ...container, guild_name: name }),
+        el("span", { class: "bot-container-name" }, el("strong", {}, name),
+          el("span", { class: "muted bot-container-date" },
+            botDate(container.joined_at || !container.discovered_at ? "Group added" : "Group first seen",
+              container.joined_at || container.discovered_at))),
+        solarIcon("alt-arrow-down-linear", "bot-container-chevron"));
+      const targets = container.targets.map((destination) => {
+        const destinationName = telegram ? (destination.thread_id ? destination.thread_name || `Topic ${destination.thread_id}` : "General")
+          : `#${String(destination.name || destination.id).replace(/^#/, "")}`;
+        const routes = bot.routes.filter((route) => route.destination_id === destination.id &&
+          Number(route.thread_id || 0) === Number(destination.thread_id || 0));
+        const key = `${destination.id}:${destination.thread_id || 0}`;
+        return el("details", {
+          class: "bot-destination-panel",
+          open: expandedDestinations.has(key) ? "" : null,
+          ontoggle: ({ currentTarget }) => {
+            if (!currentTarget.isConnected) return;
+            if (currentTarget.open) {
+              expandedDestinations.add(key);
+              return;
+            }
+            expandedDestinations.delete(key);
+            currentTarget.querySelectorAll('.bot-route-toggle[aria-expanded="true"]').forEach((toggle) => toggle.click());
+          },
+        },
+          el("summary", { class: "bot-channel-heading" },
+            el("span", { class: "bot-channel-copy" }, el("strong", {}, destinationName),
+              el("span", { class: "muted bot-destination-meta" },
+                botDate(`${telegram ? (destination.thread_id ? "Topic" : "Destination") : "Channel"} added`, destination.added_at),
+                destination.connected ? null : el("span", { class: "bot-destination-status" }, "Disconnected"))),
+            solarIcon("alt-arrow-down-linear", "bot-channel-chevron")),
+          el("div", { class: "bot-route-items" },
+            routes.length ? null : el("span", { class: "muted" }, "No game server assigned"),
+            destination.connected ? serverPicker(destination, routes, routes.find((route) => !route.server_id)) : null,
+            routes.map((route) => routeRow(destination, route, servers.find((server) => server.id === route.server_id), routes, destinationName)),
+            destination.connected ? null : el("p", { class: "hint" }, "Run /bonghos here again to reconnect.")));
+      });
+      return el("details", {
+        class: "bot-container",
+        open: expandedContainers.has(containerKey) ? "" : null,
+        ontoggle: ({ currentTarget }) => {
+          if (!currentTarget.isConnected) return;
+          if (currentTarget.open) {
+            expandedContainers.add(containerKey);
+            return;
+          }
+          expandedContainers.delete(containerKey);
+          currentTarget.querySelectorAll(".bot-destination-panel[open]").forEach((channel) => { channel.open = false; });
+        },
+      }, heading,
+        targets.length ? el("div", { class: "bot-channel-list" }, targets)
+          : el("p", { class: "muted bot-container-empty" },
+            container.connected === false ? "Disconnected" : "No notification destinations connected."));
+    });
+    list.replaceChildren(el("div", { class: "bot-containers" }, sections));
+  }
+
+  void refresh();
+  return { root, syncPower: () => syncTestButtons.forEach((sync) => sync()) };
+}
+
 function botCard(bot) {
-  const destinations = botDestinations(bot);
-  const destinationLabel = bot.provider === "telegram"
-    ? `${destinations.length} of 3 groups`
-    : `${destinations.length} of 3 channels`;
   return el("article", { class: "card bot-card" + (bot.enabled ? "" : " is-disabled") },
     el("div", { class: "bot-card-head" },
       botProviderMark(bot.provider),
       el("div", { class: "bot-card-identity" },
-        el("strong", {}, bot.name),
+        el("strong", { title: bot.name }, bot.name),
         el("span", { class: "muted" }, botProviderName(bot.provider))),
-      botPowerButton(bot)),
-    el("div", { class: "bot-destination" },
-      el("span", { class: "bot-destination-label" }, destinationLabel),
-      el("div", { class: "bot-destination-values" }, destinations.length ? destinations.map((destination) =>
-        el("span", { class: "bot-destination-value has-avatar" },
-          bot.provider === "telegram" ? botGroupAvatar(destination, bot) : discordServerAvatar(destination),
-          el("span", { class: "bot-destination-copy" },
-            el("span", { class: "bot-destination-name" },
-              bot.provider === "discord"
-                ? el("strong", {}, destination.guild_name || "Discord server")
-                : (destination.name ? el("strong", {}, destination.name) : null),
-              bot.provider === "discord"
-                ? el("small", {}, `#${String(destination.name || destination.id).replace(/^#/, "")}`)
-                : (destination.thread_id ? el("small", {}, destination.thread_name || `Channel ${destination.thread_id}`) : null)),
-            el("span", { class: "bot-destination-added" }, `Added on ${fmtTimeToMinute(destination.discovered_at || bot.created_at)}`)))) :
-        el("span", { class: "muted" }, "Not configured"))),
-    el("div", { class: "bot-events-title" }, "Notify when"),
-    el("div", { class: "bot-event-grid" },
-      ...BOT_EVENT_FIELDS.map(([field, label, note]) => botEventToggle(bot, field, label, note))),
-    el("div", { class: "bot-card-actions" },
-      el("button", { class: "btn ghost small bot-card-primary-action", onclick: () => botEditor(bot) }, "Edit"),
-      el("button", {
-        class: "btn ghost small bot-card-primary-action bot-test-button",
-        disabled: bot.enabled ? null : "",
-        title: bot.enabled ? "Send a test notification" : "Turn on the bot to send a test notification",
-        onclick: async (event) => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        try {
-          await api(`/bots/${bot.id}/test`, { method: "POST", json: {} });
-          toast(`Test sent through ${bot.name}`, "ok");
-        } catch (error) { toast(error.message, "err"); }
-        finally { button.disabled = !bot.enabled; }
-      } }, "Send test"),
-      botInviteControls(bot),
-      el("div", { class: "spacer" }),
-      DEMO_DEBUG_BOTS ? null : el("button", { class: "btn danger small bot-card-primary-action", onclick: () => removeBot(bot) }, "Remove")));
+      el("div", { class: "bot-card-controls" },
+        attachScreenCaption(el("button", { class: "btn icon-button bot-card-primary-action", type: "button",
+          "aria-label": `Edit ${bot.name}`, onclick: () => botEditor(bot) }, solarIcon("pen-new-square-linear")), "Edit"),
+        botPowerButton(bot))));
 }
 
 function botEditor(existing = null, currentBots = []) {
@@ -7692,99 +12471,11 @@ function botEditor(existing = null, currentBots = []) {
   };
   advancedOpenToggle.addEventListener("click", () => setAdvancedExpanded(true));
   advancedCloseToggle.addEventListener("click", () => setAdvancedExpanded(false));
-  let configuredDestinations = existing ? botDestinations(existing) : [];
-  let knownContainers = existing ? botKnownContainers(existing) : [];
-  const groupList = el("div", { class: "bot-group-list" });
-  const groupHeading = el("span");
-  const groupInstruction = el("p", { class: "hint" });
-  const findGroupsButton = el("button", { class: "btn ghost small", type: "button" }, "Refresh");
-  let refreshTimer = null;
-  let refreshInFlight = false;
-  let submitted = false;
-
-  const renderGroupChoices = () => {
-    const telegram = provider.value === "telegram";
-    groupList.innerHTML = "";
-    groupHeading.textContent = `Destinations (${configuredDestinations.length}/3)`;
-    groupInstruction.textContent = existing
-      ? (telegram
-        ? "Run /bonghos here in the destination topic."
-        : "Run /bonghos here in the destination channel.")
-      : (telegram
-        ? "Save the bot, invite it, then run /bonghos here in the destination topic."
-        : "Save the bot, invite it, then run /bonghos here in the destination channel.");
-    if (!knownContainers.length) {
-      groupList.append(el("div", { class: "bot-group-empty muted" },
-        el("span", { class: "bot-group-empty-copy" }, existing ? `Bot has not joined any ${telegram ? "groups" : "servers"} yet.` : "Destinations are detected after the bot is saved and invited."),
-        existing ? botInviteControls(existing, "ghost") : null));
-      return;
-    }
-    const groups = [...knownContainers].sort((left, right) =>
-      String(telegram ? left.name : left.guild_name).localeCompare(String(telegram ? right.name : right.guild_name), undefined, { sensitivity: "base" }));
-    for (const group of groups) {
-      const configured = group.configured;
-      const topicLabel = !configured
-        ? "Not configured"
-        : (telegram
-          ? (Number(configured.thread_id) > 1 ? (configured.thread_name || "Selected topic") : "General")
-          : `#${String(configured.name || configured.id).replace(/^#/, "")}`);
-      const row = el("div", { class: "bot-group-choice bot-group-connected" + (configured ? " is-selected" : " is-unconfigured") },
-        telegram ? botGroupAvatar(group, existing) : discordServerAvatar(group),
-        el("span", { class: "bot-group-copy" },
-          el("strong", {}, telegram ? (group.name || group.id) : (group.guild_name || "Discord server")),
-          el("small", {}, topicLabel)),
-        el("small", { class: "bot-group-added" }, `Added on ${fmtTimeToMinute(group.discovered_at || existing?.created_at)}`));
-      groupList.append(row);
-    }
-  };
-
-  const refreshDestinations = async (announce = false) => {
-    if (!existing) {
-      if (announce) toast("Save the bot before connecting destinations", "err");
-      return;
-    }
-    if (refreshInFlight) return;
-    refreshInFlight = true;
-    if (announce) findGroupsButton.disabled = true;
-    try {
-      const bots = await api("/bots");
-      const refreshed = (Array.isArray(bots) ? bots : []).find((bot) => Number(bot.id) === Number(existing.id));
-      if (refreshed) {
-        Object.assign(existing, refreshed);
-        configuredDestinations = botDestinations(refreshed);
-        knownContainers = botKnownContainers(refreshed);
-      }
-      renderGroupChoices();
-      if (announce) {
-        const telegram = provider.value === "telegram";
-        toast(knownContainers.length ? `${telegram ? "Groups" : "Servers"} refreshed` : `No ${telegram ? "groups" : "servers"} detected yet`, knownContainers.length ? "ok" : "");
-      }
-    } catch (error) {
-      if (announce) toast(error.message, "err");
-    } finally {
-      refreshInFlight = false;
-      if (announce) findGroupsButton.disabled = false;
-    }
-  };
-  findGroupsButton.addEventListener("click", () => refreshDestinations(true));
-
-  const telegramDestination = el("div", { class: "field-row bot-telegram-destinations" },
-    el("div", { class: "bot-group-heading" },
-      groupHeading,
-      el("div", { class: "bot-group-heading-actions" }, findGroupsButton)),
-    groupInstruction,
-    groupList);
   const enabled = el("input", { type: "checkbox" });
-  enabled.checked = existing ? !!existing.enabled : true;
+  enabled.checked = true;
   const eventInputs = {};
-  const renderDestination = () => {
-    telegramDestination.hidden = false;
-    renderGroupChoices();
-  };
   provider.disabled = !!existing;
-  if (!existing) provider.addEventListener("change", renderDestination);
-  renderGroupChoices();
-  renderDestination();
+  const destinations = existing ? botRouteManager(existing) : null;
 
   const notificationRows = existing ? [] : BOT_EVENT_FIELDS.map(([field, label, note]) => {
     const input = el("input", { type: "checkbox" });
@@ -7795,15 +12486,17 @@ function botEditor(existing = null, currentBots = []) {
   });
 
   modal(existing ? "Edit bot" : "Add bot", [
+    existing ? el("div", { class: "bot-editor-status" }, el("span", {}, "Bot status"), botPowerButton(existing, destinations.syncPower)) : null,
     el("div", { class: "field-row" }, el("label", {}, "Name", name)),
     el("div", { class: "field-row" }, el("label", {}, "Provider", provider)),
     existing ? advancedDrawer : tokenField,
     existing ? null : dnsServerField,
-    telegramDestination,
+    destinations?.root || el("p", { class: "hint" }, "Save and invite the bot to connect destinations."),
     existing ? null : el("label", { class: "check-row bot-enabled-row" }, enabled, " Bot enabled"),
-    existing ? null : el("h3", { class: "bot-modal-heading" }, "Notifications"),
+    existing ? null : el("h3", { class: "bot-modal-heading" }, "Default notifications"),
     existing ? null : el("div", { class: "bot-modal-events" }, notificationRows),
   ], [
+    ...(existing && !DEMO_DEBUG_BOTS ? [["Remove bot", "danger", (close) => removeBot(existing, close)]] : []),
     ["Cancel", "ghost", (close) => close()],
     [existing ? "Save changes" : "Add bot", "primary", async (close) => {
       if (!name.value.trim()) { toast("Bot name is required", "err"); name.focus(); return; }
@@ -7822,31 +12515,29 @@ function botEditor(existing = null, currentBots = []) {
       try {
         if (existing) await api(`/bots/${existing.id}`, { method: "PATCH", json: body });
         else await api("/bots", { method: "POST", json: body });
-        submitted = true;
         close();
         toast(existing ? "Bot updated" : "Bot added. Run /bonghos here to connect a destination.", "ok");
-        await renderPage();
+        if (!existing) await renderPage();
       } catch (error) { toast(error.message, "err"); }
     }],
-  ], () => {
-    if (refreshTimer) clearInterval(refreshTimer);
-    if (existing && !submitted) void renderPage();
-  });
-  if (existing) {
-    void refreshDestinations();
-    refreshTimer = setInterval(() => void refreshDestinations(), 2000);
-  }
+  ], existing ? () => void renderPage() : null, existing ? "bot-edit-modal" : "");
 }
 
-function removeBot(bot) {
-  confirmModal("Remove bot", `Remove “${bot.name}”? Its encrypted token and notification settings will be deleted.`,
-    "Remove", async () => {
+function removeBot(bot, closeEditor) {
+  modal("Remove bot", [el("p", {}, `Remove “${bot.name}”? Its encrypted token and notification settings will be deleted.`)], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Remove", "danger", async (close, event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
       try {
         await api(`/bots/${bot.id}`, { method: "DELETE" });
+        close();
+        closeEditor();
         toast("Bot removed", "ok");
-        await renderPage();
       } catch (error) { toast(error.message, "err"); }
-    });
+      finally { button.disabled = false; }
+    }],
+  ]);
 }
 
 function settingsSectionHeading(id, title, subtitle, action = null) {
@@ -7855,394 +12546,658 @@ function settingsSectionHeading(id, title, subtitle, action = null) {
     action);
 }
 
-function systemdServiceState(rawState, systemdAvailable) {
-  if (!systemdAvailable) return { label: "Not managed", tone: "" };
-  const state = String(rawState || "").trim().toLowerCase();
-  if (/\bactivating\b|\bstarting\b/.test(state)) return { label: "Starting", tone: "starting" };
-  if (/\bdeactivating\b|\bstopping\b/.test(state)) return { label: "Stopping", tone: "stopping" };
-  if (/\bfailed\b|\bcrashed\b/.test(state)) return { label: "Failed", tone: "crashed" };
-  if (/\binactive\b|\bdead\b|\bstopped\b/.test(state)) return { label: "Stopped", tone: "" };
-  if (/\bactive\b|\brunning\b/.test(state)) return { label: "Active", tone: "running" };
-  return { label: "Unknown", tone: "" };
-}
-
-function settingsStatusPill(label, tone = "") {
-  return el("span", { class: `status-label ${tone}`.trim() },
-    el("span", { class: "status-square", "aria-hidden": "true" }), label);
-}
-
-function settingsServiceCard(title, unit, description, rawState, systemdAvailable) {
-  const state = systemdServiceState(rawState, systemdAvailable);
-  return el("div", { class: "settings-service-card" },
-    el("div", { class: "settings-service-card-head" },
-      el("div", { class: "settings-service-name" },
-        el("strong", {}, title),
-        el("span", { class: "mono muted" }, unit)),
-      settingsStatusPill(state.label, state.tone)),
-    el("p", { class: "muted" }, description));
+function playitHostPath(path = "") {
+  return `/playit${path}?scope=host`;
 }
 
 function playitState(config) {
   if (!config.enabled) return "Off";
-  if (config.management_mode === "external") return "External agent";
   if (config.claim_pending) return "Waiting for approval";
-  if (config.agent_online && config.public_address) return "Online";
+  if (config.agent_online) return "Agent online";
   if (config.agent_phase === "unavailable") return "Agent unavailable";
   if (config.agent_error) return "Agent error";
-  if (config.secret_configured && ["starting", "stopping", "stopped"].includes(config.agent_phase)) {
-    return config.agent_phase === "starting" ? "Starting agent" : "Agent stopped";
-  }
-  if (config.secret_configured && config.agent_online) return "Agent ready";
-  if (config.secret_configured) return "Starting agent";
+  if (config.secret_configured && config.management_mode === "bonghos") return "Agent offline";
+  if (config.connections?.some((route) => route.external) || config.management_mode === "external") return "External connections";
   return "Setup required";
 }
 
 function playitSettingsSection(initialConfig) {
-  const config = { account_mode: "account", management_mode: "none", local_port: 25565, detections: [], ...initialConfig };
-  const section = el("section", { class: "settings-page-section", "aria-labelledby": "playit-settings-title" });
-  let polling = false;
-  let statusPolling = false;
-  let claimAccountMode = config.account_mode;
+  let config = initialConfig;
   let editorRoot = null;
-  let editorManagementMode = config.management_mode;
-  let saveEditorChanges = null;
-  let externalNoticeDismissed = false;
-
-  const replaceConfig = (next = {}, overrides = {}) => {
-    ["agent_id", "agent_name", "tunnel_id", "public_address", "claim_url", "notice", "agent_error",
-      "agent_version", "tunnel_status", "guest_login_url", "account_status", "managed_state"]
-      .forEach((key) => { delete config[key]; });
-    Object.assign(config, next, overrides);
+  let accountTab = config.claim_account_mode || config.account_mode || "guest";
+  const expandedTunnels = new Set();
+  let changingTunnel = null;
+  let tunnelFormOpen = false;
+  let tunnelName = "";
+  let tunnelType = "minecraft-java";
+  let requestPending = false;
+  let pollRequest;
+  let pollTimer;
+  let pollUntil = 0;
+  const section = el("section", { class: "settings-page-section", "aria-labelledby": "playit-settings-title" });
+  const hostRequest = (path = "", method = "GET", json) => api(playitHostPath(path), { method, json });
+  const serverRequest = (server, path, method, json, params) => {
+    const query = new URLSearchParams({ server_id: server.id, ...params });
+    return api(`/playit${path}?${query}`, { method, json });
   };
-
-  const savePreference = async (updates) => {
-    const payload = {
-      enabled: updates.enabled ?? config.enabled,
-      account_mode: updates.account_mode ?? config.account_mode,
-      management_mode: updates.management_mode ?? config.management_mode,
-      public_address: updates.public_address ?? config.public_address ?? "",
-      local_port: Number(updates.local_port ?? config.local_port ?? 25565),
-    };
-    const saved = await api("/playit", { method: "PUT", json: payload });
-    replaceConfig(saved, updates);
+  const update = (next) => {
+    config = next;
+    if (!config.can_manage_tunnels) {
+      tunnelFormOpen = false;
+      changingTunnel = null;
+    }
     render();
-    return saved;
+  };
+  const refresh = async () => update(await hostRequest());
+  // Account and power mutations return a local snapshot. Fetch the linked
+  // agent's permissions before offering tunnel controls, even while offline.
+  const reloadAgent = async (next) => {
+    if (!next.secret_configured) return update(next);
+    const status = await hostRequest().catch(() => next);
+    update({ ...status, notice: status.notice || next.notice });
   };
 
-  const pollClaim = async (automatic = false) => {
-    if (polling || !config.claim_pending) return;
-    polling = true;
+  const poll = async () => {
     try {
-      while (config.claim_pending && document.body.contains(section)) {
-        const result = await api("/playit/claim/poll", { method: "POST", json: {} });
+      if (config.claim_pending) {
+        const result = await hostRequest("/claim/poll", "POST", {});
         if (result.state === "complete") {
-          replaceConfig(result.config || {}, { claim_pending: false, claim_url: "" });
-          toast("Playit.gg agent linked", "ok");
-          render();
-          return;
+          accountTab = result.config.account_mode;
+          pollUntil = Date.now() + 90000;
+          await reloadAgent(result.config);
+          toast(accountTab === "guest" ? "Playit guest connected" : "Playit account linked", "ok");
+        } else if (result.state === "rejected") {
+          await refresh();
+          toast("Playit did not approve the setup", "err");
         }
-        if (result.state === "rejected") {
-          config.claim_pending = false;
-          toast("Playit.gg setup was not approved", "err");
-          render();
-          return;
-        }
-        if (!automatic) {
-          toast("Waiting for approval on Playit.gg", "ok");
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+      } else {
+        await refresh();
       }
     } catch (error) {
-      if (!automatic) toast(error.message, "err");
-    } finally {
-      polling = false;
+      if (config.claim_pending) {
+        await refresh().catch(() => {});
+        toast(error.message, "err");
+      }
     }
   };
 
-  const beginClaim = async (button) => {
+  function syncPolling() {
+    clearTimeout(pollTimer);
+    if (requestPending || pollRequest || !section.isConnected) return;
+    const pendingTunnel = config.connections?.some((route) => route.tunnel_id && !route.public_address
+      && (!route.status || route.pending || ["Forwarding mismatch", "paused", "configured"].includes(route.status)));
+    const pendingAllocation = config.named_tunnels?.some((tunnel) => tunnel.reserved && !tunnel.public_address);
+    if ((editorRoot?.isConnected && (config.claim_pending || (pendingAllocation && Date.now() < pollUntil)))
+      || (Date.now() < pollUntil && config.enabled && config.secret_configured
+      && config.management_mode === "bonghos" && ((!config.agent_online && !config.agent_error) || pendingTunnel))) {
+      pollTimer = setTimeout(() => {
+        if (!section.isConnected || requestPending || (config.claim_pending && !editorRoot?.isConnected)) return;
+        pollRequest = poll().finally(() => { pollRequest = null; syncPolling(); });
+      }, 2000);
+    }
+  }
+
+  const run = async (task, button) => {
+    if (requestPending) return;
+    requestPending = true;
     if (button) button.disabled = true;
     try {
-      const started = await api("/playit/claim", { method: "POST", json: { account_mode: claimAccountMode } });
-      replaceConfig(started);
-      render();
-      return true;
-    } catch (error) {
+      await pollRequest;
+      await task();
+    }
+    catch (error) {
+      if (error.status === 403 && config.can_manage_tunnels) await refresh().catch(() => {});
       toast(error.message, "err");
-      if (button) button.disabled = false;
-      return false;
+    }
+    finally {
+      requestPending = false;
+      if (button?.isConnected) button.disabled = false;
+      syncPolling();
     }
   };
+  const button = (label, classes, action) => el("button", {
+    class: `btn ${classes}`, type: "button", onclick: (event) => action(event.currentTarget),
+  }, label);
 
-  const pollAgent = async () => {
-    if (statusPolling || !config.enabled || config.management_mode !== "bonghos" || !config.secret_configured) return;
-    statusPolling = true;
-    try {
-      for (let attempt = 0; attempt < 60 && document.body.contains(section); attempt++) {
-        const refreshed = await api("/playit/refresh", { method: "POST", json: {} });
-        replaceConfig(refreshed);
-        render();
-        if (config.agent_online || config.agent_error || !config.enabled || config.management_mode !== "bonghos") return;
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-      }
-    } catch (_) {
-      // Manual Refresh remains available if a transient status request fails.
-    } finally {
-      statusPolling = false;
-    }
+  const iconButton = (label, icon, action, style = "ghost") => {
+    const control = button(solarIcon(icon), `${style} small icon-button`, action);
+    control.setAttribute("aria-label", label);
+    return attachScreenCaption(control, label);
   };
 
-  const editorNotice = () => {
-    const externalDetected = Array.isArray(config.detections)
-      ? config.detections.find((item) => item.externally_managed && ["active", "running"].includes(item.state))
-      : null;
-    if (!config.daemon_available && externalDetected && !externalNoticeDismissed) {
-      return el("div", { class: "notice playit-inline-notice playit-dismissible-notice" },
-        el("span", { class: "playit-notice-copy" },
-          `An external Playit${externalDetected.kind === "docker" ? " Docker" : ""} agent is running. Choose External agent to display its public address, or install playitd for Bonghos-managed tunnels. `,
-          el("a", { href: "https://packages.playit.gg/", target: "_blank", rel: "noopener noreferrer" }, "Installation guide")),
-        el("button", { class: "playit-notice-dismiss", type: "button", title: "Dismiss", "aria-label": "Dismiss notice", onclick: (event) => {
-          externalNoticeDismissed = true;
-          event.currentTarget.closest(".playit-dismissible-notice")?.remove();
-        } }, solarIcon("close-linear")));
-    }
-    if (editorManagementMode === "external") return null;
-    if (!config.daemon_available) {
-      return el("div", { class: "notice playit-inline-notice" },
-        el("span", {}, "Bonghos cannot create this tunnel because playitd is not installed on the host. "),
-        el("a", { href: "https://packages.playit.gg/", target: "_blank", rel: "noopener noreferrer" }, "Installation guide"));
-    }
-    if (config.agent_error) return el("div", { class: "notice playit-inline-notice" }, config.agent_error);
-    if (config.notice) return el("div", { class: "notice playit-inline-notice" }, config.notice);
-    if (config.enabled && config.secret_configured && !config.agent_online) {
-      return el("div", { class: "notice playit-inline-notice" }, "The agent is starting. Tunnel controls will unlock when it is ready.");
-    }
-    return null;
+  const savePower = async (enabled, managementMode = config.management_mode === "none" ? "bonghos" : config.management_mode) => {
+    const next = await hostRequest("", "PUT", {
+      enabled, account_mode: config.account_mode, management_mode: managementMode,
+    });
+    if (enabled) pollUntil = Date.now() + 90000;
+    await reloadAgent(next);
   };
 
-  const renderEditor = () => {
-    if (!editorRoot) return;
-    saveEditorChanges = null;
-    editorRoot.innerHTML = "";
-    const notice = editorNotice();
-    if (notice) editorRoot.append(notice);
-    const managedChoice = editorManagementMode !== "external";
-      const runningExternalAgent = Array.isArray(config.detections)
-        ? config.detections.find((item) => item.externally_managed && ["active", "running"].includes(item.state))
-        : null;
-      const methodButtons = el("div", { class: "segmented-choice playit-choice" },
-        el("button", { class: "btn" + (managedChoice ? " active" : ""), type: "button", onclick: async () => {
-          if (config.management_mode === "bonghos") {
-            editorManagementMode = "bonghos";
-            renderEditor();
-            return;
-          }
-          try {
-            await savePreference({ enabled: config.enabled, management_mode: "bonghos" });
-            editorManagementMode = "bonghos";
-            render();
-            toast("Bonghos-managed Playit agent selected", "ok");
-          } catch (error) { toast(error.message, "err"); }
-        } }, "Set up with Bonghos"),
-        el("button", { class: "btn playit-external-agent-tab" + (!managedChoice ? " active" : ""), type: "button", onclick: () => {
-          editorManagementMode = "external";
-          renderEditor();
-        } }, "External agent", runningExternalAgent
-          ? el("span", { class: "playit-external-running", title: "External Playit service running", "aria-label": "External Playit service running" })
-          : null));
-      editorRoot.append(el("div", { class: "settings-row" },
-        el("div", {}, el("h3", {}, "Agent"), el("p", { class: "muted" }, "Choose who runs the Playit agent.")),
-        el("div", { class: "playit-form" }, methodButtons)));
+  const powerButton = () => el("button", {
+    class: "bot-power connection-power" + (config.enabled ? " is-on" : ""), type: "button",
+    "aria-pressed": String(!!config.enabled),
+    "aria-label": `${config.enabled ? "Turn off" : "Turn on"} Playit.gg`,
+    onclick: (event) => run(() => savePower(!config.enabled), event.currentTarget),
+  }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
+  el("span", { class: "bot-power-label" }, config.enabled ? "On" : "Off"));
 
-      if (managedChoice) {
-        const accountButtons = el("div", { class: "segmented-choice playit-choice" },
-          el("button", { class: "btn" + (claimAccountMode === "account" ? " active" : ""), type: "button",
-            onclick: () => { claimAccountMode = "account"; render(); } }, "Playit account"),
-          el("button", { class: "btn" + (claimAccountMode === "guest" ? " active" : ""), type: "button",
-            onclick: () => { claimAccountMode = "guest"; render(); } }, "Guest"));
-        const controls = el("div", { class: "playit-form" }, accountButtons);
-        if (config.claim_pending) {
-          controls.append(el("p", { class: "muted" }, "Approve the agent on Playit.gg."),
-            el("div", { class: "playit-actions" },
-              el("a", { class: "btn primary", href: config.claim_url, target: "_blank", rel: "noopener noreferrer" }, "Open Playit.gg"),
-              el("button", { class: "btn", type: "button", onclick: () => pollClaim(false) }, "Check status")));
-          queueMicrotask(() => pollClaim(true));
-        } else if (!config.secret_configured) {
-          controls.append(el("p", { class: "muted" }, claimAccountMode === "guest"
-            ? "Quick setup without a permanent account."
-            : "Your Playit password never passes through Bonghos."),
-            el("button", {
-              class: "btn primary", type: "button", onclick: (event) => beginClaim(event.currentTarget),
-              ...(config.daemon_available ? {} : { disabled: "disabled", title: "Install playitd first" }),
-            }, "Connect Playit.gg"));
-        } else {
-          const agentName = el("input", {
-            value: config.agent_name || "", maxlength: "100", placeholder: "Bonghos", spellcheck: "false",
-          });
-          const details = el("dl", { class: "kv compact" },
-            el("dt", {}, "Account"), el("dd", {}, config.account_status || config.account_mode),
-            el("dt", {}, "Agent name"), el("dd", {}, config.agent_name || "Managed in Playit"),
-            el("dt", {}, "Agent ID"), el("dd", { class: "mono" }, config.agent_id || "Linked"),
-            el("dt", {}, "Status"), el("dd", {}, String(config.agent_phase || "starting").replaceAll("_", " ")),
-            config.agent_version ? [el("dt", {}, "Version"), el("dd", { class: "mono" }, config.agent_version)] : null,
-            config.tunnel_id ? [el("dt", {}, "Tunnel"), el("dd", {}, config.tunnel_status || "pending")] : null,
-            el("dt", {}, "Local port"), el("dd", { class: "mono" }, String(config.local_port || 25565)));
-          if (config.guest_login_url) {
-            controls.append(el("a", { class: "btn", href: config.guest_login_url, target: "_blank", rel: "noopener noreferrer" }, "Manage guest account"));
-          } else if (config.account_mode === "guest") {
-            controls.append(el("button", { class: "btn", type: "button", onclick: async (event) => {
-              const button = event.currentTarget;
-              button.disabled = true;
-              try {
-                const result = await api("/playit/guest-login", { method: "POST", json: {} });
-                config.guest_login_url = result.url;
-                render();
-              } catch (error) { toast(error.message, "err"); button.disabled = false; }
-            } }, "Manage guest account"));
-          }
-          controls.append(details,
-            el("div", { class: "playit-agent-name" },
-              el("label", {}, "Agent name", agentName),
-              el("button", { class: "btn playit-agent-name-save", type: "button", title: "Save agent name", "aria-label": "Save agent name", onclick: async (event) => {
-                const button = event.currentTarget;
-                button.disabled = true;
-                try {
-                  replaceConfig(await api("/playit/agent", { method: "PUT", json: { name: agentName.value.trim() } }));
-                  toast("Playit agent renamed", "ok");
-                  render();
-                } catch (error) { toast(error.message, "err"); button.disabled = false; }
-              } }, solarIcon("diskette-linear"))),
-            el("div", { class: "playit-actions playit-tunnel-actions" },
-            el("button", { class: "btn primary", type: "button",
-              ...(!config.enabled || !config.agent_online ? {
-                disabled: "disabled",
-                title: config.enabled ? "The managed agent must be ready first" : "Turn on Playit.gg to manage the tunnel",
-            } : {}), onclick: async (event) => {
-              const button = event.currentTarget;
-              button.disabled = true;
-              try {
-                const hadTunnel = !!config.tunnel_id;
-                const missingTunnel = hadTunnel && config.tunnel_status === "missing";
-                replaceConfig(await api("/playit/tunnel", { method: "POST", json: {} }));
-                toast(missingTunnel ? "Playit tunnel recreated" : hadTunnel ? "Playit tunnel updated" : "Playit tunnel created", "ok");
-                render();
-              } catch (error) { toast(error.message, "err"); button.disabled = false; }
-            } }, config.tunnel_status === "missing" ? "Recreate tunnel" : config.tunnel_id ? "Update tunnel" : "Create tunnel"),
-            config.enabled && !config.agent_online && config.daemon_available && ["stopped", "error"].includes(config.agent_phase)
-              ? el("button", { class: "btn", type: "button", onclick: async (event) => {
-                const button = event.currentTarget;
-                button.disabled = true;
-                try {
-                  await savePreference({ enabled: true, management_mode: "bonghos" });
-                  toast("Playit agent restart requested", "ok");
-                } catch (error) { toast(error.message, "err"); button.disabled = false; }
-              } }, "Restart agent") : null,
-            el("button", { class: "btn", type: "button", onclick: async (event) => {
-              const button = event.currentTarget;
-              button.disabled = true;
-              try { replaceConfig(await api("/playit/refresh", { method: "POST", json: {} })); render(); }
-              catch (error) { toast(error.message, "err"); button.disabled = false; }
-            } }, "Refresh"),
-            config.tunnel_id ? el("button", { class: "btn danger", type: "button", onclick: () => {
-              editorRoot = null;
-              confirmModal("Delete Playit tunnel",
-                "This removes the public Playit address. It does not delete or stop the game server.",
-                "Delete tunnel", async () => {
-                  try {
-                    replaceConfig(await api("/playit/tunnel", { method: "DELETE" }));
-                    toast("Playit tunnel deleted", "ok");
-                    render();
-                  } catch (error) { toast(error.message, "err"); }
-                });
-            } }, "Delete tunnel") : null,
-            el("button", { class: "btn", type: "button", onclick: () => {
-              editorRoot = null;
-              confirmModal("Relink Playit agent",
-                config.tunnel_id
-                  ? "Relinking replaces the current agent and deletes its existing Playit tunnel."
-                  : "Relinking replaces the current Bonghos-managed Playit agent.",
-                "Relink agent", async () => {
-                  if (await beginClaim(null)) openEditor();
-                }, false);
-            } }, "Relink agent")));
-        }
-        editorRoot.append(el("div", { class: "settings-row" },
-          el("div", {}, el("h3", {}, "Account"), el("p", { class: "muted" }, "Used when linking or relinking.")), controls));
-      } else {
-        const address = el("input", { value: config.public_address || "", placeholder: "example.gl.joinmc.link", spellcheck: "false" });
-        const port = el("input", { type: "number", min: "1", max: "65535", value: String(config.local_port || 25565) });
-        saveEditorChanges = async () => {
-          const publicAddress = address.value.trim();
-          const localPort = Number(port.value);
-          if (config.management_mode === "external" && publicAddress === (config.public_address || "") && localPort === Number(config.local_port || 25565)) return false;
-          await savePreference({ enabled: config.enabled, management_mode: "external", public_address: publicAddress, local_port: localPort });
-          editorManagementMode = "external";
-          return true;
-        };
-        editorRoot.append(el("div", { class: "settings-row playit-external-config" },
-          el("div", {}, el("h3", {}, "External agent"),
-            el("p", { class: "muted" }, "Enter its public IP or address. Bonghos only displays it and cannot directly manage the agent.")),
-          el("div", { class: "playit-form" },
-            el("label", {}, "Public address", address), el("label", {}, "Port", port))));
-        if (Array.isArray(config.detections) && config.detections.length) {
-          editorRoot.append(el("div", { class: "settings-row playit-detected-agents" },
-            el("div", {}, el("h3", {}, "Detected agents"), el("p", { class: "muted" }, "Read-only.")),
-            el("div", { class: "settings-services" }, ...config.detections.map((item) =>
-              settingsServiceCard(item.name, item.kind,
-                item.externally_managed ? "Managed outside Bonghos." : "Managed by Bonghos.", item.state, true)))));
-        }
-      }
+  const beginClaim = (mode, control, onStarted) => run(async () => {
+    const next = await hostRequest("/claim", "POST", { account_mode: mode });
+    accountTab = mode;
+    onStarted?.();
+    update({ ...config, ...next });
+  }, control);
+
+  const logout = () => {
+    const note = config.guest_saved
+      ? "Your guest agent and its saved addresses will resume on this host."
+      : "You can set up a guest agent from the Guest tab.";
+    confirmModal("Log out of Playit", `Bonghos will stop using this account’s agent. Your tunnels remain in Playit. ${note}`,
+      "Log out", () => run(async () => {
+        const next = await hostRequest("/account/logout", "POST", {});
+        accountTab = "guest";
+        pollUntil = Date.now() + 90000;
+        await reloadAgent(next);
+        toast("Logged out of Playit", "ok");
+      }));
   };
 
-  const openEditor = () => {
-    editorManagementMode = config.management_mode;
-    externalNoticeDismissed = false;
-    editorRoot = el("div", { class: "playit-editor" });
-    renderEditor();
-    modal("Playit.gg", [editorRoot], [["Done", "primary", async (close) => {
-      try {
-        const saved = saveEditorChanges ? await saveEditorChanges() : false;
-        if (saved) toast("External Playit agent saved", "ok");
+  const openPlayitLink = (href, classes = "", action = "Open") => el("a", {
+    class: `btn ${classes}`, href, target: "_blank", rel: "noopener noreferrer",
+    "aria-label": `${action} Playit.gg in a new tab`,
+  }, el("span", {}, el("span", { class: "playit-link-action" }, action + " "), "Playit.gg"), solarIcon("square-arrow-right-up-linear"));
+
+  const accountPanel = () => {
+    const tabs = el("div", { class: "segmented-choice playit-choice", role: "group", "aria-label": "Playit account type" },
+      ...[["guest", "Guest"], ["account", "Playit account"]].map(([mode, label]) => el("button", {
+        type: "button", class: `btn${accountTab === mode ? " active" : ""}`, "aria-pressed": String(accountTab === mode),
+        disabled: config.claim_pending ? "disabled" : null,
+        "data-playit-focus": `account-${mode}`,
+        "aria-description": config.secret_configured && config.account_mode === mode ? "Linked on this host" : null,
+        onclick: () => { accountTab = mode; renderEditor(); },
+      }, label)));
+    let content;
+    if (config.claim_pending) {
+      content = el("div", { class: "playit-account-state" },
+        el("p", { class: "muted" }, DEMO_MODE ? "The demo approves setup automatically." : "Approve this agent on Playit.gg to let Bonghos manage its tunnels."),
+        el("div", { class: "playit-actions" },
+          DEMO_MODE ? null : openPlayitLink(config.claim_url, "primary"),
+          button("Cancel setup", "ghost", (control) => run(async () => {
+            await hostRequest("/claim", "DELETE");
+            await refresh();
+          }, control))));
+    } else if (config.secret_configured && config.account_mode === accountTab) {
+      const manage = accountTab === "guest"
+        ? button("Manage guest account", "", (control) => run(async () => {
+            const { url } = await hostRequest("/guest-login", "POST", {});
+            if (!control.isConnected) return;
+            modal("Guest account", [el("p", {}, "Open Playit.gg and sign in as this guest?")], [
+              ["Cancel", "ghost", (close) => close()],
+              ["Visit", "primary", (close) => { window.open(url, "_blank", "noopener,noreferrer"); close(); }],
+            ]);
+          }, control))
+        : config.management_mode === "bonghos" ? null : openPlayitLink("https://playit.gg/account");
+      content = manage ? el("div", { class: "playit-account-state" },
+        el("div", { class: "playit-actions playit-account-actions" }, manage)) : null;
+    } else if (accountTab === "guest" && config.secret_configured) {
+      content = el("div", { class: "playit-account-state playit-account-message" }, el("p", { class: "muted" }, config.guest_saved
+        ? "Log out of Playit to resume your guest account."
+        : "Log out of Playit to set up a guest account."));
+    } else {
+      const guest = accountTab === "guest";
+      const connect = button(guest ? "Set up guest" : "Link Playit account", "primary", (control) => {
+        if (guest || !config.secret_configured) return beginClaim(accountTab, control);
+        confirmModal("Link Playit account", "Linking switches this host to the account’s agent. Guest addresses are saved and resume when you log out.",
+          "Continue", async () => {
+            accountTab = "account";
+            await beginClaim("account");
+          }, false);
+      });
+      connect.disabled = !config.daemon_available;
+      content = el("div", { class: "playit-account-state" },
+        el("p", { class: "muted" }, guest
+          ? "No sign-up needed."
+          : "Use your existing tunnels and plan."),
+        el("div", { class: "playit-actions" }, connect));
+    }
+    return el("section", { class: "playit-account-panel", "aria-label": "Account" }, tabs, content);
+  };
+
+  const removeRoute = (server, route) => {
+    const title = route.external ? "Remove external address" : "Delete Playit tunnel";
+    const serverName = server?.name || "this server";
+    const message = route.named || route.target_mode === "port" ? (route.name ? `Delete “${route.name}”?` : "Delete this tunnel?")
+      : route.external ? `Remove the public address for ${serverName} from Bonghos?`
+        : `Delete the public tunnel for ${serverName}? Players will lose access through this address.`;
+    modal(title, [el("p", {}, message)], [
+      ["Cancel", "ghost", (close) => close()],
+      [route.external ? "Remove address" : "Delete tunnel", "danger", (close, event) => run(async () => {
+        if (route.named) await hostRequest(`/named-tunnels/${route.id}`, "DELETE");
+        else if (route.target_mode === "port") await hostRequest(`/tunnel/target/${encodeURIComponent(route.tunnel_id)}`, "DELETE");
+        else await serverRequest(server, route.external ? "/external" : "/tunnel", "DELETE");
         close();
-      } catch (error) { toast(error.message, "err"); }
-    }]], () => { editorRoot = null; saveEditorChanges = null; }, "playit-editor-modal");
+        await refresh();
+      }, event.currentTarget)],
+    ]);
   };
 
-  const render = () => {
-    section.innerHTML = "";
-    const power = el("button", {
-      class: "bot-power connection-power" + (config.enabled ? " is-on" : ""), type: "button",
-      "aria-pressed": String(!!config.enabled),
-      "aria-label": `${config.enabled ? "Turn off" : "Turn on"} Playit.gg`,
-      onclick: async () => {
-        power.disabled = true;
-        try {
-          await savePreference({
-            enabled: !config.enabled,
-            management_mode: config.management_mode === "none" ? "bonghos" : config.management_mode,
-          });
-          toast(config.enabled ? "Playit.gg enabled" : "Playit.gg disabled", "ok");
-        } catch (error) { toast(error.message, "err"); power.disabled = false; }
-      },
-    }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
-    el("span", { class: "bot-power-label" }, config.enabled ? "On" : "Off"));
+  const availableServers = (currentServerID, type) => (config.servers || []).filter((server) => {
+    if (server.id !== currentServerID && config.connections?.some((route) => route.server_id === server.id)) return false;
+    const project = S.servers.find((item) => item.id === server.id);
+    const game = serverGameType(project || server);
+    return type === "terraria" ? game === "terraria-vanilla" : type === "hytale" ? game === "hytale" : game.startsWith("minecraft-java-");
+  });
 
-    section.append(settingsSectionHeading(
+  const canManageTunnels = () => config.management_mode === "bonghos" && config.secret_configured
+    && !!config.agent_id && config.can_manage_tunnels === true;
+  const tunnelKey = (route) => route.named ? `named-${route.id}` : route.tunnel_id || route.id || `external-${route.server_id}`;
+
+  function tunnelServerPicker(servers, actionLabel, action, selectedID, key) {
+    const localAddress = el("p", { class: "muted playit-server-preview", "aria-live": "polite", hidden: "" });
+    const select = el("select", { "aria-label": "Game server", disabled: servers.length ? null : "",
+      "data-playit-focus": `server-${key}` },
+      el("option", { value: "" }, servers.length ? "Choose game server" : "No eligible game servers"),
+      servers.map((server) => el("option", { value: server.id }, server.name)));
+    const add = attachScreenCaption(el("button", {
+      class: "btn ghost small bot-route-add", type: "button", disabled: "", "aria-label": actionLabel,
+      onclick: () => {
+        const server = servers.find((item) => String(item.id) === select.value);
+        if (server) action(server, add);
+      },
+    }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), actionLabel);
+    const updateSelection = () => {
+      add.disabled = !select.value;
+      const address = servers.find((server) => String(server.id) === select.value)?.local_address;
+      localAddress.hidden = !address;
+      localAddress.textContent = address || "";
+    };
+    select.value = servers.some((server) => String(server.id) === selectedID) ? selectedID : "";
+    select.addEventListener("change", updateSelection);
+    updateSelection();
+    return el("div", { class: "bot-route-picker" }, select, add, localAddress);
+  }
+
+  const saveTunnel = (server, control, params) => run(async () => {
+    const result = await serverRequest(server, "/tunnel", "POST", {}, params);
+    const id = result.tunnel_id || result.connections?.find((route) => route.server_id === server.id)?.tunnel_id;
+    if (id) expandedTunnels.add(id);
+    if (params?.named_tunnel_id) expandedTunnels.delete(`named-${params.named_tunnel_id}`);
+    pollUntil = Date.now() + 90000;
+    await refresh();
+    if (id) {
+      const panel = editorRoot?.querySelector(`[data-tunnel-key="${CSS.escape(id)}"]`);
+      panel?.querySelector("summary")?.focus({ preventScroll: true });
+    }
+  }, control);
+
+  function tunnelTargetPicker(route, server, key, prior) {
+    const assigned = !!server || route.target_mode === "port";
+    let mode = prior?.querySelector("[data-target-mode][aria-pressed=true]")?.dataset.targetMode
+      || (route.target_mode === "port" ? "port" : "server");
+    let selectedID = prior?.querySelector("select")?.value || String(server?.id || "");
+    let portValue = prior?.querySelector("input")?.value ?? String(route.local_port || "");
+    const form = el("div", { class: "playit-tunnel-target", "data-tunnel-target-picker": "" });
+    const save = (target, control) => run(async () => {
+      const source = route.named ? { named_tunnel_id: route.id } : { tunnel_id: key };
+      const result = await hostRequest("/tunnel/target", "PUT", { ...source, ...target });
+      changingTunnel = null;
+      if (key !== result.tunnel_id) expandedTunnels.delete(key);
+      expandedTunnels.add(result.tunnel_id);
+      pollUntil = Date.now() + 90000;
+      await refresh();
+      editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(result.tunnel_id)}"] summary`)?.focus({ preventScroll: true });
+      toast(result.notice || "Tunnel target saved", result.notice ? "err" : "ok");
+    }, control);
+    const renderTarget = (focus) => {
+      const choices = el("div", { class: "segmented-choice playit-choice", role: "group", "aria-label": "Tunnel target type" },
+        [["server", "Game server"], ["port", "Local port"]].map(([value, label]) => el("button", {
+          type: "button", class: `btn${mode === value ? " active" : ""}`,
+          "data-target-mode": value, "data-playit-focus": `target-${key}-${value}`,
+          "aria-pressed": String(mode === value),
+          onclick: () => {
+            if (value === mode) return;
+            selectedID = form.querySelector("select")?.value ?? selectedID;
+            portValue = form.querySelector("input")?.value ?? portValue;
+            mode = value;
+            renderTarget(true);
+          },
+        }, label)));
+      if (mode === "server") {
+        const match = availableServers(server?.id, route.tunnel_type).map((entry) => entry.id === server?.id && !entry.local_address && route.local_port
+          ? { ...entry, local_address: `127.0.0.1:${route.local_port}` } : entry);
+        const picker = tunnelServerPicker(match, assigned ? "Save game server target" : "Assign game server",
+          (selected, control) => save({ server_id: selected.id }, control), selectedID, key);
+        form.replaceChildren(choices, picker);
+      } else {
+        const port = el("input", {
+          type: "number", inputmode: "numeric", min: 1, max: 65535, step: 1, required: "",
+          placeholder: "Local port", "aria-label": "Local port", "data-playit-focus": `port-${key}`, value: portValue,
+          oninput: () => { add.disabled = !port.validity.valid; },
+        });
+        const label = assigned ? "Save local port target" : "Assign local port";
+        const add = attachScreenCaption(el("button", {
+          class: "btn ghost small bot-route-add", type: "submit", "aria-label": label,
+          disabled: port.validity.valid ? null : "",
+        }, assigned ? solarIcon("diskette-linear") : el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), label);
+        form.replaceChildren(choices, el("form", {
+          class: "bot-route-picker playit-port-picker",
+          onsubmit: (event) => {
+            event.preventDefault();
+            save({ local_port: port.valueAsNumber }, add);
+          },
+        }, port, add), el("p", { class: "muted" }, `Any ${route.tunnel_type === "hytale" ? "UDP" : "TCP"} service on this port will be public.`));
+      }
+      if (focus) choices.querySelector("[aria-pressed=true]").focus({ preventScroll: true });
+    };
+    renderTarget(false);
+    return form;
+  }
+
+  function tunnelRow(route, server) {
+    const key = tunnelKey(route);
+    const project = server && S.servers.find((item) => item.id === server.id);
+    const gameState = server && S.serverStates[server.id]?.state;
+    const localAddress = server && !route.external && route.local_port ? `127.0.0.1:${route.local_port}` : "";
+    const portTarget = route.target_mode === "port";
+    const game = route.tunnel_type === "terraria" ? "Terraria" : route.tunnel_type === "hytale" ? "Hytale" : route.tunnel_type === "minecraft-java" ? "Minecraft Java" : "";
+    const editable = canManageTunnels();
+    const dashboardPort = !editable && !route.external && !route.server_id && route.local_port
+      ? `${route.tunnel_type === "hytale" ? "UDP" : game ? "TCP" : "Port"} ${route.local_port}` : "";
+    const status = route.external ? "External address"
+      : editable && (route.named || (!server && !portTarget && route.assignable)) ? "Unassigned"
+      : route.status === "missing" ? "Tunnel missing"
+      : !config.enabled ? ""
+      : route.forwarding_paused || route.status === "paused" ? "Forwarding paused"
+      : route.status === "Forwarding mismatch" ? route.status
+      : route.public_address && ["stopped", "crashed"].includes(gameState) ? "Server offline"
+      : route.public_address ? (config.agent_online ? "Ready" : "")
+      : !route.status || ["configured", "pending"].includes(route.status) ? "Activating tunnel" : route.status;
+    const title = route.name || route.public_address || (route.external ? "External address" : "Playit tunnel");
+    const removeLabel = route.external ? "Remove address" : "Delete tunnel";
+    const repair = server && !route.external && editable && config.enabled && config.agent_online
+      && (route.status === "missing" || route.status === "Forwarding mismatch");
+    const hasTarget = !!server || portTarget;
+    const assignable = !hasTarget && editable && (route.named || route.assignable);
+    const canChangeTarget = hasTarget && editable && route.tunnel_id && !route.external && !route.pending
+      && route.status !== "missing";
+    const changingTarget = canChangeTarget && changingTunnel === key;
+    const prior = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"] [data-tunnel-target-picker]`);
+    const panel = el("details", {
+      class: "bot-container playit-tunnel-row",
+      "data-tunnel-key": key,
+      open: expandedTunnels.has(key) ? "" : null,
+      ontoggle: ({ currentTarget }) => {
+        if (!currentTarget.isConnected) return;
+        if (currentTarget.open) expandedTunnels.add(key);
+        else {
+          expandedTunnels.delete(key);
+          if (changingTunnel === key) {
+            changingTunnel = null;
+            renderEditor();
+          }
+        }
+      },
+    });
+    const actions = el("div", { class: "bot-route-buttons playit-server-actions" },
+      repair && !changingTarget ? button("Repair tunnel", "ghost small", (control) => saveTunnel(server, control)) : null,
+      canChangeTarget ? button(changingTarget ? "Cancel" : "Change target", "ghost small", () => {
+        changingTunnel = changingTarget ? null : key;
+        renderEditor();
+        const row = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"]`);
+        row?.querySelector(changingTarget ? ".playit-server-actions button" : "[data-target-mode][aria-pressed=true]")?.focus();
+      }) : null,
+      !changingTarget && (route.external || editable) && (hasTarget || route.named) ? attachScreenCaption(el("button", {
+        class: "btn danger small bot-route-remove", type: "button", "aria-label": removeLabel,
+        onclick: () => removeRoute(server, route),
+      }, solarIcon("trash-bin-trash-linear")), removeLabel) : null);
+    panel.append(
+      el("summary", { class: "bot-container-heading", "data-playit-focus": `tunnel-${key}` },
+        el("span", { class: "server-card-icon playit-tunnel-icon" }, solarIcon("cloud-bold")),
+        el("span", { class: "bot-container-name" }, el("strong", { title }, title),
+          el("span", { class: "muted bot-container-date" }, [game === title ? "" : game, dashboardPort, status].filter(Boolean).join(" · "))),
+        solarIcon("alt-arrow-down-linear", "bot-container-chevron")),
+      el("div", { class: "bot-channel-list playit-tunnel-thread" },
+        route.public_address ? el("div", { class: "playit-tunnel-address" },
+          el("span", { class: "muted" }, "Public address"), copyAddressButton(route.public_address, "Playit address")) : null,
+        route.reserved && !route.public_address ? el("p", { class: "muted", role: "status" }, "Waiting for an address…") : null,
+        hasTarget && !changingTarget ? el("div", { class: "playit-tunnel-target" },
+          portTarget ? el("span", { class: "muted" }, "Local port") : null,
+          portTarget ? el("span", { class: "mono" }, `127.0.0.1:${route.local_port}`)
+            : el("div", { class: "bot-route-identity playit-assigned-server" }, project ? serverCardIcon(project) : null,
+              el("span", { class: "bot-route-copy" }, el("strong", { title: server.name }, server.name),
+                gameState || localAddress ? el("span", { class: "bot-route-meta" },
+                  gameState ? el("span", { class: "muted" }, capitalizeFirst(gameState)) : null,
+                  localAddress ? el("span", { class: "muted mono", title: "Local server address" }, localAddress) : null) : null)))
+          : null,
+        assignable || changingTarget ? tunnelTargetPicker(route, server, key, prior)
+          : !hasTarget && editable ? el("p", { class: "muted" }, "Manage this tunnel on Playit.gg.")
+          : !route.public_address && !editable && !hasTarget ? el("p", { class: "muted" }, "No public address available.") : null,
+        actions));
+    return panel;
+  }
+
+  function tunnelNameForm() {
+    const input = el("input", {
+      id: "playit-tunnel-name", "data-playit-focus": "tunnel-name",
+      maxlength: "100", required: "", value: tunnelName,
+      oninput: (event) => {
+        tunnelName = event.currentTarget.value;
+        add.disabled = !tunnelName.trim();
+      },
+    });
+    const add = attachScreenCaption(el("button", {
+      class: "btn ghost small bot-route-add", type: "submit", "aria-label": "Create tunnel", disabled: tunnelName.trim() ? null : "",
+    }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), "Create tunnel");
+    return el("form", { class: "field-row playit-tunnel-form", id: "playit-tunnel-form", hidden: tunnelFormOpen ? null : "",
+      onsubmit: (event) => {
+      event.preventDefault();
+      const name = tunnelName.trim();
+      if (!name) return;
+      run(async () => {
+        const form = input.form;
+        form.setAttribute("aria-busy", "true");
+        try {
+          const draft = await hostRequest("/named-tunnels", "POST", { name, tunnel_type: tunnelType });
+          const key = tunnelKey({ ...draft, named: true });
+          expandedTunnels.add(key);
+          tunnelName = "";
+          tunnelFormOpen = false;
+          pollUntil = Date.now() + 90000;
+          await refresh();
+          editorRoot?.querySelector(`[data-tunnel-key="${CSS.escape(key)}"] summary`)?.focus();
+        } finally {
+          form.removeAttribute("aria-busy");
+        }
+      }, add);
+    } },
+    el("div", { class: "field-row" },
+      el("label", { for: "playit-tunnel-type" }, "Tunnel type"),
+      el("select", { id: "playit-tunnel-type", "data-playit-focus": "tunnel-type", onchange: (event) => { tunnelType = event.target.value; } },
+        [["minecraft-java", "Minecraft Java (TCP)"], ["hytale", "Hytale (UDP)"], ["terraria", "Terraria (TCP)"]].map(([value, label]) =>
+          el("option", { value, selected: value === tunnelType ? "" : null }, label)))),
+    el("div", { class: "field-row" }, el("label", { for: input.id }, "Tunnel name"),
+      el("div", { class: "bot-route-picker playit-tunnel-name" }, input, add)));
+  }
+
+  function tunnelList() {
+    const servers = config.servers || [];
+    const assigned = (config.connections || []).map((route) => tunnelRow(route, servers.find((server) => server.id === route.server_id)));
+    const discovered = (config.tunnels || []).map((route) => tunnelRow(route));
+    const named = (config.named_tunnels || []).map((route) => tunnelRow({ ...route, named: true }));
+    const feedback = el("p", { class: "muted playit-tunnel-feedback", role: "status" });
+    const refreshButton = button([solarIcon("refresh-linear"), "Refresh"], "ghost small", (control) => run(async () => {
+      control.setAttribute("aria-busy", "true");
+      feedback.textContent = "";
+      feedback.classList.remove("error");
+      try {
+        await refresh();
+        if (document.activeElement === document.body) editorRoot?.querySelector('[data-playit-focus="refresh"]')?.focus({ preventScroll: true });
+      } catch (error) {
+        feedback.classList.add("error");
+        feedback.textContent = `Could not refresh tunnels. ${error.message}`;
+      } finally {
+        control.removeAttribute("aria-busy");
+      }
+    }, control));
+    refreshButton.dataset.playitFocus = "refresh";
+    const canAdd = canManageTunnels();
+    const dashboard = config.management_mode === "bonghos" && !canAdd && config.account_mode === "account"
+      ? openPlayitLink("https://playit.gg/account/tunnels", "ghost small", "Edit on") : null;
+    const settings = config.management_mode === "bonghos"
+      ? iconButton("Agent settings", "settings-linear", openAgentSettings, "ghost") : null;
+    if (settings) {
+      settings.dataset.playitFocus = "agent-settings";
+      settings.setAttribute("aria-haspopup", "dialog");
+    }
+    const signOut = config.account_mode === "account"
+      ? iconButton("Log out", "logout-2-linear", logout, "danger") : null;
+    if (signOut) {
+      signOut.dataset.playitFocus = "logout";
+      signOut.setAttribute("aria-haspopup", "dialog");
+    }
+    const showAdd = button(tunnelFormOpen ? "Cancel" : "Add tunnel", tunnelFormOpen ? "ghost small" : "primary small", () => {
+      tunnelFormOpen = !tunnelFormOpen;
+      renderEditor();
+      editorRoot.querySelector(tunnelFormOpen ? "#playit-tunnel-name" : '[data-playit-focus="add-tunnel"]')?.focus();
+    });
+    showAdd.dataset.playitFocus = "add-tunnel";
+    showAdd.setAttribute("aria-expanded", String(tunnelFormOpen));
+    showAdd.setAttribute("aria-controls", "playit-tunnel-form");
+    return el("section", { class: "playit-server-list bot-route-manager", "aria-labelledby": "playit-tunnels-title" },
+      el("div", { class: "bot-group-heading playit-server-list-heading" },
+        el("h3", { class: "playit-section-title", id: "playit-tunnels-title" }, "Connected tunnels"),
+        el("div", { class: "bot-group-heading-actions" }, canAdd ? showAdd : dashboard, refreshButton, settings, signOut)),
+      feedback,
+      canAdd ? tunnelNameForm() : null,
+      el("div", { class: "bot-containers" },
+        named.length || assigned.length || discovered.length ? [...named, ...discovered, ...assigned]
+          : el("div", { class: "bot-container playit-tunnel-row" },
+            el("p", { class: "muted playit-tunnel-empty" }, "No tunnels yet."))));
+  }
+
+  function openAgentSettings(trigger) {
+    let savedName = config.agent_name || "";
+    let edited = false;
+    const save = attachScreenCaption(el("button", {
+      class: "btn icon-button playit-agent-name-save", type: "submit",
+      "aria-label": "Save agent name", disabled: "",
+    }, solarIcon("diskette-linear")), "Save agent name");
+    const refreshSave = () => {
+      const value = name.value.trim();
+      save.disabled = !value || value === savedName || requestPending;
+    };
+    const name = el("input", {
+      id: "playit-agent-name", required: "", maxlength: "100", spellcheck: "false",
+      value: savedName, placeholder: savedName ? "" : "Loading…",
+      oninput: () => { edited = true; refreshSave(); },
+    });
+    const rename = el("form", { class: "field-row playit-agent-name", onsubmit: async (event) => {
+      event.preventDefault();
+      const value = name.value.trim();
+      if (!value || save.disabled) return;
+      await run(async () => {
+        const result = await hostRequest("/agent", "PUT", { name: value });
+        savedName = result.agent_name || value;
+        config.agent_name = savedName;
+        if (name.value.trim() === value) name.value = savedName;
+        toast("Playit agent renamed", "ok");
+      }, save);
+      refreshSave();
+    } }, el("label", { for: name.id }, "Agent name"),
+    el("div", { class: "bot-route-picker" }, name, save));
+    const relink = button([solarIcon("link-linear"), "Relink agent"], "small", (control) => confirmModal("Relink Playit agent",
+      "This disconnects assigned addresses in Bonghos. Your tunnels stay on Playit.gg.",
+      "Relink agent", () => beginClaim(config.account_mode, control, close), true, "link-linear"));
+    const content = el("div", { class: "playit-agent-settings" }, rename,
+      el("div", { class: "playit-agent-details" },
+        config.agent_version ? el("span", { class: "muted" }, `Version ${config.agent_version}`) : null,
+        el("div", { class: "playit-agent-actions" }, relink,
+          config.account_mode === "account" ? openPlayitLink("https://playit.gg/account", "small") : null)));
+    const close = modal("Agent settings", [content], [], () => {
+      if (!trigger.isConnected) {
+        editorRoot?.querySelector('[data-playit-focus="agent-settings"]')?.focus({ preventScroll: true });
+      }
+    }, "playit-agent-modal");
+    hostRequest("/agent").then((result) => {
+      if (name.isConnected && !edited && result.agent_name) {
+        savedName = result.agent_name;
+        name.value = savedName;
+      }
+    }).catch(() => {}).finally(() => {
+      name.placeholder = savedName ? "" : "Name unavailable";
+    });
+  }
+
+  function renderEditor() {
+    if (!editorRoot) return;
+    const focused = editorRoot.contains(document.activeElement) ? document.activeElement.dataset.playitFocus : null;
+    const managedAgent = config.secret_configured && config.management_mode === "bonghos" && !config.claim_pending;
+    const externalAgents = (config.detections || []).filter((agent) => agent?.externally_managed);
+    const switchToManaged = config.secret_configured && config.management_mode === "external" && !config.claim_pending;
+    const offline = managedAgent && config.enabled && !config.agent_online;
+    const external = externalAgents.length || switchToManaged ? el("div", { class: "playit-external-detection" },
+      externalAgents.length ? el("p", { class: "muted" }, "External Playit agent detected.") : null,
+      switchToManaged ? button("Use Bonghos-managed agent", "ghost small",
+        (control) => run(() => savePower(config.enabled, "bonghos"), control))
+        : !managedAgent ? el("p", { class: "muted" }, "Set up the built-in agent to manage tunnels here.") : null) : null;
+    const notice = (config.daemon_available && config.agent_error) || config.notice;
+    const status = powerButton();
+    status.dataset.playitFocus = "power";
+    clearScreenCaption(editorRoot);
+    const content = [
+      el("div", { class: "bot-editor-status playit-editor-status" },
+        el("span", {}, config.enabled && config.secret_configured && !config.claim_pending ? playitState(config) : "Playit status"),
+        el("div", { class: "playit-actions" },
+          offline && config.daemon_available ? iconButton("Restart agent", "restart-linear", (control) => run(() => savePower(true), control)) : null,
+          status)),
+      !config.daemon_available ? el("div", { class: "notice playit-inline-notice" },
+        "Playit agent required. ",
+        el("a", { href: "https://packages.playit.gg/", target: "_blank", rel: "noopener noreferrer" }, "Installation guide")) : null,
+      notice ? el("p", { class: "notice playit-inline-notice", role: "status" }, notice) : null,
+      external, accountPanel(),
+      config.secret_configured && !config.claim_pending ? tunnelList() : null,
+    ];
+    editorRoot.replaceChildren(...content.filter(Boolean));
+    if (focused) editorRoot.querySelector(`[data-playit-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  }
+
+  function openEditor() {
+    if (config.named_tunnels?.some((tunnel) => tunnel.reserved && !tunnel.public_address)) {
+      pollUntil = Date.now() + 90000;
+    }
+    const root = el("div", { class: "playit-editor" });
+    editorRoot = root;
+    renderEditor();
+    modal("Playit.gg", [root], [["Done", "primary", (close) => close()]], () => {
+      if (editorRoot !== root) return;
+      editorRoot = null;
+      syncPolling();
+    }, "playit-editor-modal");
+    syncPolling();
+  }
+
+  function render() {
+    section.replaceChildren(settingsSectionHeading(
       "playit-settings-title", "Playit.gg", "Public game-server access without router port forwarding."),
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "settings-row" },
         el("div", {}, el("h3", {}, "Connection"), el("p", { class: "muted" }, playitState(config))),
         el("div", { class: "connection-status-line" },
-          el("div", { class: "connection-actions" },
-            el("button", { class: "btn", type: "button", onclick: openEditor }, "Edit"), power)))));
-
+          el("div", { class: "connection-actions" }, attachScreenCaption(el("button", { class: "btn icon-button", type: "button",
+            "aria-label": "Edit Playit.gg", onclick: () => {
+            expandedTunnels.clear();
+            changingTunnel = null;
+            tunnelFormOpen = false;
+            tunnelName = "";
+            tunnelType = "minecraft-java";
+            openEditor();
+          } }, solarIcon("pen-new-square-linear")), "Edit"), powerButton())))));
     if (editorRoot?.isConnected) renderEditor();
-    if (config.enabled && config.management_mode === "bonghos" && config.secret_configured && !config.agent_online && !config.agent_error) {
-      queueMicrotask(pollAgent);
-    }
-  };
+  }
 
+  if (config.enabled && config.secret_configured && !config.agent_online) pollUntil = Date.now() + 90000;
   render();
+  queueMicrotask(syncPolling);
   return section;
 }
 
@@ -8331,10 +13286,6 @@ function turnstileSettingsSection(config) {
       secretKey.value = "";
       secretKey.placeholder = saved.secret_configured ? "Configured — leave blank to keep" : "Turnstile secret key";
       status.textContent = saved.secret_configured ? "Secret key configured" : "Secret key not configured";
-      S.turnstile = saved.enabled && saved.secret_configured
-        ? { enabled: true, site_key: saved.site_key }
-        : { enabled: false };
-      clearLoginTurnstileWidget();
       const message = saved.enabled !== previousEnabled
         ? `Login protection ${saved.enabled ? "enabled" : "disabled"}`
         : "Turnstile settings saved";
@@ -8366,8 +13317,8 @@ function turnstileSettingsSection(config) {
         status)),
   ], [["Done", "primary", (close) => close()]], null, "turnstile-editor-modal");
 
-  return el("section", {},
-    securitySectionHead("Login protection", "Block automated sign-in attempts."),
+  return el("section", { class: "settings-page-section", "aria-labelledby": "login-protection-title" },
+    settingsSectionHeading("login-protection-title", "Login protection", "Block automated sign-in attempts across the panel."),
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "settings-row" },
         el("div", {},
@@ -8375,91 +13326,130 @@ function turnstileSettingsSection(config) {
           summaryStatus),
         el("div", { class: "connection-status-line" },
           el("div", { class: "connection-actions" },
-            el("button", { class: "btn", type: "button", onclick: openEditor }, "Edit"), enabled)))));
+            attachScreenCaption(el("button", { class: "btn icon-button", type: "button",
+              "aria-label": "Edit Cloudflare Turnstile", onclick: openEditor }, solarIcon("pen-new-square-linear")), "Edit"), enabled)))));
 }
 
-async function pageSettings(main) {
-  const [version, rawPlayit, rawBots, host] = await Promise.all([
-    api("/version").catch(() => ({ version: "unknown" })),
-    can("playit.manage") ? api("/playit").catch(() => null) : Promise.resolve(null),
-    can("bots.manage") ? api("/bots") : Promise.resolve([]),
-    can("host.view") ? api("/host").catch(() => null) : Promise.resolve(null),
-  ]);
-  const bots = Array.isArray(rawBots) ? rawBots : [];
+function copyAddressButton(address, label) {
+  return el("button", {
+    class: "copy-value mono", type: "button", title: `Copy ${label}`,
+    "aria-label": `Copy ${label} ${address}`,
+    onclick: () => copyText(address, `${label} copied`),
+  }, el("span", {}, address), solarIcon("copy-linear"));
+}
+
+function pageAppearance(main) {
+  const selected = themeChoice();
   const makeThemeButton = (value, label) => el("button", {
-    class: "btn ghost" + (themeChoice() === value ? " active" : ""),
+    class: "btn ghost" + (selected === value ? " active" : ""),
+    type: "button",
+    "aria-pressed": String(selected === value),
     "data-theme-choice": value,
     onclick: () => setTheme(value),
   }, label);
   main.innerHTML = "";
   main.append(
-    pageHeader("Settings", "Appearance, connectivity, integrations, and installation details."),
-    el("section", { class: "settings-page-section", "aria-labelledby": "general-settings-title" },
-      settingsSectionHeading("general-settings-title", "General", "Appearance and local preferences."),
-      el("div", { class: "card" },
+    pageHeader("Appearance", "Choose how Bonghos looks in this browser."),
+    el("div", { class: "card" },
       el("div", { class: "settings-row" },
-        el("div", {}, el("h3", {}, "Theme"), el("p", { class: "muted theme-settings-description" }, "System follows the OS color scheme and reacts to changes.")),
-        el("div", { class: "segmented-choice theme-choice" },
+        el("div", {}, el("h3", {}, "Theme"), el("p", { class: "muted theme-settings-description" }, "System follows your device’s color scheme.")),
+        el("div", { class: "segmented-choice theme-choice", role: "group", "aria-label": "Theme" },
           makeThemeButton("system", "System"),
           makeThemeButton("dark", "Dark"),
-          makeThemeButton("light", "Light"))))),
-    ...(can("playit.manage") && rawPlayit ? [playitSettingsSection(rawPlayit)] : []),
-    ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
-    el("section", { class: "settings-page-section", "aria-labelledby": "about-settings-title" },
-      settingsSectionHeading("about-settings-title", "About", "Installation details and service status."),
-      el("div", { class: "card" },
-      el("div", { class: "settings-row" },
-        el("div", {},
-          el("h3", {}, "Installation"),
-          el("p", { class: "muted" }, "Version and local paths for this Bonghos installation.")),
-        el("dl", { class: "kv" },
-          el("dt", {}, "Version"), el("dd", { class: "mono" }, version.version),
-          host ? el("dt", {}, "Listen address") : null,
-          host ? el("dd", { class: "mono" }, `${host.bind_address}:${host.port}`) : null,
-          host ? el("dt", {}, "Data directory") : null,
-          host ? el("dd", { class: "mono" }, host.home) : null)),
-      host ? el("div", { class: "settings-row" },
-        el("div", {},
-          el("h3", {}, "Services"),
-          el("p", { class: "muted" }, host.systemd
-            ? "The panel and Minecraft run as separate services."
-            : "Bonghos is running without systemd user services.")),
-        el("div", { class: "settings-services" },
-          settingsServiceCard("Bonghos panel", "bonghos.service",
-            "Web UI, API, notification bots, schedules, backups, and monitoring.",
-            host.service_bonghos, host.systemd),
-          settingsServiceCard("Minecraft server", "bonghos-minecraft.service",
-            "Active server pack and Java process.",
-            host.service_minecraft, host.systemd))) : null)),
-    el("footer", { class: "settings-footer" },
-      el("div", { class: "settings-footer-line" }, "Made by ",
-        el("a", {
-          class: "settings-footer-author",
-          href: "https://github.com/Chansovisoth",
-          target: "_blank",
-          rel: "noopener noreferrer",
-        },
-          el("i", { class: "fa fa-github", "aria-hidden": "true" }),
-          "Chansovisoth"),
-        " · Bonghos © 2026."),
-      el("div", { class: "settings-footer-line" },
-        "Open-source software · ",
-        el("a", {
-          href: "https://github.com/Chansovisoth/Bonghos/blob/main/LICENSE",
-          target: "_blank",
-          rel: "noopener noreferrer",
-        }, "GNU AGPL v3 or later"),
-        " · No warranty · ",
-        el("a", {
-          href: "https://github.com/Chansovisoth/Bonghos",
-          target: "_blank",
-          rel: "noopener noreferrer",
-        }, "Source"))));
+          makeThemeButton("light", "Light")))));
 }
 
-// ---------------------------------------------------------------------------
-// activation page (invited users land on /activate/<token>)
-// ---------------------------------------------------------------------------
+function aboutSettingsSection(versionResponse, host, canViewHost) {
+  const repository = "https://github.com/Chansovisoth/Bonghos";
+  const version = configurationValue(versionResponse?.version) || configurationValue(host?.version);
+  const release = version?.split("+", 1)[0];
+  const port = Number(host?.port);
+  const bind = configurationValue(host?.bind_address);
+  const listenAddress = bind && Number.isInteger(port) && port > 0 && port <= 65535
+    ? `${bind.includes(":") ? "[" + bind + "]" : bind}:${port}` : "";
+  const loopbackOnly = !configurationValue(host?.lan_bind_address)
+    && (bind === "localhost" || bind === "::1" || bind?.startsWith("127."));
+  const gameCount = Number.isInteger(host?.running_servers) && host.running_servers >= 0 ? host.running_servers : null;
+  const services = {
+    active: ["Active", "running"], activating: ["Starting", "starting"],
+    deactivating: ["Stopping", "stopping"], inactive: ["Inactive", "stopped"], failed: ["Failed", "crashed"],
+  };
+  const [serviceLabel, serviceTone] = host?.systemd === false ? ["Unmanaged"]
+    : services[host?.service_bonghos_state] || ["Unavailable"];
+  const serviceStatus = (summary = false) => {
+    const label = summary ? `Panel ${serviceLabel.toLowerCase()}` : serviceLabel;
+    return serviceTone ? serverStatusBadge(serviceTone, { label }) : el("span", { class: "muted" }, label);
+  };
+
+  const fact = (label, value, action = null) => el("div", { class: "about-fact" },
+    el("dt", {}, label), el("dd", {}, value ?? el("span", { class: "muted" }, "Unavailable"), action));
+  const technicalFact = (label, raw, fallback = "Unavailable") => {
+    const value = configurationValue(raw);
+    if (!value) return fact(label, el("span", { class: "muted" }, fallback));
+    const action = "Copy " + label[0].toLowerCase() + label.slice(1);
+    // Prefer breaks between path and build components without changing copied text.
+    const parts = value.split(/(?<=[/.+])/).flatMap((part, i) => i ? [el("wbr"), part] : [part]);
+    return fact(label, el("span", { class: "mono" }, parts),
+      attachScreenCaption(el("button", {
+        class: "btn ghost small icon-button about-copy", type: "button", "aria-label": action,
+        onclick: () => copyText(value, label + " copied"),
+      }, solarIcon("copy-linear")), action));
+  };
+  const group = (title, ...rows) => el("section", { class: "about-group" },
+    el("h3", {}, title), el("dl", { class: "about-facts" }, rows));
+  const external = (label, href) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, label);
+
+  return el("section", { class: "settings-page-section", "aria-labelledby": "about-settings-title" },
+    settingsSectionHeading("about-settings-title", "About"),
+    el("div", { class: "about-panel" },
+      el("header", { class: "about-intro" },
+        el("div", { class: "about-brand" }, authBrandLogo(),
+          release ? el("span", { class: "mono muted" }, release) : null),
+        el("p", { class: "muted" }, "Self-hosted game server panel"),
+        host ? el("div", { class: "about-summary" }, serviceStatus(true),
+          gameCount !== null ? el("span", {}, `${gameCount} server${gameCount === 1 ? "" : "s"} running`) : null) : null),
+      el("div", { class: "about-columns" },
+        group("Installation", technicalFact("Build version", version),
+          host ? technicalFact("Data directory", host.home) : null),
+        host ? group("Network", technicalFact("Listen address", listenAddress),
+          technicalFact("Direct LAN address", host.direct_lan_address, loopbackOnly ? "Loopback only" : "Unavailable")) : null),
+      host ? group("Runtime",
+        fact("Panel service", host.systemd === false ? el("span", { class: "muted" }, "None")
+          : configurationValue(host.service_bonghos_name) ? el("span", { class: "mono" }, host.service_bonghos_name) : null),
+        fact("Service status", serviceStatus()),
+        fact("Active game servers", gameCount === null ? null : el("span", { class: "mono" }, gameCount)))
+        : canViewHost ? el("p", { class: "muted about-unavailable" }, "Host details couldn’t be loaded.") : null),
+    el("footer", { class: "settings-footer" },
+      el("div", { class: "settings-footer-line" },
+        external("Release notes", repository + "/releases"), " · ",
+        external("Source", repository), " · ",
+        external("Issues", repository + "/issues"), " · ",
+        external("License", repository + "/blob/main/LICENSE")),
+      el("div", { class: "settings-footer-line settings-footer-author" },
+        el("i", { class: "fa fa-github", "aria-hidden": "true" }), "Made by ",
+        external("Chansovisoth", "https://github.com/Chansovisoth")),
+      el("div", { class: "settings-footer-line" }, `Bonghos © ${new Date().getFullYear()} · GNU AGPL v3`)));
+}
+
+async function pageSettings(main) {
+  const canViewHost = can("host.view");
+  const [version, rawPlayit, rawBots, host, turnstile] = await Promise.all([
+    api("/version").catch(() => null),
+    can("playit.manage") ? api(playitHostPath()).catch(() => null) : Promise.resolve(null),
+    can("bots.manage") ? api("/bots") : Promise.resolve([]),
+    canViewHost ? api("/host?check_lan=1").catch(() => null) : Promise.resolve(null),
+    can("security.manage") ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
+  ]);
+  if (!main.isConnected || S.page !== "settings") return;
+  const bots = Array.isArray(rawBots) ? rawBots : [];
+  main.replaceChildren(
+    pageHeader("Settings", "Manage connectivity, integrations, and security for this Bonghos installation."),
+    ...(can("playit.manage") && rawPlayit ? [playitSettingsSection(rawPlayit)] : []),
+    ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
+    ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
+    aboutSettingsSection(version, host, canViewHost));
+}
+
 function authBrandLogo() {
   const symbol = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   symbol.setAttribute("class", "brand-symbol");
@@ -8480,19 +13470,13 @@ async function invitationApi(path, opts = {}) {
   if (DEMO_MODE) return demoApi(path, opts);
   const method = opts.method || "GET";
   const headers = { ...(opts.headers || {}) };
-  if (method !== "GET") {
-    const csrfResponse = await fetch("/api/auth/csrf", { credentials: "same-origin" });
-    const csrf = await csrfResponse.json();
-    if (!csrfResponse.ok) throw new Error(csrf.error || "Could not start the invitation request.");
-    headers["X-Bonghos-CSRF"] = csrf.csrf;
-  }
   const request = { ...opts, method, headers, credentials: "same-origin" };
   if (opts.json !== undefined) {
     headers["Content-Type"] = "application/json";
     request.body = JSON.stringify(opts.json);
     delete request.json;
   }
-  const response = await fetch("/api" + path, request);
+  const response = await fetchWithCSRF("/api" + path, request);
   let data = null;
   try { data = await response.json(); } catch { /* empty response */ }
   if (!response.ok) throw new Error(data?.error || response.statusText || "Invitation request failed.");
@@ -8750,7 +13734,7 @@ async function activationFlow(token) {
   }
 }
 
-// ---------------------------------------------------------------------------
+
 const activateMatch = location.pathname.match(/^\/activate\/([A-Za-z0-9_-]+)/);
 if (DEMO_MODE && (DEMO_VIEW === "invite" || activateMatch)) activationFlow(DEMO_INVITE_TOKEN);
 else if (activateMatch) activationFlow(activateMatch[1]);
@@ -8759,3 +13743,193 @@ else {
   boot();
 }
 startConnectivityMonitor();
+
+
+function eulaNotice(accepted, projectId = S.selectedServerId || S.activeId) {
+  if (accepted !== false) return null;
+  return el("div", { class: "notice" },
+    "The Minecraft EULA has not been accepted for this project. The server will not start until it is. ",
+    can("server.configuration.manage")
+      ? el("button", { class: "btn", style: "margin-left:8px", onclick: () => showEULADialog(projectId) }, "Review & accept")
+      : "Ask an owner or administrator to review and accept it.");
+}
+
+function refreshEULANotice() {
+  const region = $("#eula-region");
+  if (region) {
+    const notice = eulaNotice(S.status.eula);
+    region.replaceChildren(...(notice ? [notice] : []));
+  }
+}
+
+function hytaleAuthNotice() {
+  const serverId = S.selectedServerId;
+  if (!serverId || S.status.hytale_auth !== "required") return null;
+  const running = S.status.state === "running";
+  const signIn = el("button", { class: "btn", type: "button", onclick: () => showHytaleDeviceDialog(serverId) }, "Sign in");
+  return el("div", { class: "notice hytale-auth-notice" },
+    el("span", {}, el("strong", {}, "Hytale sign-in required. "), "Sign in to enable online play and updates. ",
+      !can("server.console.use") ? "Ask a server operator to sign in." : !running ? "Start the server to sign in." : ""),
+    running && can("server.console.use") ? signIn : null);
+}
+
+const HYTALE_DEVICE_VERIFY = "https://oauth.accounts.hytale.com/oauth2/device/verify";
+
+function clearHytaleDeviceFlow() {
+  const flow = hytaleDeviceFlow;
+  if (!flow) return;
+  hytaleDeviceFlow = null;
+  clearTimeout(flow.timer);
+  flow.code = "";
+  flow.close?.();
+  syncConsoleAuthSubscription();
+}
+
+function setHytaleDevicePhase(flow, phase, message = "") {
+  clearTimeout(flow.timer);
+  flow.phase = phase;
+  flow.message = message;
+  if (phase !== "waiting") flow.code = "";
+  flow.render?.();
+  syncConsoleAuthSubscription();
+}
+
+function receiveHytaleDeviceCode(serverId, line) {
+  const flow = hytaleDeviceFlow;
+  if (!flow || flow.serverId !== serverId || !["requesting", "waiting"].includes(flow.phase)) return;
+  const code = /^(?:\[\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+[A-Z]+\]\s*)?(?:\[AbstractCommand\]\s*)?Enter code:\s*([A-Za-z0-9-]{4,40})$/.exec(line.trim())?.[1];
+  if (!code || code === flow.code) return;
+  flow.code = code;
+  setHytaleDevicePhase(flow, "waiting", "After authorizing in your browser, give Hytale up to a minute to confirm sign-in, even if Console reports a failure.");
+  flow.timer = setTimeout(() => setHytaleDevicePhase(flow, "retry", "This code has expired. Request a new one to try again."), 600_000);
+}
+
+function completeHytaleDeviceFlow(serverId, auth) {
+  const flow = hytaleDeviceFlow;
+  if (flow?.serverId === serverId && auth === "authenticated") {
+    setHytaleDevicePhase(flow, "complete", "Hytale is signed in.");
+    if (!flow.render) clearHytaleDeviceFlow();
+  }
+}
+
+function renderHytaleVerification(code, codeField, actions) {
+  const url = new URL(HYTALE_DEVICE_VERIFY);
+  url.searchParams.set("user_code", code);
+  const verifyLink = (href, label, accessibleLabel, cls) => el("a", {
+    href, class: cls, "aria-label": accessibleLabel, target: "_blank", rel: "noopener noreferrer",
+  }, label);
+  const copy = attachScreenCaption(el("button", {
+    class: "btn icon-button", type: "button", "aria-label": "Copy verification code",
+    onclick: () => copyText(code, "Verification code copied"),
+  }, solarIcon("copy-linear")), "Copy verification code");
+  codeField.append(el("span", { class: "field-label" }, "Verification code"),
+    el("div", { class: "hytale-device-code" }, el("code", {}, code), copy));
+  actions.append(verifyLink(HYTALE_DEVICE_VERIFY, "Manual", "Enter code manually", "btn"),
+    verifyLink(url.href, "Verify", "Verify on Hytale", "btn primary"));
+}
+
+function showHytaleDownload(id) {
+  const field = el("div", { class: "hytale-device-field" });
+  const status = el("p", { class: "muted", role: "status" }, "Preparing the Hytale Downloader…");
+  let timer, previous;
+  const body = el("div", { class: "hytale-dialog-content" }, field, status);
+  const close = modal("Download from Hytale", [
+    body,
+  ], [["Cancel", "ghost", async (dismiss) => {
+    try { await api("/operations/" + id + "/cancel", { method: "POST", json: {} }); dismiss(); }
+    catch (error) { toast(error.message, "err"); }
+  }]], () => { clearTimeout(timer); clearScreenCaption(field); }, "hytale-device-modal hytale-download-modal");
+  const poll = async () => {
+    try {
+      const result = await api("/imports/hytale/" + id, { cache: "no-store" });
+      if (!status.isConnected) return;
+      if (!["queued", "connecting", "awaiting_authorization"].includes(result.stage)) {
+        close();
+        if (result.error) toast(result.error, "err");
+        return;
+      }
+      if (result.code && result.code !== previous) {
+        previous = result.code;
+        status.textContent = "Approve this download in your browser. The server will ask for its own sign-in on first start.";
+        const actions = body.nextElementSibling;
+        clearScreenCaption(field);
+        field.replaceChildren();
+        actions.querySelectorAll("a").forEach(link => link.remove());
+        renderHytaleVerification(result.code, field, actions);
+      }
+    } catch (error) { status.textContent = error.message; }
+    if (status.isConnected) timer = setTimeout(poll, 1200);
+  };
+  void poll();
+}
+
+function showHytaleDeviceDialog(serverId) {
+  if (serverId !== S.selectedServerId || !can("server.console.use")) return;
+  const existing = hytaleDeviceFlow;
+  if (existing?.render) return;
+  const flow = existing?.serverId === serverId ? existing : { serverId, phase: "new" };
+  hytaleDeviceFlow = flow;
+  const codeField = el("div", { class: "hytale-device-field" });
+  const status = el("p", { class: "muted", role: "status" });
+  const body = el("div", { class: "hytale-dialog-content" }, codeField, status);
+  const requestCode = () => {
+    setHytaleDevicePhase(flow, "requesting", "Requesting a verification code…");
+    // The scoped socket processes the protected subscription before the
+    // command, so a fast reply cannot arrive before the popup is listening.
+    if (!wsSend({ action: "console_command", command: "auth login device" })) {
+      setHytaleDevicePhase(flow, "retry", "The console connection is unavailable. Try again once it reconnects.");
+      return;
+    }
+    flow.timer = setTimeout(() => setHytaleDevicePhase(flow, "retry", "Hytale hasn’t sent a code yet. Check whether the server is running and try again."), 15_000);
+  };
+  flow.close = modal("Sign in to Hytale", [body], [], () => {
+    flow.render = null;
+    flow.close = null;
+    if (flow.phase === "complete") clearHytaleDeviceFlow();
+  }, "hytale-device-modal");
+  const actions = body.nextElementSibling;
+  flow.render = () => {
+    const focus = document.activeElement;
+    clearScreenCaption(codeField);
+    codeField.replaceChildren();
+    actions.replaceChildren();
+    status.textContent = flow.message || "";
+    if (flow.phase === "retry") {
+      actions.append(el("button", { class: "btn primary", type: "button", onclick: requestCode }, "Request new code"));
+    } else if (flow.phase === "waiting") {
+      renderHytaleVerification(flow.code, codeField, actions);
+    } else if (flow.phase === "complete") {
+      actions.append(el("button", { class: "btn", type: "button", onclick: flow.close }, "Done"));
+    }
+    if (!focus?.isConnected) (actions.querySelector(".primary, button") || body.parentElement.querySelector(".modal-close")).focus();
+  };
+  if (flow.phase === "new") requestCode();
+  else flow.render();
+}
+
+function hytaleAuthRegion() {
+  return el("div", { id: "hytale-auth-region", "aria-live": "polite" }, hytaleAuthNotice());
+}
+
+function refreshHytaleAuthNotice() {
+  const region = $("#hytale-auth-region");
+  if (region) {
+    const notice = hytaleAuthNotice();
+    region.replaceChildren(...(notice ? [notice] : []));
+  }
+}
+
+function showEULADialog(projectId = S.activeId) {
+  confirmModal("Accept Minecraft EULA",
+    "By accepting you agree to the Minecraft End User License Agreement (https://aka.ms/MinecraftEULA). Bonghos never accepts it silently on your behalf.",
+    "I accept the EULA", async () => {
+
+      try {
+        await api("/configuration/eula?server_id=" + encodeURIComponent(projectId), { method: "POST", json: { accept: true } });
+        if (projectId === S.selectedServerId) S.status.eula = true;
+        toast("EULA accepted", "ok");
+        refreshEULANotice();
+        if (S.page === "configuration") renderPage();
+      } catch (e) { toast(e.message, "err"); }
+    }, false);
+}

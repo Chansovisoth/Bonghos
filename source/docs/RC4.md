@@ -1,8 +1,8 @@
 # Running Bonghos RC4
 
-[Install RC4](../../README.md#install-rc4) · [Open the panel](../../README.md#open-the-panel) · [Release files](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.4)
+[Install RC4](../../README.md#install-bonghos) · [Open the panel](../../README.md#open-the-panel) · [Release files](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.4)
 
-This guide covers **v0.3.0-rc.4**. The examples use the default installation at `~/bonghos`.
+This guide covers **v0.3.0-rc.4**. The examples use the default installation at `~/bonghos`. [Terminal reference](TECHNICAL.md#terminal-reference)
 
 ## Before you install
 
@@ -59,6 +59,8 @@ After moving an installation, run `./setup.sh --repair --home /new/path/bonghos`
 ## Update Bonghos
 
 Check the target [release notes](https://github.com/Chansovisoth/Bonghos/releases) for migration steps. Back up the installation first. Test the upgrade on a copy, especially when moving from a single-server version. Stop all games and close any foreground panel before updating.
+
+If the older panel uses a custom backup directory, use that version’s `bonghos backup storage move` command to move the archives back to `BONGHOS_HOME/backups` before upgrading. The installer checks for this setting before stopping services.
 
 **Installed from a tag or ZIP?** Extract the new source into a fresh directory. From that directory run the following command. It installs the version in that folder.
 

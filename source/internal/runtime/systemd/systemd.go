@@ -1,5 +1,4 @@
-// Package systemd generates and manages the Bonghos systemd user
-// services. Normal operation never requires root; lingering is only ever
+// Package systemd generates and manages Bonghos systemd user services. Normal operation never requires root; lingering is only ever
 // explained, never enabled silently.
 package systemd
 
@@ -9,13 +8,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 const (
 	ServiceControlPlane = "bonghos.service"
-	ServiceMinecraft    = "bonghos-minecraft.service"
 	ServicePlayit       = "bonghos-playit.service"
+	ServiceMinecraft    = "bonghos-minecraft.service"
+	ServerTemplate      = "bonghos-server@.service"
 )
 
 // unitDir returns ~/.config/systemd/user.
@@ -27,124 +28,91 @@ func unitDir() (string, error) {
 	return filepath.Join(home, ".config", "systemd", "user"), nil
 }
 
-// unitQuote returns one systemd.syntax quoted value. Besides the usual string
-// escapes, percent signs must be doubled so paths are not interpreted as unit
-// specifiers. This keeps custom Bonghos homes with spaces or percent signs
-// valid in Environment, WorkingDirectory and ExecStart directives.
-func unitQuote(value string) string {
-	value = strings.NewReplacer(
-		`\`, `\\`,
-		`"`, `\"`,
-		`%`, `%%`,
-		"\n", `\n`,
-		"\r", `\r`,
-		"\t", `\t`,
-	).Replace(value)
-	return `"` + value + `"`
-}
-
-// unitPath escapes a path used by a scalar directive such as
-// WorkingDirectory. Unlike ExecStart, systemd retains surrounding quotes for
-// this directive, so whitespace and control bytes use \xNN escapes instead.
-func unitPath(value string) string {
-	var b strings.Builder
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		switch {
-		case c == '%':
-			b.WriteString("%%")
-		case c <= ' ' || c == '\\' || c == '"':
-			fmt.Fprintf(&b, `\x%02x`, c)
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
-}
-
 // ControlPlaneUnit renders bonghos.service for the given runtime root.
+func unitArgument(s string) string {
+	return strconv.Quote(strings.ReplaceAll(s, "%", "%%"))
+}
+
 func ControlPlaneUnit(bonghosHome, binPath string) string {
 	return fmt.Sprintf(`[Unit]
-Description=Bonghos Minecraft Hosting Control Panel
+Description=Bonghos Game Server Control Panel
 After=network.target
 
 [Service]
 Type=exec
 Environment=%s
 WorkingDirectory=%s
-ExecStart=%s --home %s serve
-Restart=always
+ExecStart=:%s --home %s serve
+Restart=on-failure
 RestartSec=5s
-NoNewPrivileges=yes
-PrivateTmp=yes
-RestrictSUIDSGID=yes
+NoNewPrivileges=true
 
 [Install]
 WantedBy=default.target
-`, unitQuote("BONGHOS_HOME="+bonghosHome), unitPath(bonghosHome), unitQuote(binPath), unitQuote(bonghosHome))
+`, unitArgument("BONGHOS_HOME="+bonghosHome), strings.ReplaceAll(bonghosHome, "%", "%%"), unitArgument(binPath), unitArgument(bonghosHome))
 }
 
-// MinecraftUnit renders bonghos-minecraft.service. Deliberately no [Install]
+func ServerUnit(id int64) string { return fmt.Sprintf("bonghos-server@%d.service", id) }
+
+// SupervisorUnit renders the template for server instances. Deliberately no [Install]
 // section: the control plane starts it on demand / after validating autostart,
-// so the Minecraft service is never unconditionally enabled at boot.
-func MinecraftUnit(bonghosHome, binPath string, gracefulStopSeconds int) string {
+// so the game service is never unconditionally enabled at boot.
+func SupervisorUnit(bonghosHome, binPath string, gracefulStopSeconds int) string {
 	return fmt.Sprintf(`[Unit]
-Description=Bonghos Minecraft Supervisor
+Description=Bonghos Supervisor %%i
+StartLimitIntervalSec=120
+StartLimitBurst=4
 After=network.target
 
 [Service]
 Type=exec
 Environment=%s
 WorkingDirectory=%s
-ExecStart=%s --home %s supervisor
+ExecStart=:%s --home %s supervisor --server %%i
 Restart=on-failure
 RestartSec=5s
-KillMode=control-group
+KillMode=mixed
 TimeoutStopSec=%d
-NoNewPrivileges=yes
-RestrictSUIDSGID=yes
+NoNewPrivileges=true
 
 # No [Install] section on purpose: started on demand by the Bonghos control
-# plane, which validates the active project and prevents duplicate starts.
-`, unitQuote("BONGHOS_HOME="+bonghosHome), unitPath(bonghosHome), unitQuote(binPath), unitQuote(bonghosHome), gracefulStopSeconds+30)
+# plane, which validates the server and prevents duplicate starts.
+`, unitArgument("BONGHOS_HOME="+bonghosHome), strings.ReplaceAll(bonghosHome, "%", "%%"), unitArgument(binPath), unitArgument(bonghosHome), gracefulStopSeconds+30)
 }
 
-// PlayitUnit renders the optional Playit daemon service. It is installed but
-// not enabled; linking an agent starts it on demand, and the control panel can
-// start it again after reboot when Playit remains enabled.
-func PlayitUnit(bonghosHome, binPath string) string {
+// PlayitUnit renders the on-demand service for the shared host agent.
+func PlayitUnit(home, bin string) string {
 	return fmt.Sprintf(`[Unit]
 Description=Bonghos Managed Playit.gg Agent
 After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=exec
 Environment=%s
 WorkingDirectory=%s
-ExecStart=%s --home %s playit-agent
+ExecStart=:%s --home %s playit-agent
 Restart=always
 RestartSec=5s
-NoNewPrivileges=yes
-PrivateTmp=yes
-RestrictSUIDSGID=yes
-
-`, unitQuote("BONGHOS_HOME="+bonghosHome), unitPath(bonghosHome), unitQuote(binPath), unitQuote(bonghosHome))
+NoNewPrivileges=true
+`, unitArgument("BONGHOS_HOME="+home), strings.ReplaceAll(home, "%", "%%"), unitArgument(bin), unitArgument(home))
 }
 
 // Available reports whether a systemd user manager is reachable.
 func Available() bool {
+	if os.Getenv("BONGHOS_NO_SYSTEMD") == "1" {
+		return false
+	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return false
 	}
-	cmd := exec.Command("systemctl", "--user", "is-system-running")
-	out, _ := cmd.CombinedOutput()
-	s := strings.TrimSpace(string(out))
-	return s != "" && s != "offline" && !strings.Contains(s, "Failed to connect")
+	return exec.Command("systemctl", "--user", "show-environment").Run() == nil
 }
 
-// Install writes all unit files and reloads the user daemon.
+// Install writes both unit files and reloads the user daemon.
 func Install(bonghosHome string, gracefulStopSeconds int) error {
+	if !filepath.IsAbs(bonghosHome) || strings.TrimSpace(bonghosHome) != bonghosHome || strings.ContainsAny(bonghosHome, "\r\n") {
+		return errors.New("Bonghos home is not a valid systemd working directory")
+	}
 	dir, err := unitDir()
 	if err != nil {
 		return err
@@ -160,28 +128,53 @@ func Install(bonghosHome string, gracefulStopSeconds int) error {
 		[]byte(ControlPlaneUnit(bonghosHome, binPath)), 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, ServiceMinecraft),
-		[]byte(MinecraftUnit(bonghosHome, binPath, gracefulStopSeconds)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ServerTemplate),
+		[]byte(SupervisorUnit(bonghosHome, binPath, gracefulStopSeconds)), 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, ServicePlayit),
-		[]byte(PlayitUnit(bonghosHome, binPath)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ServicePlayit), []byte(PlayitUnit(bonghosHome, binPath)), 0o644); err != nil {
 		return err
 	}
 	return DaemonReload()
+}
+
+// CheckHome prevents one installation from operating a different home's unit
+// when both homes have the same numeric server ID.
+func CheckHome(unit, home string) error {
+	out, err := exec.Command("systemctl", "--user", "show", "--property=WorkingDirectory", "--value", unit).Output()
+	if err != nil {
+		return fmt.Errorf("could not inspect %s: %w", unit, err)
+	}
+	path := strings.TrimSuffix(string(out), "\n")
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%s is not configured for %s; run bonghos service repair", unit, home)
+	}
+	actual, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("%s is not configured for %s; run bonghos service repair", unit, home)
+	}
+	want, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return err
+	}
+	if actual != want {
+		return fmt.Errorf("%s belongs to a different Bonghos home", unit)
+	}
+	return nil
 }
 
 func DaemonReload() error {
 	return run("systemctl", "--user", "daemon-reload")
 }
 
-// Repair regenerates all units (after BONGHOS_HOME moves) then reloads.
+// Repair regenerates both units (after BONGHOS_HOME moves) then reloads.
 func Repair(bonghosHome string, gracefulStopSeconds int) error {
 	return Install(bonghosHome, gracefulStopSeconds)
 }
 
-// Uninstall stops and removes all unit files (data is untouched).
+// Uninstall stops and removes both unit files (data is untouched).
 func Uninstall() error {
+	run("systemctl", "--user", "stop", "bonghos-server@*.service")
 	run("systemctl", "--user", "stop", ServiceMinecraft)
 	run("systemctl", "--user", "stop", ServicePlayit)
 	run("systemctl", "--user", "stop", ServiceControlPlane)
@@ -193,10 +186,18 @@ func Uninstall() error {
 	os.Remove(filepath.Join(dir, ServiceControlPlane))
 	os.Remove(filepath.Join(dir, ServiceMinecraft))
 	os.Remove(filepath.Join(dir, ServicePlayit))
+	os.Remove(filepath.Join(dir, ServerTemplate))
 	return DaemonReload()
 }
 
 // Start / Stop / Enable / Status wrappers -------------------------------------
+
+func Kill(unit string) error {
+	if err := run("systemctl", "--user", "kill", "--signal=KILL", unit); err != nil {
+		return err
+	}
+	return Stop(unit)
+}
 
 func Start(unit string) error   { return run("systemctl", "--user", "start", unit) }
 func Stop(unit string) error    { return run("systemctl", "--user", "stop", unit) }
@@ -204,34 +205,53 @@ func Restart(unit string) error { return run("systemctl", "--user", "restart", u
 func Enable(unit string) error  { return run("systemctl", "--user", "enable", unit) }
 func Disable(unit string) error { return run("systemctl", "--user", "disable", unit) }
 
-// Logs returns recent journal entries, or follows them until interrupted.
-func Logs(unit string, follow bool) error {
-	args := []string{"--user", "-u", unit, "--no-pager", "-n", "100"}
+// LoadedServers lists the supervisor units known to the current user manager.
+func LoadedServers() ([]string, error) {
+	cmd := exec.Command("systemctl", "--user", "list-units", "--all", "--type=service",
+		"--no-legend", "--plain", "--no-pager", "bonghos-server@*.service")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("list loaded game services: %w", err)
+	}
+	var units []string
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		unit := fields[0]
+		idStr, ok := strings.CutPrefix(unit, "bonghos-server@")
+		if !ok {
+			continue
+		}
+		id, err := strconv.ParseInt(strings.TrimSuffix(idStr, ".service"), 10, 64)
+		if err == nil && id > 0 && unit == ServerUnit(id) {
+			units = append(units, unit)
+		}
+	}
+	return units, nil
+}
+
+func Logs(unit string, lines int, follow bool) error {
+	args := []string{"--user", "--unit", unit, "--lines", strconv.Itoa(lines), "--no-pager"}
 	if follow {
 		args = append(args, "--follow")
 	}
 	cmd := exec.Command("journalctl", args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
 
 // IsActive reports whether a unit is currently active.
 func IsActive(unit string) bool {
-	return State(unit) == "active"
+	out, _ := exec.Command("systemctl", "--user", "is-active", unit).CombinedOutput()
+	return strings.TrimSpace(string(out)) == "active"
 }
 
-// State returns the concise systemd activity state used by the API and Web UI.
-// is-active intentionally exits non-zero for useful states such as inactive
-// and failed, so preserve its output instead of treating that as an error.
+// State reports the short systemd service state.
 func State(unit string) string {
-	out, _ := exec.Command("systemctl", "--user", "is-active", unit).CombinedOutput()
-	state := strings.TrimSpace(string(out))
-	if state == "" {
-		return "unknown"
-	}
-	return state
+	out, _ := exec.Command("systemctl", "--user", "is-active", unit).Output()
+	return strings.TrimSpace(string(out))
 }
 
 // Status returns human-readable unit status text.
@@ -257,18 +277,4 @@ func LingerHint() (string, error) {
 		return "", errors.New("cannot determine username")
 	}
 	return "sudo loginctl enable-linger " + u, nil
-}
-
-// LingerEnabled reports whether the current user's systemd manager is allowed
-// to start at boot and remain available without an interactive login session.
-func LingerEnabled() (bool, error) {
-	u := os.Getenv("USER")
-	if u == "" {
-		return false, errors.New("cannot determine username")
-	}
-	out, err := exec.Command("loginctl", "show-user", u, "--property=Linger", "--value").CombinedOutput()
-	if err != nil {
-		return false, fmt.Errorf("checking linger for %s: %w: %s", u, err, strings.TrimSpace(string(out)))
-	}
-	return strings.TrimSpace(string(out)) == "yes", nil
 }

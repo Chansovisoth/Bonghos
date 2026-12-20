@@ -4,36 +4,33 @@ package minecraft
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+
+	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
 // ----- startup script detection ---------------------------------------------
 
 var knownStartupNames = map[string]int{
-	"run.sh": 90, "start.sh": 85, "server.sh": 85, "launch.sh": 85,
-	"startserver.sh": 85, "start-server.sh": 85, "minecraft.sh": 85,
-	"server-start.sh": 80,
-	"start.bat":       85, "run.bat": 90, "server.bat": 85, "launch.bat": 85,
-	"startserver.bat": 85, "start-server.bat": 85,
-	"start.cmd": 85, "run.cmd": 90,
+	"run.sh": 90, "start.sh": 85, "startserver.sh": 85,
+	"server-start.sh": 80, "start-server.sh": 80,
 }
 
 var (
-	reJavaCmd     = regexp.MustCompile(`(?im)\bjava(?:\.exe)?\b|\$JAVA|"?\$\{?JAVA|%JAVA(?:_HOME)?%`)
-	reArgFileRef  = regexp.MustCompile(`@["']?([^\s"']+)`)
+	reJavaCmd     = regexp.MustCompile(`(?m)\bjava\b|\$JAVA|"?\$\{?JAVA`)
+	reUnixArgs    = regexp.MustCompile(`@(user_jvm_args\.txt|libraries/[^\s"']*unix_args\.txt)`)
 	reForge       = regexp.MustCompile(`(?i)forge|neoforge`)
-	reForgePath   = regexp.MustCompile(`(?i)libraries/net/minecraftforge|files\.minecraftforge\.net|forge-[^/\s"']*installer|FORGE_INSTALLER_URL`)
-	reNeoForge    = regexp.MustCompile(`(?i)libraries/net/neoforged|maven\.neoforged\.net|neoforge-[^/\s"']*installer|NEOFORGE_VERSION`)
 	reFabric      = regexp.MustCompile(`(?i)fabric-server|fabric_installer|fabric\.jar`)
 	reQuilt       = regexp.MustCompile(`(?i)quilt`)
 	reSourced     = regexp.MustCompile(`(?m)^\s*(?:\.|source)\s+([^\s;]+)`)
 	reInteractive = regexp.MustCompile(`(?m)^\s*(read\s+-[nprs]|read\s+-r\s+-p|pause\b)|Press any key`)
-	reModloader   = regexp.MustCompile(`(?mi)^\s*MODLOADER\s*=\s*["']?([A-Za-z]+)`)
 )
 
 // StartupCandidate is a ranked launch-script candidate.
@@ -78,8 +75,7 @@ func DetectStartupScripts(root string, maxDepth int) ([]StartupCandidate, error)
 				return nil // reject links escaping the project
 			}
 		}
-		name := strings.ToLower(info.Name())
-		if !strings.HasSuffix(name, ".sh") && knownStartupNames[name] == 0 {
+		if !strings.HasSuffix(info.Name(), ".sh") {
 			return nil
 		}
 		c := inspectScript(rootAbs, rel)
@@ -96,50 +92,36 @@ func DetectStartupScripts(root string, maxDepth int) ([]StartupCandidate, error)
 }
 
 func inspectScript(root, rel string) *StartupCandidate {
-	data, err := os.ReadFile(filepath.Join(root, rel))
-	if err != nil || len(data) > 1<<20 {
+	data, err := security.ReadRegular(root, rel, 1<<20)
+	if err != nil {
 		return nil
 	}
 	body := string(data)
 	c := StartupCandidate{Path: filepath.ToSlash(rel)}
-	if base := strings.ToLower(filepath.Base(rel)); knownStartupNames[base] > 0 {
+	if base := filepath.Base(rel); knownStartupNames[base] > 0 {
 		c.Score += knownStartupNames[base]
 	}
 	if reJavaCmd.MatchString(body) {
 		c.HasJava = true
 		c.Score += 40
 	}
-	if m := reArgFileRef.FindStringSubmatch(body); m != nil {
+	if m := reUnixArgs.FindStringSubmatch(body); m != nil {
 		c.UsesArgFile = m[1]
 		c.Score += 20
 	}
-	if modloader := declaredModloader(root, body); modloader != "" {
-		c.Modloader = modloader
-		c.Score += 10
-	} else {
-		uncommented := stripShellComments(body)
-		switch {
-		case reForge.MatchString(uncommented):
-			forge := reForgePath.MatchString(uncommented)
-			neoforge := reNeoForge.MatchString(uncommented)
-			switch {
-			case neoforge && !forge:
-				c.Modloader = "neoforge"
-			case forge && !neoforge:
-				c.Modloader = "forge"
-			case strings.Contains(strings.ToLower(uncommented), "neoforge") && !strings.Contains(strings.ToLower(uncommented), "minecraftforge"):
-				c.Modloader = "neoforge"
-			default:
-				c.Modloader = "forge"
-			}
-			c.Score += 10
-		case reFabric.MatchString(uncommented):
-			c.Modloader = "fabric"
-			c.Score += 10
-		case reQuilt.MatchString(uncommented):
-			c.Modloader = "quilt"
-			c.Score += 10
+	switch {
+	case reForge.MatchString(body):
+		c.Modloader = "forge"
+		if strings.Contains(strings.ToLower(body), "neoforge") {
+			c.Modloader = "neoforge"
 		}
+		c.Score += 10
+	case reFabric.MatchString(body):
+		c.Modloader = "fabric"
+		c.Score += 10
+	case reQuilt.MatchString(body):
+		c.Modloader = "quilt"
+		c.Score += 10
 	}
 	// interactive prompt detection with file:line reporting
 	for i, line := range strings.Split(body, "\n") {
@@ -150,61 +132,16 @@ func inspectScript(root, rel string) *StartupCandidate {
 	}
 	// follow sourced scripts one level for java hints
 	for _, m := range reSourced.FindAllStringSubmatch(body, 5) {
-		sub := filepath.Join(root, filepath.Dir(rel), strings.Trim(m[1], `"'`))
-		if resolved, err := filepath.EvalSymlinks(sub); err == nil &&
-			strings.HasPrefix(resolved, root+string(filepath.Separator)) {
-			if sd, err := os.ReadFile(resolved); err == nil && reJavaCmd.Match(sd) {
-				c.HasJava = true
-				c.Score += 10
-			}
+		sub := filepath.Join(filepath.Dir(rel), strings.Trim(m[1], `"'`))
+		if sd, err := security.ReadRegular(root, sub, 1<<20); err == nil && reJavaCmd.Match(sd) {
+			c.HasJava = true
+			c.Score += 10
 		}
 	}
 	if c.Score == 0 {
 		return nil
 	}
 	return &c
-}
-
-func declaredModloader(root, body string) string {
-	if m := reModloader.FindStringSubmatch(body); m != nil {
-		return normalizeModloader(m[1])
-	}
-	for _, name := range []string{"variables.txt"} {
-		data, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil || len(data) > 1<<20 {
-			continue
-		}
-		if m := reModloader.FindStringSubmatch(string(data)); m != nil {
-			return normalizeModloader(m[1])
-		}
-	}
-	return ""
-}
-
-func normalizeModloader(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "neoforge":
-		return "neoforge"
-	case "forge":
-		return "forge"
-	case "fabric", "legacyfabric":
-		return "fabric"
-	case "quilt":
-		return "quilt"
-	default:
-		return ""
-	}
-}
-
-func stripShellComments(body string) string {
-	var lines []string
-	for _, line := range strings.Split(body, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		lines = append(lines, line)
-	}
-	return strings.Join(lines, "\n")
 }
 
 // PatchInteractive rewrites known interactive patterns to non-blocking forms.
@@ -232,45 +169,14 @@ var jvmVarNames = []string{
 	"XMS", "XMX", "MIN_RAM", "MAX_RAM", "MIN_MEMORY", "MAX_MEMORY", "MEMORY", "RAM",
 }
 
-// jvmConfigFileNames is ordered from the most explicit, pack-author-owned
-// configuration to increasingly generic conventions. Generic names are only
-// considered at the project root or beside the selected startup script.
-var jvmConfigFileNames = []string{
-	"user_jvm_args.txt",
-	"variables.txt",
-	"jvm_args.txt",
-	"jvm-args.txt",
-	"jvm.args",
-	"java_args.txt",
-	"java-args.txt",
-	"java.args",
-	"args.txt",
-	"flags.txt",
-	".env",
-}
-
-var generatedJVMArgFileNames = []string{
-	"user_jvm_args.txt",
-	"jvm_args.txt",
-	"jvm-args.txt",
-	"jvm.args",
-	"java_args.txt",
-	"java-args.txt",
-	"java.args",
-	"args.txt",
-	"flags.txt",
-}
-
 var (
 	// Match only the memory value itself. A greedy \S+ swallows a trailing
 	// quote in JAVA_ARGS="-Xmx4G -Xms4G", so rewriting the value corrupted
 	// the shell assignment and the new setting never took effect.
 	reXms      = regexp.MustCompile(`-Xms(\d+[kKmMgGtT]?)`)
 	reXmx      = regexp.MustCompile(`-Xmx(\d+[kKmMgGtT]?)`)
-	reAssign   = regexp.MustCompile(`(?mi)^\s*(?:(?:export|set)\s+)?["']?([A-Z_][A-Z0-9_]*)\s*=\s*["']?([^"'\r\n#]*)`)
+	reAssign   = regexp.MustCompile(`(?m)^\s*(?:export\s+)?([A-Z_]+)=["']?([^"'\n#]*)`)
 	memValueRE = regexp.MustCompile(`^\d+[kKmMgG]?$`)
-	reXmsValue = regexp.MustCompile(`(?i)(^\s*(?:(?:export|set)\s+)?["']?(?:XMS|MIN_RAM|MIN_MEMORY)\s*=\s*["']?)(\d+[kKmMgGtT]?)(.*$)`)
-	reXmxValue = regexp.MustCompile(`(?i)(^\s*(?:(?:export|set)\s+)?["']?(?:XMX|MAX_RAM|MAX_MEMORY|MEMORY|RAM)\s*=\s*["']?)(\d+[kKmMgGtT]?)(.*$)`)
 )
 
 // JVMConfig describes detected JVM memory settings and their source.
@@ -298,7 +204,7 @@ func detectOwningVariable(root, startupRel string) *JVMConfig {
 			continue
 		}
 		for _, m := range reAssign.FindAllStringSubmatch(string(data), -1) {
-			name, value := strings.ToUpper(m[1]), strings.TrimSpace(m[2])
+			name, value := m[1], strings.TrimSpace(m[2])
 			if !contains(jvmVarNames, name) {
 				continue
 			}
@@ -308,7 +214,7 @@ func detectOwningVariable(root, startupRel string) *JVMConfig {
 			// Only take over when an argument file would otherwise win and
 			// that file is regenerated; otherwise the normal order applies.
 			generated := false
-			for _, af := range generatedJVMArgFileNames {
+			for _, af := range []string{"user_jvm_args.txt", "jvm_args.txt", "java_args.txt"} {
 				if _, err := os.Stat(filepath.Join(root, af)); err != nil {
 					continue
 				}
@@ -338,27 +244,7 @@ func detectOwningVariable(root, startupRel string) *JVMConfig {
 // ServerPackCreator packs do exactly this: variables.txt holds JAVA_ARGS and
 // start.sh regenerates user_jvm_args.txt from it on every run.
 var generatedArgFile = regexp.MustCompile(
-	`(?mi)(?:>>?|\btee\b)\s*"?[^"\n]*?(user_jvm_args\.txt|jvm[_-]args\.txt|jvm\.args|java[_-]args\.txt|java\.args|args\.txt|flags\.txt)`)
-
-// generatedFileNotice matches comments that explicitly describe one file as
-// generated. Keep the filename tied to the warning phrase: a script commonly
-// says it reads variables.txt near a separate warning that user_jvm_args.txt
-// is regenerated, and treating those unrelated mentions as one statement
-// incorrectly makes the authoritative variables file read-only.
-func generatedFileNotice(body, base string) bool {
-	name := regexp.QuoteMeta(strings.ToLower(base))
-	patterns := []string{
-		`(?im)(?:do not|don't)\s+edit\s+["']?` + name,
-		`(?im)(?:regenerat\w*|overwrit\w*|replac\w*)\s+["']?` + name,
-		`(?im)["']?` + name + `["']?\s+(?:is|gets?|will(?:\s+be)?|is\s+being)\s+(?:regenerat\w*|overwrit\w*|replac\w*)`,
-	}
-	for _, pattern := range patterns {
-		if regexp.MustCompile(pattern).MatchString(body) {
-			return true
-		}
-	}
-	return false
-}
+	`(?m)(?:>>?|\btee\b)\s*"?[^"\n]*?(user_jvm_args\.txt|jvm_args\.txt|java_args\.txt)`)
 
 // argFileIsGenerated reports whether the startup script (or a script it
 // sources) rewrites the given argument file at launch.
@@ -374,12 +260,16 @@ func argFileIsGenerated(root, startupRel, argFile string) bool {
 		}
 		body := string(data)
 		for _, m := range generatedArgFile.FindAllStringSubmatch(body, -1) {
-			if strings.EqualFold(m[1], base) {
+			if m[1] == base {
 				return true
 			}
 		}
 		// Some packs say so in a comment rather than in obvious redirection.
-		if generatedFileNotice(body, base) {
+		lower := strings.ToLower(body)
+		if strings.Contains(lower, strings.ToLower(base)) &&
+			(strings.Contains(lower, "regenerat") || strings.Contains(lower, "overwrit") ||
+				strings.Contains(lower, "do not edit") || strings.Contains(lower, "don't edit") ||
+				strings.Contains(lower, "will be replaced")) {
 			return true
 		}
 	}
@@ -399,98 +289,13 @@ func scriptFamily(root, startupRel string) []string {
 	}
 	// ServerPackCreator keeps its settings beside the script even when the
 	// script reads it without a `source` line.
-	for _, known := range []string{"variables.txt", ".env", "settings.cfg"} {
+	for _, known := range []string{"variables.txt", "settings.cfg"} {
 		cand := filepath.ToSlash(filepath.Join(filepath.Dir(startupRel), known))
 		if _, err := os.Stat(filepath.Join(root, cand)); err == nil {
 			files = append(files, cand)
 		}
 	}
 	return files
-}
-
-func isInternalJVMArgFile(rel string) bool {
-	clean := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "./"))
-	if !strings.HasPrefix(clean, "libraries/") {
-		return false
-	}
-	switch filepath.Base(clean) {
-	case "unix_args.txt", "win_args.txt", "args.txt":
-		return true
-	default:
-		return false
-	}
-}
-
-func jvmConfigCandidates(root, startupRel string) []string {
-	var candidates []string
-	seen := map[string]bool{}
-	add := func(rel string) {
-		rel = filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
-		if rel == "." || filepath.IsAbs(rel) || strings.HasPrefix(rel, "../") || seen[rel] {
-			return
-		}
-		seen[rel] = true
-		candidates = append(candidates, rel)
-	}
-
-	if startupRel != "" {
-		if data, err := os.ReadFile(filepath.Join(root, startupRel)); err == nil {
-			for _, m := range reArgFileRef.FindAllStringSubmatch(string(data), -1) {
-				add(m[1])
-			}
-		}
-	}
-	for _, name := range jvmConfigFileNames {
-		add(name)
-	}
-	if dir := filepath.ToSlash(filepath.Dir(startupRel)); startupRel != "" && dir != "." {
-		for _, name := range jvmConfigFileNames {
-			add(filepath.Join(dir, name))
-		}
-	}
-	return candidates
-}
-
-func detectedJVMConfigInFile(rel, body string) *JVMConfig {
-	cfg := &JVMConfig{SourceFile: filepath.ToSlash(rel), SourceKind: "variable", Editable: true}
-	for _, m := range reAssign.FindAllStringSubmatch(body, -1) {
-		name, value := strings.ToUpper(m[1]), strings.TrimSpace(m[2])
-		if !contains(jvmVarNames, name) {
-			continue
-		}
-		part := &JVMConfig{}
-		parseJVMArgs(value, part)
-		if part.Xms == "" && memValueRE.MatchString(value) &&
-			(name == "XMS" || name == "MIN_RAM" || name == "MIN_MEMORY") {
-			part.Xms = value
-		}
-		if part.Xmx == "" && memValueRE.MatchString(value) &&
-			(name == "XMX" || name == "MAX_RAM" || name == "MAX_MEMORY" || name == "MEMORY" || name == "RAM") {
-			part.Xmx = value
-		}
-		if part.Xms != "" {
-			cfg.Xms = part.Xms
-		}
-		if part.Xmx != "" {
-			cfg.Xmx = part.Xmx
-		}
-		if part.ExtraArgs != "" {
-			cfg.ExtraArgs = strings.TrimSpace(cfg.ExtraArgs + " " + part.ExtraArgs)
-		}
-		if cfg.Variable == "" && (part.Xms != "" || part.Xmx != "" || part.ExtraArgs != "") {
-			cfg.Variable = name
-		}
-	}
-	if cfg.Xms != "" || cfg.Xmx != "" || cfg.ExtraArgs != "" {
-		return cfg
-	}
-
-	cfg.SourceKind = "arg_file"
-	parseJVMArgs(stripShellComments(body), cfg)
-	if cfg.Xms != "" || cfg.Xmx != "" || cfg.ExtraArgs != "" {
-		return cfg
-	}
-	return nil
 }
 
 // DetectJVMConfig inspects the selected startup script, sourced files and
@@ -504,31 +309,31 @@ func DetectJVMConfig(root, startupRel string) (*JVMConfig, error) {
 		return cfg, nil
 	}
 
-	// Priority 1: referenced and conventional JVM configuration files. Files
-	// under libraries/** are pack internals, even when the startup script uses
-	// Java's @argfile syntax to reference them.
-	for _, af := range jvmConfigCandidates(root, startupRel) {
-		if isInternalJVMArgFile(af) {
-			continue
+	// Priority 1: dedicated JVM argument files.
+	argFiles := []string{"user_jvm_args.txt", "jvm_args.txt", "java_args.txt"}
+	// include any @file references from the startup script
+	if startupRel != "" {
+		if data, err := os.ReadFile(filepath.Join(root, startupRel)); err == nil {
+			for _, m := range reUnixArgs.FindAllStringSubmatch(string(data), 3) {
+				argFiles = append([]string{m[1]}, argFiles...)
+			}
 		}
+	}
+	for _, af := range argFiles {
 		p := filepath.Join(root, af)
 		if resolved, err := filepath.EvalSymlinks(p); err == nil {
 			rootAbs, _ := filepath.EvalSymlinks(root)
-			within, relErr := filepath.Rel(rootAbs, resolved)
-			if relErr != nil || filepath.IsAbs(within) || within == ".." || strings.HasPrefix(within, ".."+string(filepath.Separator)) {
-				continue
-			}
-			if info, err := os.Stat(resolved); err != nil || info.IsDir() || info.Size() > 1<<20 {
+			if !strings.HasPrefix(resolved, rootAbs+string(filepath.Separator)) {
 				continue
 			}
 			data, err := os.ReadFile(resolved)
 			if err != nil {
 				continue
 			}
-			cfg := detectedJVMConfigInFile(af, string(data))
-			if cfg == nil {
-				continue
+			cfg := &JVMConfig{
+				SourceFile: filepath.ToSlash(af), SourceKind: "arg_file", Editable: true,
 			}
+			parseJVMArgs(string(data), cfg)
 			if argFileIsGenerated(root, startupRel, af) {
 				// Nothing better was found, so report it, but do not let the
 				// panel write to a file the pack rewrites at launch.
@@ -536,21 +341,50 @@ func DetectJVMConfig(root, startupRel string) (*JVMConfig, error) {
 				cfg.Note = "This file is regenerated by the startup script on every run, " +
 					"so changes made here are lost. Edit the launch settings the script reads instead."
 			}
+			// unix_args.txt from Forge installers is pack-owned; editing xms/xmx
+			// there is still safe line-wise, but user_jvm_args.txt is preferred.
 			return cfg, nil
 		}
 	}
 	// Priority 2: variable assignment inside the startup script or sourced files.
 	if startupRel != "" {
-		for _, f := range scriptFamily(root, startupRel) {
+		files := []string{startupRel}
+		if data, err := os.ReadFile(filepath.Join(root, startupRel)); err == nil {
+			for _, m := range reSourced.FindAllStringSubmatch(string(data), 5) {
+				files = append(files, filepath.ToSlash(filepath.Join(filepath.Dir(startupRel), strings.Trim(m[1], `"'`))))
+			}
+		}
+		for _, f := range files {
 			data, err := os.ReadFile(filepath.Join(root, f))
 			if err != nil {
 				continue
 			}
-			if cfg := detectedJVMConfigInFile(f, string(data)); cfg != nil {
-				if cfg.SourceKind == "arg_file" {
-					cfg.SourceKind = "script"
-					cfg.Editable = false
+			body := string(data)
+			for _, m := range reAssign.FindAllStringSubmatch(body, -1) {
+				name, value := m[1], strings.TrimSpace(m[2])
+				if !contains(jvmVarNames, name) {
+					continue
 				}
+				cfg := &JVMConfig{
+					SourceFile: f, SourceKind: "variable", Variable: name, Editable: true,
+				}
+				parseJVMArgs(value, cfg)
+				if cfg.Xms == "" && memValueRE.MatchString(value) &&
+					(name == "XMS" || name == "MIN_RAM" || name == "MIN_MEMORY") {
+					cfg.Xms = value
+				}
+				if cfg.Xmx == "" && memValueRE.MatchString(value) &&
+					(name == "XMX" || name == "MAX_RAM" || name == "MAX_MEMORY" || name == "MEMORY" || name == "RAM") {
+					cfg.Xmx = value
+				}
+				if cfg.Xms != "" || cfg.Xmx != "" || cfg.ExtraArgs != "" {
+					return cfg, nil
+				}
+			}
+			// raw -Xms/-Xmx inside the script
+			if reXms.MatchString(body) || reXmx.MatchString(body) {
+				cfg := &JVMConfig{SourceFile: f, SourceKind: "script", Editable: false}
+				parseJVMArgs(body, cfg)
 				return cfg, nil
 			}
 		}
@@ -618,17 +452,6 @@ func UpdateJVMArgFile(content, xms, xmx string) string {
 			updated = reXmx.ReplaceAllString(updated, "-Xmx"+xmx)
 			replacedXmx = true
 		}
-		// variables.txt and .env commonly store the two limits as separate
-		// assignments instead of embedding -Xms/-Xmx in JAVA_ARGS. Preserve
-		// the assignment syntax and closing quotes while replacing the value.
-		if reXmsValue.MatchString(updated) && xms != "" {
-			updated = reXmsValue.ReplaceAllString(updated, "${1}"+xms+"${3}")
-			replacedXms = true
-		}
-		if reXmxValue.MatchString(updated) && xmx != "" {
-			updated = reXmxValue.ReplaceAllString(updated, "${1}"+xmx+"${3}")
-			replacedXmx = true
-		}
 		lines[i] = updated
 	}
 	if !replacedXms && xms != "" {
@@ -642,11 +465,11 @@ func UpdateJVMArgFile(content, xms, xmx string) string {
 
 // ValidateMemory checks Xms <= Xmx and that Xmx leaves headroom for the host.
 func ValidateMemory(xms, xmx string, hostTotalBytes int64) error {
-	msB, err := ParseMemoryBytes(xms)
+	msB, err := parseMem(xms)
 	if err != nil {
 		return fmt.Errorf("invalid Xms: %w", err)
 	}
-	mxB, err := ParseMemoryBytes(xmx)
+	mxB, err := parseMem(xmx)
 	if err != nil {
 		return fmt.Errorf("invalid Xmx: %w", err)
 	}
@@ -667,8 +490,7 @@ func ValidateMemory(xms, xmx string, hostTotalBytes int64) error {
 	return nil
 }
 
-// ParseMemoryBytes converts a JVM memory value such as 512M or 6G to bytes.
-func ParseMemoryBytes(v string) (int64, error) {
+func parseMem(v string) (int64, error) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0, fmt.Errorf("empty value")
@@ -705,21 +527,16 @@ func DiscoverJava() []JavaInstall {
 	seen := map[string]bool{}
 	var out []JavaInstall
 	add := func(p string) {
-		resolved, err := filepath.EvalSymlinks(p)
-		if err != nil || seen[resolved] {
+		java, ok := javaInstallAt(p)
+		if !ok || seen[java.Path] {
 			return
 		}
-		seen[resolved] = true
-		v := javaVersionOf(resolved)
-		if v == "" {
-			return
-		}
-		out = append(out, JavaInstall{Path: resolved, Version: v})
+		seen[java.Path] = true
+		out = append(out, java)
 	}
-	for _, dir := range strings.Split(os.Getenv("PATH"), ":") {
-		p := filepath.Join(dir, "java")
-		if st, err := os.Stat(p); err == nil && st.Mode()&0o111 != 0 {
-			add(p)
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if filepath.IsAbs(dir) {
+			add(filepath.Join(dir, "java"))
 		}
 	}
 	for _, glob := range []string{
@@ -758,8 +575,24 @@ func javaVersionOf(bin string) string {
 	return "unknown"
 }
 
-// ResolveJava maps a java_selection (auto | java | java-17 | /path) to an
-// executable path, or an error listing the discovered options.
+// javaInstallAt reads a host-discovered JDK's version without running it.
+func javaInstallAt(path string) (JavaInstall, bool) {
+	if !filepath.IsAbs(path) || filepath.Base(path) != "java" {
+		return JavaInstall{}, false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || strings.ContainsRune(resolved, os.PathListSeparator) {
+		return JavaInstall{}, false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return JavaInstall{}, false
+	}
+	return JavaInstall{Path: resolved, Version: javaVersionOf(resolved)}, true
+}
+
+// ResolveJava accepts only host-discovered installations, even for a saved
+// absolute path. Project metadata must never expand the set of executables.
 func ResolveJava(selection string) (string, error) {
 	installs := DiscoverJava()
 	switch {
@@ -773,7 +606,9 @@ func ResolveJava(selection string) (string, error) {
 		// prefer the newest version when unambiguous ordering exists
 		best := installs[0]
 		for _, j := range installs[1:] {
-			if j.Version > best.Version {
+			version, _ := strconv.Atoi(j.Version)
+			bestVersion, _ := strconv.Atoi(best.Version)
+			if version > bestVersion {
 				best = j
 			}
 		}
@@ -792,10 +627,16 @@ func ResolveJava(selection string) (string, error) {
 		}
 		return "", fmt.Errorf("Java %s not found; installed: %v", want, installs)
 	default:
-		if st, err := os.Stat(selection); err == nil && st.Mode()&0o111 != 0 {
-			return selection, nil
+		if filepath.IsAbs(selection) {
+			if resolved, err := filepath.EvalSymlinks(selection); err == nil {
+				for _, j := range installs {
+					if resolved == j.Path {
+						return j.Path, nil
+					}
+				}
+			}
 		}
-		return "", fmt.Errorf("java executable %q not found or not executable", selection)
+		return "", errors.New("select a Java installation discovered on the host")
 	}
 }
 

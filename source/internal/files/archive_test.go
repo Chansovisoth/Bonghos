@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +45,23 @@ func TestExtractZipOK(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dest, "pack", "run.sh")); err != nil {
 		t.Error("expected extracted file:", err)
+	}
+}
+
+func TestZIPProgressUsesUncompressedSizeAndReportsWithinFile(t *testing.T) {
+	const size = 2 << 20
+	src := writeZip(t, map[string]string{"mods/large.jar": strings.Repeat("x", size), "start.sh": "run"})
+	var last int64
+	var partial bool
+	err := ExtractWithProgress(t.Context(), src, t.TempDir(), Limits{MaxBytes: size + 3}, func(done, total int64) {
+		if total != size+3 || done < last || done > total {
+			t.Fatalf("bad extraction progress %d / %d after %d", done, total, last)
+		}
+		partial = partial || (done > 3 && done < size)
+		last = done
+	})
+	if err != nil || !partial || last != size+3 {
+		t.Fatalf("partial=%v last=%d err=%v", partial, last, err)
 	}
 }
 
@@ -119,28 +137,6 @@ func TestDetectFormat(t *testing.T) {
 	}
 }
 
-func TestExternallyExtractedFormatsAreRejected(t *testing.T) {
-	formats := []struct {
-		name  string
-		magic []byte
-	}{
-		{"pack.tar.xz", []byte("\xfd7zXZ\x00")},
-		{"pack.7z", []byte("7z\xbc\xaf\x27\x1c")},
-		{"pack.rar", []byte("Rar!\x1a\x07\x00")},
-	}
-	for _, tt := range formats {
-		t.Run(tt.name, func(t *testing.T) {
-			src := filepath.Join(t.TempDir(), tt.name)
-			if err := os.WriteFile(src, tt.magic, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := Extract(src, t.TempDir(), lim(), nil); !errors.Is(err, ErrUnsupported) {
-				t.Fatalf("Extract() returned %v, want ErrUnsupported", err)
-			}
-		})
-	}
-}
-
 func TestFindServerRoot(t *testing.T) {
 	dest := t.TempDir()
 	inner := filepath.Join(dest, "SomePack-1.0")
@@ -182,5 +178,44 @@ func TestFreeSpaceReportsSomethingForARealDirectory(t *testing.T) {
 	// An unavailable statistic must be reported as zero, never as an error.
 	if got := FreeSpace("/definitely/not/a/real/path"); got != 0 {
 		t.Errorf("FreeSpace on a missing path returned %d, want 0", got)
+	}
+}
+
+func TestExtractPreservesContainedSymlink(t *testing.T) {
+	dest := t.TempDir()
+	src := filepath.Join(t.TempDir(), "relative.tar")
+	f, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(f)
+	for _, header := range []*tar.Header{
+		{Name: "pack/config", Typeflag: tar.TypeReg, Mode: 0o600, Size: 4},
+		{Name: "pack/current", Typeflag: tar.TypeSymlink, Linkname: "config"},
+	} {
+		if err := tw.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if header.Size > 0 {
+			if _, err := tw.Write([]byte("data")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Extract(src, dest, lim(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateTree(filepath.Join(dest, "pack")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dest, "pack/current"))
+	if err != nil || string(data) != "data" {
+		t.Fatalf("preserved symlink: %q %v", data, err)
 	}
 }

@@ -15,9 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/download"
 	"github.com/Chansovisoth/Bonghos/internal/files"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/image"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
@@ -25,18 +27,99 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
-const maxImportChunkBytes = 20 << 20 // frontend sends 16 MiB; stay well below proxy caps
+// importSettings contains optional game settings for a server import.
+type importSettings struct {
+	MOTD          string `json:"motd"`
+	Port          string `json:"port"`
+	MaxPlayers    string `json:"max_players"`
+	JavaSelection string `json:"java_selection"`
+}
 
-type chunkedImportDetail struct {
-	Chunked     bool   `json:"chunked"`
-	Filename    string `json:"filename"`
-	DisplayName string `json:"display_name"`
-	Slug        string `json:"slug"`
-	Size        int64  `json:"size"`
+func (s importSettings) validate(serverType string) error {
+	if s == (importSettings{}) {
+		return nil
+	}
+	if serverType == game.Hytale {
+		if s.MOTD != "" || s.MaxPlayers != "" {
+			return errors.New("these settings are not supported for Hytale imports")
+		}
+		if s.Port != "" {
+			port, err := strconv.Atoi(s.Port)
+			if err != nil || port < 1 || port > 65535 {
+				return errors.New("enter a valid Hytale UDP port")
+			}
+		}
+		return nil
+	}
+	if s.JavaSelection != "" || (serverType != "" && serverType != game.ModdedJava) {
+		return errors.New("settings require a modded Java server")
+	}
+	if len(s.MOTD) > 160 || strings.ContainsAny(s.MOTD, "\r\n\x00") {
+		return errors.New("enter a valid MOTD")
+	}
+	for _, value := range []struct {
+		label, text string
+		max         int
+	}{
+		{"game port", s.Port, 65535}, {"max players", s.MaxPlayers, 10000},
+	} {
+		if value.text == "" {
+			continue
+		}
+		n, err := strconv.Atoi(value.text)
+		if err != nil || n < 1 || n > value.max {
+			return fmt.Errorf("enter a valid %s", value.label)
+		}
+	}
+	return nil
+}
+
+func (a *App) validateImportSettings(settings importSettings, serverType string) error {
+	if err := settings.validate(serverType); err != nil {
+		return err
+	}
+	if settings.JavaSelection == "" || settings.JavaSelection == "auto" {
+		return nil
+	}
+	for _, java := range a.hytaleJavaInstallations() {
+		if java.Path == settings.JavaSelection {
+			return nil
+		}
+	}
+	return errors.New("choose an installed Java 25 runtime for Hytale")
+}
+
+func (s importSettings) apply(dir string) error {
+	if s == (importSettings{}) {
+		return nil
+	}
+	name := filepath.Join(dir, "server.properties")
+	if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		if err != nil {
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	for _, property := range []struct{ key, value string }{
+		{"motd", s.MOTD}, {"server-port", s.Port}, {"max-players", s.MaxPlayers},
+	} {
+		if property.value != "" {
+			value := strings.ReplaceAll(property.value, `\`, `\\`)
+			if err := minecraft.WriteProperty(dir, property.key, value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // createProjectForImport validates name+slug and creates the instance row.
-func (a *App) createProjectForImport(displayName, slug, sourceType, sourceHost string) (*instance.Instance, error) {
+func (a *App) createProjectForImport(displayName, slug, sourceType, sourceHost, serverType string) (*instance.Instance, error) {
 	displayName = strings.TrimSpace(displayName)
 	if displayName == "" {
 		return nil, errors.New("a project display name is required")
@@ -47,11 +130,15 @@ func (a *App) createProjectForImport(displayName, slug, sourceType, sourceHost s
 	if err := instance.ValidateSlug(slug); err != nil {
 		return nil, err
 	}
+	p, err := game.Lookup(serverType)
+	if err != nil {
+		return nil, err
+	}
 	inst := &instance.Instance{
 		Slug: slug, DisplayName: displayName,
-		ServerType: "minecraft-java-modded",
+		ServerType: p.ID,
 		SourceType: sourceType, SourceURLHost: sourceHost,
-		ServerDirectory: instance.RelativeDirFor(slug),
+		ServerDirectory: instance.DirectoryFor(p.ID, slug),
 	}
 	if err := a.Instances.Create(inst); err != nil {
 		return nil, err
@@ -71,7 +158,15 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var displayName, slug, filename string
+	var displayName, slug, filename, serverType, uploadKey string
+	var settings importSettings
+	slot, err := a.workSlot(r.Context())
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer slot()
+
 	var op *operations.Operation
 	var uploadDir, archivePath string
 	var written int64
@@ -97,14 +192,39 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 		case "slug":
 			b, _ := io.ReadAll(io.LimitReader(part, 1<<12))
 			slug = string(b)
+		case "server_type":
+			b, _ := io.ReadAll(io.LimitReader(part, 1<<9))
+			serverType = string(b)
+		case "upload_key":
+			b, _ := io.ReadAll(io.LimitReader(part, 33))
+			if _, err := hex.DecodeString(string(b)); len(b) == 32 && err == nil {
+				uploadKey = string(b)
+			}
+		case "settings":
+			b, err := io.ReadAll(io.LimitReader(part, 4097))
+			if err != nil || len(b) > 4096 || json.Unmarshal(b, &settings) != nil {
+				writeErr(w, 400, errors.New("invalid server settings"))
+				return
+			}
 		case "archive":
+			if err := a.validateImportSettings(settings, serverType); err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			if op != nil {
+				a.Operations.Finish(op.ID, "failed", "multiple archive fields")
+				_ = os.RemoveAll(uploadDir)
+				writeErr(w, 400, errors.New("send exactly one archive"))
+				return
+			}
 			filename = filepath.Base(part.FileName())
 			if displayName == "" {
 				writeErr(w, 400, errors.New("display_name must be sent before the archive"))
 				return
 			}
 			op, err = a.Operations.Create("import-upload", 0, u.ID, map[string]string{
-				"filename": filename, "display_name": displayName,
+				"filename": filename, "display_name": displayName, "upload_key": uploadKey,
+				"server_type": serverType,
 			})
 			if err != nil {
 				writeErr(w, 500, err)
@@ -131,6 +251,13 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 			for {
 				n, rerr := part.Read(buf)
 				if n > 0 {
+					if err := files.CheckSpace(uploadDir, int64(n), a.Cfg.FreeSpaceReserveMB<<20); err != nil {
+						_ = dst.Close()
+						a.Operations.Finish(op.ID, "failed", err.Error())
+						_ = os.RemoveAll(uploadDir)
+						writeErr(w, http.StatusInsufficientStorage, err)
+						return
+					}
 					if _, werr := dst.Write(buf[:n]); werr != nil {
 						dst.Close()
 						a.Operations.Finish(op.ID, "failed", werr.Error())
@@ -156,10 +283,11 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if err := dst.Sync(); err == nil {
-				_ = dst.Close()
-			} else {
-				dst.Close()
+			if err := errors.Join(dst.Sync(), dst.Close()); err != nil {
+				a.Operations.Finish(op.ID, "failed", "could not save the uploaded archive")
+				_ = os.RemoveAll(uploadDir)
+				writeErr(w, 500, err)
+				return
 			}
 			a.Operations.Progress(op.ID, written, written)
 			a.Logf("upload complete %s (%d bytes, sha256 %s)", filename, written, hex.EncodeToString(h.Sum(nil)))
@@ -170,8 +298,14 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("no archive received"))
 		return
 	}
+	if err := a.validateImportSettings(settings, serverType); err != nil {
+		a.Operations.Finish(op.ID, "failed", err.Error())
+		_ = os.RemoveAll(uploadDir)
+		writeErr(w, 400, err)
+		return
+	}
 
-	inst, err := a.createProjectForImport(displayName, slug, "archive-upload", "")
+	inst, err := a.createProjectForImport(displayName, slug, "archive-upload", "", serverType)
 	if err != nil {
 		a.Operations.Finish(op.ID, "failed", err.Error())
 		_ = os.RemoveAll(uploadDir)
@@ -180,267 +314,104 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(u.ID, u.Username, "server_upload", inst.Slug, filename, remoteIP(r))
 
-	go a.installArchive(op.ID, inst, archivePath, uploadDir)
-	writeJSON(w, 200, map[string]any{"operation_id": op.ID, "server": inst})
-}
-
-// handleImportUploadStart creates a resumable upload session. Archive bytes
-// are sent separately in small raw chunks so reverse proxies such as
-// Cloudflare never have to accept the entire archive in one request.
-func (a *App) handleImportUploadStart(w http.ResponseWriter, r *http.Request) {
-	u := currentUser(r)
-	var req struct {
-		DisplayName string `json:"display_name"`
-		Slug        string `json:"slug"`
-		Filename    string `json:"filename"`
-		Size        int64  `json:"size"`
-	}
-	if err := readJSON(r, &req, 1<<16); err != nil {
-		writeErr(w, 400, errors.New("invalid upload metadata"))
-		return
-	}
-	req.DisplayName = strings.TrimSpace(req.DisplayName)
-	if req.DisplayName == "" {
-		writeErr(w, 400, errors.New("a project display name is required"))
-		return
-	}
-	if req.Slug == "" {
-		req.Slug = instance.GenerateSlug(req.DisplayName)
-	}
-	if err := instance.ValidateSlug(req.Slug); err != nil {
-		writeErr(w, 400, err)
-		return
-	}
-	req.Filename = filepath.Base(strings.TrimSpace(req.Filename))
-	if req.Filename == "." || req.Filename == "" {
-		writeErr(w, 400, errors.New("an archive filename is required"))
-		return
-	}
-	if req.Size <= 0 || req.Size > a.Cfg.MaxUploadBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, errors.New("archive exceeds the configured upload size"))
-		return
-	}
-
-	detail := chunkedImportDetail{
-		Chunked: true, Filename: req.Filename, DisplayName: req.DisplayName,
-		Slug: req.Slug, Size: req.Size,
-	}
-	op, err := a.Operations.Create("import-upload", 0, u.ID, detail)
-	if err != nil {
-		writeErr(w, 500, err)
-		return
-	}
-	uploadDir := filepath.Join(a.Home, config.DirUploads, op.ID)
-	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
-		a.Operations.Finish(op.ID, operations.StageFailed, err.Error())
-		writeErr(w, 500, err)
-		return
-	}
-	archivePath := filepath.Join(uploadDir, "upload.archive")
-	f, err := os.OpenFile(archivePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		a.Operations.Finish(op.ID, operations.StageFailed, err.Error())
-		_ = os.RemoveAll(uploadDir)
-		writeErr(w, 500, err)
-		return
-	}
-	_ = f.Close()
-	a.Operations.SetStage(op.ID, operations.StageReceivingUpload, "Receiving "+req.Filename)
-	a.Operations.Progress(op.ID, 0, req.Size)
-	writeJSON(w, 201, map[string]any{
-		"operation_id": op.ID,
-		"chunk_size":   16 << 20,
-		"offset":       0,
+	_, _ = a.DB.Exec(`UPDATE operations SET instance_id=? WHERE id=?`, inst.ID, op.ID)
+	a.startArchiveImport(op.ID, func(ctx context.Context) {
+		defer os.RemoveAll(uploadDir)
+		a.installArchive(ctx, op.ID, inst, archivePath, settings)
 	})
-}
-
-func (a *App) chunkedImportOperation(r *http.Request) (*operations.Operation, chunkedImportDetail, error) {
-	var detail chunkedImportDetail
-	op, err := a.Operations.Get(r.PathValue("id"))
-	if err != nil {
-		return nil, detail, errors.New("upload session not found")
-	}
-	if op.Kind != "import-upload" || op.Stage != operations.StageReceivingUpload || op.CreatedBy != currentUser(r).ID {
-		return nil, detail, errors.New("upload session is not active")
-	}
-	if err := json.Unmarshal(op.Detail, &detail); err != nil || !detail.Chunked || detail.Size <= 0 {
-		return nil, detail, errors.New("invalid upload session")
-	}
-	return op, detail, nil
-}
-
-func (a *App) handleImportUploadChunk(w http.ResponseWriter, r *http.Request) {
-	offset, err := strconv.ParseInt(r.Header.Get("X-Bonghos-Upload-Offset"), 10, 64)
-	if err != nil || offset < 0 {
-		writeErr(w, 400, errors.New("valid upload offset required"))
-		return
-	}
-	if r.ContentLength == 0 || r.ContentLength > maxImportChunkBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, errors.New("upload chunk is too large"))
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxImportChunkBytes)
-
-	a.uploadMu.Lock()
-	defer a.uploadMu.Unlock()
-	op, detail, err := a.chunkedImportOperation(r)
-	if err != nil {
-		writeErr(w, 409, err)
-		return
-	}
-	archivePath := filepath.Join(a.Home, config.DirUploads, op.ID, "upload.archive")
-	st, err := os.Stat(archivePath)
-	if err != nil || !st.Mode().IsRegular() {
-		writeErr(w, 409, errors.New("upload session data is missing"))
-		return
-	}
-	if st.Size() != offset {
-		writeJSON(w, 409, map[string]any{"error": "upload offset does not match", "expected_offset": st.Size()})
-		return
-	}
-	if r.ContentLength > 0 && offset+r.ContentLength > detail.Size {
-		writeErr(w, 400, errors.New("chunk exceeds declared archive size"))
-		return
-	}
-
-	dst, err := os.OpenFile(archivePath, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		writeErr(w, 500, err)
-		return
-	}
-	written, copyErr := io.Copy(dst, r.Body)
-	if copyErr == nil && offset+written > detail.Size {
-		copyErr = errors.New("chunk exceeds declared archive size")
-	}
-	if copyErr != nil || written == 0 {
-		_ = dst.Truncate(offset)
-		_ = dst.Close()
-		if copyErr == nil {
-			copyErr = errors.New("empty upload chunk")
-		}
-		writeErr(w, 400, copyErr)
-		return
-	}
-	if err := dst.Sync(); err != nil {
-		_ = dst.Truncate(offset)
-		_ = dst.Close()
-		writeErr(w, 500, err)
-		return
-	}
-	if err := dst.Close(); err != nil {
-		writeErr(w, 500, err)
-		return
-	}
-	next := offset + written
-	a.Operations.Progress(op.ID, next, detail.Size)
-	writeJSON(w, 200, map[string]int64{"offset": next})
-}
-
-func (a *App) handleImportUploadFinish(w http.ResponseWriter, r *http.Request) {
-	a.uploadMu.Lock()
-	op, detail, err := a.chunkedImportOperation(r)
-	if err != nil {
-		a.uploadMu.Unlock()
-		writeErr(w, 409, err)
-		return
-	}
-	uploadDir := filepath.Join(a.Home, config.DirUploads, op.ID)
-	archivePath := filepath.Join(uploadDir, "upload.archive")
-	st, statErr := os.Stat(archivePath)
-	if statErr != nil || !st.Mode().IsRegular() || st.Size() != detail.Size {
-		a.uploadMu.Unlock()
-		writeJSON(w, 409, map[string]any{"error": "upload is incomplete", "expected_size": detail.Size, "received_size": op.BytesProcessed})
-		return
-	}
-	// Move the session out of the receiving stage while holding the same lock
-	// used by chunk writes, preventing a late duplicate chunk from racing the
-	// finalization request.
-	a.Operations.SetStage(op.ID, operations.StageVerifyingDownload, "Verifying archive")
-	a.uploadMu.Unlock()
-
-	inst, err := a.createProjectForImport(detail.DisplayName, detail.Slug, "archive-upload", "")
-	if err != nil {
-		a.Operations.Finish(op.ID, operations.StageFailed, err.Error())
-		_ = os.RemoveAll(uploadDir)
-		writeErr(w, 409, err)
-		return
-	}
-	u := currentUser(r)
-	a.audit(u.ID, u.Username, "server_upload", inst.Slug, detail.Filename, remoteIP(r))
-	a.Logf("chunked upload complete %s (%d bytes)", detail.Filename, detail.Size)
-	go a.installArchive(op.ID, inst, archivePath, uploadDir)
 	writeJSON(w, 200, map[string]any{"operation_id": op.ID, "server": inst})
+}
+
+func (a *App) archiveDownloadOptions() download.Options {
+	opts := download.DefaultOptions()
+	opts.AllowInsecureHTTP = a.Cfg.AllowInsecureHTTPURL
+	opts.TrustedHosts = a.Cfg.TrustedDownloadHosts
+	opts.MaxBytes = a.Cfg.MaxArchiveBytes
+	opts.FreeSpaceReserve = a.Cfg.FreeSpaceReserveMB << 20
+	return opts
+}
+
+func (a *App) fetchServerArchive(ctx context.Context, id, rawURL, dest string) (*download.Result, error) {
+	opts := a.archiveDownloadOptions()
+	opts.WaitForTransfer = func(ctx context.Context) error {
+		return a.Operations.WaitForDownload(ctx, id)
+	}
+	var endDownload func()
+	var last time.Time
+	result, err := download.Fetch(ctx, rawURL, dest, opts, func(done, total int64) {
+		if endDownload == nil {
+			endDownload = a.Operations.BeginDownload(id, "")
+		}
+		if time.Since(last) > 500*time.Millisecond || (total > 0 && done == total) {
+			a.Operations.Progress(id, done, max(total, 0))
+			last = time.Now()
+		}
+	})
+	if endDownload != nil {
+		endDownload()
+	}
+	if err != nil {
+		// Transport errors can contain the complete signed URL.
+		return nil, errors.New("Download failed. Check the URL and the host’s connection.")
+	}
+	a.Operations.SetStage(id, operations.StageVerifyingDownload, "Verifying archive")
+	return result, nil
 }
 
 // handleImportURL starts a server-side download; the Linux host performs it.
 func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
-		URL         string `json:"url"`
-		DisplayName string `json:"display_name"`
-		Slug        string `json:"slug"`
+		URL         string         `json:"url"`
+		DisplayName string         `json:"display_name"`
+		Slug        string         `json:"slug"`
+		ServerType  string         `json:"server_type"`
+		Settings    importSettings `json:"settings"`
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	opts := download.DefaultOptions()
-	opts.AllowInsecureHTTP = a.Cfg.AllowInsecureHTTPURL
-	opts.TrustedHosts = a.Cfg.TrustedDownloadHosts
-	opts.MaxBytes = a.Cfg.MaxArchiveBytes
-	// Without this the downloader falls back to its own default and the
-	// operator's configured reserve is ignored, so a large pack can fill the
-	// filesystem the server itself needs.
-	opts.FreeSpaceReserve = a.Cfg.FreeSpaceReserveMB << 20
-	pu, err := download.ValidateURL(req.URL, opts)
+	if err := a.validateImportSettings(req.Settings, req.ServerType); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	pu, err := download.ValidateURL(req.URL, a.archiveDownloadOptions())
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
 	host := pu.Hostname()
-	inst, err := a.createProjectForImport(req.DisplayName, req.Slug, "direct-url", host)
+	inst, err := a.createProjectForImport(req.DisplayName, req.Slug, "direct-url", host, req.ServerType)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	op, err := a.Operations.Create("import-url", inst.ID, u.ID, map[string]string{
-		"url": download.RedactURL(req.URL), "display_name": inst.DisplayName,
+		"source_host": host, "display_name": inst.DisplayName,
 	})
 	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "url_download_started", inst.Slug, download.RedactURL(req.URL), remoteIP(r))
+	a.audit(u.ID, u.Username, "url_download_started", inst.Slug, host, remoteIP(r))
 
 	// Background: continues after browser disconnect.
-	go func() {
-		ctx, cancel := context.WithCancel(context.Background())
-		unregister := a.Operations.RegisterCancel(op.ID, cancel)
-		defer unregister()
-		defer cancel()
-
+	a.startArchiveImport(op.ID, func(ctx context.Context) {
 		uploadDir := filepath.Join(a.Home, config.DirUploads, op.ID)
+		defer os.RemoveAll(uploadDir)
 		if err := os.MkdirAll(uploadDir, 0o700); err != nil {
 			a.Operations.Finish(op.ID, "failed", err.Error())
 			return
 		}
 		a.Operations.SetStage(op.ID, "connecting", "Connecting to "+host)
-		lastProg := time.Now()
-		res, err := download.Fetch(ctx, req.URL, uploadDir, opts, func(done, tot int64) {
-			if time.Since(lastProg) > 500*time.Millisecond {
-				a.Operations.SetStage(op.ID, "downloading", "")
-				a.Operations.Progress(op.ID, done, tot)
-				lastProg = time.Now()
-			}
-		})
+		res, err := a.fetchServerArchive(ctx, op.ID, req.URL, uploadDir)
 		if err != nil {
-			a.Operations.Finish(op.ID, "failed", err.Error())
-			_ = os.RemoveAll(uploadDir)
+			a.finishArchiveError(ctx, op.ID, err)
 			return
 		}
-		a.Operations.SetStage(op.ID, "verifying_download", "Verifying archive")
-		a.installArchive(op.ID, inst, res.Path, uploadDir)
-	}()
+		a.installArchive(ctx, op.ID, inst, res.Path, req.Settings)
+	})
 	writeJSON(w, 200, map[string]any{"operation_id": op.ID, "server": inst})
 }
 
@@ -448,15 +419,29 @@ func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
-		Path        string `json:"path"`
-		DisplayName string `json:"display_name"`
-		Slug        string `json:"slug"`
+		Path        string         `json:"path"`
+		DisplayName string         `json:"display_name"`
+		Slug        string         `json:"slug"`
+		ServerType  string         `json:"server_type"`
+		Settings    importSettings `json:"settings"`
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	src := filepath.Clean(req.Path)
+	if err := a.validateImportSettings(req.Settings, req.ServerType); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	src, err := filepath.EvalSymlinks(filepath.Clean(req.Path))
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if err := protectInternalStorage(a.Home, src); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
 	st, err := os.Stat(src)
 	if err != nil || !st.Mode().IsRegular() {
 		writeErr(w, 400, errors.New("path is not a readable regular file"))
@@ -466,7 +451,7 @@ func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("archive exceeds the configured maximum size"))
 		return
 	}
-	inst, err := a.createProjectForImport(req.DisplayName, req.Slug, "local-archive", "")
+	inst, err := a.createProjectForImport(req.DisplayName, req.Slug, "local-archive", "", req.ServerType)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -482,23 +467,23 @@ func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 	a.opLog(op.ID, "local archive source: %s", src)
 	a.audit(u.ID, u.Username, "server_import_local", inst.Slug, "", remoteIP(r))
 
-	go func() {
+	a.startArchiveImport(op.ID, func(ctx context.Context) {
 		uploadDir := filepath.Join(a.Home, config.DirUploads, op.ID)
+		defer os.RemoveAll(uploadDir)
 		if err := os.MkdirAll(uploadDir, 0o700); err != nil {
 			a.Operations.Finish(op.ID, "failed", err.Error())
 			return
 		}
 		a.Operations.SetStage(op.ID, "receiving_upload", "Copying archive")
 		dst := filepath.Join(uploadDir, "upload.archive")
-		if err := copyFileProgress(src, dst, func(done, tot int64) {
+		if err := copyFileProgress(ctx, src, dst, a.Cfg.MaxArchiveBytes, a.Cfg.FreeSpaceReserveMB<<20, func(done, tot int64) {
 			a.Operations.Progress(op.ID, done, tot)
 		}); err != nil {
-			a.Operations.Finish(op.ID, "failed", err.Error())
-			_ = os.RemoveAll(uploadDir)
+			a.finishArchiveError(ctx, op.ID, err)
 			return
 		}
-		a.installArchive(op.ID, inst, dst, uploadDir)
-	}()
+		a.installArchive(ctx, op.ID, inst, dst, req.Settings)
+	})
 	writeJSON(w, 200, map[string]any{"operation_id": op.ID, "server": inst})
 }
 
@@ -506,14 +491,20 @@ func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
-		Path        string `json:"path"`
-		DisplayName string `json:"display_name"`
-		Slug        string `json:"slug"`
-		Mode        string `json:"mode"`         // copy | move | link
-		ConfirmLink bool   `json:"confirm_link"` // explicit confirmation for external link
+		Path        string         `json:"path"`
+		DisplayName string         `json:"display_name"`
+		Slug        string         `json:"slug"`
+		ServerType  string         `json:"server_type"`
+		Settings    importSettings `json:"settings"`
+		Mode        string         `json:"mode"`         // copy | move | link
+		ConfirmLink bool           `json:"confirm_link"` // explicit confirmation for external link
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
+		return
+	}
+	if err := a.validateImportSettings(req.Settings, req.ServerType); err != nil {
+		writeErr(w, 400, err)
 		return
 	}
 	src, err := filepath.Abs(filepath.Clean(req.Path))
@@ -535,14 +526,27 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "copy"
 	}
+	if mode == "link" && req.ServerType == game.Hytale && req.Settings.Port != "" {
+		writeErr(w, 400, errors.New("linked Hytale servers use the port configured in their existing folder"))
+		return
+	}
 	if mode == "link" && !req.ConfirmLink {
 		writeErr(w, 400, errors.New("linking an external directory requires explicit confirmation"))
 		return
 	}
-	// Refuse importing from inside the Bonghos system tree.
-	if security.WithinRoot(filepath.Join(a.Home, "system"), resolved) {
-		writeErr(w, 400, errors.New("cannot import from inside the Bonghos system directory"))
+	if mode != "copy" && mode != "move" && mode != "link" {
+		writeErr(w, 400, errors.New("unknown directory import mode"))
 		return
+	}
+	if err := protectInternalStorage(a.Home, resolved); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if req.ServerType == game.Hytale {
+		if err := game.ValidateHytaleInstall(resolved); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
 	}
 
 	// A live server writing into this directory while it is copied, moved or
@@ -563,7 +567,7 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	if mode == "link" {
 		sourceType = "external-directory-link"
 	}
-	inst, err := a.createProjectForImport(req.DisplayName, req.Slug, sourceType, "")
+	inst, err := a.createProjectForImport(req.DisplayName, req.Slug, sourceType, "", req.ServerType)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -579,19 +583,39 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	a.audit(u.ID, u.Username, "server_import_directory", inst.Slug, mode, remoteIP(r))
 
 	go func() {
-		release, err := a.OpLock.Acquire("import")
+		release, err := operations.ServerLock(a.Home, inst.ID)
 		if err != nil {
 			a.Operations.Finish(op.ID, "failed", err.Error())
 			return
 		}
 		defer release()
+		unlockSource, err := a.lockImportSource(resolved, mode)
+		if err != nil {
+			a.Operations.Finish(op.ID, "failed", err.Error())
+			return
+		}
+		defer unlockSource()
 
 		dest := inst.AbsoluteDir(a.Home)
 		switch mode {
 		case "link":
+			unlock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+			if err != nil {
+				a.Operations.Finish(op.ID, "failed", err.Error())
+				return
+			}
+			defer unlock()
 			inst.ServerDirectory = resolved
 			inst.ExternalDirectory = true
-			if err := a.Instances.Update(inst); err != nil {
+			if err := a.checkDirectoryOwnership(inst); err != nil {
+				a.Operations.Finish(op.ID, "failed", err.Error())
+				return
+			}
+			if err := a.recordMount(inst); err != nil {
+				a.Operations.Finish(op.ID, "failed", err.Error())
+				return
+			}
+			if err := a.Instances.SetDirectory(inst); err != nil {
 				a.Operations.Finish(op.ID, "failed", err.Error())
 				return
 			}
@@ -617,24 +641,51 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		a.finishInstall(op.ID, inst)
+		a.finishInstall(op.ID, inst, req.Settings)
 	}()
 	writeJSON(w, 200, map[string]any{"operation_id": op.ID, "server": inst})
 }
 
+// startArchiveImport carries cancellation through download, unpacking and
+// validation, and accounts for the whole operation against the host limit.
+func (a *App) startArchiveImport(id string, run func(context.Context)) {
+	ctx, cancel := context.WithCancel(context.Background())
+	unregister := a.Operations.RegisterCancel(id, cancel)
+	go func() {
+		defer cancel()
+		defer unregister()
+		release, err := a.workSlot(ctx)
+		if err != nil {
+			_ = os.RemoveAll(filepath.Join(a.Home, config.DirUploads, id))
+			a.finishArchiveError(ctx, id, err)
+			return
+		}
+		defer release()
+		run(ctx)
+	}()
+}
+
+func (a *App) finishArchiveError(ctx context.Context, id string, err error) {
+	if ctx.Err() != nil {
+		a.Operations.Finish(id, operations.StageCancelled, "")
+		return
+	}
+	a.Operations.Finish(id, operations.StageFailed, err.Error())
+}
+
 // installArchive validates, extracts and installs an archive into the project.
-func (a *App) installArchive(opID string, inst *instance.Instance, archivePath, cleanupDir string) {
-	release, err := a.OpLock.Acquire("import")
+func (a *App) installArchive(ctx context.Context, opID string, inst *instance.Instance, archivePath string, settings importSettings) {
+	release, err := operations.ServerLock(a.Home, inst.ID)
 	if err != nil {
 		a.Operations.Finish(opID, "failed", err.Error())
 		return
 	}
 	defer release()
-	defer os.RemoveAll(cleanupDir)
-
 	fail := func(err error) {
-		a.Operations.Finish(opID, "failed", err.Error())
-		a.opLog(opID, "import failed: %v", err)
+		a.finishArchiveError(ctx, opID, err)
+		if ctx.Err() == nil {
+			a.opLog(opID, "import failed: %v", err)
+		}
 	}
 
 	a.Operations.SetStage(opID, "verifying_download", "Detecting archive type")
@@ -659,12 +710,10 @@ func (a *App) installArchive(opID string, inst *instance.Instance, archivePath, 
 		MaxFiles:         a.Cfg.MaxArchiveFiles,
 		FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20,
 	}
-	var extracted int64
 	lastProg := time.Now()
-	if err := files.Extract(archivePath, staging, limits, func(n int64) {
-		extracted += n
+	if err := files.ExtractContext(ctx, archivePath, staging, limits, func(n int64) {
 		if time.Since(lastProg) > time.Second {
-			a.Operations.Progress(opID, extracted, 0)
+			a.Operations.Progress(opID, n, 0)
 			lastProg = time.Now()
 		}
 	}); err != nil {
@@ -673,27 +722,37 @@ func (a *App) installArchive(opID string, inst *instance.Instance, archivePath, 
 	}
 
 	a.Operations.SetStage(opID, "detecting_server_root", "Locating server root")
-	root, err := files.FindServerRoot(staging)
-	if err != nil {
-		root = staging
+	p, _ := game.Lookup(inst.ServerType)
+	root := p.Root(staging)
+	if p.ID == game.Hytale {
+		if err := game.ValidateHytaleInstall(root); err != nil {
+			fail(err)
+			return
+		}
 	}
-
-	a.Operations.SetStage(opID, "detecting_startup_script", "Detecting startup script")
-	candidates, _ := minecraft.DetectStartupScripts(root, 3)
-	if len(candidates) > 0 {
-		inst.StartupScript = candidates[0].Path
-		inst.Modloader = candidates[0].Modloader
-	}
-
-	a.Operations.SetStage(opID, "detecting_jvm_configuration", "Detecting JVM configuration")
-	if inst.StartupScript != "" {
-		if jvm, err := minecraft.DetectJVMConfig(root, inst.StartupScript); err == nil && jvm != nil {
-			inst.JVMConfigurationSource = jvm.SourceFile
-			inst.JVMXms = jvm.Xms
-			inst.JVMXmx = jvm.Xmx
+	if p.ID == game.ModdedJava {
+		if found, err := files.FindServerRoot(staging); err == nil {
+			root = found
+		}
+		a.Operations.SetStage(opID, "detecting_startup_script", "Detecting startup script")
+		candidates, _ := minecraft.DetectStartupScripts(root, 3)
+		if len(candidates) > 0 {
+			inst.StartupScript = candidates[0].Path
+			inst.Modloader = candidates[0].Modloader
+		}
+		if inst.StartupScript != "" {
+			if jvm, err := minecraft.DetectJVMConfig(root, inst.StartupScript); err == nil && jvm != nil {
+				inst.JVMConfigurationSource = jvm.SourceFile
+				inst.JVMXms = jvm.Xms
+				inst.JVMXmx = jvm.Xmx
+			}
 		}
 	}
 
+	if err := files.ValidateTree(root); err != nil {
+		fail(err)
+		return
+	}
 	a.Operations.SetStage(opID, "validating_installation", "Validating destination")
 	dest := inst.AbsoluteDir(a.Home)
 	if _, err := os.Stat(dest); err == nil {
@@ -710,6 +769,10 @@ func (a *App) installArchive(opID string, inst *instance.Instance, archivePath, 
 		return
 	}
 
+	if err := ctx.Err(); err != nil {
+		fail(err)
+		return
+	}
 	a.Operations.SetStage(opID, "moving_to_destination", "Installing server files")
 	if err := os.Rename(root, dest); err != nil {
 		if err := files.CopyTree(root, dest); err != nil {
@@ -717,40 +780,79 @@ func (a *App) installArchive(opID string, inst *instance.Instance, archivePath, 
 			return
 		}
 	}
-	a.finishInstall(opID, inst)
+	a.finishInstall(opID, inst, settings)
 }
 
-func (a *App) finishInstall(opID string, inst *instance.Instance) {
+func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...importSettings) {
 	dir := inst.AbsoluteDir(a.Home)
+	p, _ := game.Lookup(inst.ServerType)
+	var settings importSettings
+	if len(overrides) > 0 {
+		settings = overrides[0]
+	}
+	if p.ID == game.ModdedJava {
+		if err := settings.apply(dir); err != nil {
+			a.Operations.Finish(opID, "failed", "could not apply server settings: "+err.Error())
+			return
+		}
+	}
 	// Re-run detection against final location.
-	if inst.StartupScript == "" {
+	if inst.ServerType == game.ModdedJava && inst.StartupScript == "" {
 		if cands, _ := minecraft.DetectStartupScripts(dir, 3); len(cands) > 0 {
 			inst.StartupScript = cands[0].Path
 			inst.Modloader = cands[0].Modloader
 		}
 	}
-	if props, err := minecraft.ReadProperties(dir); err == nil {
-		_ = props // versions unavailable from properties; left for detection
+	if inst.ServerType == game.ModdedJava {
+		a.fillModpackVersions(inst)
 	}
-	if meta, err := minecraft.DetectServerMetadata(dir); err == nil {
-		if meta.MinecraftVersion != "" {
-			inst.MinecraftVersion = meta.MinecraftVersion
+	if p.ID != game.ModdedJava {
+		if err := p.Prepare(dir); err != nil {
+			a.Operations.Finish(opID, "failed", err.Error())
+			return
 		}
-		if meta.Modloader != "" {
-			inst.Modloader = meta.Modloader
+	}
+	if p.ID == game.Hytale {
+		if settings.Port != "" {
+			if err := minecraft.WritePropertyFile(dir, "hytale-network.properties", "port", settings.Port); err != nil {
+				a.Operations.Finish(opID, "failed", "could not save the Hytale UDP port: "+err.Error())
+				return
+			}
 		}
-		if meta.ModloaderVersion != "" {
-			inst.ModloaderVersion = meta.ModloaderVersion
+		if settings.JavaSelection != "" && settings.JavaSelection != "auto" {
+			inst.JavaSelection = settings.JavaSelection
+		} else if inst.JavaSelection == "auto" || inst.JavaSelection == "" {
+			if _, err := minecraft.ResolveJava("java-25"); err != nil {
+				if java := a.hytaleJavaInstallations(); len(java) > 0 {
+					inst.JavaSelection = java[0].Path
+				}
+			}
 		}
 	}
 	if err := a.Instances.Update(inst); err != nil {
 		a.Operations.Finish(opID, "failed", err.Error())
 		return
 	}
-	// Select as active if nothing is active yet.
-	if activeID, _ := a.Instances.ActiveID(); activeID == 0 {
-		_ = a.Instances.SetActive(inst.ID)
+	a.reportInstalled(opID, inst)
+}
+
+func (a *App) fillModpackVersions(inst *instance.Instance) {
+	if inst.ServerType != game.ModdedJava || (inst.MinecraftVersion != "" && inst.ModloaderVersion != "") {
+		return
 	}
+	pack := minecraft.DetectModpackMetadata(inst.AbsoluteDir(a.Home), inst.StartupScript, inst.Modloader)
+	if inst.MinecraftVersion == "" {
+		inst.MinecraftVersion = pack.MinecraftVersion
+	}
+	if inst.ModloaderVersion == "" {
+		inst.Modloader = pack.Modloader
+		inst.ModloaderVersion = pack.ModloaderVersion
+	}
+}
+
+func (a *App) reportInstalled(opID string, inst *instance.Instance) {
+	// Select as active if nothing is active yet.
+	_ = a.Instances.SetDefaultIfEmpty(inst.ID)
 	a.Operations.SetStage(opID, "completed", "Ready")
 	a.Operations.Finish(opID, "completed", "")
 	a.Hub.Broadcast("servers", "installed", inst)
@@ -768,8 +870,8 @@ func (a *App) opLog(opID, format string, args ...any) {
 	fmt.Fprintf(f, format+"\n", args...)
 }
 
-func copyFileProgress(src, dst string, progress func(done, total int64)) error {
-	in, err := os.Open(src)
+func copyFileProgress(ctx context.Context, src, dst string, maxBytes, reserve int64, progress func(done, total int64)) error {
+	in, err := security.OpenRegular(filepath.Dir(src), filepath.Base(src))
 	if err != nil {
 		return err
 	}
@@ -782,14 +884,26 @@ func copyFileProgress(src, dst string, progress func(done, total int64)) error {
 	if err != nil {
 		return err
 	}
+	defer out.Close()
+	if progress != nil {
+		progress(0, st.Size())
+	}
 	buf := make([]byte, 1<<20)
 	var done int64
 	last := time.Now()
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n, rerr := in.Read(buf)
 		if n > 0 {
+			if maxBytes > 0 && int64(n) > maxBytes-done {
+				return errors.New("archive exceeds the configured maximum size")
+			}
+			if err := files.CheckSpace(filepath.Dir(dst), int64(n), reserve); err != nil {
+				return err
+			}
 			if _, werr := out.Write(buf[:n]); werr != nil {
-				out.Close()
 				return werr
 			}
 			done += int64(n)
@@ -802,11 +916,16 @@ func copyFileProgress(src, dst string, progress func(done, total int64)) error {
 			break
 		}
 		if rerr != nil {
-			out.Close()
 			return rerr
 		}
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	if progress != nil {
+		progress(done, st.Size())
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -815,26 +934,31 @@ func copyFileProgress(src, dst string, progress func(done, total int64)) error {
 
 func (a *App) handleOperationList(w http.ResponseWriter, r *http.Request) {
 	activeOnly := r.URL.Query().Get("active") == "true"
-	ops, err := a.Operations.List(activeOnly)
+	var id int64
+	if r.PathValue("serverID") != "" {
+		id = a.requestServerID(r)
+	}
+	ops, err := a.Operations.ListFor(id, activeOnly)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
-	writeJSON(w, 200, ops)
+	u := currentUser(r)
+	canManage := a.hasPermission(u.Role, authorization.PermImportManage)
+	out := make([]operations.Operation, 0, len(ops))
+	for _, op := range ops {
+		out = append(out, op.ForViewer(canManage))
+	}
+	writeJSON(w, 200, out)
 }
 
 func (a *App) handleOperationCancel(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	id := r.PathValue("id")
-	if op, err := a.Operations.Get(id); err == nil && op.Kind == "import-upload" && op.Stage == operations.StageReceivingUpload {
-		var detail chunkedImportDetail
-		if json.Unmarshal(op.Detail, &detail) == nil && detail.Chunked {
-			a.uploadMu.Lock()
-			_ = os.RemoveAll(filepath.Join(a.Home, config.DirUploads, id))
-			a.Operations.Finish(id, operations.StageCancelled, "")
-			a.uploadMu.Unlock()
-			a.audit(u.ID, u.Username, "import_cancelled", id, "", remoteIP(r))
-			writeJSON(w, 200, map[string]bool{"ok": true})
+	if r.PathValue("serverID") != "" {
+		op, err := a.Operations.Get(id)
+		if err != nil || op.InstanceID != a.requestServerID(r) {
+			writeErr(w, 404, errors.New("operation not found for this server"))
 			return
 		}
 	}
@@ -844,6 +968,32 @@ func (a *App) handleOperationCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(u.ID, u.Username, "import_cancelled", id, "", remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) handleOperationDownload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	op, err := a.Operations.Get(id)
+	if err != nil || (r.PathValue("serverID") != "" && op.InstanceID != a.requestServerID(r)) {
+		writeErr(w, http.StatusNotFound, errors.New("operation not found"))
+		return
+	}
+	var req struct {
+		Paused *bool `json:"paused"`
+	}
+	if err := readJSON(r, &req, 1<<12); err != nil || req.Paused == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("specify whether the download should be paused"))
+		return
+	}
+	if err := a.Operations.SetDownloadPaused(id, *req.Paused); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	op, err = a.Operations.Get(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, errors.New("operation not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, op.ForViewer(true))
 }
 
 // ---------------------------------------------------------------------------
@@ -856,25 +1006,34 @@ func (a *App) handleIconGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	p := filepath.Join(inst.AbsoluteDir(a.Home), "server-icon.png")
-	if !security.WithinRoot(inst.AbsoluteDir(a.Home), p) {
-		writeErr(w, 400, errors.New("invalid icon path"))
+	if err := a.checkStorage(inst); err != nil {
+		http.NotFound(w, r)
 		return
 	}
-	st, err := os.Stat(p)
+	file, err := security.OpenRegular(inst.AbsoluteDir(a.Home), "server-icon.png")
 	if err != nil {
-		http.Error(w, "no icon", 404)
+		http.NotFound(w, r)
 		return
 	}
-	etag := fmt.Sprintf(`"%d-%d-%d"`, st.Size(), st.ModTime().Unix(), inst.IconRevision)
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
+	defer file.Close()
+	st, err := file.Stat()
+	if err != nil || st.Size() > image.MaxUploadBytes {
+		http.NotFound(w, r)
+		return
+	}
+	var magic [8]byte
+	if _, err := io.ReadFull(file, magic[:]); err != nil || string(magic[:]) != "\x89PNG\r\n\x1a\n" {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "private, max-age=60")
-	http.ServeFile(w, r, p)
+	w.Header().Set("ETag", fmt.Sprintf(`"%d-%d-%d"`, st.Size(), st.ModTime().UnixNano(), inst.IconRevision))
+	w.Header().Set("Cache-Control", "private, no-cache")
+	http.ServeContent(w, r, "server-icon.png", st.ModTime(), file)
 }
 
 func (a *App) handleIconUpload(w http.ResponseWriter, r *http.Request) {
@@ -882,6 +1041,16 @@ func (a *App) handleIconUpload(w http.ResponseWriter, r *http.Request) {
 	inst, err := a.pathInstance(r)
 	if err != nil {
 		writeErr(w, 404, err)
+		return
+	}
+	release, err := operations.ServerLock(a.Home, inst.ID)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer release()
+	if err := a.checkStorage(inst); err != nil {
+		writeErr(w, 409, err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, image.MaxUploadBytes+1<<16)
@@ -926,6 +1095,16 @@ func (a *App) handleIconDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
+	release, err := operations.ServerLock(a.Home, inst.ID)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer release()
+	if err := a.checkStorage(inst); err != nil {
+		writeErr(w, 409, err)
+		return
+	}
 	p := filepath.Join(inst.AbsoluteDir(a.Home), "server-icon.png")
 	_ = os.Remove(p)
 	inst.IconRevision++
@@ -937,7 +1116,7 @@ func (a *App) handleIconDelete(w http.ResponseWriter, r *http.Request) {
 // ImportDirectoryCLI copies an existing server directory into Bonghos from the
 // command line. It reuses the same validation, locking and detection path as
 // the Web UI import, but runs synchronously so the CLI can report the result.
-func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir string) (*instance.Instance, error) {
+func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir, serverType string) (*instance.Instance, error) {
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, fmt.Errorf("cannot resolve %s: %w", dir, err)
@@ -946,11 +1125,18 @@ func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir str
 	if err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("not a directory: %s", dir)
 	}
-	if security.WithinRoot(filepath.Join(a.Home, "system"), resolved) {
-		return nil, errors.New("cannot import from inside the Bonghos system directory")
+	unlockSource, err := a.lockImportSource(resolved, "copy")
+	if err != nil {
+		return nil, err
+	}
+	defer unlockSource()
+	if serverType == game.Hytale {
+		if err := game.ValidateHytaleInstall(resolved); err != nil {
+			return nil, err
+		}
 	}
 
-	inst, err := a.createProjectForImport(displayName, slug, "existing-directory", "")
+	inst, err := a.createProjectForImport(displayName, slug, "existing-directory", "", serverType)
 	if err != nil {
 		return nil, err
 	}
@@ -962,7 +1148,7 @@ func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir str
 	}
 	a.opLog(op.ID, "existing directory source: %s (mode copy, via CLI)", resolved)
 
-	release, err := a.OpLock.Acquire("import")
+	release, err := operations.ServerLock(a.Home, inst.ID)
 	if err != nil {
 		a.Operations.Finish(op.ID, "failed", err.Error())
 		return nil, err

@@ -24,31 +24,34 @@ func ValidRole(r Role) bool {
 type Permission string
 
 const (
-	PermServerView      Permission = "server.view"
-	PermPerformanceView Permission = "server.performance.view"
-	PermPerformanceTest Permission = "server.performance.test"
-	PermServerStart     Permission = "server.start"
-	PermServerStop      Permission = "server.stop"
-	PermServerRestart   Permission = "server.restart"
-	PermServerForceStop Permission = "server.force_stop"
-	PermConsoleView     Permission = "server.console.view"
-	PermConsoleUse      Permission = "server.console.use"
-	PermPlayersView     Permission = "server.players.view"
-	PermPlayersManage   Permission = "server.players.manage"
-	PermFilesManage     Permission = "server.files.manage"
-	PermConfigManage    Permission = "server.configuration.manage"
-	PermIconManage      Permission = "server.icon.manage"
-	PermImportManage    Permission = "server.import.manage"
-	PermBackupsView     Permission = "server.backups.view"
-	PermBackupsCreate   Permission = "server.backups.create"
-	PermBackupsRestore  Permission = "server.backups.restore"
-	PermSchedulesManage Permission = "server.schedules.manage"
-	PermActivityView    Permission = "activity.view"
-	PermUsersManage     Permission = "users.manage"
-	PermRolesManage     Permission = "roles.manage"
-	PermPlayitManage    Permission = "playit.manage"
-	PermBotsManage      Permission = "bots.manage"
-	PermHostView        Permission = "host.view"
+	PermServerView        Permission = "server.view"
+	PermPerformanceView   Permission = "server.performance.view"
+	PermPerformanceTest   Permission = "server.performance.test"
+	PermServerStart       Permission = "server.start"
+	PermServerStop        Permission = "server.stop"
+	PermServerRestart     Permission = "server.restart"
+	PermServerForceStop   Permission = "server.force_stop"
+	PermConsoleView       Permission = "server.console.view"
+	PermConsoleUse        Permission = "server.console.use"
+	PermPlayersView       Permission = "server.players.view"
+	PermPlayersManage     Permission = "server.players.manage"
+	PermFilesManage       Permission = "server.files.manage"
+	PermConfigManage      Permission = "server.configuration.manage"
+	PermIconManage        Permission = "server.icon.manage"
+	PermImportManage      Permission = "server.import.manage"
+	PermBackupsView       Permission = "server.backups.view"
+	PermBackupsCreate     Permission = "server.backups.create"
+	PermBackupsRestore    Permission = "server.backups.restore"
+	PermSchedulesManage   Permission = "server.schedules.manage"
+	PermActivityView      Permission = "activity.view"
+	PermUsersManage       Permission = "users.manage"
+	PermRolesManage       Permission = "roles.manage"
+	PermPlayitManage      Permission = "playit.manage"
+	PermBotsManage        Permission = "bots.manage"
+	PermHostView          Permission = "host.view"
+	PermHostManage        Permission = "host.manage"
+	PermSecurityManage    Permission = "security.manage"
+	PermPortabilityManage Permission = "portability.manage"
 )
 
 // PermissionDefinition is the authoritative permission catalog consumed by
@@ -69,27 +72,30 @@ var permissionCatalog = []PermissionDefinition{
 	{PermServerView, "Access", "View server", "See Overview, Servers, and live status.", nil, viewAssignableRoles},
 	{PermPerformanceView, "Access", "View performance", "Open machine and Java performance telemetry.", []Permission{PermServerView}, viewAssignableRoles},
 	{PermPerformanceTest, "Access", "Test internet speed", "Run a manual bandwidth test that can temporarily affect connected players.", []Permission{PermPerformanceView}, actionAssignableRoles},
-	{PermServerStart, "Lifecycle", "Start server", "Start the active Minecraft server.", []Permission{PermServerView}, actionAssignableRoles},
+	{PermServerStart, "Lifecycle", "Start server", "Start the selected game server.", []Permission{PermServerView}, actionAssignableRoles},
 	{PermServerStop, "Lifecycle", "Stop server", "Request a clean server shutdown.", []Permission{PermServerView}, actionAssignableRoles},
 	{PermServerRestart, "Lifecycle", "Restart server", "Stop and start the active server.", []Permission{PermServerView}, actionAssignableRoles},
 	{PermServerForceStop, "Lifecycle", "Force stop server", "Immediately terminate a stuck server process.", []Permission{PermServerView}, actionAssignableRoles},
 	{PermConsoleView, "Console and players", "View console", "Read server console output.", []Permission{PermServerView}, viewAssignableRoles},
-	{PermConsoleUse, "Console and players", "Use console", "Send unrestricted Minecraft server commands.", []Permission{PermConsoleView}, actionAssignableRoles},
+	{PermConsoleUse, "Console and players", "Use console", "Send unrestricted game commands, including commands added by plugins. Grant only to trusted operators.", []Permission{PermConsoleView}, actionAssignableRoles},
 	{PermPlayersView, "Console and players", "View players", "See online and known players.", []Permission{PermServerView}, viewAssignableRoles},
 	{PermPlayersManage, "Console and players", "Manage players", "Kick, ban, whitelist, or grant operator access to players.", []Permission{PermPlayersView}, actionAssignableRoles},
-	{PermFilesManage, "Server files and configuration", "Manage files", "Read, upload, edit, move, and delete project files.", []Permission{PermServerView}, actionAssignableRoles},
-	{PermConfigManage, "Server files and configuration", "Manage configuration", "Change launch settings and server properties.", []Permission{PermServerView}, actionAssignableRoles},
+	{PermFilesManage, "Server files and configuration", "Manage files", "Change project files, including software that runs as the service account.", []Permission{PermServerView}, actionAssignableRoles},
+	{PermConfigManage, "Server files and configuration", "Manage configuration", "Change server properties and select which project startup script runs.", []Permission{PermServerView}, actionAssignableRoles},
 	{PermIconManage, "Server files and configuration", "Manage server icons", "Upload or remove project icons.", []Permission{PermServerView}, actionAssignableRoles},
-	{PermImportManage, "Server files and configuration", "Manage projects", "Import, duplicate, reset, or delete server projects.", []Permission{PermServerView}, actionAssignableRoles},
+	{PermImportManage, "Server files and configuration", "Manage projects", "Install software that runs as the service account, or duplicate, reset and delete projects.", []Permission{PermServerView}, actionAssignableRoles},
 	{PermBackupsView, "Backups and automation", "View backups", "See backups and their storage location.", []Permission{PermServerView}, viewAssignableRoles},
 	{PermBackupsCreate, "Backups and automation", "Manage backups", "Create, verify, protect, and delete backups.", []Permission{PermBackupsView}, actionAssignableRoles},
-	{PermBackupsRestore, "Backups and automation", "Restore backups", "Replace server data from a backup.", []Permission{PermBackupsView}, actionAssignableRoles},
+	{PermBackupsRestore, "Backups and automation", "Restore backups", "Replace project data and executable software from a backup.", []Permission{PermBackupsView}, actionAssignableRoles},
 	{PermSchedulesManage, "Backups and automation", "Manage schedules", "Create and run lifecycle, console, and backup automation.", []Permission{PermServerView, PermServerStart, PermServerStop, PermServerRestart, PermConsoleUse, PermBackupsCreate}, actionAssignableRoles},
 	{PermActivityView, "People and integrations", "View activity", "Review account and server administration history.", nil, viewAssignableRoles},
 	{PermUsersManage, "People and integrations", "Manage users", "Invite users and manage lower-role accounts and sessions.", nil, []Role{RoleAdmin, RoleMember}},
 	{PermRolesManage, "People and integrations", "Manage role permissions", "Configure permissions for lower roles.", nil, []Role{RoleAdmin}},
-	{PermPlayitManage, "People and integrations", "Manage Playit.gg", "Configure the public Minecraft tunnel and Playit agent.", []Permission{PermServerView}, []Role{RoleAdmin}},
+	{PermPlayitManage, "People and integrations", "Manage Playit.gg", "Manage public game server tunnels and the Playit agent.", []Permission{PermServerView}, []Role{RoleAdmin}},
 	{PermBotsManage, "People and integrations", "Manage notification bots", "Configure Discord and Telegram bots.", []Permission{PermServerView}, actionAssignableRoles},
+	{PermHostManage, "System", "Manage host", "Manage the local service.", nil, nil},
+	{PermSecurityManage, "System", "Manage security", "Manage host-wide login protection.", nil, nil},
+	{PermPortabilityManage, "System", "Manage portability", "Export or import Bonghos data.", nil, nil},
 	{PermHostView, "System", "View host", "See Bonghos installation, listener, and service details.", nil, viewAssignableRoles},
 }
 
@@ -101,16 +107,16 @@ var rolePerms = map[Role]map[Permission]bool{
 		PermServerView: true, PermPerformanceView: true, PermPerformanceTest: true,
 		PermServerStart: true, PermServerStop: true,
 		PermServerRestart: true, PermServerForceStop: true,
-		PermConsoleView: true, PermConsoleUse: true,
+		// Editing executable content, console input and scheduling require
+		// explicit grants. A server operator need not be a host operator.
+		PermConsoleView: true,
 		PermPlayersView: true, PermPlayersManage: true,
-		PermFilesManage: true, PermConfigManage: true, PermIconManage: true,
-		PermImportManage: true,
-		PermBackupsView:  true, PermBackupsCreate: true, PermBackupsRestore: true,
-		PermSchedulesManage: true,
-		PermActivityView:    true,
-		PermUsersManage:     true, // limited: cannot touch Owners (enforced separately)
-		PermBotsManage:      true,
-		PermHostView:        true,
+		PermIconManage:  true,
+		PermBackupsView: true, PermBackupsCreate: true,
+		PermActivityView: true,
+		PermUsersManage:  true, // limited: cannot touch Owners (enforced separately)
+		PermBotsManage:   true,
+		PermHostView:     true,
 	},
 	RoleMember: {
 		PermServerView:    true,

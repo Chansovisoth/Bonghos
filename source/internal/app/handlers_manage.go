@@ -2,10 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,83 +17,34 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/files"
+	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/scheduler"
+	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
 // maxTextEditBytes caps in-browser text editing. Larger files are still
 // listed and downloadable, they just cannot be opened in the editor.
 const maxTextEditBytes = 2 << 20 // 2 MiB
 
-var previewImageContentTypes = map[string]string{
-	".avif": "image/avif",
-	".bmp":  "image/bmp",
-	".gif":  "image/gif",
-	".ico":  "image/x-icon",
-	".jpeg": "image/jpeg",
-	".jpg":  "image/jpeg",
-	".png":  "image/png",
-	".webp": "image/webp",
-}
-
-// requestInstance resolves an explicitly scoped server project when supplied,
-// while preserving active-project behavior for existing clients.
-func (a *App) requestInstance(r *http.Request) (*instance.Instance, error) {
-	raw := strings.TrimSpace(r.URL.Query().Get("server_id"))
-	if raw == "" {
-		return a.activeInstance()
-	}
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, errors.New("invalid server_id")
-	}
-	inst, err := a.Instances.ByID(id)
-	if err != nil {
-		return nil, errors.New("server project not found")
-	}
-	return inst, nil
-}
-
-// requestFiles returns a path-jailed file manager for the requested project.
-// The servers root is exposed as an explicit read-only browsing scope so the
-// file browser can navigate upward without ever gaining access to BONGHOS_HOME.
-func (a *App) requestFiles(r *http.Request) (*files.Manager, *instance.Instance, error) {
-	switch strings.TrimSpace(r.URL.Query().Get("root")) {
-	case "servers":
-		return &files.Manager{
-			Root:         filepath.Join(a.Home, config.DirServers),
-			MaxEditBytes: maxTextEditBytes,
-		}, nil, nil
-	case "":
-		// Continue below with the selected project root.
-	default:
-		return nil, nil, errors.New("invalid files root")
-	}
-
+// activeFiles returns a path-jailed file manager for the active project.
+func (a *App) activeFiles(r *http.Request) (*files.Manager, *instance.Instance, error) {
 	inst, err := a.requestInstance(r)
 	if err != nil {
 		return nil, nil, err
 	}
-	return a.filesForInstance(inst), inst, nil
-}
-
-func (a *App) filesForInstance(inst *instance.Instance) *files.Manager {
+	if err := a.checkStorage(inst); err != nil {
+		return nil, nil, err
+	}
 	// MaxEditBytes keeps the text editor away from huge or binary files;
 	// browsing, download and upload are unaffected.
 	return &files.Manager{
 		Root:         inst.AbsoluteDir(a.Home),
 		MaxEditBytes: maxTextEditBytes,
-	}
-}
-
-func rejectServersRootMutation(w http.ResponseWriter, r *http.Request) bool {
-	if strings.TrimSpace(r.URL.Query().Get("root")) != "servers" {
-		return false
-	}
-	writeErr(w, http.StatusBadRequest, errors.New("the servers root is read-only; open a managed project to change its files"))
-	return true
+	}, inst, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -97,7 +52,7 @@ func rejectServersRootMutation(w http.ResponseWriter, r *http.Request) bool {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleFileList(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.requestFiles(r)
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -111,7 +66,14 @@ func (a *App) handleFileList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, entries)
 		return
 	}
-	entries, err := fm.List(r.URL.Query().Get("path"))
+	path := r.URL.Query().Get("path")
+	entries, err := fm.List(path)
+	// Linked packs may not have a mods directory until first launch or upload.
+	if errors.Is(err, os.ErrNotExist) && r.URL.Query().Get("view") == "mods" &&
+		inst.ServerType == game.Hytale && (path == "mods" || path == "Server/mods") {
+		writeJSON(w, 200, []files.Entry{})
+		return
+	}
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -120,7 +82,7 @@ func (a *App) handleFileList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleFileRead(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.requestFiles(r)
+	fm, _, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -134,11 +96,8 @@ func (a *App) handleFileRead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleFileWrite(w http.ResponseWriter, r *http.Request) {
-	if rejectServersRootMutation(w, r) {
-		return
-	}
 	u := currentUser(r)
-	fm, inst, err := a.requestFiles(r)
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -159,36 +118,8 @@ func (a *App) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-func (a *App) handleFileCreate(w http.ResponseWriter, r *http.Request) {
-	if rejectServersRootMutation(w, r) {
-		return
-	}
-	u := currentUser(r)
-	fm, inst, err := a.requestFiles(r)
-	if err != nil {
-		writeErr(w, 409, err)
-		return
-	}
-	var req struct {
-		Path string `json:"path"`
-	}
-	if err := readJSON(r, &req, 1<<14); err != nil {
-		writeErr(w, 400, errors.New("invalid request"))
-		return
-	}
-	if err := fm.CreateFile(req.Path); err != nil {
-		writeErr(w, 400, err)
-		return
-	}
-	a.audit(u.ID, u.Username, "file_created", inst.Slug, req.Path, remoteIP(r))
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
 func (a *App) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
-	if rejectServersRootMutation(w, r) {
-		return
-	}
-	fm, _, err := a.requestFiles(r)
+	fm, _, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -208,11 +139,8 @@ func (a *App) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleFileRename(w http.ResponseWriter, r *http.Request) {
-	if rejectServersRootMutation(w, r) {
-		return
-	}
 	u := currentUser(r)
-	fm, inst, err := a.requestFiles(r)
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -229,141 +157,36 @@ func (a *App) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "file_renamed", inst.Slug, req.From+" -> "+req.To, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "file_renamed", inst.Slug, req.From+" -> "+req.To, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-func fileBatchRequest(r *http.Request) ([]string, string, int64, error) {
-	var req struct {
-		Paths               []string `json:"paths"`
-		Destination         string   `json:"destination"`
-		DestinationServerID int64    `json:"destination_server_id"`
-	}
-	if err := readJSON(r, &req, 1<<20); err != nil {
-		return nil, "", 0, errors.New("invalid request")
-	}
-	if len(req.Paths) == 0 || len(req.Paths) > 200 {
-		return nil, "", 0, errors.New("select between 1 and 200 files")
-	}
-	if req.DestinationServerID < 0 {
-		return nil, "", 0, errors.New("invalid destination project")
-	}
-	seen := make(map[string]bool, len(req.Paths))
-	paths := make([]string, 0, len(req.Paths))
-	for _, item := range req.Paths {
-		item = strings.TrimSpace(item)
-		if item == "" || item == "." || item == "/" {
-			return nil, "", 0, errors.New("invalid selected path")
-		}
-		if !seen[item] {
-			seen[item] = true
-			paths = append(paths, item)
-		}
-	}
-	return paths, strings.TrimSpace(req.Destination), req.DestinationServerID, nil
-}
-
-func (a *App) fileBatchDestination(source *instance.Instance, sourceFiles *files.Manager, destinationID int64) (*files.Manager, *instance.Instance, error) {
-	if destinationID == 0 || destinationID == source.ID {
-		return sourceFiles, source, nil
-	}
-	destination, err := a.Instances.ByID(destinationID)
-	if err != nil {
-		return nil, nil, errors.New("destination project not found")
-	}
-	return a.filesForInstance(destination), destination, nil
 }
 
 func (a *App) handleFileCopy(w http.ResponseWriter, r *http.Request) {
-	if rejectServersRootMutation(w, r) {
-		return
-	}
 	u := currentUser(r)
-	fm, inst, err := a.requestFiles(r)
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	paths, destination, destinationID, err := fileBatchRequest(r)
-	if err != nil {
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := readJSON(r, &req, 1<<14); err != nil {
+		writeErr(w, 400, errors.New("invalid request"))
+		return
+	}
+	if err := fm.CopyFile(req.From, req.To); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	destinationFiles, destinationProject, err := a.fileBatchDestination(inst, fm, destinationID)
-	if err != nil {
-		writeErr(w, 400, err)
-		return
-	}
-	var copied []string
-	for _, source := range paths {
-		target := filepath.ToSlash(filepath.Join(destination, filepath.Base(source)))
-		if err := fm.CopyTo(source, destinationFiles, target); err != nil {
-			for i := len(copied) - 1; i >= 0; i-- {
-				_ = destinationFiles.Delete(copied[i])
-			}
-			writeErr(w, 400, fmt.Errorf("copying %s: %w", source, err))
-			return
-		}
-		copied = append(copied, target)
-	}
-	a.audit(u.ID, u.Username, "files_copied", inst.Slug, strings.Join(paths, ", ")+" -> "+destinationProject.Slug+":"+destination, remoteIP(r))
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-func (a *App) handleFileMove(w http.ResponseWriter, r *http.Request) {
-	if rejectServersRootMutation(w, r) {
-		return
-	}
-	u := currentUser(r)
-	fm, inst, err := a.requestFiles(r)
-	if err != nil {
-		writeErr(w, 409, err)
-		return
-	}
-	paths, destination, destinationID, err := fileBatchRequest(r)
-	if err != nil {
-		writeErr(w, 400, err)
-		return
-	}
-	destinationFiles, destinationProject, err := a.fileBatchDestination(inst, fm, destinationID)
-	if err != nil {
-		writeErr(w, 400, err)
-		return
-	}
-	crossProject := destinationProject.ID != inst.ID
-	type movedPath struct{ from, to string }
-	var moved []movedPath
-	for _, source := range paths {
-		target := filepath.ToSlash(filepath.Join(destination, filepath.Base(source)))
-		var moveErr error
-		if crossProject {
-			moveErr = fm.MoveTo(source, destinationFiles, target)
-		} else {
-			moveErr = fm.Rename(source, target)
-		}
-		if moveErr != nil {
-			for i := len(moved) - 1; i >= 0; i-- {
-				if crossProject {
-					_ = destinationFiles.MoveTo(moved[i].to, fm, moved[i].from)
-				} else {
-					_ = fm.Rename(moved[i].to, moved[i].from)
-				}
-			}
-			writeErr(w, 400, fmt.Errorf("moving %s: %w", source, moveErr))
-			return
-		}
-		moved = append(moved, movedPath{from: source, to: target})
-	}
-	a.audit(u.ID, u.Username, "files_moved", inst.Slug, strings.Join(paths, ", ")+" -> "+destinationProject.Slug+":"+destination, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "file_copied", inst.Slug, req.From+" -> "+req.To, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleFileDelete(w http.ResponseWriter, r *http.Request) {
-	if rejectServersRootMutation(w, r) {
-		return
-	}
 	u := currentUser(r)
-	fm, inst, err := a.requestFiles(r)
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -380,16 +203,13 @@ func (a *App) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "file_deleted", inst.Slug, req.Path, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "file_deleted", inst.Slug, req.Path, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
-	if rejectServersRootMutation(w, r) {
-		return
-	}
 	u := currentUser(r)
-	fm, inst, err := a.requestFiles(r)
+	fm, inst, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -404,8 +224,12 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	var saved []string
 	for {
 		part, err := mr.NextPart()
-		if err != nil {
+		if err == io.EOF {
 			break
+		}
+		if err != nil {
+			writeErr(w, 400, errors.New("file upload interrupted"))
+			return
 		}
 		if part.FormName() != "file" || part.FileName() == "" {
 			continue
@@ -418,12 +242,16 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		saved = append(saved, rel)
 	}
+	if len(saved) == 0 {
+		writeErr(w, 400, errors.New("no files received"))
+		return
+	}
 	a.audit(u.ID, u.Username, "files_uploaded", inst.Slug, strings.Join(saved, ", "), remoteIP(r))
 	writeJSON(w, 200, map[string]any{"saved": saved})
 }
 
 func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.requestFiles(r)
+	fm, _, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -439,34 +267,26 @@ func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }
 
-func (a *App) handleFilePreview(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.requestFiles(r)
-	if err != nil {
-		writeErr(w, 409, err)
-		return
-	}
-	f, st, err := fm.Open(r.URL.Query().Get("path"))
-	if err != nil {
-		writeErr(w, 400, err)
-		return
-	}
-	defer f.Close()
-	contentType, ok := previewImageContentTypes[strings.ToLower(filepath.Ext(st.Name()))]
-	if !ok {
-		writeErr(w, 400, errors.New("file type cannot be previewed as an image"))
-		return
-	}
-	// Use an explicit inert image media type and nosniff rather than serving
-	// arbitrary project files inline under the panel's authenticated origin.
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filepath.Base(st.Name())))
-	w.Header().Set("Cache-Control", "private, no-store")
-	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
-}
-
 // ---------------------------------------------------------------------------
 // configuration
 // ---------------------------------------------------------------------------
+
+// Hytale owns this file. Only expose whether a local token is configured,
+// never the credential or a claim that the public listing is approved.
+func hytaleDiscoveryConfigured(root, configurationPath string) *bool {
+	path := filepath.Join(filepath.Dir(configurationPath), "mods", "Hytale_DiscoveryModule", "DiscoveryModule.json")
+	data, err := security.ReadRegular(root, path, 64<<10)
+	configured := false
+	if errors.Is(err, os.ErrNotExist) {
+		return &configured
+	}
+	var cfg struct{ DiscoveryToken string }
+	if err != nil || json.Unmarshal(data, &cfg) != nil {
+		return nil
+	}
+	configured = strings.TrimSpace(cfg.DiscoveryToken) != ""
+	return &configured
+}
 
 func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	inst, err := a.requestInstance(r)
@@ -475,26 +295,77 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := inst.AbsoluteDir(a.Home)
-	props, _ := minecraft.ReadProperties(dir)
-	var jvm *minecraft.JVMConfig
-	if inst.StartupScript != "" {
-		jvm, _ = minecraft.DetectJVMConfig(dir, inst.StartupScript)
+	p, _ := game.Lookup(inst.ServerType)
+	configurationPath := p.ConfigurationPath(dir)
+	var discovery *bool
+	if p.ID == game.Hytale {
+		discovery = hytaleDiscoveryConfigured(dir, configurationPath)
 	}
-	scripts, _ := minecraft.DetectStartupScripts(dir, 3)
-	eula := false
-	if fm := (&files.Manager{Root: dir}); fm != nil {
-		if s, err := fm.ReadText("eula.txt"); err == nil {
-			eula = containsEulaTrue(s)
+	// Recheck a command without rediscovering Java or reloading the editor.
+	if r.URL.Query().Get("view") == "discovery" {
+		if p.ID != game.Hytale {
+			writeErr(w, 400, errors.New("server discovery requires Hytale"))
+			return
+		}
+		state, _ := a.RunnerFor(inst.ID).State()
+		writeJSON(w, 200, map[string]any{"discovery_configured": discovery, "state": state})
+		return
+	}
+	props, settingsErr := game.ReadSettings(dir, p)
+	var jvm *minecraft.JVMConfig
+	var scripts []minecraft.StartupCandidate
+	if p.ID == game.ModdedJava {
+		if inst.StartupScript != "" {
+			jvm, _ = minecraft.DetectJVMConfig(dir, inst.StartupScript)
+		}
+		scripts, _ = minecraft.DetectStartupScripts(dir, 3)
+	}
+	var java []minecraft.JavaInstall
+	if p.ID == game.Hytale {
+		java = a.hytaleJavaInstallations()
+	} else if p.Java {
+		java = minecraft.DiscoverJava()
+	}
+	var configurationFiles []string
+	if p.ID == game.Terraria {
+		configurationFiles = []string{configurationPath}
+		if ban, err := game.TerrariaBanlist(dir, props); err == nil && ban != configurationPath {
+			configurationFiles = append(configurationFiles, ban)
 		}
 	}
-	writeJSON(w, 200, map[string]any{
-		"instance":   inst,
-		"properties": props,
-		"jvm":        jvm,
-		"scripts":    scripts,
-		"java":       minecraft.DiscoverJava(),
-		"eula":       eula,
-	})
+	if p.ID == game.Hytale {
+		for _, name := range []string{"config.json", "whitelist.json", "permissions.json", "bans.json"} {
+			path := filepath.Join(filepath.Dir(configurationPath), name)
+			if stat, err := os.Lstat(filepath.Join(dir, path)); err == nil && stat.Mode().IsRegular() {
+				configurationFiles = append(configurationFiles, filepath.ToSlash(path))
+			}
+		}
+		if stat, err := os.Lstat(filepath.Join(dir, "hytale-network.properties")); err == nil && stat.Mode().IsRegular() {
+			configurationFiles = append(configurationFiles, "hytale-network.properties")
+		}
+	}
+	response := map[string]any{
+		"instance": inst, "properties": props, "jvm": jvm, "scripts": scripts,
+		"java": java, "has_java": p.Java, "has_eula": p.MinecraftJava, "eula": a.eulaAccepted(inst),
+		"game": p.Name, "configuration_path": configurationPath, "configuration_files": configurationFiles,
+		"list_command": p.List, "save_command": p.Save,
+	}
+	if p.ID == game.Hytale {
+		response["discovery_configured"] = discovery
+		response["mods_path"] = filepath.ToSlash(filepath.Join(filepath.Dir(configurationPath), "mods"))
+	} else if p.ID == game.Terraria {
+		worlds := game.TerrariaWorlds(dir)
+		response["world_files"] = worlds
+		// Match first-start behavior for linked directories without a config.
+		if errors.Is(settingsErr, os.ErrNotExist) {
+			if len(worlds) > 0 {
+				props["world"] = worlds[0]
+			} else {
+				props["autocreate"] = "1"
+			}
+		}
+	}
+	writeJSON(w, 200, response)
 }
 
 func (a *App) handleConfigJVM(w http.ResponseWriter, r *http.Request) {
@@ -517,13 +388,20 @@ func (a *App) handleConfigJVM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := a.applyJVMMemory(inst, req.Xms, req.Xmx); err != nil {
-		writeErr(w, 400, err)
+	p, _ := game.Lookup(inst.ServerType)
+	if !p.Java {
+		writeErr(w, 409, errors.New("this server does not use Java"))
 		return
+	}
+	if p.ID == game.ModdedJava {
+		if err := a.applyJVMMemory(inst, req.Xms, req.Xmx); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
 	}
 	inst.JVMXms, inst.JVMXmx = req.Xms, req.Xmx
 	_ = a.Instances.Update(inst)
-	a.audit(u.ID, u.Username, "jvm_updated", inst.Slug, fmt.Sprintf("Xms=%s Xmx=%s", req.Xms, req.Xmx), remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "jvm_updated", inst.Slug, fmt.Sprintf("Xms=%s Xmx=%s", req.Xms, req.Xmx), remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true, "restart_required": true})
 }
 
@@ -551,7 +429,7 @@ func (a *App) handleConfigStartup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "startup_script_selected", inst.Slug, rel, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "startup_script_selected", inst.Slug, rel, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -563,24 +441,47 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Key   string `json:"key"`
-		Value string `json:"value"`
+		Key        string            `json:"key"`
+		Value      string            `json:"value"`
+		Properties map[string]string `json:"properties"`
 	}
 	if err := readJSON(r, &req, 1<<16); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if err := minecraft.WriteProperty(inst.AbsoluteDir(a.Home), req.Key, req.Value); err != nil {
+	if inst.ServerType == game.Terraria {
+		if req.Key != "" {
+			req.Properties = map[string]string{req.Key: req.Value}
+		}
+		if len(req.Properties) == 0 {
+			writeErr(w, 400, errors.New("select a Terraria setting to change"))
+			return
+		}
+		// serverRoute holds the per-server write lock for this submission.
+		if err := game.WriteTerrariaSettings(inst.AbsoluteDir(a.Home), req.Properties); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		req.Key = "serverconfig.txt"
+	} else if err := minecraft.WriteProperty(inst.AbsoluteDir(a.Home), req.Key, req.Value); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "property_updated", inst.Slug, req.Key, remoteIP(r))
-	if req.Key == "server-port" {
-		if activeID, activeErr := a.Instances.ActiveID(); activeErr == nil && activeID == inst.ID {
-			a.schedulePlayitTunnelSync()
-		}
-	}
+	a.auditServer(inst.ID, u.ID, u.Username, "property_updated", inst.Slug, req.Key, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true, "restart_required": true})
+}
+
+func (a *App) eulaAccepted(inst *instance.Instance) bool {
+	p, _ := game.Lookup(inst.ServerType)
+	if !p.MinecraftJava {
+		return true
+	}
+	if err := a.checkStorage(inst); err != nil {
+		return false
+	}
+	fm := &files.Manager{Root: inst.AbsoluteDir(a.Home), MaxEditBytes: maxTextEditBytes}
+	content, err := fm.ReadText("eula.txt")
+	return err == nil && containsEulaTrue(content)
 }
 
 func (a *App) handleConfigEULA(w http.ResponseWriter, r *http.Request) {
@@ -603,12 +504,27 @@ func (a *App) handleConfigEULA(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "eula_accepted", inst.Slug, "", remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "eula_accepted", inst.Slug, "", remoteIP(r))
+	a.broadcastStatus(inst.ID)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) handleJavaList(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("server_type") == game.Hytale {
+		writeJSON(w, 200, a.hytaleJavaInstallations())
+		return
+	}
 	writeJSON(w, 200, minecraft.DiscoverJava())
+}
+
+func (a *App) hytaleJavaInstallations() []minecraft.JavaInstall {
+	installs := make([]minecraft.JavaInstall, 0)
+	for _, java := range minecraft.DiscoverJava() {
+		if java.Version == "25" {
+			installs = append(installs, java)
+		}
+	}
+	return installs
 }
 
 // ---------------------------------------------------------------------------
@@ -616,7 +532,7 @@ func (a *App) handleJavaList(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleBackupList(w http.ResponseWriter, r *http.Request) {
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -626,61 +542,178 @@ func (a *App) handleBackupList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
+	if r.URL.Query().Get("view") == "details" {
+		types := []backup.Type{}
+		if a.checkStorage(inst) == nil {
+			types = a.Backups.AvailableTypes(inst)
+		}
+		writeJSON(w, 200, map[string]any{"backups": list, "available_types": types})
+		return
+	}
 	writeJSON(w, 200, list)
 }
 
-func (a *App) handleBackupStorage(w http.ResponseWriter, r *http.Request) {
-	root := config.BackupRoot(a.Home, a.Cfg)
-	external := filepath.Clean(root) != filepath.Clean(config.DefaultBackupRoot(a.Home))
-	writeJSON(w, 200, map[string]any{
-		"path":                     root,
-		"external":                 external,
-		"included_in_bonghos_size": !external,
-	})
+func parseBackupType(value string) (backup.Type, error) {
+	switch value {
+	case "world", string(backup.TypeWorld):
+		return backup.TypeWorld, nil
+	case "full", string(backup.TypeFull):
+		return backup.TypeFull, nil
+	case "configuration", string(backup.TypeConfig):
+		return backup.TypeConfig, nil
+	default:
+		return "", errors.New("type must be world, full or configuration")
+	}
+}
+
+func (a *App) handleBackupPreview(w http.ResponseWriter, r *http.Request) {
+	kind, err := parseBackupType(r.URL.Query().Get("type"))
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	inst, err := a.requestInstance(r)
+	if err == nil {
+		err = a.checkStorage(inst)
+	}
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	preview, err := a.Backups.Preview(inst, kind)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	writeJSON(w, 200, preview)
 }
 
 // runBackup executes the online/offline backup workflow.
 func (a *App) runBackup(ctx context.Context, inst *instance.Instance, t backup.Type, mode, trigger string, by int64) (*backup.Record, error) {
-	release, err := a.OpLock.Acquire("backup")
+	release, err := operations.ServerLock(a.Home, inst.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	return a.runBackupLocked(ctx, inst, t, mode, trigger, by)
+	return a.runBackupLocked(ctx, inst, t, trigger, by, false)
+}
+
+func (a *App) pauseJavaSaves(runner *Runner) (func(), error) {
+	const saveOn = "save-on"
+	marker := config.ServerRuntimePath(a.Home, runner.id, ".resume-save")
+	if err := config.AtomicWrite(marker, []byte(saveOn), 0o600); err != nil {
+		return nil, err
+	}
+	resume := func() {
+		if err := runner.request("command", saveOn, "Automatic saving is now enabled", 47*time.Second); err == nil {
+			_ = os.Remove(marker)
+		}
+	}
+	if err := runner.request("command", "save-off", "Automatic saving is now disabled", 47*time.Second); err != nil {
+		resume()
+		return nil, err
+	}
+	if err := runner.request("command", "save-all flush", "Saved the game", 47*time.Second); err != nil {
+		resume()
+		return nil, err
+	}
+	return resume, nil
 }
 
 // runBackupLocked performs a backup assuming the caller already holds the
 // operation lock. Restore uses this for its emergency pre-restore copy, which
 // happens inside the restore lock and must not try to take a second one.
-func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t backup.Type, mode, trigger string, by int64) (*backup.Record, error) {
-	online := mode == "online" && a.Runner.Online()
-	if online {
-		_ = a.Runner.SendCommand("say Backup starting…")
-		_ = a.Runner.SendCommand("save-off")
-		_ = a.Runner.SendCommand("save-all flush")
-		time.Sleep(3 * time.Second) // allow flush to settle
-		defer func() {
-			_ = a.Runner.SendCommand("save-on")
-			_ = a.Runner.SendCommand("say Backup finished.")
-		}()
-	}
+func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t backup.Type, trigger string, by int64, alreadyOffline bool) (*backup.Record, error) {
+	return a.runBackupLockedWithProgress(ctx, inst, t, trigger, by, alreadyOffline, nil)
+}
 
-	rec, err := a.Backups.Create(inst, t, mode, trigger, by, nil, nil,
+func (a *App) runBackupLockedWithProgress(ctx context.Context, inst *instance.Instance, t backup.Type, trigger string, by int64, alreadyOffline bool, progress func(string, int64, int64)) (*backup.Record, error) {
+	if err := a.checkStorage(inst); err != nil {
+		return nil, err
+	}
+	slot, err := a.workSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer slot()
+	if a.Cfg.FreeSpaceReserveMB > 0 {
+		if total, free := monitoring.DiskUsage(filepath.Join(a.Home, config.DirBackups)); total > 0 && free < (a.Cfg.FreeSpaceReserveMB<<20) {
+			return nil, errors.New("backup would exceed the host's free disk space reserve")
+		}
+	}
+	runner := a.RunnerFor(inst.ID)
+	state, before := runner.State()
+	online := runtimeOnline(state)
+	if !online && !alreadyOffline {
+		offline, err := a.lockOffline(inst.ID)
+		if err != nil {
+			return nil, err
+		}
+		defer offline()
+	}
+	if online && state != "running" {
+		return nil, errors.New("wait for the server to finish its lifecycle operation before taking a backup")
+	}
+	manager := *a.Backups
+	mode := "offline"
+	if state == "running" {
+		p, _ := runner.profile()
+		if p.ID == game.Hytale {
+			if t != backup.TypeConfig {
+				if before == nil || !before.HytaleBackups {
+					return nil, errHytaleBackupSupervisor
+				}
+				snapshot, cleanup, err := a.hytaleSnapshot(ctx, runner, inst)
+				if err != nil {
+					return nil, err
+				}
+				defer cleanup()
+				manager.HytaleSnapshot = snapshot
+			}
+		} else if p.MinecraftJava {
+			resume, err := a.pauseJavaSaves(runner)
+			if err != nil {
+				return nil, err
+			}
+			defer resume()
+		} else {
+			return nil, errors.New("stop this game server before making a consistent backup")
+		}
+		mode = "online"
+	}
+	rec, err := manager.CreateChecked(ctx, inst, t, mode, trigger, by, nil, nil,
 		func(stage string, done, total int64) {
-			a.Hub.Broadcast("backups", "progress", map[string]any{
+			if progress != nil {
+				progress(stage, done, total)
+			}
+			a.broadcastServer(inst.ID, "backups", "progress", map[string]any{
 				"stage": stage, "bytes_processed": done, "total_bytes": total,
 			})
+		}, func() error {
+			if err := a.checkStorage(inst); err != nil {
+				return err
+			}
+			if mode == "online" {
+				current, after := runner.State()
+				if current != "running" || before == nil || after == nil || before.StartedAt != after.StartedAt {
+					return errors.New("server stopped or restarted while the backup was being written")
+				}
+			}
+			return nil
 		})
 	if err != nil {
 		return nil, err
 	}
-	a.Hub.Broadcast("backups", "created", rec)
+	a.broadcastServer(inst.ID, "backups", "created", rec)
+	if trigger != "emergency-pre-restore" && trigger != "emergency-pre-world-reset" && trigger != "pre-update" {
+		a.pruneBackups(inst.ID)
+	}
 	return rec, nil
 }
 
 func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -692,35 +725,54 @@ func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	var t backup.Type
-	switch req.Type {
-	case "world", string(backup.TypeWorld):
-		t = backup.TypeWorld
-	case "full", string(backup.TypeFull):
-		t = backup.TypeFull
-	case "configuration", string(backup.TypeConfig):
-		t = backup.TypeConfig
-	default:
-		writeErr(w, 400, errors.New("type must be world, full or configuration"))
+	t, err := parseBackupType(req.Type)
+	if err != nil {
+		writeErr(w, 400, err)
 		return
 	}
 	mode := "offline"
-	if a.Runner.Online() {
+	if state, ps := a.RunnerFor(inst.ID).State(); runtimeOnline(state) {
+		if inst.ServerType == game.Hytale && t != backup.TypeConfig && (ps == nil || !ps.HytaleBackups) {
+			writeErr(w, 409, errHytaleBackupSupervisor)
+			return
+		}
+		if profile, err := game.Lookup(inst.ServerType); err != nil || (!profile.MinecraftJava && profile.ID != game.Hytale) {
+			writeErr(w, 409, errors.New("stop this game server before making a consistent backup"))
+			return
+		}
 		mode = "online"
 	}
 	go func() {
 		if _, err := a.runBackup(context.Background(), inst, t, mode, "manual", u.ID); err != nil {
 			a.Logf("manual backup failed: %v", err)
-			a.Hub.Broadcast("backups", "failed", map[string]string{"error": err.Error()})
+			a.broadcastServer(inst.ID, "backups", "failed", map[string]string{"error": err.Error()})
 		}
 	}()
-	a.audit(u.ID, u.Username, "backup_started", inst.Slug, string(t), remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "backup_started", inst.Slug, string(t), remoteIP(r))
 	writeJSON(w, 202, map[string]bool{"started": true})
 }
 
+func backupLockStatus(err error) int {
+	if errors.Is(err, operations.ErrLockBusy) {
+		return http.StatusConflict
+	}
+	return http.StatusNotFound
+}
+
 func (a *App) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := a.Backups.Verify(id); err != nil {
+	rec, release, err := a.lockBackupRecord(r)
+	if err != nil {
+		writeErr(w, backupLockStatus(err), err)
+		return
+	}
+	defer release()
+	slot, err := a.workSlot(r.Context())
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer slot()
+	if err := a.Backups.Verify(rec.BackupID); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -729,12 +781,12 @@ func (a *App) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	if a.Runner.Online() {
+	if a.RunnerFor(inst.ID).Online() {
 		writeErr(w, 409, errors.New("stop the server before restoring a backup"))
 		return
 	}
@@ -759,37 +811,59 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	release, err := a.OpLock.Acquire("restore")
+	release, err := operations.ServerLock(a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	defer release()
+	if rec.InstanceID != inst.ID {
+		writeErr(w, 409, errors.New("this backup belongs to a different server"))
+		return
+	}
+	offline, err := a.lockOffline(inst.ID)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer offline()
+	if err := a.checkStorage(inst); err != nil {
+		writeErr(w, 409, err)
+		return
+	}
 
 	// A restore overwrites live server files, so take an emergency safety copy
 	// of the current state first. If that fails, refuse to restore: losing the
 	// present world to recover an older one is not an acceptable trade.
 	if req.SkipEmergencyBackup {
-		a.audit(u.ID, u.Username, "backup_restore_without_safety_copy", inst.Slug, rec.BackupID, remoteIP(r))
+		a.auditServer(inst.ID, u.ID, u.Username, "backup_restore_without_safety_copy", inst.Slug, rec.BackupID, remoteIP(r))
 		a.Logf("restore of %s proceeding WITHOUT an emergency pre-restore backup (requested by %s)",
 			rec.BackupID, u.Username)
 	} else {
-		a.Hub.Broadcast("backups", "progress", map[string]any{
+		a.broadcastServer(inst.ID, "backups", "progress", map[string]any{
 			"stage": "emergency_pre_restore_backup", "backup_id": rec.BackupID,
 		})
 		safety, err := a.runBackupLocked(context.Background(), inst, backup.TypeFull,
-			"offline", "emergency-pre-restore", u.ID)
+			"emergency-pre-restore", u.ID, true)
 		if err != nil {
 			writeErr(w, 500, fmt.Errorf("emergency pre-restore backup failed, refusing to restore: %w", err))
 			return
 		}
-		a.audit(u.ID, u.Username, "backup_emergency_pre_restore", inst.Slug, safety.BackupID, remoteIP(r))
+		a.auditServer(inst.ID, u.ID, u.Username, "backup_emergency_pre_restore", inst.Slug, safety.BackupID, remoteIP(r))
 	}
 
-	a.Hub.Broadcast("backups", "progress", map[string]any{
+	a.broadcastServer(inst.ID, "backups", "progress", map[string]any{
 		"stage": "restoring", "backup_id": rec.BackupID,
 	})
-	res, err := a.Backups.Restore(rec, inst.AbsoluteDir(a.Home), scope)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	slot, err := a.workSlot(ctx)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	defer slot()
+	res, err := a.Backups.Restore(ctx, rec, inst, scope)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
@@ -798,11 +872,11 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	if res.LevelNameUpdated {
 		detail += fmt.Sprintf(" level-name %s→%s", res.PreviousLevel, res.WorldName)
 	}
-	a.audit(u.ID, u.Username, "backup_restored", inst.Slug, detail, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "backup_restored", inst.Slug, detail, remoteIP(r))
 	a.recordEvent(inst.ID, CatBackup, "restore_completed", SevWarning,
 		"Restored backup "+rec.BackupID+" ("+strings.ReplaceAll(scope, "_", " ")+")",
 		map[string]any{"backup_id": rec.BackupID, "scope": scope})
-	a.Hub.Broadcast("backups", "restored", map[string]any{"backup_id": rec.BackupID, "scope": scope})
+	a.broadcastServer(inst.ID, "backups", "restored", map[string]any{"backup_id": rec.BackupID, "scope": scope})
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "scope": scope,
 		"world_name":         res.WorldName,
@@ -812,6 +886,12 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleBackupProtect(w http.ResponseWriter, r *http.Request) {
+	rec, release, err := a.lockBackupRecord(r)
+	if err != nil {
+		writeErr(w, backupLockStatus(err), err)
+		return
+	}
+	defer release()
 	var req struct {
 		Protected bool `json:"protected"`
 	}
@@ -819,7 +899,7 @@ func (a *App) handleBackupProtect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if err := a.Backups.SetProtected(r.PathValue("id"), req.Protected); err != nil {
+	if err := a.Backups.SetProtected(rec.BackupID, req.Protected); err != nil {
 		writeErr(w, 404, err)
 		return
 	}
@@ -827,8 +907,14 @@ func (a *App) handleBackupProtect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleBackupDelete(w http.ResponseWriter, r *http.Request) {
+	rec, release, err := a.lockBackupRecord(r)
+	if err != nil {
+		writeErr(w, backupLockStatus(err), err)
+		return
+	}
+	defer release()
 	u := currentUser(r)
-	id := r.PathValue("id")
+	id := rec.BackupID
 	if err := a.Backups.Delete(id); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -842,7 +928,7 @@ func (a *App) handleBackupDelete(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleScheduleList(w http.ResponseWriter, r *http.Request) {
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -880,7 +966,7 @@ func defString(v, d string) string {
 
 func (a *App) handleScheduleCreate(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -896,11 +982,19 @@ func (a *App) handleScheduleCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "schedule_created", inst.Slug, s.Name, remoteIP(r))
+	a.auditServer(inst.ID, u.ID, u.Username, "schedule_created", inst.Slug, s.Name, remoteIP(r))
 	writeJSON(w, 200, s)
 }
 
 func (a *App) handleScheduleUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("serverID") != "" {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		s, err := a.Sched.Get(id)
+		if err != nil || s.InstanceID != a.requestServerID(r) {
+			writeErr(w, 404, errors.New("schedule not found for this server"))
+			return
+		}
+	}
 	u := currentUser(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	existing, err := a.Sched.Get(id)
@@ -919,11 +1013,19 @@ func (a *App) handleScheduleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "schedule_updated", s.Name, "", remoteIP(r))
+	a.auditServer(s.InstanceID, u.ID, u.Username, "schedule_updated", s.Name, "", remoteIP(r))
 	writeJSON(w, 200, s)
 }
 
 func (a *App) handleScheduleDelete(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("serverID") != "" {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		s, err := a.Sched.Get(id)
+		if err != nil || s.InstanceID != a.requestServerID(r) {
+			writeErr(w, 404, errors.New("schedule not found for this server"))
+			return
+		}
+	}
 	u := currentUser(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err := a.Sched.Delete(id); err != nil {
@@ -935,6 +1037,14 @@ func (a *App) handleScheduleDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleScheduleRunNow(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("serverID") != "" {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		s, err := a.Sched.Get(id)
+		if err != nil || s.InstanceID != a.requestServerID(r) {
+			writeErr(w, 404, errors.New("schedule not found for this server"))
+			return
+		}
+	}
 	u := currentUser(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	s, err := a.Sched.Get(id)
@@ -942,12 +1052,23 @@ func (a *App) handleScheduleRunNow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, errors.New("schedule not found"))
 		return
 	}
-	go a.Sched.RunNow(context.Background(), s)
-	a.audit(u.ID, u.Username, "schedule_run_now", s.Name, "", remoteIP(r))
+	if err := a.Sched.RunNow(context.Background(), s); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	a.auditServer(s.InstanceID, u.ID, u.Username, "schedule_run_now", s.Name, "", remoteIP(r))
 	writeJSON(w, 202, map[string]bool{"started": true})
 }
 
 func (a *App) handleScheduleHistory(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("serverID") != "" {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		s, err := a.Sched.Get(id)
+		if err != nil || s.InstanceID != a.requestServerID(r) {
+			writeErr(w, 404, errors.New("schedule not found for this server"))
+			return
+		}
+	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	hist, err := a.Sched.RunHistory(id, 50)
 	if err != nil {
@@ -962,43 +1083,27 @@ func (a *App) handleScheduleHistory(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
-	inst, err := a.activeInstance()
+	inst, err := a.requestInstance(r)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	admin := minecraft.ReadAdminFiles(inst.AbsoluteDir(a.Home))
-	normalizeUUID := func(value string) string {
-		return strings.ToLower(strings.ReplaceAll(value, "-", ""))
-	}
-	opNames := make(map[string]bool, len(admin.Ops))
-	opUUIDs := make(map[string]bool, len(admin.Ops))
-	for _, op := range admin.Ops {
-		if name := strings.ToLower(strings.TrimSpace(op.Name)); name != "" {
-			opNames[name] = true
+	hytale := inst.ServerType == game.Hytale
+	var access map[string]game.HytaleAccess
+	var accessErr error
+	if hytale {
+		if err := a.checkStorage(inst); err != nil {
+			writeErr(w, 409, err)
+			return
 		}
-		if uuid := normalizeUUID(op.UUID); uuid != "" {
-			opUUIDs[uuid] = true
-		}
-	}
-	bannedNames := make(map[string]bool, len(admin.Banned))
-	bannedUUIDs := make(map[string]bool, len(admin.Banned))
-	for _, ban := range admin.Banned {
-		if name := strings.ToLower(strings.TrimSpace(ban.Name)); name != "" {
-			bannedNames[name] = true
-		}
-		if uuid := normalizeUUID(ban.UUID); uuid != "" {
-			bannedUUIDs[uuid] = true
-		}
-	}
-	whitelistedNames := make(map[string]bool, len(admin.Whitelist))
-	whitelistedUUIDs := make(map[string]bool, len(admin.Whitelist))
-	for _, entry := range admin.Whitelist {
-		if name := strings.ToLower(strings.TrimSpace(entry.Name)); name != "" {
-			whitelistedNames[name] = true
-		}
-		if uuid := normalizeUUID(entry.UUID); uuid != "" {
-			whitelistedUUIDs[uuid] = true
+		root := inst.AbsoluteDir(a.Home)
+		runner := a.RunnerFor(inst.ID)
+		runner.loadHytaleHistory(root)
+		access, accessErr = game.HytaleAccessList(root)
+		for _, id := range runner.hytaleSavedIDs {
+			if _, ok := access[id]; !ok {
+				access[id] = game.HytaleAccess{}
+			}
 		}
 	}
 	rows, err := a.DB.Query(`SELECT username, uuid, is_online, first_seen_at, last_seen_at,
@@ -1010,12 +1115,12 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type player struct {
+		game.HytaleAccess
+		Hytale           bool   `json:"hytale,omitempty"`
+		Terraria         bool   `json:"terraria,omitempty"`
 		Username         string `json:"username"`
 		UUID             string `json:"uuid,omitempty"`
 		Online           bool   `json:"online"`
-		OP               bool   `json:"op"`
-		Banned           bool   `json:"banned"`
-		Whitelisted      bool   `json:"whitelisted"`
 		FirstSeenAt      string `json:"first_seen_at"`
 		LastSeenAt       string `json:"last_seen_at"`
 		LastJoinedAt     string `json:"last_joined_at,omitempty"`
@@ -1023,7 +1128,7 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 		ObservedPlaytime int64  `json:"observed_playtime_seconds"`
 		SessionStart     string `json:"current_session_started_at,omitempty"`
 	}
-	var out []player
+	out := []player{}
 	for rows.Next() {
 		var p player
 		var uuid, joined, left, sess *string
@@ -1033,17 +1138,10 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		p.Online = online != 0
+		p.Terraria = inst.ServerType == game.Terraria
 		if uuid != nil {
 			p.UUID = *uuid
 		}
-		usernameKey := strings.ToLower(strings.TrimSpace(p.Username))
-		uuidKey := normalizeUUID(p.UUID)
-		p.OP = (usernameKey != "" && opNames[usernameKey]) ||
-			(uuidKey != "" && opUUIDs[uuidKey])
-		p.Banned = (usernameKey != "" && bannedNames[usernameKey]) ||
-			(uuidKey != "" && bannedUUIDs[uuidKey])
-		p.Whitelisted = (usernameKey != "" && whitelistedNames[usernameKey]) ||
-			(uuidKey != "" && whitelistedUUIDs[uuidKey])
 		if joined != nil {
 			p.LastJoinedAt = *joined
 		}
@@ -1053,16 +1151,53 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 		if sess != nil {
 			p.SessionStart = *sess
 		}
+		if hytale {
+			p.Hytale = true
+			p.HytaleAccess = access[p.UUID]
+			delete(access, p.UUID)
+		}
+		if hytale || p.Terraria {
+			if started, err := time.Parse(time.RFC3339, p.SessionStart); err == nil && p.Online {
+				p.ObservedPlaytime += max(0, int64(time.Since(started).Seconds()))
+			}
+		}
 		out = append(out, p)
 	}
-	writeJSON(w, 200, map[string]any{
+	// Allow revocation even for players granted access before their first join.
+	var unseen []string
+	for id := range access {
+		unseen = append(unseen, id)
+	}
+	slices.Sort(unseen)
+	for _, id := range unseen {
+		out = append(out, player{Username: id, UUID: id, Hytale: true, HytaleAccess: access[id]})
+	}
+	result := map[string]any{
 		"players": out,
 		"note":    "Playtime reflects only sessions observed while Bonghos was running (observed playtime).",
-	})
+	}
+	if hytale {
+		result["note"] = "Playtime includes observed sessions and completed sessions from recent Hytale logs."
+	}
+	if accessErr != nil {
+		result["access_warning"] = accessErr.Error()
+	}
+	writeJSON(w, 200, result)
 }
 
 func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
+	inst, err := a.requestInstance(r)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
+	p, _ := runner.profile()
+	if !p.MinecraftJava && p.ID != game.Hytale && p.ID != game.Terraria {
+		writeErr(w, 409, errors.New("use the game console for player actions on this server"))
+		return
+	}
 	var req struct {
 		// kick | ban | pardon | ban_ip | pardon_ip | op | deop |
 		// whitelist_add | whitelist_remove | send_message
@@ -1087,20 +1222,79 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		extra = req.Message
 	}
 
-	// Build the command from a fixed template. Validation lives in the
-	// minecraft package so the CLI, scheduler and API cannot drift apart, and
-	// so player-supplied text never reaches a shell.
-	cmd, err := minecraft.PlayerCommand(req.Action, target, extra)
+	var cmd string
+	state, _ := runner.State()
+	savedOffline := !runtimeOnline(state) && (req.Action == "ban" || req.Action == "whitelist_add" || req.Action == "op")
+	if p.ID == game.Terraria {
+		if req.Action != "kick" && req.Action != "ban" || extra != "" {
+			writeErr(w, 400, errors.New("Terraria supports kick and ban for connected players"))
+			return
+		}
+		var online bool
+		if state != "running" || a.DB.QueryRow("SELECT is_online FROM players WHERE instance_id=? AND username=?", inst.ID, target).Scan(&online) != nil || !online {
+			writeErr(w, 409, errors.New("the Terraria player must be connected"))
+			return
+		}
+		cmd = req.Action + " " + target
+	} else if p.ID == game.Hytale {
+		if runtimeOnline(state) && state != "running" {
+			writeErr(w, 409, errors.New("wait for the Hytale server to finish starting or stopping"))
+			return
+		}
+		savedOffline = state != "running"
+		if !game.HytaleUUID(target) && (savedOffline || req.Action == "op" || req.Action == "deop") {
+			if err := a.checkStorage(inst); err != nil {
+				writeErr(w, 409, err)
+				return
+			}
+			runner.loadHytaleHistory(inst.AbsoluteDir(a.Home))
+			var id string
+			err := a.DB.QueryRow(`SELECT uuid FROM players WHERE instance_id=? AND username=? COLLATE NOCASE ORDER BY last_seen_at DESC LIMIT 1`, inst.ID, target).Scan(&id)
+			if err != nil || !game.HytaleUUID(id) {
+				writeErr(w, 400, errors.New("enter the Hytale player UUID for someone who hasn't joined this server"))
+				return
+			}
+			target = id
+		}
+		cmd, err = game.HytalePlayerCommand(req.Action, target, extra)
+	} else {
+		cmd, err = minecraft.PlayerCommand(req.Action, target, extra)
+	}
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	if err := a.Runner.SendCommand(cmd); err != nil {
+	if savedOffline {
+		if err := a.saveOfflinePlayerAction(r.Context(), inst, req.Action, target, extra); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+	} else if err := runner.SendCommand(cmd); err != nil {
 		writeErr(w, 409, err)
 		return
 	}
-	a.audit(u.ID, u.Username, "player_"+req.Action, target, strings.TrimSpace(extra), remoteIP(r))
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	a.auditServer(inst.ID, u.ID, u.Username, "player_"+req.Action, target, strings.TrimSpace(extra), remoteIP(r))
+	writeJSON(w, 200, map[string]bool{"ok": true, "saved_for_next_start": savedOffline})
+}
+
+func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instance, action, username, reason string) error {
+	release, err := operations.ServerLock(a.Home, inst.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	offline, err := a.lockOffline(inst.ID)
+	if err != nil {
+		return err
+	}
+	defer offline()
+	if err := a.checkStorage(inst); err != nil {
+		return err
+	}
+	if inst.ServerType == game.Hytale {
+		return game.SaveHytaleAccess(inst.AbsoluteDir(a.Home), action, username, reason)
+	}
+	return minecraft.SaveOfflinePlayerAction(ctx, inst.AbsoluteDir(a.Home), action, username, reason)
 }
 
 // applyJVMMemory rewrites the detected editable JVM source with new values.

@@ -1,13 +1,67 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
 
 	"github.com/Chansovisoth/Bonghos/internal/turnstile"
 )
 
-func (a *App) handleTurnstilePublic(w http.ResponseWriter, _ *http.Request) {
+type trustedLANKey struct{}
+
+// Grant the LAN policy only on the configured socket, using the actual peer
+// address. Host and forwarding metadata can restrict this policy, never grant it.
+func (a *App) restrictTrustedLAN(next http.Handler) http.Handler {
+	subnet := a.Cfg.LANTrustedSubnet
+	if !subnet.IsValid() {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+		if !ok || local.AddrPort().Addr().Unmap().String() != a.Cfg.LANBindAddress {
+			next.ServeHTTP(w, r)
+			return
+		}
+		peer, err := netip.ParseAddrPort(r.RemoteAddr)
+		host := net.JoinHostPort(a.Cfg.LANBindAddress, strconv.Itoa(local.Port))
+		validHost := r.Host == host || (local.Port == 80 && r.Host == a.Cfg.LANBindAddress)
+		if err != nil || !subnet.Contains(peer.Addr().Unmap()) || !validHost || hasForwardingHeaders(r) {
+			writeErr(w, http.StatusForbidden, errors.New("this listener is for direct connections from the trusted LAN"))
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), trustedLANKey{}, true)))
+	})
+}
+
+func hasForwardingHeaders(r *http.Request) bool {
+	for header := range r.Header {
+		switch name := strings.ToLower(header); name {
+		case "forwarded", "via", "x-real-ip", "cf-connecting-ip", "true-client-ip":
+			return true
+		default:
+			if strings.HasPrefix(name, "x-forwarded-") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func trustedLAN(r *http.Request) bool {
+	return r.Context().Value(trustedLANKey{}) == true
+}
+
+func (a *App) handleTurnstilePublic(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if trustedLAN(r) {
+		writeJSON(w, http.StatusOK, turnstile.PublicConfig{})
+		return
+	}
 	config, err := a.Turnstile.Store.PublicConfig()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, errors.New("could not load login protection"))
@@ -17,6 +71,9 @@ func (a *App) handleTurnstilePublic(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *App) verifyTurnstileLogin(w http.ResponseWriter, r *http.Request, token string) bool {
+	if trustedLAN(r) {
+		return true
+	}
 	err := a.Turnstile.VerifyLogin(r.Context(), token, r.Host)
 	if err == nil {
 		return true

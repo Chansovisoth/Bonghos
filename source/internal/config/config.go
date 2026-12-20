@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,19 +29,43 @@ const (
 	DirUploads = "system/temp/uploads"
 	DirStaging = "system/temp/staging"
 
-	FileConfig    = "system/config/bonghos.toml"
-	FileSecretKey = "system/config/secret.key"
-	FileDatabase  = "system/data/bonghos.db"
-	FileLog       = "system/logs/bonghos.log"
-	FileAuditLog  = "system/logs/audit.log"
-	FileActive    = "system/runtime/active-instance.json"
-	FileSupState  = "system/runtime/supervisor-state.json"
-	FileOpLock    = "system/runtime/operation.lock"
-	FileSupSocket = "system/runtime/supervisor.sock"
+	ServerUpdateJournal = ".update.json"
+	FileConfig          = "system/config/bonghos.toml"
+	FileSecretKey       = "system/config/secret.key"
+	FileDatabase        = "system/data/bonghos.db"
+	FileLog             = "system/logs/bonghos.log"
+	FileAuditLog        = "system/logs/audit.log"
+	FileActive          = "system/runtime/active-instance.json"
+	FileSupState        = "system/runtime/supervisor-state.json"
+	FileOpLock          = "system/runtime/operation.lock"
+	FileSupSocket       = "system/runtime/supervisor.sock"
 
-	ServersJavaModded = "servers/minecraft-java/modded"
-	BackupsJavaModded = "backups/minecraft-java/modded"
+	ServersJavaModded      = "servers/minecraft-java/modded"
+	ServersJavaVanilla     = "servers/minecraft-java/vanilla"
+	ServersTerrariaVanilla = "servers/terraria/vanilla"
+	BackupsJavaModded      = "backups/minecraft-java/modded"
 )
+
+// ServerRuntimePath returns the private path for a runtime artifact.
+func ServerRuntimePath(home string, id int64, suffix string) string {
+	return filepath.Join(home, DirRuntime, strconv.FormatInt(id, 10)+suffix)
+}
+
+// SupervisorSocket retains the legacy socket path for upgrade compatibility.
+func SupervisorSocket(home string, id int64) string {
+	if id == 0 {
+		return filepath.Join(home, FileSupSocket)
+	}
+	return ServerRuntimePath(home, id, ".sock")
+}
+
+// SupervisorState retains the legacy state path for upgrade compatibility.
+func SupervisorState(home string, id int64) string {
+	if id == 0 {
+		return filepath.Join(home, FileSupState)
+	}
+	return ServerRuntimePath(home, id, ".json")
+}
 
 // ResolveHome resolves the Bonghos runtime root in priority order:
 // 1. explicit --home flag value, 2. BONGHOS_HOME env, 3. ~/bonghos.
@@ -76,7 +101,7 @@ func absClean(p string) (string, error) {
 // Layout returns all directories that must exist inside the runtime root.
 func Layout() []string {
 	return []string{
-		DirServers, ServersJavaModded, "servers/minecraft-java/vanilla",
+		DirServers, ServersJavaModded, ServersJavaVanilla, ServersTerrariaVanilla,
 		"servers/minecraft-bedrock/vanilla",
 		DirBackups, BackupsJavaModded, "backups/minecraft-java/vanilla",
 		"backups/minecraft-bedrock/vanilla",
@@ -97,15 +122,27 @@ func InitHome(home string) error {
 			return err
 		}
 	}
+	// Restrict the managed parent so legacy archives retain their metadata
+	// and locations while being protected from other local accounts.
+	backups := filepath.Join(home, DirBackups)
+	info, err := os.Lstat(backups)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() && info.Mode().Perm() != 0o700 {
+		return os.Chmod(backups, 0o700)
+	}
 	return nil
 }
 
 // Config models system/config/bonghos.toml. A deliberately small hand-rolled
 // TOML subset (key = value, [section]) keeps runtime dependencies at zero.
 type Config struct {
+	LANBindAddress       string
+	LANTrustedSubnet     netip.Prefix
 	BindAddress          string
 	Port                 int
-	BackupDirectory      string
+	WebMonitorOnly       bool
 	AllowInsecureHTTPURL bool
 	TrustedDownloadHosts []string
 	MaxUploadBytes       int64
@@ -147,6 +184,7 @@ func Load(home string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	monitorConfigured := false
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
@@ -157,19 +195,33 @@ func Load(home string) (*Config, error) {
 			continue
 		}
 		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		if unquoted, err := strconv.Unquote(v); err == nil {
-			v = unquoted
-		} else {
-			v = strings.Trim(v, `"`)
-		}
+		v = strings.Trim(strings.TrimSpace(v), `"`)
 		switch k {
+		case "backup_directory":
+			if v != "" {
+				return nil, errors.New("legacy backup_directory is configured; use the previous version to move backups to BONGHOS_HOME/backups before upgrading")
+			}
 		case "bind_address":
 			c.BindAddress = v
+		case "lan_bind_address":
+			c.LANBindAddress = v
+		case "lan_trusted_subnet":
+			c.LANTrustedSubnet = netip.Prefix{}
+			if v != "" {
+				prefix, err := netip.ParsePrefix(v)
+				if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() {
+					return nil, errors.New("lan_trusted_subnet must be an IPv4 network in CIDR notation")
+				}
+				c.LANTrustedSubnet = prefix
+			}
 		case "port":
 			c.Port = atoi(v, c.Port)
-		case "backup_directory":
-			c.BackupDirectory = v
+		case "web_monitor_only":
+			if monitorConfigured || (v != "true" && v != "false") {
+				return nil, errors.New("web_monitor_only must be specified once as true or false")
+			}
+			monitorConfigured = true
+			c.WebMonitorOnly = v == "true"
 		case "allow_insecure_http_url":
 			c.AllowInsecureHTTPURL = v == "true"
 		case "trusted_download_hosts":
@@ -200,6 +252,25 @@ func Load(home string) (*Config, error) {
 			c.LogLevel = v
 		}
 	}
+	lanIP, _ := netip.ParseAddr(c.LANBindAddress)
+	if c.LANBindAddress != "" {
+		if !lanIP.Is4() || !lanIP.IsPrivate() {
+			return nil, errors.New("lan_bind_address must be a private IPv4 address")
+		}
+	}
+	if subnet := c.LANTrustedSubnet; subnet.IsValid() {
+		private := false
+		for _, block := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
+			network := netip.MustParsePrefix(block)
+			if network.Bits() <= subnet.Bits() && network.Contains(subnet.Addr()) {
+				private = true
+				break
+			}
+		}
+		if !private || !subnet.Contains(lanIP) {
+			return nil, errors.New("lan_trusted_subnet must be private and contain lan_bind_address")
+		}
+	}
 	return c, nil
 }
 
@@ -208,10 +279,15 @@ func Save(home string, c *Config) error {
 	var b strings.Builder
 	b.WriteString("# Bonghos configuration\n\n[web]\n")
 	fmt.Fprintf(&b, "bind_address = %q\n", c.BindAddress)
+	if c.LANBindAddress != "" {
+		fmt.Fprintf(&b, "lan_bind_address = %q\n", c.LANBindAddress)
+	}
+	if c.LANTrustedSubnet.IsValid() {
+		fmt.Fprintf(&b, "lan_trusted_subnet = %q\n", c.LANTrustedSubnet)
+	}
 	fmt.Fprintf(&b, "port = %d\n", c.Port)
+	fmt.Fprintf(&b, "web_monitor_only = %t\n", c.WebMonitorOnly)
 	fmt.Fprintf(&b, "session_hours = %d\n\n", c.SessionHours)
-	b.WriteString("[backups]\n")
-	fmt.Fprintf(&b, "backup_directory = %q\n\n", c.BackupDirectory)
 	b.WriteString("[downloads]\n")
 	fmt.Fprintf(&b, "allow_insecure_http_url = %t\n", c.AllowInsecureHTTPURL)
 	hosts := make([]string, len(c.TrustedDownloadHosts))
@@ -231,27 +307,6 @@ func Save(home string, c *Config) error {
 	b.WriteString("[logging]\n")
 	fmt.Fprintf(&b, "log_level = %q\n", c.LogLevel)
 	return AtomicWrite(filepath.Join(home, FileConfig), []byte(b.String()), 0o600)
-}
-
-// BackupRoot returns the effective absolute archive-storage directory. An
-// empty setting keeps the portable default under BONGHOS_HOME. Configured
-// paths are stored as absolute paths by the CLI, but relative values from a
-// manually edited config remain anchored to BONGHOS_HOME rather than the
-// process working directory.
-func BackupRoot(home string, c *Config) string {
-	if c == nil || strings.TrimSpace(c.BackupDirectory) == "" {
-		return filepath.Join(home, DirBackups)
-	}
-	p := filepath.Clean(strings.TrimSpace(c.BackupDirectory))
-	if filepath.IsAbs(p) {
-		return p
-	}
-	return filepath.Join(home, p)
-}
-
-// DefaultBackupRoot is the portable backup directory inside BONGHOS_HOME.
-func DefaultBackupRoot(home string) string {
-	return filepath.Join(home, DirBackups)
 }
 
 // AtomicWrite writes data to path via a same-directory temp file and rename.

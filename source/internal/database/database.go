@@ -7,6 +7,9 @@ import (
 	"database/sql"
 	"fmt"
 	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,8 +19,13 @@ import (
 	"github.com/Chansovisoth/Bonghos/migrations"
 )
 
-func open(path string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_txlock=immediate", path)
+// Open opens (creating if needed) the SQLite database at path with WAL mode,
+// foreign keys and busy timeout, then applies pending migrations.
+func Open(path string) (*sql.DB, error) {
+	dsn, err := sqliteURI(path, "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_txlock=immediate")
+	if err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
@@ -27,16 +35,6 @@ func open(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
-	return db, nil
-}
-
-// Open opens (creating if needed) the SQLite database at path with WAL mode,
-// foreign keys and busy timeout, then applies pending migrations.
-func Open(path string) (*sql.DB, error) {
-	db, err := open(path)
-	if err != nil {
-		return nil, err
-	}
 	if err := Migrate(db); err != nil {
 		db.Close()
 		return nil, err
@@ -44,12 +42,64 @@ func Open(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// OpenForMaintenance opens the database without applying migrations. The
-// installer uses it to integrity-check and checkpoint an older database before
-// taking the pre-update snapshot; applying a migration first would make that
-// snapshot unsuitable for a rollback to the previous executable.
-func OpenForMaintenance(path string) (*sql.DB, error) {
-	return open(path)
+func sqliteURI(path, query string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return (&url.URL{Scheme: "file", Path: path, RawQuery: query}).String(), nil
+}
+
+// Snapshot copies a consistent database, including committed WAL frames,
+// without migrating or otherwise changing the installed source database.
+func Snapshot(source, dest string) error {
+	dsn, err := sqliteURI(source, "mode=ro&_busy_timeout=5000")
+	if err != nil {
+		return err
+	}
+	destURI, err := sqliteURI(dest, "")
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = os.Remove(dest)
+		}
+	}()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.Exec("VACUUM INTO ?", destURI); err != nil {
+		return err
+	}
+	copyDB, err := sql.Open("sqlite3", destURI+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer copyDB.Close()
+	if err := IntegrityCheck(copyDB); err != nil {
+		return err
+	}
+	snapshot, err := os.Open(dest)
+	if err != nil {
+		return err
+	}
+	defer snapshot.Close()
+	if err := snapshot.Sync(); err != nil {
+		return err
+	}
+	complete = true
+	return nil
 }
 
 // IntegrityCheck runs PRAGMA integrity_check and returns an error on failure.
@@ -122,7 +172,16 @@ func Migrate(db *sql.DB) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(string(body)); err != nil {
+		// Another process may have migrated since the initial version read.
+		if err := tx.QueryRow("PRAGMA user_version").Scan(&current); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if m.version <= current {
+			_ = tx.Rollback()
+			continue
+		}
+		if err := applyMigration(tx, current, m.version, body); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("migration %s: %w", m.name, err)
 		}
@@ -135,4 +194,31 @@ func Migrate(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// The concurrent-runtime preview and the release branch both shipped version
+// 3 with different schemas. Recognize the preview by its durable ID sequence.
+// Its runtime data stays in place while the canonical telemetry and release
+// migrations catch up.
+func applyMigration(tx *sql.Tx, current, next int, body []byte) error {
+	if (current == 3 && next == 4) || next == 25 {
+		var hasRuntime bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='instance_id_sequence')`).Scan(&hasRuntime); err != nil {
+			return err
+		}
+		if next == 25 && hasRuntime {
+			return nil
+		}
+		if current == 3 && next == 4 && hasRuntime {
+			telemetry, err := migrations.FS.ReadFile("0003_performance_telemetry.sql")
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(string(telemetry)); err != nil {
+				return fmt.Errorf("migrate preview telemetry: %w", err)
+			}
+		}
+	}
+	_, err := tx.Exec(string(body))
+	return err
 }

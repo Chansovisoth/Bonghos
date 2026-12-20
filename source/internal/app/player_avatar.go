@@ -1,23 +1,30 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/game"
 )
 
 const maxPlayerAvatarBytes = 512 * 1024
+const hytaleAvatarSize = 256
 
 var (
 	playerNameRE        = regexp.MustCompile(`^[A-Za-z0-9_]{1,16}$`)
 	playerAvatarBaseURL = "https://minotar.net/helm"
+	hytaleAvatarBaseURL = "https://hyvatar.io/render"
 	playerAvatarClient  = newPlayerAvatarClient()
 )
 
@@ -34,21 +41,36 @@ func newPlayerAvatarClient() *http.Client {
 }
 
 func (a *App) handlePlayerAvatar(w http.ResponseWriter, r *http.Request) {
-	username := strings.TrimSpace(r.URL.Query().Get("username"))
-	if username == "" {
-		username = "MHF_Steve"
-	}
-	if !playerNameRE.MatchString(username) {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid player username"))
+	query := r.URL.Query()
+	username := strings.TrimSpace(query.Get("username"))
+	var body []byte
+	var err error
+	switch query.Get("game") {
+	case game.Hytale:
+		if !game.HytaleUsername(username) {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid Hytale username"))
+			return
+		}
+		body, err = a.hytaleAvatars.get(r.Context(), username)
+	case "", game.VanillaJava, game.ModdedJava:
+		if username == "" {
+			username = "MHF_Steve"
+		}
+		if !playerNameRE.MatchString(username) {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid player username"))
+			return
+		}
+		body, err = fetchPlayerAvatar(r.Context(), username, playerAvatarSize(query.Get("size")))
+	default:
+		writeErr(w, http.StatusBadRequest, errors.New("unsupported avatar game"))
 		return
 	}
-	size := playerAvatarSize(r.URL.Query().Get("size"))
-	body, contentType, err := fetchPlayerAvatar(r.Context(), username, size)
 	if err != nil {
+		w.Header().Set("Cache-Control", "private, max-age=30")
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
@@ -69,34 +91,79 @@ func playerAvatarSize(raw string) int {
 	return size
 }
 
-func fetchPlayerAvatar(ctx context.Context, username string, size int) ([]byte, string, error) {
+func fetchPlayerAvatar(ctx context.Context, username string, size int) ([]byte, error) {
 	endpoint := fmt.Sprintf("%s/%s/%d.png", strings.TrimRight(playerAvatarBaseURL, "/"), url.PathEscape(username), size)
+	return fetchAvatarPNG(ctx, endpoint)
+}
+
+type hytaleAvatar struct {
+	data    []byte
+	expires time.Time
+}
+
+// Players and Overview share the same render across sessions and devices.
+type hytaleAvatarCache struct {
+	mu      sync.Mutex
+	entries map[string]hytaleAvatar
+}
+
+func (c *hytaleAvatarCache) get(ctx context.Context, username string) ([]byte, error) {
+	c.mu.Lock()
+	cached := c.entries[username]
+	c.mu.Unlock()
+	if time.Now().Before(cached.expires) {
+		return cached.data, nil
+	}
+	endpoint := fmt.Sprintf("%s/%s?size=%d&rotate=45", hytaleAvatarBaseURL, url.PathEscape(username), hytaleAvatarSize)
+	data, err := fetchAvatarPNG(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width != hytaleAvatarSize || cfg.Height != hytaleAvatarSize {
+		return nil, errors.New("invalid Hytale avatar dimensions")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]hytaleAvatar)
+	}
+	if len(c.entries) >= 128 {
+		var oldest string
+		for name, entry := range c.entries {
+			if oldest == "" || entry.expires.Before(c.entries[oldest].expires) {
+				oldest = name
+			}
+		}
+		delete(c.entries, oldest)
+	}
+	c.entries[username] = hytaleAvatar{data: data, expires: time.Now().Add(time.Hour)}
+	return data, nil
+}
+
+func fetchAvatarPNG(ctx context.Context, endpoint string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "Bonghos/1.0 (+https://github.com/Chansovisoth/Bonghos)")
 	resp, err := playerAvatarClient.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("player avatar service returned %s", resp.Status)
-	}
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "image/png"
-	}
-	if !strings.HasPrefix(strings.ToLower(contentType), "image/") {
-		return nil, "", errors.New("player avatar service returned a non-image response")
+		return nil, fmt.Errorf("player avatar service returned %s", resp.Status)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPlayerAvatarBytes+1))
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if len(body) > maxPlayerAvatarBytes {
-		return nil, "", errors.New("player avatar response too large")
+		return nil, errors.New("player avatar response too large")
 	}
-	return body, contentType, nil
+	if http.DetectContentType(body) != "image/png" {
+		return nil, errors.New("player avatar service returned a non-PNG response")
+	}
+	return body, nil
 }
