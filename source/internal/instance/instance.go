@@ -304,6 +304,23 @@ func (s *Store) Delete(id int64) error {
 	return err
 }
 
+// DeleteLinked removes the server record and suppresses automatic discovery
+// of the same folder. Both changes commit together.
+func (s *Store) DeleteLinked(id int64, path string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO ignored_server_folders(path) VALUES (?)`, path); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM instances WHERE id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) TouchStarted(id int64) {
 	s.DB.Exec(`UPDATE instances SET last_started_at=? WHERE id=?`, now(), id)
 }

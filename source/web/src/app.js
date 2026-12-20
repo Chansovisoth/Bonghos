@@ -9387,10 +9387,14 @@ function moveSelectedServers(servers) {
 
 function deleteSelectedServers(servers, afterDelete) {
   if (!servers.length) return;
+  const linked = servers.filter((server) => server.external_directory).length;
   const deleteFiles = el("input", { type: "checkbox" });
   modal("Delete servers", [
     el("p", {}, `Delete ${servers.length} selected ${servers.length === 1 ? "server" : "servers"}? Backups are kept unless removed separately.`),
-    el("label", { class: "check-row" }, deleteFiles, " Also delete the server files on disk"),
+    linked ? el("p", { class: "muted" }, "Linked folders stay on disk and can be linked again manually.") : null,
+    linked !== servers.length
+      ? el("label", { class: "check-row" }, deleteFiles, linked ? " Also delete files for managed servers" : " Also delete the server files on disk")
+      : null,
   ], [
     ["Cancel", "ghost", (close) => close()],
     ["Delete", "danger", async (close, event) => {
@@ -9399,7 +9403,7 @@ function deleteSelectedServers(servers, afterDelete) {
       let deleted = 0;
       for (const server of servers) {
         try {
-          await api(`/servers/${server.id}?delete_files=${deleteFiles.checked}`, { method: "DELETE" });
+          await api(`/servers/${server.id}?delete_files=${deleteFiles.checked && !server.external_directory}`, { method: "DELETE" });
           deleted++;
         } catch (error) { errors.push(`${server.display_name}: ${error.message}`); }
       }
@@ -10455,17 +10459,30 @@ function updateOperation(op, type) {
 
 function deleteProject(s2) {
   const delFiles = el("input", { type: "checkbox" });
-  modal("Delete project", [
-    el("p", {}, `Delete "${s2.display_name}"? Backups are kept unless removed separately.`),
-    el("label", { class: "check-row" }, delFiles, " Also delete the server files on disk"),
+  const linked = !!s2.external_directory;
+  const error = el("p", { class: "error hidden", role: "alert" });
+  modal(linked ? "Remove linked server" : "Delete project", [
+    el("p", {}, `${linked ? "Remove" : "Delete"} "${s2.display_name}"? Backups are kept unless removed separately.`),
+    linked
+      ? el("p", { class: "muted" }, "The folder stays on disk and can be linked again manually.")
+      : el("label", { class: "check-row" }, delFiles, " Also delete the server files on disk"),
+    error,
   ], [
     ["Cancel", "ghost", (c) => c()],
-    ["Delete", "danger", async (c) => {
-      c();
+    [linked ? "Remove" : "Delete", "danger", async (c, event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      error.classList.add("hidden");
       try {
         await api(`/servers/${s2.id}?delete_files=${delFiles.checked}`, { method: "DELETE" });
-        toast("Project deleted", "ok"); refreshServers().then(renderPage);
-      } catch (e) { toast(e.message, "err"); }
+        c();
+        toast(linked ? "Linked server removed" : "Project deleted", "ok");
+        void rerenderServerDirectories();
+      } catch (e) {
+        error.textContent = e.message;
+        error.classList.remove("hidden");
+        button.disabled = false;
+      }
     }]]);
 }
 

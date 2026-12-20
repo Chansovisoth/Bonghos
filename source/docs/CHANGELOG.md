@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Removed linked servers stay out of automatic discovery. Their files remain available for manual linking, and active servers must be stopped before removal.
 - Promoted the multi-game RC4 source to `main`. See the [previous single-server changelog](https://github.com/Chansovisoth/Bonghos/blob/5f6eab8e9b194149c0ec80aece75a1a7b4d23594/source/docs/CHANGELOG.md) for earlier releases.
 - Upgrades stop early when a legacy external backup directory needs to be moved.
 

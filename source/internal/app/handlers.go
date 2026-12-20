@@ -702,6 +702,19 @@ func (a *App) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
+	// Serialize removal with folder discovery and moves. Both take the
+	// directory lock before any per-server locks.
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	unlockDirectories, err := operations.WaitRuntimeLock(ctx, a.Home, 0, ".link.lock")
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = errors.New("server folders are being scanned or changed; try again in a moment")
+		}
+		writeErr(w, 409, err)
+		return
+	}
+	defer unlockDirectories()
 	inst, err := a.pathInstance(r)
 	if err != nil {
 		writeErr(w, 404, err)
@@ -713,10 +726,12 @@ func (a *App) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	if a.RunnerFor(inst.ID).Online() {
+	offline, err := a.lockOffline(inst.ID)
+	if err != nil {
 		writeErr(w, 409, errors.New("cannot delete the running project; stop the server first"))
 		return
 	}
+	defer offline()
 	a.playitMu.Lock()
 	defer a.playitMu.Unlock()
 	managed, err := a.Playit.HasManagedTunnel(inst.ID)
@@ -729,20 +744,69 @@ func (a *App) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deleteFiles := r.URL.Query().Get("delete_files") == "true"
-
-	if deleteFiles && !inst.ExternalDirectory {
-		dir := inst.AbsoluteDir(a.Home)
-		within := strings.HasPrefix(dir, filepath.Join(a.Home, config.DirServers)+string(os.PathSeparator))
-		if within {
-			_ = os.RemoveAll(dir)
+	if deleteFiles && inst.ExternalDirectory {
+		writeErr(w, 409, errors.New("Bonghos can remove the linked server while keeping its files; deselect file deletion"))
+		return
+	}
+	filesDeleted := false
+	if deleteFiles {
+		filesDeleted, err = a.removeManagedProjectFiles(inst)
+		if err != nil {
+			a.Logf("delete files for server %d: %v", inst.ID, err)
+			writeErr(w, 409, errors.New("could not remove the server files safely; the project was kept"))
+			return
 		}
 	}
-	if err := a.Instances.Delete(inst.ID); err != nil {
+	if inst.ExternalDirectory {
+		err = a.Instances.DeleteLinked(inst.ID, filepath.Clean(inst.ServerDirectory))
+	} else {
+		err = a.Instances.Delete(inst.ID)
+	}
+	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
-	a.auditServer(inst.ID, u.ID, u.Username, "project_deleted", inst.Slug, fmt.Sprintf("files_deleted=%v", deleteFiles), remoteIP(r))
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	a.auditServer(inst.ID, u.ID, u.Username, "project_deleted", inst.Slug, fmt.Sprintf("files_deleted=%v", filesDeleted), remoteIP(r))
+	writeJSON(w, 200, map[string]bool{"ok": true, "files_deleted": filesDeleted})
+}
+
+func (a *App) removeManagedProjectFiles(inst *instance.Instance) (bool, error) {
+	base := filepath.Join(a.Home, config.DirServers)
+	dir := inst.AbsoluteDir(a.Home)
+	rel, err := filepath.Rel(base, dir)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return false, errors.New("server directory is outside managed storage")
+	}
+	resolvedHome, err := filepath.EvalSymlinks(a.Home)
+	if err != nil {
+		return false, err
+	}
+	root, err := os.OpenRoot(filepath.Join(resolvedHome, config.DirServers))
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(rel)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() || resolved != filepath.Join(resolvedHome, config.DirServers, rel) {
+		return false, errors.New("server directory no longer matches its managed path")
+	}
+	if err := a.checkDirectoryOwnership(inst); err != nil {
+		return false, err
+	}
+	if err := root.RemoveAll(rel); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (a *App) handleServerSelect(w http.ResponseWriter, r *http.Request) {

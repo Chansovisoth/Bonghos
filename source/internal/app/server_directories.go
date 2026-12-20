@@ -254,6 +254,17 @@ func (a *App) scanLinkedDirectory(dir linkedDirectory, auto bool) (directoryDisc
 		pending[move.Source] = true
 		pending[move.Destination] = true
 	}
+	if auto {
+		// Keep automatic scans from recreating a server the operator removed.
+		// Manual folder discovery still offers it for explicit linking.
+		ignored, err := a.ignoredServerFolders()
+		if err != nil {
+			return result, err
+		}
+		for _, path := range ignored {
+			pending[path] = true
+		}
+	}
 	for _, entry := range entries {
 		if pending[filepath.Join(dir.Path, entry.Name())] || !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
@@ -291,6 +302,23 @@ func (a *App) scanLinkedDirectory(dir linkedDirectory, auto bool) (directoryDisc
 		result.Candidates = append(result.Candidates, candidate)
 	}
 	return result, nil
+}
+
+func (a *App) ignoredServerFolders() ([]string, error) {
+	rows, err := a.DB.Query(`SELECT path FROM ignored_server_folders`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var paths []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, rows.Err()
 }
 
 func (a *App) handleLinkDirectory(w http.ResponseWriter, r *http.Request) {
