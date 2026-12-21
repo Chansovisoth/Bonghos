@@ -271,7 +271,7 @@ jobs:
       - name: Test portable setup, game profiles and lifecycle controls
         run: |
           cp web/src/* cmd/bonghos/webdist/
-          go test ./cmd/bonghos ./internal/host ./internal/supervisor ./internal/game ./internal/app ./internal/portability -run 'Test(Windows|PortableWizard|VerifiedExecutable|PanelLifecycle|InstallerOmitted)'
+          go test ./cmd/bonghos ./internal/host ./internal/runtime/console ./internal/supervisor ./internal/game ./internal/app ./internal/portability -run 'Test(Windows|PortableWizard|VerifiedExecutable|PanelLifecycle|InstallerOmitted|DialPrefersScopedConsole|DialTokenWindows|ConsolePlayersIntegration|TerrariaConsolePipe)'
       - name: Build with SQLite and exercise the portable home
         run: |
           go build -ldflags="-extldflags=-static" -o bonghos.exe ./cmd/bonghos
