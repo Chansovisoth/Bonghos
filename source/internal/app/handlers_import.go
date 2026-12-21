@@ -595,6 +595,7 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer unlockSource()
+		ctx := context.Background()
 
 		dest := inst.AbsoluteDir(a.Home)
 		switch mode {
@@ -628,7 +629,7 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 			if err := os.Rename(resolved, dest); err != nil {
 				// Cross-device: fall back to copy, then leave source intact
 				// (never silently delete external data).
-				if err := files.CopyTree(resolved, dest); err != nil {
+				if err := a.stageImport(ctx, resolved, dest); err != nil {
 					a.Operations.Finish(op.ID, "failed", err.Error())
 					return
 				}
@@ -636,7 +637,7 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 			}
 		default: // copy
 			a.Operations.SetStage(op.ID, "moving_to_destination", "Copying directory")
-			if err := files.CopyTree(resolved, dest); err != nil {
+			if err := a.stageImport(ctx, resolved, dest); err != nil {
 				a.Operations.Finish(op.ID, "failed", err.Error())
 				return
 			}
@@ -775,7 +776,7 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 	}
 	a.Operations.SetStage(opID, "moving_to_destination", "Installing server files")
 	if err := os.Rename(root, dest); err != nil {
-		if err := files.CopyTree(root, dest); err != nil {
+		if err := a.stageImport(ctx, root, dest); err != nil {
 			fail(err)
 			return
 		}
@@ -1161,10 +1162,46 @@ func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir, se
 		return nil, errors.New("destination already contains files; refusing to overwrite")
 	}
 	a.Operations.SetStage(op.ID, "moving_to_destination", "Copying directory")
-	if err := files.CopyTree(resolved, dest); err != nil {
+	if err := a.stageImport(ctx, resolved, dest); err != nil {
 		a.Operations.Finish(op.ID, "failed", err.Error())
 		return nil, err
 	}
 	a.finishInstall(op.ID, inst)
 	return a.Instances.ByID(inst.ID)
+}
+
+func (a *App) archiveLimits() files.Limits {
+	return files.Limits{MaxFiles: a.Cfg.MaxArchiveFiles, MaxBytes: a.Cfg.MaxArchiveBytes, FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20}
+}
+
+// Stage on the destination volume so publishing the validated tree is atomic.
+func (a *App) stageImport(ctx context.Context, src, dest string) error {
+	parent := filepath.Dir(dest)
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(parent, ".bonghos-import-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	staged := filepath.Join(tmp, "project")
+	if err := files.StageDirectory(ctx, src, staged, a.archiveLimits(), nil); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(dest); err == nil {
+		if !info.IsDir() {
+			return errors.New("unexpected import destination")
+		}
+		// Only the empty shell created for this project may be replaced.
+		if err := os.Remove(dest); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(staged, dest)
 }

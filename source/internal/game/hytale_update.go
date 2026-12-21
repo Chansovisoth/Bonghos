@@ -8,10 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
-	"golang.org/x/sys/unix"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 )
 
 const HytaleUpdateExitCode = 8
@@ -30,7 +32,11 @@ func HytaleUpdateLayout(root string) bool {
 	if profile.RuntimeDirectory(root) != filepath.Join(root, "Server") {
 		return false
 	}
-	for _, name := range []string{"Server/HytaleServer.jar", "Assets.zip", "start.sh"} {
+	launcher := "start.sh"
+	if runtime.GOOS == "windows" {
+		launcher = "start.bat"
+	}
+	for _, name := range []string{"Server/HytaleServer.jar", "Assets.zip", launcher} {
 		info, err := os.Lstat(filepath.Join(root, name))
 		if err != nil || !info.Mode().IsRegular() {
 			return false
@@ -67,16 +73,13 @@ func hytaleFileIdentity(root *os.Root, path string, directory bool) (uint64, uin
 	if !directory && (!info.Mode().IsRegular() || info.Size() == 0) {
 		return 0, 0, fmt.Errorf("%s must be a nonempty regular file", path)
 	}
-	var stat unix.Stat_t
-	file, err := root.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+
+	file, err := root.OpenFile(path, host.ReadFlags, 0)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer file.Close()
-	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
-		return 0, 0, err
-	}
-	return stat.Dev, stat.Ino, nil
+	return host.FileID(file)
 }
 
 // ApplyHytaleUpdate is called under the supervisor launch lock. A new
@@ -88,7 +91,7 @@ func ApplyHytaleUpdate(dir string, confirmed bool) (bool, error) {
 		return false, err
 	}
 	defer root.Close()
-	journal, err := root.OpenFile(hytaleUpdateJournal, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	journal, err := root.OpenFile(hytaleUpdateJournal, host.ReadFlags, 0)
 	var files []hytaleUpdateFile
 	switch {
 	case err == nil:
@@ -126,10 +129,10 @@ func ApplyHytaleUpdate(dir string, confirmed bool) (bool, error) {
 			if err != nil {
 				return false, err
 			}
-			var stat unix.Stat_t
-			err = unix.Fstat(int(parent.Fd()), &stat)
+
+			parentDev, _, err := host.FileID(parent)
 			parent.Close()
-			if err != nil || dev != stat.Dev {
+			if err != nil || dev != parentDev {
 				return false, fmt.Errorf("Hytale update file %s is on a different filesystem", name)
 			}
 			files = append(files, hytaleUpdateFile{Name: name, Dev: dev, Ino: ino})
@@ -183,10 +186,10 @@ func ApplyHytaleUpdate(dir string, confirmed bool) (bool, error) {
 		}
 	}
 	// Hytale keeps its own backup and any unrecognized staging contents.
-	if err := root.Remove(hytaleStaging + "/Server"); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTEMPTY) {
+	if err := root.Remove(hytaleStaging + "/Server"); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
 		return false, err
 	}
-	if err := root.Remove(hytaleStaging); errors.Is(err, unix.ENOTEMPTY) {
+	if err := root.Remove(hytaleStaging); errors.Is(err, syscall.ENOTEMPTY) {
 		remainder, err := os.MkdirTemp(filepath.Join(dir, "updater"), ".bonghos-applied-*")
 		if err != nil {
 			return false, err
@@ -224,7 +227,7 @@ func publishHytaleFile(root *os.Root, source, target string, directory bool, tar
 		return err
 	}
 	defer to.Close()
-	return unix.Renameat2(int(from.Fd()), filepath.Base(source), int(to.Fd()), filepath.Base(target), unix.RENAME_EXCHANGE)
+	return host.ExchangeAt(from, to, filepath.Base(source), filepath.Base(target))
 }
 
 func syncHytaleDirectory(root *os.Root, name string) error {
@@ -233,7 +236,7 @@ func syncHytaleDirectory(root *os.Root, name string) error {
 		return err
 	}
 	defer dir.Close()
-	return dir.Sync()
+	return host.SyncDir(dir, false)
 }
 
 // Keep a single previous binary set, independent of the game's optional

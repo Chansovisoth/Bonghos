@@ -226,7 +226,7 @@ func (a *App) handleAccountPasskeyReauthFinish(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	flow, err := a.takePasskeyFlow(r.URL.Query().Get("flow"), "reauth", origin, rpID, u.ID)
+	flow, err := a.takePasskeyFlow(r.Header.Get("X-Bonghos-Flow"), "reauth", origin, rpID, u.ID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -347,7 +347,7 @@ func (a *App) handleAccountTOTPFinish(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	codes, err := a.Auth.ChangeTOTP(u.ID, sessionToken, secret)
+	codes, err := a.Auth.ChangeTOTP(u.ID, sessionToken, secret, req.Code)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -384,7 +384,7 @@ func (a *App) handleRecoveryCodeRegenerate(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusForbidden, err)
 		return
 	}
-	codes, err := a.Auth.ReplaceRecoveryCodes(u.ID)
+	codes, err := a.Auth.ReplaceRecoveryCodes(u.ID, sessionToken)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

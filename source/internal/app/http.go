@@ -2,22 +2,25 @@ package app
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/Chansovisoth/Bonghos/internal/instance"
-	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/auth"
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
+	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
 )
 
 const (
@@ -83,7 +86,8 @@ func (a *App) csrfProtect(next http.Handler) http.Handler {
 		}
 		c, err := r.Cookie(csrfCookie)
 		hdr := r.Header.Get(csrfHeader)
-		if err != nil || hdr == "" ||
+		session, _ := r.Cookie(sessionCookie)
+		if err != nil || hdr == "" || (session != nil && !hmac.Equal([]byte(hdr), []byte(a.sessionCSRF(session.Value)))) ||
 			subtle.ConstantTimeCompare([]byte(c.Value), []byte(hdr)) != 1 {
 			writeErr(w, http.StatusForbidden, errors.New("CSRF verification failed"))
 			return
@@ -92,16 +96,26 @@ func (a *App) csrfProtect(next http.Handler) http.Handler {
 	})
 }
 
+func (a *App) sessionCSRF(token string) string {
+	mac := hmac.New(sha256.New, a.SecretKey)
+	mac.Write([]byte("bonghos/csrf/v1\x00" + token))
+	return hex.EncodeToString(mac.Sum(nil))
+}
 func (a *App) issueCSRF(w http.ResponseWriter, r *http.Request) string {
+	if session, err := r.Cookie(sessionCookie); err == nil {
+		return a.writeCSRF(w, r, a.sessionCSRF(session.Value))
+	}
 	if c, err := r.Cookie(csrfCookie); err == nil && len(c.Value) == 64 {
 		return c.Value
 	}
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
-	tok := hex.EncodeToString(b)
+	return a.writeCSRF(w, r, hex.EncodeToString(b))
+}
+func (a *App) writeCSRF(w http.ResponseWriter, r *http.Request, tok string) string {
 	http.SetCookie(w, &http.Cookie{
 		Name: csrfCookie, Value: tok, Path: "/",
-		SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+		SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || a.publicRequest(r),
 	})
 	return tok
 }
@@ -143,14 +157,14 @@ func (a *App) setSessionCookie(w http.ResponseWriter, r *http.Request, token str
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteStrictMode,
-		Secure: r.TLS != nil, Expires: expires,
+		Secure: r.TLS != nil || a.publicRequest(r), Expires: expires,
 	})
 }
 
-func (a *App) clearSessionCookie(w http.ResponseWriter) {
+func (a *App) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: "", Path: "/",
-		HttpOnly: true, MaxAge: -1, SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, MaxAge: -1, Secure: r.TLS != nil || a.publicRequest(r), SameSite: http.SameSiteStrictMode,
 	})
 }
 
@@ -181,12 +195,54 @@ func (a *App) spaHandler() http.Handler {
 	})
 }
 
+type clientIPKey struct{}
+
 func remoteIP(r *http.Request) string {
-	host := r.RemoteAddr
-	if i := strings.LastIndex(host, ":"); i > 0 {
-		host = host[:i]
+	if ip, ok := r.Context().Value(clientIPKey{}).(string); ok {
+		return ip
 	}
-	return host
+	if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+		return peer.Addr().Unmap().String()
+	}
+	return r.RemoteAddr
+}
+
+func (a *App) publicRequest(r *http.Request) bool {
+	if a.Cfg == nil || a.Cfg.PublicOrigin == "" {
+		return false
+	}
+	name, _ := passkeyAuthority(strings.TrimPrefix(a.Cfg.PublicOrigin, "https://"))
+	host, _ := passkeyAuthority(r.Host)
+	// Cookie scope is host-wide, including other ports.
+	return name != "" && strings.EqualFold(host, name)
+}
+
+// Keep RemoteAddr intact for the trusted LAN listener. The edge must replace
+// the configured header or append the actual client to X-Forwarded-For.
+func (a *App) proxyIdentity(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, err := netip.ParseAddrPort(r.RemoteAddr)
+		if err == nil && a.publicRequest(r) && a.Cfg.TrustedPeer(peer.Addr()) {
+			header := a.Cfg.ClientIPHeader
+			values := r.Header.Values(header)
+			if len(values) == 1 {
+				chain := strings.Split(values[0], ",")
+				if header == "X-Forwarded-For" || (header == "CF-Connecting-IP" && len(chain) == 1) {
+					for i := len(chain) - 1; i >= 0; i-- {
+						addr, err := netip.ParseAddr(strings.TrimSpace(chain[i]))
+						if err != nil || addr.Zone() != "" || addr.IsUnspecified() {
+							break
+						}
+						if i == 0 || !a.Cfg.TrustedPeer(addr) {
+							r = r.WithContext(context.WithValue(r.Context(), clientIPKey{}, addr.Unmap().String()))
+							break
+						}
+					}
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 type serverTargetKey struct{}

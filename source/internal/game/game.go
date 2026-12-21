@@ -224,7 +224,7 @@ func (p Profile) hasFiles(dir string) bool {
 		_, err := regular(dir, "server.jar")
 		return err == nil
 	case Bedrock:
-		_, err := regular(dir, "bedrock_server")
+		_, err := regular(dir, BedrockBinary())
 		return err == nil
 	case Terraria:
 		_, err := terrariaExecutable(dir)
@@ -236,12 +236,12 @@ func (p Profile) hasFiles(dir string) bool {
 }
 
 func terrariaExecutable(dir string) (string, error) {
-	for _, name := range []string{"TerrariaServer.bin.x86_64", "Linux/TerrariaServer.bin.x86_64"} {
+	for _, name := range []string{TerrariaBinary(), DistributionFolder() + "/" + TerrariaBinary()} {
 		if full, err := regular(dir, name); err == nil {
 			return full, nil
 		}
 	}
-	return "", errors.New("the Linux Terraria dedicated server binary is missing")
+	return "", errors.New("the Terraria dedicated server binary is missing")
 }
 
 type Launch struct {
@@ -255,15 +255,15 @@ type Launch struct {
 // StartupScript applies the same file-type rule as modpack discovery at
 // selection and again at launch, including after a restore or project move.
 func StartupScript(dir, name string) (string, error) {
-	if !filepath.IsLocal(name) || filepath.Ext(name) != ".sh" {
-		return "", errors.New("select a .sh startup script inside the project")
+	if !filepath.IsLocal(name) || !minecraft.StartupName(name) {
+		return "", errors.New("select a compatible startup script inside the project")
 	}
 	path, err := filepath.EvalSymlinks(filepath.Join(dir, name))
 	if err != nil {
 		return "", err
 	}
-	if filepath.Ext(path) != ".sh" {
-		return "", errors.New("the startup script must resolve to a .sh file")
+	if !minecraft.StartupName(path) {
+		return "", errors.New("the startup script must resolve to a compatible script")
 	}
 	return regularPath(dir, path)
 }
@@ -273,6 +273,15 @@ const runtimePath = "/usr/local/bin:/usr/bin:/bin"
 // Environment starts clean so panel credentials and interpreter startup
 // variables do not pass to a game. Env contains only profile-built overrides.
 func (l Launch) Environment() []string {
+	if runtime.GOOS == "windows" {
+		env := []string{"PATH=" + filepath.Join(os.Getenv("SystemRoot"), "System32")}
+		for _, key := range []string{"SystemRoot", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "COMSPEC", "PATHEXT"} {
+			if value := os.Getenv(key); value != "" {
+				env = append(env, key+"="+value)
+			}
+		}
+		return append(env, l.Env...)
+	}
 	env := []string{"PATH=" + runtimePath, "TERM=xterm-256color", "LANG=C.UTF-8"}
 	if home := os.Getenv("HOME"); filepath.IsAbs(home) {
 		env = append(env, "HOME="+home)
@@ -323,6 +332,15 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 		if err != nil {
 			return Launch{}, fmt.Errorf("startup script: %w", err)
 		}
+		if runtime.GOOS == "windows" {
+			// cmd.exe receives only a checked pack filename in its own directory.
+			base := filepath.Base(path)
+			if strings.ContainsAny(base, "%!^&|<>()\x22\r\n") {
+				return Launch{}, errors.New("rename the pack launcher to a simple filename")
+			}
+			system := filepath.Join(os.Getenv("SystemRoot"), "System32")
+			return Launch{Dir: filepath.Dir(path), Args: []string{filepath.Join(system, "cmd.exe"), "/d", "/s", "/c", base}, Env: []string{"JAVA=" + javaPath, "JAVA_HOME=" + filepath.Dir(filepath.Dir(javaPath)), "PATH=" + filepath.Dir(javaPath) + ";" + system}}, nil
+		}
 		return Launch{Args: []string{"/bin/bash", "--noprofile", "--norc", "--", path}, Env: []string{
 			"JAVA=" + javaPath, "JAVA_HOME=" + filepath.Dir(filepath.Dir(javaPath)),
 			"PATH=" + filepath.Dir(javaPath) + ":" + runtimePath,
@@ -359,16 +377,19 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 		return Launch{Dir: p.RuntimeDirectory(dir), Args: args, Endpoints: endpoints}, nil
 	case Bedrock:
 		if runtime.GOARCH != "amd64" {
-			return Launch{}, errors.New("the supported Linux Bedrock distribution requires x86-64")
+			return Launch{}, errors.New("the supported Bedrock distribution requires x86-64")
 		}
-		bin, err := regular(dir, "bedrock_server")
+		bin, err := regular(dir, BedrockBinary())
 		if err != nil {
 			return Launch{}, err
+		}
+		if runtime.GOOS == "windows" {
+			return Launch{Args: []string{bin}}, nil
 		}
 		return Launch{Args: []string{bin}, Env: []string{"LD_LIBRARY_PATH=" + dir}}, nil
 	case Terraria:
 		if runtime.GOARCH != "amd64" {
-			return Launch{}, errors.New("the supported Linux Terraria distribution requires x86-64")
+			return Launch{}, errors.New("the supported Terraria distribution requires x86-64")
 		}
 		return p.terrariaLaunch(dir)
 	}
@@ -502,7 +523,7 @@ func (p Profile) Prepare(dir string) error {
 		}
 		executable, err = terrariaExecutable(dir)
 	case Bedrock:
-		executable, err = regular(dir, "bedrock_server")
+		executable, err = regular(dir, BedrockBinary())
 	case Hytale:
 		if err := os.MkdirAll(filepath.Join(p.RuntimeDirectory(dir), "mods"), 0o750); err != nil {
 			return fmt.Errorf("create Hytale mods directory: %w", err)
@@ -596,4 +617,23 @@ func (p Profile) NotificationEvents() []string {
 		}
 	}
 	return events
+}
+
+func BedrockBinary() string {
+	if runtime.GOOS == "windows" {
+		return "bedrock_server.exe"
+	}
+	return "bedrock_server"
+}
+func TerrariaBinary() string {
+	if runtime.GOOS == "windows" {
+		return "TerrariaServer.exe"
+	}
+	return "TerrariaServer.bin.x86_64"
+}
+func DistributionFolder() string {
+	if runtime.GOOS == "windows" {
+		return "Windows"
+	}
+	return "Linux"
 }

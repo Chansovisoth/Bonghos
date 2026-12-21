@@ -6,10 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 )
 
@@ -26,8 +26,6 @@ type restoreJournal struct {
 	Entries    []restoreEntry
 	Committed  bool
 }
-
-func inode(info os.FileInfo) uint64 { return info.Sys().(*syscall.Stat_t).Ino }
 
 func saveRestoreJournal(path string, j restoreJournal) error {
 	data, err := json.Marshal(j)
@@ -48,7 +46,7 @@ func syncDirectory(path string) error {
 		return err
 	}
 	defer dir.Close()
-	return dir.Sync()
+	return host.SyncDir(dir, false)
 }
 
 // RecoverRestore uses only journals created by the control plane. Game
@@ -74,7 +72,11 @@ func (m *Manager) RecoverRestore(target *instance.Instance) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || root != journal.Root || inode(info) != journal.Inode ||
+	_, ino, err := host.Identity(root, info)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || root != journal.Root || ino != journal.Inode ||
 		!strings.HasPrefix(journal.Work, restoreWorkDir+"-") || filepath.Base(journal.Work) != journal.Work {
 		return errors.New("restore staging is on a different server volume or path")
 	}

@@ -11,6 +11,7 @@ import (
 )
 
 func accountReauth(t *testing.T, c *client, purpose, password, secret string) string {
+	nextTestPeriod(c)
 	t.Helper()
 	var out struct {
 		ActionToken string `json:"action_token"`
@@ -30,6 +31,7 @@ func TestAccountSecurityPasswordAndTOTPChanges(t *testing.T) {
 	primary := env.newClient()
 	primary.mustLogin("owner", "correct horse battery", oldSecret)
 	other := env.newClient()
+	nextTestPeriod(other)
 	other.mustLogin("owner", "correct horse battery", oldSecret)
 
 	var initialCodes []auth.RecoveryCode
@@ -107,6 +109,7 @@ func TestAccountSecurityPasswordAndTOTPChanges(t *testing.T) {
 		t.Fatal("old authenticator still signed in after replacement")
 	}
 	newLogin := env.newClient()
+	nextTestPeriod(newLogin)
 	newLogin.mustLogin("owner", "new correct horse battery", setup.Secret)
 }
 
@@ -136,5 +139,13 @@ func TestRecoveryCodeManagementRequiresFreshVerification(t *testing.T) {
 	status, body = c.do(http.MethodGet, "/api/account/recovery-codes", nil, &metadata)
 	if status != http.StatusOK || len(metadata) != 8 || metadata[0].CreatedAt.IsZero() {
 		t.Fatalf("recovery metadata = %d %s %+v", status, body, metadata)
+	}
+}
+
+// Simulate the next authenticator period without sleeping between requests.
+func nextTestPeriod(c *client) {
+	c.t.Helper()
+	if _, err := c.env.app.DB.Exec("UPDATE users SET last_totp_step=last_totp_step-1 WHERE last_totp_step>=0"); err != nil {
+		c.t.Fatal(err)
 	}
 }

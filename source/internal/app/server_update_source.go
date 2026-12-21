@@ -150,7 +150,7 @@ func (a *App) prepareUpdateSource(ctx context.Context, p *preparedServerUpdate, 
 	a.Operations.Progress(id, 0, 0)
 	if inst.ServerType == game.Terraria {
 		profile, _ := game.Lookup(game.Terraria)
-		source := filepath.Join(profile.Root(extracted), "Linux")
+		source := filepath.Join(profile.Root(extracted), game.DistributionFolder())
 		if game.TerrariaVersion(source) != p.Review.Target.GameVersion {
 			return errors.New("unexpected Terraria update version")
 		}

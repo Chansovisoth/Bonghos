@@ -26,6 +26,9 @@ func FindDaemon(home string) (string, error) {
 		"/usr/local/bin/playitd",
 		"/usr/bin/playitd",
 	}
+	if runtime.GOOS == "windows" {
+		candidates = []string{filepath.Join(home, "system", "bin", "playitd.exe")}
+	}
 	if path, err := exec.LookPath("playitd"); err == nil {
 		candidates = append(candidates, path)
 	}

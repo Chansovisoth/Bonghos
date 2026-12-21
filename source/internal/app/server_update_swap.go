@@ -9,13 +9,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
-	"golang.org/x/sys/unix"
 )
 
 type serverUpdateSwap struct {
@@ -40,8 +39,8 @@ func updateIdentity(path string) (moveDirectoryIdentity, error) {
 	if !info.IsDir() && !info.Mode().IsRegular() {
 		return moveDirectoryIdentity{}, fmt.Errorf("%s is not a regular file or directory", path)
 	}
-	stat := info.Sys().(*syscall.Stat_t)
-	return moveDirectoryIdentity{Device: uint64(stat.Dev), Inode: stat.Ino}, nil
+	dev, ino, err := host.Identity(path, info)
+	return moveDirectoryIdentity{Device: dev, Inode: ino}, err
 }
 
 func (a *App) saveServerUpdateSwap(id int64, txn *serverUpdateSwap) error {
@@ -117,7 +116,7 @@ func (a *App) publishServerUpdateSwap(inst *instance.Instance, txn *serverUpdate
 	if err := a.saveServerUpdateSwap(inst.ID, txn); err != nil {
 		return err
 	}
-	if err := unix.Renameat2(unix.AT_FDCWD, txn.Target, unix.AT_FDCWD, txn.candidate(), unix.RENAME_EXCHANGE); err != nil {
+	if err := host.Swap(txn.Target, txn.candidate()); err != nil {
 		return fmt.Errorf("could not atomically install the update: %w", err)
 	}
 	if err := a.finishServerUpdateSwap(inst, txn); err != nil {
@@ -143,6 +142,15 @@ func (a *App) finishServerUpdateSwap(inst *instance.Instance, txn *serverUpdateS
 		return err
 	}
 	current, err := updateIdentity(txn.Target)
+	if errors.Is(err, os.ErrNotExist) && moveMatches(txn.Work, txn.WorkIdentity) {
+		previous := txn.candidate() + ".previous"
+		if old, e := updateIdentity(previous); e == nil && old == txn.Before {
+			if e = host.Rename(previous, txn.Target); e != nil {
+				return e
+			}
+			current, err = updateIdentity(txn.Target)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -285,6 +293,15 @@ func (a *App) recoverServerUpdate(id int64) error {
 		return err
 	}
 	current, err := updateIdentity(txn.Target)
+	if errors.Is(err, os.ErrNotExist) && moveMatches(txn.Work, txn.WorkIdentity) {
+		previous := txn.candidate() + ".previous"
+		if old, e := updateIdentity(previous); e == nil && old == txn.Before {
+			if e = host.Rename(previous, txn.Target); e != nil {
+				return e
+			}
+			current, err = updateIdentity(txn.Target)
+		}
+	}
 	if err != nil {
 		return err
 	}

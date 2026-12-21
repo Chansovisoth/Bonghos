@@ -1,0 +1,334 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/mod/semver"
+
+	"github.com/Chansovisoth/Bonghos/internal/app"
+	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/database"
+	"github.com/Chansovisoth/Bonghos/internal/host"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
+)
+
+const releasesURL = "https://github.com/Chansovisoth/Bonghos/releases"
+
+func cmdUpdate(home string, args []string) error {
+	if len(args) != 0 {
+		return errors.New("usage: bonghos.exe update")
+	}
+	return checkUpdate(home, false)
+}
+func fetchRelease(url string, limit int64) ([]byte, error) {
+	client := &http.Client{Timeout: 3 * time.Minute}
+	res, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return nil, fmt.Errorf("release download failed: %s", res.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errors.New("release download is too large")
+	}
+	return data, err
+}
+
+type updatePlan struct {
+	Binary  string
+	Games   []app.RunningGame
+	Desktop bool
+	Tag     string
+}
+
+func checkUpdate(home string, desktop bool) error {
+	data, err := fetchRelease("https://api.github.com/repos/Chansovisoth/Bonghos/releases", 4<<20)
+	if err != nil {
+		return err
+	}
+	var list []struct {
+		Tag               string `json:"tag_name"`
+		Body              string
+		Draft, Prerelease bool
+		Assets            []struct{ Name string }
+	}
+	if err = json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	current := "v" + strings.TrimPrefix(version, "v")
+	tag, notes := current, ""
+	for _, release := range list {
+		if release.Draft || !semver.IsValid(release.Tag) || release.Prerelease && semver.Prerelease(current) == "" {
+			continue
+		}
+		if !slices.ContainsFunc(release.Assets, func(asset struct{ Name string }) bool {
+			return asset.Name == "Bonghos-"+release.Tag+"-windows-amd64.zip"
+		}) {
+			continue
+		}
+		if semver.Compare(release.Tag, tag) > 0 {
+			tag, notes = release.Tag, release.Body
+		}
+	}
+	if tag == current {
+		message := "No newer Windows package is available for Bonghos " + current + "."
+		if desktop {
+			notify(message)
+		} else {
+			fmt.Println(message)
+		}
+		return nil
+	}
+	manual := releasesURL + "/tag/" + tag
+	message := fmt.Sprintf("Installed %s · Available %s\n\n%s\n\nManual download: %s", current, tag, notes, manual)
+	if releaseKey == "" {
+		if desktop {
+			if confirm(message + "\n\nThis preview requires a manual update. Open the release page?") {
+				return openDesktop(manual)
+			}
+		} else {
+			fmt.Println(message)
+		}
+		return nil
+	}
+	if desktop {
+		if !confirm(message + "\n\nInstall update now?") {
+			if confirm("Open the release page for a manual download?") {
+				return openDesktop(manual)
+			}
+			return nil
+		}
+	} else {
+		fmt.Println(message)
+		fmt.Print("Install update? [y/N] ")
+		if !strings.EqualFold(readLine(), "y") {
+			return nil
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(exe), ".bonghos-upgrade-")
+	if err != nil {
+		return err
+	}
+	launched := false
+	defer func() {
+		if !launched {
+			os.RemoveAll(stage)
+		}
+	}()
+	name := "Bonghos-" + tag + "-windows-amd64.zip"
+	base := releasesURL + "/download/" + tag + "/"
+	for _, item := range []string{"SHA256SUMS.txt", "SHA256SUMS.txt.sig", name} {
+		payload, e := fetchRelease(base+item, 192<<20)
+		if e != nil {
+			return e
+		}
+		if e = os.WriteFile(filepath.Join(stage, item), payload, 0600); e != nil {
+			return e
+		}
+	}
+	if _, err = readCandidate(stage, name); err != nil {
+		return err
+	}
+	games, err := control(home, "list", nil)
+	if err != nil {
+		return errors.New("start the panel before updating or use the manual download")
+	}
+	if len(games) > 0 {
+		if desktop {
+			if !confirmGames("Update", games) {
+				return nil
+			}
+		} else {
+			for _, g := range games {
+				fmt.Println("Stopping", g.Name)
+			}
+			fmt.Print("Continue? [y/N] ")
+			if !strings.EqualFold(readLine(), "y") {
+				return nil
+			}
+		}
+	}
+	helper := filepath.Join(stage, "update.exe")
+	original, err := os.ReadFile(exe)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(helper, original, 0700); err != nil {
+		return err
+	}
+	plan, err := json.Marshal(updatePlan{exe, games, desktop, tag})
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(helper, "--home", home, "apply-update", string(plan))
+	if desktop {
+		host.Detach(cmd)
+	} else {
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	launched = true
+	if !desktop {
+		fmt.Println("Verified. The update helper will restart Bonghos and the selected games.")
+	}
+	return cmd.Process.Release()
+}
+func readCandidate(stage, name string) ([]byte, error) {
+	var files [][]byte
+	for _, file := range []string{name, "SHA256SUMS.txt", "SHA256SUMS.txt.sig"} {
+		b, err := os.ReadFile(filepath.Join(stage, file))
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, b)
+	}
+	return verifiedExecutable(name, files[0], files[1], files[2])
+}
+func applyUpdate(home string, args []string) (failure error) {
+	var plan updatePlan
+	if len(args) != 1 || json.Unmarshal([]byte(args[0]), &plan) != nil || !semver.IsValid(plan.Tag) || filepath.Dir(executableDir()) != filepath.Dir(plan.Binary) || !strings.HasPrefix(filepath.Base(executableDir()), ".bonghos-upgrade-") {
+		return errors.New("invalid update plan")
+	}
+	defer func() {
+		if failure != nil && plan.Desktop {
+			notify(failure.Error())
+		}
+	}()
+	candidate, err := readCandidate(executableDir(), "Bonghos-"+plan.Tag+"-windows-amd64.zip")
+	if err != nil {
+		return err
+	}
+	temp := filepath.Join(executableDir(), "candidate.exe")
+	if err = os.WriteFile(temp, candidate, 0700); err != nil {
+		return err
+	}
+	if output, e := exec.Command(temp, "version").Output(); e != nil || "v"+strings.TrimPrefix(strings.TrimSpace(string(output)), "bonghos ") != plan.Tag || semver.Compare(plan.Tag, "v"+strings.TrimPrefix(version, "v")) <= 0 {
+		return errors.New("candidate version mismatch or downgrade")
+	}
+	if _, err = control(home, "shutdown", plan.Games); err != nil {
+		return err
+	}
+	healthy, canResume := false, true
+	restart := func() error {
+		if !canResume {
+			return errors.New("automatic rollback incomplete, check the backup before starting Bonghos")
+		}
+		if !healthy {
+			if err := exec.Command(plan.Binary, "--home", home, "web", "start").Run(); err != nil {
+				return err
+			}
+		}
+		var problems error
+		for _, game := range plan.Games {
+			cmd := exec.Command(plan.Binary, "--home", home, "server", "start", "--server", fmt.Sprint(game.ID))
+			if err := cmd.Run(); err != nil {
+				problems = errors.Join(problems, fmt.Errorf("could not restart %s: %w", game.Name, err))
+			}
+		}
+		if plan.Desktop {
+			problems = errors.Join(problems, exec.Command(plan.Binary, "--home", home).Start())
+		}
+		return problems
+	}
+	defer func() { failure = errors.Join(failure, restart()) }()
+	var release func()
+	for attempt := 0; attempt < 100; attempt++ {
+		release, err = operations.RuntimeLock(home, 0, ".lifecycle.lock")
+		if err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
+	db := filepath.Join(home, config.FileDatabase)
+	safety, err := os.MkdirTemp(filepath.Join(home, config.DirTemp), "upgrade-")
+	if err != nil {
+		return err
+	}
+	snapshot := filepath.Join(safety, "bonghos.db")
+	if err = database.Snapshot(db, snapshot); err != nil {
+		return err
+	}
+	for _, item := range []string{config.FileSecretKey, config.FileConfig} {
+		data, e := os.ReadFile(filepath.Join(home, item))
+		if item == config.FileConfig && os.IsNotExist(e) {
+			continue
+		}
+		if e != nil {
+			return e
+		}
+		if e = os.WriteFile(filepath.Join(safety, filepath.Base(item)), data, 0600); e != nil {
+			return e
+		}
+	}
+	previous := filepath.Join(executableDir(), "previous.exe")
+	for attempt := 0; attempt < 150; attempt++ {
+		err = host.Rename(plan.Binary, previous)
+		if err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		return err
+	}
+	if err = host.Rename(temp, plan.Binary); err != nil {
+		return errors.Join(err, host.Rename(previous, plan.Binary))
+	}
+	if err = exec.Command(plan.Binary, "--home", home, "user", "list").Run(); err == nil {
+		err = exec.Command(plan.Binary, "--home", home, "web", "start").Run()
+	}
+	if err == nil {
+		reply, e := panelRequest(home, localMessage{Action: "version"})
+		if e != nil || "v"+reply.Version != plan.Tag || !panelHealthy(panelURL(home)) {
+			err = errors.New("updated panel failed the local version or health check")
+			if _, e = control(home, "stop-web", nil); e == nil {
+				for i := 0; i < 50; i++ {
+					if _, e = control(home, "list", nil); e != nil {
+						break
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+			}
+		}
+	}
+	if err == nil {
+		healthy = true
+		return nil
+	}
+	canResume = false
+	if _, e := control(home, "list", nil); e == nil {
+		return fmt.Errorf("new panel still active, preserved recovery copy at %s: %w", safety, err)
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if e := os.Rename(db+suffix, filepath.Join(safety, "failed.db"+suffix)); e != nil && !os.IsNotExist(e) {
+			return errors.Join(err, e)
+		}
+	}
+	rollback := errors.Join(host.Rename(snapshot, db), host.Rename(plan.Binary, temp), host.Rename(previous, plan.Binary))
+	canResume = rollback == nil
+	return errors.Join(fmt.Errorf("update failed, recovery files in %s: %w", safety, err), rollback)
+}

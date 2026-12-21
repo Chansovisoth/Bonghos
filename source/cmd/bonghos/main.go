@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -57,6 +58,7 @@ func main() {
 		version = app.Version
 	}
 
+	portable := flag.Bool("portable", false, "Use the directory containing the executable")
 	homeFlag := flag.String("home", "", "Bonghos home directory (BONGHOS_HOME)")
 	printVersion := false
 	flag.BoolVar(&printVersion, "version", false, "print the version")
@@ -72,13 +74,28 @@ func main() {
 		fmt.Println("bonghos", version)
 		return
 	}
+	if *portable && *homeFlag == "" {
+		*homeFlag = executableDir()
+	}
+	if *homeFlag == "" && os.Getenv("BONGHOS_HOME") == "" {
+		*homeFlag = defaultHome()
+	}
 	home, err := config.ResolveHome(*homeFlag)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
 	cmd, args := commandAndArgs(flag.Args())
+	if handled, platformErr := platformCommand(home, cmd, args); handled {
+		if platformErr != nil {
+			fmt.Fprintln(os.Stderr, platformErr)
+			os.Exit(1)
+		}
+		return
+	}
 	switch cmd {
+	case "update":
+		err = cmdUpdate(home, args)
 	case "serve":
 		if ok, checkErr := noArgs(args, "bonghos serve"); ok {
 			err = cmdServe(home)
@@ -151,10 +168,11 @@ func main() {
 func usage() {
 	fmt.Print(`Bonghos — Game Server Management Panel
 
-Usage: bonghos [--home DIR] [command]
+Usage: bonghos [--home DIR | --portable] [command]
+  update [--source DIR]     Update this installation
 
 Web panel:
-  web start                 Start the systemd user service [default]
+  web start                 Start the panel in the background [default]
   web stop | restart        Stop or restart the web panel
   web status                Show the web panel's service status
   web logs [--follow] [--lines N]
@@ -183,6 +201,7 @@ Accounts:
   user enable <username>    Re-enable an account
   user revoke-sessions <u>  Sign an account out everywhere
   user reset-password <u>   Set a new password and revoke sessions
+  user reset-credentials <u>  Replace all sign-in methods and revoke invitations
 
 Backups:
   backup create TYPE [--server ID|SLUG]
@@ -226,24 +245,9 @@ func webFS() fs.FS {
 }
 
 func cmdServe(home string) error {
-	a, err := app.New(home, webFS())
-	if err != nil {
-		return err
-	}
-	defer a.Close()
-
-	// Refuse to serve before an Owner exists (unless setup was completed).
-	var owners int
-	if err := a.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE role=? AND disabled=0`, authorization.RoleOwner).Scan(&owners); err != nil {
-		return err
-	}
-	if owners == 0 {
-		fmt.Println("No Owner account exists yet. Run: bonghos setup")
-	}
-
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	return a.Serve(ctx)
+	return runPanel(ctx, home)
 }
 
 // ---------------------------------------------------------------------------
@@ -373,6 +377,11 @@ func cmdSetup(home string) error {
 		}
 	}
 
+	if runtime.GOOS == "windows" {
+		fmt.Println("Setup complete. Run bonghos.exe web start or double-click bonghos.exe.")
+		fmt.Println("For automatic startup, run bonghos.exe service install as Administrator.")
+		return nil
+	}
 	// systemd services
 	servicesInstalled := false
 	if systemd.Available() {
@@ -416,12 +425,30 @@ func setupOwner(a *app.App) error {
 		}
 		break
 	}
+	password, secret, code, err := promptCredentials(username)
+	if err != nil {
+		return err
+	}
+	owner, err := auth.PrepareOwner(username, password)
+	if err != nil {
+		return err
+	}
+	user, recovery, err := a.Auth.CreateOwner(owner, secret, code)
+	if err != nil {
+		return err
+	}
+	fmt.Println("\nOwner account created:", user.Username)
+	printRecoveryCodes(recovery)
+	return nil
+}
+
+func promptCredentials(username string) (string, string, string, error) {
 	var password string
 	for {
 		fmt.Print("Password (min 10 chars): ")
 		p1, err := readSecret()
 		if err != nil {
-			return err
+			return "", "", "", err
 		}
 		if err := auth.ValidatePassword(p1); err != nil {
 			fmt.Println(" ", err)
@@ -430,7 +457,7 @@ func setupOwner(a *app.App) error {
 		fmt.Print("Confirm password: ")
 		p2, err := readSecret()
 		if err != nil {
-			return err
+			return "", "", "", err
 		}
 		if p1 != p2 {
 			fmt.Println("  Passwords do not match.")
@@ -441,7 +468,7 @@ func setupOwner(a *app.App) error {
 	}
 	secret, err := auth.GenerateTOTPSecret()
 	if err != nil {
-		return err
+		return "", "", "", err
 	}
 	fmt.Println("\nTwo-factor authentication (TOTP) is mandatory.")
 	printTOTPEnrolment(username, secret)
@@ -449,24 +476,21 @@ func setupOwner(a *app.App) error {
 		fmt.Print("Enter the 6-digit code from your app to confirm: ")
 		code, err := readInputLine()
 		if err != nil {
-			return fmt.Errorf("read authenticator code: %w", err)
+			return "", "", "", fmt.Errorf("read authenticator code: %w", err)
 		}
 		if auth.VerifyTOTP(secret, code, time.Now()) {
-			break
+			return password, secret, code, nil
 		}
 		fmt.Println("  Code did not match; check your device clock and try again.")
 	}
-	user, recovery, err := a.Auth.CreateUser(username, password, secret, authorization.RoleOwner)
-	if err != nil {
-		return err
-	}
-	fmt.Println("\nOwner account created:", user.Username)
-	fmt.Println("\nRECOVERY CODES — store these safely; each works once if you lose your authenticator:")
+}
+
+func printRecoveryCodes(recovery []string) {
+	fmt.Println("Save these one-time recovery codes privately. Wait for a fresh authenticator code to sign in.")
 	for _, c := range recovery {
 		fmt.Println("  ", c)
 	}
 	fmt.Println()
-	return nil
 }
 
 func readLine() string {
@@ -817,7 +841,7 @@ func serviceStatus(home string) error {
 // ---------------------------------------------------------------------------
 
 func cmdUser(home string, args []string) error {
-	ok, err := checkVerb(args, userUsage, "list", "invite", "disable", "enable", "revoke-sessions", "reset-password")
+	ok, err := checkVerb(args, userUsage, "list", "invite", "disable", "enable", "revoke-sessions", "reset-password", "reset-credentials")
 	if !ok {
 		return err
 	}
@@ -860,6 +884,8 @@ func cmdUser(home string, args []string) error {
 			}
 			fmt.Printf("%-24s %-8s %s\n", u.Username, u.Role, state)
 		}
+	case "reset-credentials":
+		return resetCredentials(a, args[1])
 	case "reset-password":
 		if len(args) != 2 {
 			return fmt.Errorf("usage: bonghos user reset-password USERNAME")
@@ -923,4 +949,92 @@ func cmdPlayitAgent(home string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return playit.RunManagedAgent(ctx, home, store)
+}
+
+func executableDir() string {
+	p, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return filepath.Dir(p)
+}
+
+func runPanel(ctx context.Context, home string) error {
+	var resume []int64
+	for {
+		a, err := app.New(home, webFS())
+		if err != nil {
+			return err
+		}
+		var owners int
+		if err = a.DB.QueryRow("SELECT COUNT(*) FROM users WHERE role=? AND disabled=0", authorization.RoleOwner).Scan(&owners); err != nil {
+			a.Close()
+			return err
+		}
+		if owners == 0 {
+			a.Close()
+			return errors.New("run bonghos setup to create the Owner account")
+		}
+		cycle, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		ready := make(chan struct{})
+		go func() { done <- a.ServeReady(cycle, ready) }()
+		select {
+		case err := <-done:
+			cancel()
+			a.Close()
+			return err
+		case <-ready:
+		}
+		closeControls, err := localControls(a)
+		if err != nil {
+			cancel()
+			<-done
+			a.Close()
+			return err
+		}
+		a.ResumeGames(cycle, resume)
+		select {
+		case err := <-done:
+			closeControls()
+			cancel()
+			a.Close()
+			return err
+		case req := <-a.Lifecycle:
+			closeControls()
+			cancel()
+			err := <-done
+			a.Close()
+			req.Release()
+			if err != nil || req.Action == "shutdown" || req.Action == "stop-web" || ctx.Err() != nil {
+				return err
+			}
+			resume = req.Servers
+		}
+	}
+}
+
+func resetCredentials(a *app.App, username string) error {
+	u, err := a.Auth.UserByName(username)
+	if err != nil {
+		return errors.New("no such user")
+	}
+	fmt.Printf("Replace the password, authenticator and recovery codes for %s (%s)?\n", u.Username, u.Role)
+	fmt.Println("This also removes all passkeys, ends sessions and cancels invitations issued by this account.")
+	fmt.Print("Type the username to confirm, or press Enter to cancel: ")
+	name, err := readInputLine()
+	if err != nil || name != u.Username {
+		return errors.New("reset canceled")
+	}
+	password, secret, code, err := promptCredentials(u.Username)
+	if err != nil {
+		return err
+	}
+	codes, err := a.Auth.ResetCredentials(u, password, secret, code)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Credentials replaced for", u.Username)
+	printRecoveryCodes(codes)
+	return nil
 }

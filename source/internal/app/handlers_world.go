@@ -207,7 +207,7 @@ func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File
 			os.Remove(archive.Name())
 		}
 	}()
-	if err := writeProjectZip(r, archive, world, filepath.Base(world)); err != nil {
+	if err := writeProjectZip(r, archive, world, filepath.Base(world), a.archiveLimits()); err != nil {
 		return nil, err
 	}
 	if err := a.checkStorage(inst); err != nil {

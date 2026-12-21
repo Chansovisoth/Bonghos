@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,11 +17,11 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
-var terrariaReady = regexp.MustCompile(`^(: )?server started\.?$`)
+var terrariaReady = regexp.MustCompile(`^(?::\s*)?server started\.?$`)
 var terrariaVersion = regexp.MustCompile(`^Version ([0-9]+(?:\.[0-9]+){2,4})\b`)
 
 func TerrariaVersion(dir string) string {
-	for _, name := range []string{"changelog.txt", "Linux/changelog.txt"} {
+	for _, name := range []string{"changelog.txt", DistributionFolder() + "/changelog.txt"} {
 		f, err := security.OpenRegular(dir, name)
 		if err != nil {
 			continue
@@ -48,7 +49,7 @@ func TerrariaWorlds(dir string) []string {
 		entries, _ := os.ReadDir(path)
 		for _, e := range entries {
 			if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".wld") && !strings.ContainsAny(e.Name(), "\r\n\\:") {
-				worlds = append(worlds, filepath.Join(sub, e.Name()))
+				worlds = append(worlds, filepath.ToSlash(filepath.Join(sub, e.Name())))
 			}
 		}
 	}
@@ -79,7 +80,7 @@ func terrariaPath(dir, name string) (string, error) {
 		return "", errors.New("use a relative path inside this server")
 	}
 	path := dir
-	for _, part := range strings.Split(filepath.Clean(name), "/") {
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(name)), "/") {
 		path = filepath.Join(path, part)
 		info, err := os.Lstat(path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -302,6 +303,9 @@ func (p Profile) terrariaLaunch(dir string) (Launch, error) {
 		}
 		fmt.Fprintf(&settings, "%s=%s\n", key, props[key])
 	}
+	if runtime.GOOS == "windows" {
+		return Launch{TerrariaConfig: settings.String(), Args: args, Dir: dir, Endpoints: endpoints}, nil
+	}
 	libs := filepath.Dir(bin)
 	return Launch{TerrariaConfig: settings.String(), Args: args, Env: []string{"LD_LIBRARY_PATH=" + libs + ":" + filepath.Join(libs, "lib64"), "MONO_IOMAP=all", "XDG_DATA_HOME=" + dir, "HOME=" + dir, "LANG=C.UTF-8"}, Dir: dir, Endpoints: endpoints}, nil
 }
@@ -310,7 +314,7 @@ var terrariaPlayer = regexp.MustCompile(`^([^<>\[\]:\p{C}]{1,20}) has (joined|le
 var terrariaProgress = regexp.MustCompile(`^(?:[0-9]+\.[0-9]+% - |(?:Loading world data|Settling liquids|Saving world data|Validating world save):? [0-9]+%)`)
 
 func TerrariaPlayerEvent(line string) (string, bool) {
-	m := terrariaPlayer.FindStringSubmatch(strings.TrimPrefix(line, ": "))
+	m := terrariaPlayer.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), ":")))
 	if m == nil || strings.TrimSpace(m[1]) != m[1] {
 		return "", false
 	}

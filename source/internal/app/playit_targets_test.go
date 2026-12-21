@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
@@ -152,10 +151,7 @@ func TestPlayitTunnelTargetsAndSharedPortHandoff(t *testing.T) {
 		t.Fatalf("switch to stopped game server: %d %s", status, body)
 	}
 
-	pgid, err := syscall.Getpgid(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
+	pgid := testGroupID()
 	statePath := config.SupervisorState(env.home, first.ID)
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
 		t.Fatal(err)

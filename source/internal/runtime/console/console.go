@@ -4,6 +4,7 @@
 package console
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
@@ -27,6 +29,7 @@ type Message struct {
 	Type        string   `json:"type"` // hello | history | line | status | command | internal_command | error | ok
 	Line        string   `json:"line,omitempty"`
 	Lines       []string `json:"lines,omitempty"`
+	MoreHistory bool     `json:"more_history,omitempty"`
 	State       string   `json:"state,omitempty"`
 	Command     string   `json:"command,omitempty"`
 	Error       string   `json:"error,omitempty"`
@@ -65,11 +68,11 @@ func writeHistory(conn net.Conn, history []string) error {
 	}
 	chunk := make([]string, 0, 64)
 	size := 0
-	flush := func() error {
+	flush := func(more bool) error {
 		if len(chunk) == 0 {
 			return nil
 		}
-		err := writeFrame(conn, &Message{Type: "history", Lines: chunk})
+		err := writeFrame(conn, &Message{Type: "history", Lines: chunk, MoreHistory: more})
 		chunk = chunk[:0]
 		size = 0
 		return err
@@ -79,14 +82,14 @@ func writeHistory(conn net.Conn, history []string) error {
 			line = line[:historyChunkBytes-16] + " …[truncated]"
 		}
 		if size+len(line)+8 > historyChunkBytes {
-			if err := flush(); err != nil {
+			if err := flush(true); err != nil {
 				return err
 			}
 		}
 		chunk = append(chunk, line)
 		size += len(line) + 8 // rough JSON overhead per element
 	}
-	return flush()
+	return flush(false)
 }
 
 func readFrame(r io.Reader) (*Message, error) {
@@ -125,9 +128,12 @@ type Server struct {
 // Start creates the socket (0600, supervisor lifetime only) and serves.
 func (s *Server) Start() error {
 	sockPath := config.SupervisorSocket(s.Home, s.ServerID)
-	// remove verified stale socket
-	if _, err := os.Stat(sockPath); err == nil {
-		if conn, err := net.DialTimeout("unix", sockPath, time.Second); err == nil {
+	// Windows has a named pipe and a token file. Unix also has a
+	// filesystem socket that may survive even if its token is missing.
+	_, tokenErr := os.Lstat(sockPath + ".token")
+	_, socketErr := os.Lstat(sockPath)
+	if tokenErr == nil || socketErr == nil {
+		if conn, err := host.Dial(sockPath, time.Second); err == nil {
 			conn.Close()
 			return fmt.Errorf("another supervisor is already listening on %s", sockPath)
 		}
@@ -143,7 +149,7 @@ func (s *Server) Start() error {
 	if err := os.WriteFile(tokPath, []byte(s.auth), 0o600); err != nil {
 		return err
 	}
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := host.Listen(sockPath)
 	if err != nil {
 		return err
 	}
@@ -154,12 +160,7 @@ func (s *Server) Start() error {
 }
 
 func readRand(b []byte) (int, error) {
-	f, err := os.Open("/dev/urandom")
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	return io.ReadFull(f, b)
+	return rand.Read(b)
 }
 
 func (s *Server) Close() {
@@ -270,29 +271,42 @@ func Dial(home string, id int64) (*Client, error) {
 	return dial(home, id, false)
 }
 
-func dial(home string, id int64, requestOnly bool) (*Client, error) {
-	sockPath := config.SupervisorSocket(home, id)
-	if id > 0 {
-		if _, err := os.Stat(sockPath); errors.Is(err, os.ErrNotExist) {
-			if legacy, err := supervisor.LoadPersisted(home); err == nil && legacy.InstanceID == id {
-				sockPath = config.SupervisorSocket(home, 0)
-			}
+// dialToken uses the scoped token whenever it exists. Legacy state can
+// outlive a migration, and Windows pipes have no filesystem socket entry.
+func dialToken(home string, id int64) (string, []byte, error) {
+	path := config.SupervisorSocket(home, id)
+	token, err := os.ReadFile(path + ".token")
+	if id > 0 && errors.Is(err, os.ErrNotExist) {
+		if legacy, stateErr := supervisor.LoadPersisted(home); stateErr == nil && legacy.InstanceID == id {
+			path = config.SupervisorSocket(home, 0)
+			token, err = os.ReadFile(path + ".token")
 		}
 	}
-	tok, err := os.ReadFile(sockPath + ".token")
+	return path, token, err
+}
+
+func dial(home string, id int64, requestOnly bool) (*Client, error) {
+	sockPath, tok, err := dialToken(home, id)
 	if err != nil {
 		return nil, errors.New("no active supervisor console is available (is the server running?)")
 	}
-	conn, err := net.DialTimeout("unix", sockPath, 3*time.Second)
+	conn, err := host.Dial(sockPath, 3*time.Second)
 	if err != nil {
 		return nil, errors.New("no active supervisor console is available (is the server running?)")
 	}
-	c := &Client{Home: home, conn: conn}
-	if err := writeFrame(conn, &Message{Type: "hello", Auth: strings.TrimSpace(string(tok)), RequestOnly: requestOnly}); err != nil {
+	if err := conn.SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		conn.Close()
 		return nil, err
 	}
-	return c, nil
+	err = writeFrame(conn, &Message{Type: "hello", Auth: strings.TrimSpace(string(tok)), RequestOnly: requestOnly})
+	if err == nil {
+		err = conn.SetWriteDeadline(time.Time{})
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return &Client{Home: home, conn: conn}, nil
 }
 
 func (c *Client) Close() { c.conn.Close() }
@@ -458,6 +472,8 @@ func (s *Server) request(conn net.Conn) {
 
 func (s *Server) control(verb string) error {
 	switch verb {
+	case "drain":
+		return s.Sup.Drain()
 	case "stop":
 		return s.Sup.Stop(true)
 	case "restart":

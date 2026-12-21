@@ -74,7 +74,11 @@ func (a *App) verifyTurnstileLogin(w http.ResponseWriter, r *http.Request, token
 	if trustedLAN(r) {
 		return true
 	}
-	err := a.Turnstile.VerifyLogin(r.Context(), token, r.Host)
+	host := r.Host
+	if a.Cfg.PublicOrigin != "" {
+		host = strings.TrimPrefix(a.Cfg.PublicOrigin, "https://")
+	}
+	err := a.Turnstile.VerifyClient(r.Context(), token, host, remoteIP(r))
 	if err == nil {
 		return true
 	}

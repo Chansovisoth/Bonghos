@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -57,7 +58,7 @@ func (i *Instance) AbsoluteDir(home string) string {
 	if i.ExternalDirectory {
 		return i.ServerDirectory
 	}
-	return path.Join(home, i.ServerDirectory)
+	return filepath.Join(home, filepath.FromSlash(i.ServerDirectory))
 }
 
 // ----- slugs -----------------------------------------------------------------

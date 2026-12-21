@@ -25,6 +25,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/database"
 	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
@@ -43,6 +44,9 @@ var Version = DevelopmentVersion
 
 // App is the control plane.
 type App struct {
+	logFile   *os.File
+	Lifecycle chan LifecycleRequest
+
 	Home string
 	Cfg  *config.Config
 	DB   *sql.DB
@@ -63,6 +67,7 @@ type App struct {
 	performance         performanceState
 	hytaleAvatars       hytaleAvatarCache
 	hytaleDownloadCodes sync.Map
+	backupProgress      sync.Map // server ID to the current backup progress
 
 	Turnstile               *turnstile.Service
 	Bots                    *bot.Store
@@ -125,11 +130,16 @@ func New(home string, webFS fs.FS) (*App, error) {
 		return nil, err
 	}
 
-	logFile, _ := os.OpenFile(filepath.Join(home, config.DirLogs, "bonghos.log"),
+	logFile, err := os.OpenFile(filepath.Join(home, config.DirLogs, "bonghos.log"),
 		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 	logger := log.New(logFile, "", log.LstdFlags|log.LUTC)
 
 	a := &App{
+		logFile:         logFile,
 		Home:            home,
 		Cfg:             cfg,
 		DB:              db,
@@ -142,7 +152,7 @@ func New(home string, webFS fs.FS) (*App, error) {
 			logger.Printf(format, args...)
 		},
 	}
-	a.Auth = &auth.Store{DB: db, SecretKey: key, Sessions: time.Duration(cfg.SessionHours) * time.Hour}
+	a.Auth = &auth.Store{CanDelegate: a.canDelegate, DB: db, SecretKey: key, Idle: time.Duration(cfg.SessionIdleMinutes) * time.Minute, Sessions: time.Duration(cfg.SessionHours) * time.Hour}
 	a.Instances = &instance.Store{DB: db}
 	a.Turnstile = &turnstile.Service{Store: &turnstile.Store{DB: db, SecretKey: key}}
 	a.Bots = &bot.Store{DB: db, SecretKey: key}
@@ -152,8 +162,9 @@ func New(home string, webFS fs.FS) (*App, error) {
 	a.PlayitStatus = func(ctx context.Context) playit.AgentStatus { return playit.ManagedAgentStatus(ctx, home) }
 	a.PlayitDaemonAvailable = func() bool { return playit.DaemonAvailable(home) }
 	a.Operations = operations.NewStore(db)
+	a.Operations.Home = home
 	a.OpLock = operations.NewLock(home)
-	a.Backups = &backup.Manager{Home: home, DB: db, RestoreReserve: cfg.FreeSpaceReserveMB << 20}
+	a.Backups = &backup.Manager{Home: home, DB: db, MaxBytes: cfg.MaxArchiveBytes, MaxFiles: cfg.MaxArchiveFiles, RestoreReserve: cfg.FreeSpaceReserveMB << 20}
 	a.Hub = websocket.NewHub()
 	a.runners = make(map[int64]*Runner)
 	a.Collector = monitoring.NewCollector()
@@ -164,10 +175,17 @@ func New(home string, webFS fs.FS) (*App, error) {
 		a.Hub.Broadcast("servers", "operation", op.ForViewer(false))
 		a.Hub.Broadcast("operations", "operation", op.ForViewer(true))
 	})
+	a.Lifecycle = make(chan LifecycleRequest, 1)
 	return a, nil
 }
 
 func (a *App) Close() {
+	if a.Hub != nil {
+		a.Hub.Close()
+	}
+	if a.logFile != nil {
+		a.logFile.Close()
+	}
 	if a.DB != nil {
 		a.DB.Close()
 	}
@@ -183,6 +201,11 @@ func (a *App) activeInstance() (*instance.Instance, error) {
 
 // Serve runs the HTTP server and background loops until ctx is cancelled.
 func (a *App) Serve(ctx context.Context) error {
+	return a.ServeReady(ctx, nil)
+}
+
+// ServeReady signals after taking the panel lease, binding the listener and recovering operations.
+func (a *App) ServeReady(ctx context.Context, ready chan<- struct{}) error {
 	release, err := operations.RuntimeLock(a.Home, 0, ".panel.lock")
 	if err != nil {
 		return fmt.Errorf("control plane lease: %w", err)
@@ -229,6 +252,9 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(listener) }()
+	if ready != nil {
+		close(ready)
+	}
 	a.Logf("bonghos %s serving on http://%s", Version, addr)
 	fmt.Printf("Bonghos %s — Web UI: http://%s\n", Version, addr)
 
@@ -276,7 +302,7 @@ func (a *App) serveLAN(ctx context.Context, srv *http.Server, addr string) {
 // bootAutostart runs once after a host reboot, even if the panel is restarted
 // several times during that boot. Serve holds the control-plane lease.
 func (a *App) bootAutostart(ctx context.Context) {
-	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	bootID, err := host.BootID()
 	if err != nil {
 		a.Logf("read host boot ID for autostart: %v", err)
 		return

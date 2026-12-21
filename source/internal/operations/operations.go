@@ -11,13 +11,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
@@ -98,7 +97,8 @@ func (op Operation) ForViewer(canManage bool) Operation {
 }
 
 type Store struct {
-	DB *sql.DB
+	Home string
+	DB   *sql.DB
 
 	mu        sync.Mutex
 	cancels   map[string]func()
@@ -124,6 +124,13 @@ func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // Create registers a new operation and returns its generated ID.
 func (s *Store) Create(kind string, instanceID, createdBy int64, detail any) (*Operation, error) {
+	if s.Home != "" {
+		release, err := StartLease(s.Home)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	id, err := security.RandomToken(12)
 	if err != nil {
 		return nil, err
@@ -444,11 +451,7 @@ func processAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	// On Linux, check /proc/<pid>.
-	if _, err := os.Stat("/proc/" + strconv.Itoa(pid)); err == nil {
-		return true
-	}
-	return false
+	return host.Alive(pid)
 }
 
 var _ = strings.TrimSpace
@@ -470,13 +473,21 @@ func ServerLock(home string, id int64) (func(), error) {
 var ErrLockBusy = errors.New("another operation is in progress")
 
 func RuntimeLock(home string, id int64, suffix string) (func(), error) {
+	return runtimeLock(home, id, suffix, host.TryLock)
+}
+
+// Starts may overlap each other but must not race a lifecycle transition.
+func StartLease(home string) (func(), error) {
+	return runtimeLock(home, 0, ".lifecycle.lock", host.TryShared)
+}
+func runtimeLock(home string, id int64, suffix string, lock func(*os.File) error) (func(), error) {
 	f, err := os.OpenFile(config.ServerRuntimePath(home, id, suffix), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lock(f); err != nil {
 		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		if errors.Is(err, host.Busy) {
 			return nil, ErrLockBusy
 		}
 		return nil, err

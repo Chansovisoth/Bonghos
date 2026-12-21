@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"crypto/sha256"
 	"database/sql"
+	"debug/pe"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,13 +19,13 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/database"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
@@ -106,11 +107,11 @@ func Doctor(home string, repair bool) (*Report, error) {
 
 	// 2. Ownership and permissions.
 	if st, err := os.Stat(home); err == nil {
-		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-			if int(sys.Uid) != os.Getuid() {
+		if uid, ok := host.Owner(st); ok {
+			if int(uid) != os.Getuid() {
 				r.add("ownership", StatusWarning, fmt.Sprintf(
 					"home owned by uid %d but running as uid %d; run: sudo chown -R %d:%d %s",
-					sys.Uid, os.Getuid(), os.Getuid(), os.Getgid(), home))
+					uid, os.Getuid(), os.Getuid(), os.Getgid(), home))
 			} else {
 				r.add("ownership", StatusOK, "")
 			}
@@ -119,7 +120,7 @@ func Doctor(home string, repair bool) (*Report, error) {
 	for _, f := range []string{config.FileSecretKey} {
 		p := filepath.Join(home, f)
 		if st, err := os.Stat(p); err == nil {
-			if st.Mode().Perm()&0o077 != 0 {
+			if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
 				if repair {
 					if err := os.Chmod(p, 0o600); err == nil {
 						r.add("perm:"+f, StatusFixed, "tightened to 0600")
@@ -152,6 +153,9 @@ func Doctor(home string, repair bool) (*Report, error) {
 
 	// 6. Executable architecture.
 	binPath := filepath.Join(home, config.DirBin, "bonghos")
+	if runtime.GOOS == "windows" {
+		binPath, _ = os.Executable()
+	}
 	if _, err := os.Stat(binPath); err != nil {
 		r.add("executable", StatusWarning, "no installed executable at "+binPath)
 	} else if archOK, detail := checkBinaryArch(binPath); !archOK {
@@ -161,32 +165,34 @@ func Doctor(home string, repair bool) (*Report, error) {
 	}
 
 	// 7. External tools.
-	for _, tool := range []struct {
-		name     string
-		optional bool
-		hint     string
-	}{
-		{"tmux", true, "optional console client; install with: sudo apt install tmux"},
-		{"tar", false, ""},
-		{"xz", true, "needed for .tar.xz archives"},
-		{"zstd", true, "external zstd not required (built-in Go zstd is used)"},
-		{"bsdtar", true, "install libarchive-tools for .7z and .rar archives"},
-	} {
-		if _, err := exec.LookPath(tool.name); err != nil {
-			if tool.optional {
-				r.add("tool:"+tool.name, StatusWarning, "not installed — "+tool.hint)
+	if runtime.GOOS == "linux" {
+		for _, tool := range []struct {
+			name     string
+			optional bool
+			hint     string
+		}{
+			{"tmux", true, "optional console client; install with: sudo apt install tmux"},
+			{"tar", false, ""},
+			{"xz", true, "needed for .tar.xz archives"},
+			{"zstd", true, "external zstd not required (built-in Go zstd is used)"},
+			{"bsdtar", true, "install libarchive-tools for .7z and .rar archives"},
+		} {
+			if _, err := exec.LookPath(tool.name); err != nil {
+				if tool.optional {
+					r.add("tool:"+tool.name, StatusWarning, "not installed — "+tool.hint)
+				} else {
+					r.add("tool:"+tool.name, StatusError, "required tool missing")
+				}
 			} else {
-				r.add("tool:"+tool.name, StatusError, "required tool missing")
+				r.add("tool:"+tool.name, StatusOK, "")
 			}
-		} else {
-			r.add("tool:"+tool.name, StatusOK, "")
 		}
-	}
 
+	}
 	// 8. Java installations.
 	javas := minecraft.DiscoverJava()
 	if len(javas) == 0 {
-		r.add("java", StatusWarning, "no Java installations found; install e.g. openjdk-21-jre-headless")
+		r.add("java", StatusWarning, "install a JDK for Java-based games")
 	} else {
 		var names []string
 		for _, j := range javas {
@@ -196,7 +202,9 @@ func Doctor(home string, repair bool) (*Report, error) {
 	}
 
 	// 9. systemd services.
-	doctorSystemd(home, repair, r)
+	if runtime.GOOS == "linux" {
+		doctorSystemd(home, repair, r)
+	}
 
 	// 10. Server projects.
 	doctorProjects(home, r)
@@ -383,6 +391,13 @@ func FixPermissions(home string) (*Report, error) {
 	if err != nil {
 		return r, err
 	}
+	if runtime.GOOS == "windows" {
+		if err := config.InitHome(abs); err != nil {
+			return r, err
+		}
+		r.add("permissions", StatusFixed, "updated private folder permissions")
+		return r, nil
+	}
 	// Never operate outside home.
 	fixes := []struct {
 		rel  string
@@ -427,11 +442,21 @@ func pidAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return host.Alive(pid)
 }
 
 func checkBinaryArch(path string) (bool, string) {
+	if runtime.GOOS == "windows" {
+		file, err := pe.Open(path)
+		if err != nil {
+			return false, err.Error()
+		}
+		defer file.Close()
+		if file.Machine != pe.IMAGE_FILE_MACHINE_AMD64 {
+			return false, "expected a Windows x64 executable"
+		}
+		return true, "Windows x64"
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false, err.Error()
@@ -500,19 +525,34 @@ type ExportOptions struct {
 
 // excluded runtime paths never exported.
 var exportExcludes = []string{
+	"installer", ".git", "bonghos.exe", "bonghos.home", "bonghos", "system/config/installer.path", "system/bin/bonghos", "system/bin/bonghos.exe",
 	"system/runtime",
 	"system/temp",
 	"system/logs/operations",
 }
 
-func exportIncluded(rel string, scope ExportScope, secrets bool) bool {
+func localOnly(rel string) bool {
+	rel = strings.ToLower(rel)
+	if strings.HasPrefix(rel, "bonghos-export-") && !strings.Contains(rel, "/") && strings.HasSuffix(rel, ".tar.zst") {
+		return true
+	}
+	if strings.HasPrefix(rel, ".bonghos-upgrade-") {
+		return true
+	}
 	for _, ex := range exportExcludes {
 		if rel == ex || strings.HasPrefix(rel, ex+"/") {
-			return false
+			return true
 		}
 	}
-	if !secrets && (rel == config.FileSecretKey ||
-		rel == config.FileDatabase || strings.HasPrefix(rel, config.FileDatabase+"-")) {
+	return false
+}
+func exportIncluded(rel string, scope ExportScope, secrets bool) bool {
+	if localOnly(rel) {
+		return false
+	}
+	key := strings.ToLower(rel)
+	if !secrets && (key == config.FileSecretKey || strings.HasPrefix(key, config.FileSecretKey+".") ||
+		key == config.FileDatabase || strings.HasPrefix(key, config.FileDatabase+"-") || strings.HasPrefix(key, config.FileDatabase+".")) {
 		// Database contains accounts/encrypted secrets: only with secrets.
 		return false
 	}
@@ -552,7 +592,7 @@ func Export(home string, opts ExportOptions) (string, error) {
 		FormatVersion:      1,
 		BonghosVersion:     opts.Version,
 		CreatedAt:          time.Now().UTC().Format(time.RFC3339),
-		SourceOS:           "linux",
+		SourceOS:           runtime.GOOS,
 		SourceArchitecture: runtime.GOARCH,
 		IncludesServers:    opts.Scope == ScopeComplete || opts.Scope == ScopeServers,
 		IncludesBackups:    opts.Scope == ScopeComplete || opts.Scope == ScopeBackups,
@@ -560,11 +600,15 @@ func Export(home string, opts ExportOptions) (string, error) {
 		Checksums:          map[string]string{},
 	}
 
-	tmp := opts.Output + ".partial"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	output, err := filepath.Abs(opts.Output)
 	if err != nil {
 		return "", err
 	}
+	out, err := os.CreateTemp(filepath.Dir(output), ".bonghos-export-*.partial")
+	if err != nil {
+		return "", err
+	}
+	tmp := out.Name()
 	defer func() {
 		out.Close()
 		os.Remove(tmp)
@@ -581,16 +625,17 @@ func Export(home string, opts ExportOptions) (string, error) {
 		if err != nil {
 			return nil
 		}
+		if p == tmp || p == output {
+			return nil
+		}
 		rel, rerr := filepath.Rel(absHome, p)
 		if rerr != nil || rel == "." {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			for _, ex := range exportExcludes {
-				if rel == ex {
-					return fs.SkipDir
-				}
+			if localOnly(rel) {
+				return fs.SkipDir
 			}
 			return nil
 		}
@@ -783,7 +828,7 @@ func Import(archive, targetHome string, force bool) (*Manifest, error) {
 			return nil, fmt.Errorf("unexpected entry %q", hdr.Name)
 		}
 		rel := strings.TrimPrefix(hdr.Name, "bonghos/")
-		if strings.Contains(rel, "..") || filepath.IsAbs(rel) {
+		if !fs.ValidPath(strings.TrimSuffix(rel, "/")) || strings.ContainsAny(rel, "\\:") || !filepath.IsLocal(filepath.FromSlash(rel)) || localOnly(rel) {
 			return nil, fmt.Errorf("unsafe path %q", rel)
 		}
 		switch hdr.Typeflag {

@@ -6,9 +6,11 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,7 +77,7 @@ func DetectStartupScripts(root string, maxDepth int) ([]StartupCandidate, error)
 				return nil // reject links escaping the project
 			}
 		}
-		if !strings.HasSuffix(info.Name(), ".sh") {
+		if !StartupName(info.Name()) {
 			return nil
 		}
 		c := inspectScript(rootAbs, rel)
@@ -432,6 +434,18 @@ func parseJVMArgs(s string, cfg *JVMConfig) {
 // UpdateJVMArgFile rewrites -Xms/-Xmx lines inside a dedicated argument file
 // while preserving comments and unrelated content. Returns new content.
 func UpdateJVMArgFile(content, xms, xmx string) string {
+	// This helper also supports editing a single flag. Fail closed before
+	// making any substitutions in either an argfile or a quoted assignment.
+	for _, v := range []string{xms, xmx} {
+		if v != "" {
+			if _, err := parseMem(v); err != nil {
+				return content
+			}
+		}
+	}
+	if xms != "" && xmx != "" && ValidateMemory(xms, xmx, 0) != nil {
+		return content
+	}
 	lines := strings.Split(content, "\n")
 	replacedXms, replacedXmx := false, false
 	for i, line := range lines {
@@ -445,11 +459,11 @@ func UpdateJVMArgFile(content, xms, xmx string) string {
 		// JAVA_ARGS="-Xmx4G -Xms4G".
 		updated := line
 		if reXms.MatchString(updated) && xms != "" {
-			updated = reXms.ReplaceAllString(updated, "-Xms"+xms)
+			updated = reXms.ReplaceAllLiteralString(updated, "-Xms"+xms)
 			replacedXms = true
 		}
 		if reXmx.MatchString(updated) && xmx != "" {
-			updated = reXmx.ReplaceAllString(updated, "-Xmx"+xmx)
+			updated = reXmx.ReplaceAllLiteralString(updated, "-Xmx"+xmx)
 			replacedXmx = true
 		}
 		lines[i] = updated
@@ -477,13 +491,13 @@ func ValidateMemory(xms, xmx string, hostTotalBytes int64) error {
 		return fmt.Errorf("Xms (%s) must not exceed Xmx (%s)", xms, xmx)
 	}
 	if hostTotalBytes > 0 {
-		// Leave at least 1.5 GiB or 10% for Linux and Bonghos.
+		// Leave at least 1.5 GiB or 10% for the host and Bonghos.
 		reserve := int64(3 << 29)
 		if p := hostTotalBytes / 10; p > reserve {
 			reserve = p
 		}
 		if mxB > hostTotalBytes-reserve {
-			return fmt.Errorf("Xmx %s leaves too little RAM for Linux and Bonghos (host has %d MiB)",
+			return fmt.Errorf("Xmx %s leaves too little RAM for the host and Bonghos (host has %d MiB)",
 				xmx, hostTotalBytes>>20)
 		}
 	}
@@ -491,25 +505,23 @@ func ValidateMemory(xms, xmx string, hostTotalBytes int64) error {
 }
 
 func parseMem(v string) (int64, error) {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0, fmt.Errorf("empty value")
+	if !memValueRE.MatchString(v) {
+		return 0, errors.New("expected a positive integer with K, M or G")
 	}
-	mult := int64(1)
+	var mult int64
 	switch v[len(v)-1] {
 	case 'k', 'K':
 		mult = 1 << 10
-		v = v[:len(v)-1]
 	case 'm', 'M':
 		mult = 1 << 20
-		v = v[:len(v)-1]
 	case 'g', 'G':
 		mult = 1 << 30
-		v = v[:len(v)-1]
+	default:
+		return 0, errors.New("memory unit must be K, M or G")
 	}
-	var n int64
-	if _, err := fmt.Sscanf(v, "%d", &n); err != nil || n <= 0 {
-		return 0, fmt.Errorf("cannot parse %q", v)
+	n, err := strconv.ParseInt(v[:len(v)-1], 10, 64)
+	if err != nil || n <= 0 || n > math.MaxInt64/mult {
+		return 0, errors.New("memory value out of range")
 	}
 	return n * mult, nil
 }
@@ -536,12 +548,20 @@ func DiscoverJava() []JavaInstall {
 	}
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if filepath.IsAbs(dir) {
-			add(filepath.Join(dir, "java"))
+			add(filepath.Join(dir, javaName()))
 		}
 	}
-	for _, glob := range []string{
-		"/usr/lib/jvm/*/bin/java", "/opt/java/*/bin/java", "/opt/jdk*/bin/java",
-	} {
+	patterns := []string{"/usr/lib/jvm/*/bin/java", "/opt/java/*/bin/java", "/opt/jdk*/bin/java"}
+	if runtime.GOOS == "windows" {
+		patterns = nil
+		if home := os.Getenv("JAVA_HOME"); filepath.IsAbs(home) {
+			add(filepath.Join(home, "bin", "java.exe"))
+		}
+		for _, vendor := range []string{"Eclipse Adoptium", "Microsoft", "Java", "Zulu", "Amazon Corretto"} {
+			patterns = append(patterns, filepath.Join(os.Getenv("ProgramFiles"), vendor, "*", "bin", "java.exe"))
+		}
+	}
+	for _, glob := range patterns {
 		matches, _ := filepath.Glob(glob)
 		for _, m := range matches {
 			add(m)
@@ -577,7 +597,7 @@ func javaVersionOf(bin string) string {
 
 // javaInstallAt reads a host-discovered JDK's version without running it.
 func javaInstallAt(path string) (JavaInstall, bool) {
-	if !filepath.IsAbs(path) || filepath.Base(path) != "java" {
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Base(path), javaName()) {
 		return JavaInstall{}, false
 	}
 	resolved, err := filepath.EvalSymlinks(path)
@@ -585,7 +605,7 @@ func javaInstallAt(path string) (JavaInstall, bool) {
 		return JavaInstall{}, false
 	}
 	info, err := os.Stat(resolved)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
 		return JavaInstall{}, false
 	}
 	return JavaInstall{Path: resolved, Version: javaVersionOf(resolved)}, true
@@ -601,7 +621,7 @@ func ResolveJava(selection string) (string, error) {
 			return installs[0].Path, nil
 		}
 		if len(installs) == 0 {
-			return "", fmt.Errorf("no Java installation found; install a JDK (e.g. openjdk-21-jre-headless)")
+			return "", fmt.Errorf("no Java installation found; install a JDK (with java on PATH)")
 		}
 		// prefer the newest version when unambiguous ordering exists
 		best := installs[0]
@@ -647,4 +667,18 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func javaName() string {
+	if runtime.GOOS == "windows" {
+		return "java.exe"
+	}
+	return "java"
+}
+func StartupName(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	if runtime.GOOS == "windows" {
+		return ext == ".bat" || ext == ".cmd"
+	}
+	return filepath.Ext(name) == ".sh"
 }

@@ -1,9 +1,15 @@
-BONGHOS   |   Linux operator guide
+BONGHOS   |   Operator guide
 Bonghos version: 0.3.0-rc.4
 https://github.com/Chansovisoth/Bonghos
 
 Use this guide for Minecraft Java, Bedrock, Hytale and Terraria. See
 source/docs/RC4.md for game requirements and a longer troubleshooting guide.
+
+Windows preview (Windows 11 or Server 2025, x64)
+------------------------------------------------
+Extract into a private, writable folder. Open bonghos.exe to set up your
+Owner account in the browser. Without a desktop, run bonghos.exe setup,
+then bonghos.exe web start. See source/docs/WINDOWS.md for services.
 
 1. Install on the Linux server
 ------------------------------
@@ -11,14 +17,15 @@ Use a regular account with internet access. Have an authenticator ready.
 The build needs Git, GCC, Go 1.22+ with auto toolchains, tar and gzip.
 On systems with APT, the installer offers to add missing packages.
 
-    git clone --depth 1 --branch main https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
-    cd ~/bonghos-source
-    ./setup.sh
+    git clone --depth 1 https://github.com/Chansovisoth/Bonghos.git ~/bonghos/installer
+    ~/bonghos/installer/setup.sh
 
 If you already have the source, run bash setup.sh in its root directory.
 For an existing installation, skip to section 5.
 
-   Press Enter to store games, backups and panel data in ~/bonghos.
+   Press Enter for ~/bonghos or choose a path such as /mnt/HDD1/bonghos.
+   Keep installer/ for updates. Games, backups and settings live alongside
+   it in servers/, backups/ and system/ when using the default layout.
    Create the Owner account. Scan the QR code or enter the setup key.
    Confirm the six-digit code. Save the recovery codes privately.
    Accept the systemd user services if offered.
@@ -77,7 +84,12 @@ Stop the games and verify a full backup in Backups. Stop the panel before
 copying ~/bonghos and external storage to a separate disk. Keep secret.key
 and bonghos.db together and private. Test a restore before relying on it.
 
-From the NEW source directory, run ./setup.sh --update to install that
+For a clean tracking branch, run bonghos update. If the original checkout
+is missing, clone it again and run bonghos update --source /path/to/installer.
+Moving existing game data is unnecessary.
+
+For an older installation, run ./setup.sh --update from the new source
+directory to install that
 version. Use ./setup.sh --update --pull only on a clean Git branch with a
 configured upstream. A tag or archive needs a fresh copy of the new source.
 Restart the panel if needed and check the server list before starting games.

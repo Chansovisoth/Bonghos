@@ -269,7 +269,7 @@ func (a *App) duplicateServer(opID string, source, clone *instance.Instance, sou
 	if source.ServerType == game.Hytale {
 		exclude = excludeHytaleIdentity
 	}
-	if err := files.CopyTreeFiltered(sourcePath, copyPath, nil, exclude); err != nil {
+	if err := files.StageIntoEmpty(context.Background(), sourcePath, copyPath, a.archiveLimits(), nil, exclude); err != nil {
 		fail(err)
 		return
 	}

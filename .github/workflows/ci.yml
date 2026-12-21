@@ -247,3 +247,38 @@ jobs:
             grep -q "github.com/Chansovisoth/Bonghos" "$f" \
               || { echo "$f does not reference the official repository"; exit 1; }
           done
+
+  windows:
+    name: Native Windows x64
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      CGO_ENABLED: '1'
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: source/go.mod
+          cache-dependency-path: source/go.sum
+
+      - name: Test portable setup, game profiles and lifecycle controls
+        run: |
+          cp web/src/* cmd/bonghos/webdist/
+          go test ./cmd/bonghos ./internal/host ./internal/supervisor ./internal/game ./internal/app ./internal/portability -run 'Test(Windows|PortableWizard|VerifiedExecutable|PanelLifecycle|InstallerOmitted)'
+      - name: Build with SQLite and exercise the portable home
+        run: |
+          go build -ldflags="-extldflags=-static" -o bonghos.exe ./cmd/bonghos
+          home="$(mktemp -d)/Game data សាកល្បង"
+          mkdir -p "$home"
+          cp bonghos.exe "$home/"
+          "$home/bonghos.exe" user list
+          test -s "$home/system/data/bonghos.db"
+          "$home/bonghos.exe" database-snapshot "$home/snapshot.db"
+          test -s "$home/snapshot.db"

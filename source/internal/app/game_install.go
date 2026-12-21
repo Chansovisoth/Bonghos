@@ -113,12 +113,18 @@ type officialCatalog struct {
 	LatestJavaMajor int               `json:"latest_java_major,omitempty"`
 }
 
+func bedrockBin() string {
+	if runtime.GOOS == "windows" {
+		return "/bedrockdedicatedserver/bin-win"
+	}
+	return "/bedrockdedicatedserver/bin-linux"
+}
 func parseBedrockURL(u *url.URL) (id, channel string, ok bool) {
 	dir, filename := path.Split(u.Path)
 	switch dir {
-	case "/bedrockdedicatedserver/bin-linux/":
+	case bedrockBin() + "/":
 		channel = "release"
-	case "/bedrockdedicatedserver/bin-linux-preview/":
+	case bedrockBin() + "-preview/":
 		channel = "preview"
 	default:
 		return "", "", false
@@ -172,7 +178,7 @@ func terrariaCatalog(r io.Reader) (officialCatalog, error) {
 func loadOfficialCatalog(ctx context.Context, edition string) (officialCatalog, error) {
 	if edition == game.Terraria {
 		if runtime.GOARCH != "amd64" {
-			return officialCatalog{}, errors.New("official Linux Terraria requires an x86-64 host")
+			return officialCatalog{}, errors.New("official Terraria requires an x86-64 host")
 		}
 		res, err := fetchTerraria(ctx, terrariaAPI+"get/dedicated-servers-names")
 		if err != nil {
@@ -201,7 +207,7 @@ func loadOfficialCatalog(ctx context.Context, edition string) (officialCatalog, 
 		return officialCatalog{}, errors.New("choose Minecraft Vanilla Java, Bedrock or Terraria")
 	}
 	if runtime.GOARCH != "amd64" {
-		return officialCatalog{}, errors.New("official Linux Bedrock requires an x86-64 host")
+		return officialCatalog{}, errors.New("official Bedrock requires an x86-64 host")
 	}
 	var published struct {
 		Result struct {
@@ -213,7 +219,7 @@ func loadOfficialCatalog(ctx context.Context, edition string) (officialCatalog, 
 	}
 	result := officialCatalog{}
 	for _, link := range published.Result.Links {
-		if link.DownloadType != "serverBedrockLinux" && link.DownloadType != "serverBedrockPreviewLinux" {
+		if link.DownloadType != "serverBedrock"+game.DistributionFolder() && link.DownloadType != "serverBedrockPreview"+game.DistributionFolder() {
 			continue
 		}
 		u, err := url.Parse(link.DownloadURL)
@@ -229,7 +235,7 @@ func loadOfficialCatalog(ctx context.Context, edition string) (officialCatalog, 
 		}
 	}
 	if result.Latest == "" {
-		return officialCatalog{}, errors.New("Minecraft did not publish a Linux Bedrock release")
+		return officialCatalog{}, errors.New("Minecraft did not publish a Bedrock release")
 	}
 	return result, nil
 }
@@ -441,7 +447,7 @@ func resolveOfficialArtifact(ctx context.Context, setup officialSetup, legacy bo
 		return server, nil
 	}
 	if setup.ServerType == game.Bedrock && bedrockVersion.MatchString(version) {
-		return officialArtifact{Version: version, URL: "https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-" + version + ".zip"}, nil
+		return officialArtifact{Version: version, URL: "https://www.minecraft.net" + bedrockBin() + "/bedrock-server-" + version + ".zip"}, nil
 	}
 	if setup.ServerType == game.Terraria {
 		return officialArtifact{}, fmt.Errorf("Terraria %s is no longer the current PC release. Refresh the version list", version)
@@ -579,11 +585,11 @@ func (a *App) queueOfficialInstall(w http.ResponseWriter, r *http.Request, legac
 
 func (a *App) localBedrockArtifact(setup *officialSetup) (officialArtifact, error) {
 	if setup.ServerType != game.Bedrock || runtime.GOARCH != "amd64" {
-		return officialArtifact{}, errors.New("the official Bedrock ZIP requires an x86-64 Linux host")
+		return officialArtifact{}, errors.New("the official Bedrock ZIP requires an x86-64 host")
 	}
 	name := strings.TrimSpace(setup.ArchivePath)
 	if !filepath.IsAbs(name) || !strings.EqualFold(filepath.Ext(name), ".zip") {
-		return officialArtifact{}, errors.New("enter the absolute path of a Linux Bedrock ZIP")
+		return officialArtifact{}, errors.New("enter the absolute path of a Bedrock ZIP")
 	}
 	resolved, err := filepath.EvalSymlinks(name)
 	if err != nil {
@@ -658,9 +664,9 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 		}
 	}
 	if p.ID == game.Terraria {
-		root = filepath.Join(p.Root(root), "Linux")
+		root = filepath.Join(p.Root(root), game.DistributionFolder())
 		if v := game.TerrariaVersion(root); v == "" || v != artifact.Version {
-			return errors.New("Terraria Linux version does not match the selected release")
+			return errors.New("Terraria version does not match the selected release")
 		}
 	}
 	if err := p.Prepare(root); err != nil {
@@ -708,7 +714,7 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 			}
 			return err
 		}
-		if err := files.CopyTree(root, dest); err != nil {
+		if err := files.StageIntoEmpty(ctx, root, dest, a.archiveLimits(), nil, nil); err != nil {
 			_ = os.RemoveAll(dest)
 			return err
 		}
@@ -823,7 +829,7 @@ func writeOfficialSettings(root string, setup officialSetup) error {
 		if err := os.WriteFile(filepath.Join(root, "server.properties"), nil, 0o640); err != nil {
 			return err
 		}
-		properties["motd"] = strings.ReplaceAll(setup.Message, `\`, `\`)
+		properties["motd"] = strings.ReplaceAll(setup.Message, `\`, `\\`)
 		properties["white-list"] = strconv.FormatBool(setup.AllowList)
 		properties["enforce-whitelist"] = strconv.FormatBool(setup.AllowList)
 		if setup.AcceptEULA {

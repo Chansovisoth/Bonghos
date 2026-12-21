@@ -227,12 +227,26 @@ func TestHytaleModUploadAndDuplicate(t *testing.T) {
 }
 
 func TestHytalePromptSplit(t *testing.T) {
-	var got string
-	p := hytalePrompt{ready: func(s string) { got = s }}
-	for _, b := range []string{"Authorization co", "de: Abcd", "1234\r\n", "other"} {
+	var got hytaleDevicePrompt
+	p := hytalePrompt{ready: func(prompt hytaleDevicePrompt) { got = prompt }}
+	for _, b := range []string{"Please visit the following URL to authenticate:\r\nhttps://accounts.hytale.com/device\r\nAuthorization co", "de: Abcd", "1234\r\n", "other"} {
 		_, _ = p.Write([]byte(b))
 	}
-	if got != "Abcd1234" || p.pending != "" {
+	if got != (hytaleDevicePrompt{Code: "Abcd1234", URL: "https://accounts.hytale.com/device"}) || p.pending != "" {
 		t.Fatal("invalid device prompt")
+	}
+}
+
+func TestHytaleVerificationURL(t *testing.T) {
+	for _, raw := range []string{
+		"https://accounts.hytale.com/device?user_code=Other",
+		"https://accounts.hytale.com/device?user_code=Abcd1234&user_code=Abcd1234",
+		"https://accounts.hytale.com.example.org/device",
+		"https://accounts.hytale.com@example.org/device",
+		"http://accounts.hytale.com/device",
+	} {
+		if hytaleVerificationURL(raw, "Abcd1234") != "" {
+			t.Fatalf("accepted %q", raw)
+		}
 	}
 }

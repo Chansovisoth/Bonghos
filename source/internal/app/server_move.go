@@ -9,17 +9,18 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/files"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/security"
-	"golang.org/x/sys/unix"
 )
 
 const serverMoveSuffix = ".move.json"
@@ -37,8 +38,8 @@ func moveIdentity(path string) (moveDirectoryIdentity, error) {
 	if !info.IsDir() {
 		return moveDirectoryIdentity{}, fmt.Errorf("%s must be a directory", path)
 	}
-	stat := info.Sys().(*syscall.Stat_t)
-	return moveDirectoryIdentity{Device: uint64(stat.Dev), Inode: stat.Ino}, nil
+	dev, ino, err := host.Identity(path, info)
+	return moveDirectoryIdentity{Device: dev, Inode: ino}, err
 }
 
 type serverMove struct {
@@ -78,14 +79,11 @@ func syncMoveDirectory(path string, filesystem bool) error {
 		return err
 	}
 	defer dir.Close()
-	if filesystem {
-		return unix.Syncfs(int(dir.Fd()))
-	}
-	return dir.Sync()
+	return host.SyncDir(dir, filesystem)
 }
 
 func renameMoveDirectory(from, to string) error {
-	return unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+	return host.Rename(from, to)
 }
 
 func verifyMoveMount(parent, expected string) error {
@@ -102,6 +100,17 @@ func verifyMoveMount(parent, expected string) error {
 // A mounted directory cannot be retired safely, including a bind mount on
 // the same filesystem. Leave its files in place.
 func checkMoveMounts(source string) error {
+	if runtime.GOOS == "windows" {
+		return filepath.WalkDir(source, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("linked path: %s", path)
+			}
+			return nil
+		})
+	}
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		return err
@@ -342,14 +351,14 @@ func (a *App) copyServerForMove(move *serverMove) error {
 	a.Operations.SetStage(move.OperationID, operations.StageCopyingMove, "Copying server files")
 	var copied int64
 	lastUpdate := time.Now()
-	err = files.CopyTreeWithProgress(move.Source, move.stage(), func(written int64) {
-		copied += written
+	err = files.StageIntoEmpty(context.Background(), move.Source, move.stage(), a.archiveLimits(), func(written int64) {
+		copied = written
 		now := time.Now()
 		if now.Sub(lastUpdate) >= 500*time.Millisecond {
 			a.Operations.Progress(move.OperationID, copied, size)
 			lastUpdate = now
 		}
-	})
+	}, nil)
 	a.Operations.Progress(move.OperationID, copied, size)
 	if err != nil {
 		return err

@@ -37,6 +37,7 @@ func TestHelpDoesNotCreateRuntime(t *testing.T) {
 		{cmdBackup, []string{"restore", "--help"}},
 		{cmdWeb, []string{"logs", "--help"}},
 		{cmdUser, []string{"invite", "--help"}},
+		{cmdUser, []string{"reset-credentials", "--help"}},
 		{cmdConsole, []string{"--help"}},
 		{cmdService, []string{"status", "--help"}},
 	} {

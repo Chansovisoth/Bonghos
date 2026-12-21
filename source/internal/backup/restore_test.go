@@ -2,13 +2,15 @@ package backup
 
 import (
 	"context"
-	"github.com/Chansovisoth/Bonghos/internal/config"
-	"github.com/Chansovisoth/Bonghos/internal/database"
-	"github.com/Chansovisoth/Bonghos/internal/game"
-	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/database"
+	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
+	"github.com/Chansovisoth/Bonghos/internal/instance"
 )
 
 func TestInterruptedRestoreRollsBackAlreadyReplacedAndNewEntries(t *testing.T) {
@@ -38,7 +40,11 @@ func TestInterruptedRestoreRollsBackAlreadyReplacedAndNewEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	journal := restoreJournal{Root: dir, Work: filepath.Base(work), Inode: inode(info), Entries: []restoreEntry{{Name: "saved-world", HadOriginal: true}, {Name: "created-world"}}}
+	_, ino, err := host.Identity(dir, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := restoreJournal{Root: dir, Work: filepath.Base(work), Inode: ino, Entries: []restoreEntry{{Name: "saved-world", HadOriginal: true}, {Name: "created-world"}}}
 	if err := saveRestoreJournal(config.ServerRuntimePath(home, target.ID, ".restore.json"), journal); err != nil {
 		t.Fatal(err)
 	}

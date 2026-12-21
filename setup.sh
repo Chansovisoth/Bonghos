@@ -47,8 +47,13 @@ die()   { err "$*"; exit 1; }
 
 # Temporary workspace, always cleaned.
 TMP_ROOT=""
+declare -a resume_on_failure=()
 cleanup() {
   local rc=$?
+  if (( rc != 0 && ${#resume_on_failure[@]} )); then
+    flock -u 9 || true
+    systemctl --user start "${resume_on_failure[@]}" || warn "Check previously running services."
+  fi
   [ -n "$TMP_ROOT" ] && [ -d "$TMP_ROOT" ] && rm -rf "$TMP_ROOT"
   return $rc
 }
@@ -501,6 +506,15 @@ git_pull_ff_only() {
 # ---------------------------------------------------------------------------
 # Modes
 # ---------------------------------------------------------------------------
+remember_checkout() {
+  local home checkout pending
+  home="$(realpath -- "$BONGHOS_HOME")"
+  checkout="$(realpath --relative-base="$home" -- "$PROJECT_ROOT")"
+  pending="$(mktemp "$home/system/config/.installer.XXXXXX")"
+  printf '%s\n' "$checkout" > "$pending"
+  mv -Tf -- "$pending" "$home/system/config/installer.path"
+}
+
 mode_install() {
   head1 "Bonghos $BONGHOS_VERSION — guided installation"
   say "Repository: $OFFICIAL_REPO"
@@ -512,7 +526,7 @@ mode_install() {
 
   head1 "Choose a data folder"
   say "This folder holds your games, backups and panel settings."
-  say "Keep it separate from the source folder."
+  say "Press Enter for the default, or choose another drive such as /mnt/HDD1/bonghos."
   if [ -z "$BONGHOS_HOME_ARG" ]; then
     BONGHOS_HOME="$(ask "Data folder (Enter to accept)" "$BONGHOS_HOME")"
     BONGHOS_HOME="${BONGHOS_HOME/#\~/$HOME}"
@@ -542,6 +556,7 @@ mode_install() {
   say "Save the recovery codes somewhere private."
   "$BIN_PATH" --home "$BONGHOS_HOME" setup
 
+  remember_checkout
   print_next_steps
 }
 
@@ -606,6 +621,10 @@ mode_update() {
   [ -d "$BONGHOS_HOME" ] || die "no Bonghos installation found at $BONGHOS_HOME (use ./setup.sh to install, or --home DIR)"
   [ -x "$BIN_PATH" ]     || die "no Bonghos executable at $BIN_PATH — try ./setup.sh --repair"
 
+  have flock || die "Install util-linux to use bonghos update."
+  exec 9>>"$BONGHOS_HOME/system/runtime/0.lifecycle.lock"
+  flock -n 9 || die "Another update or restart is in progress."
+
   # Check legacy external backups before building or stopping any services.
   local config_file="$BONGHOS_HOME/system/config/bonghos.toml"
   if [ -f "$config_file" ] && ! awk '
@@ -626,6 +645,10 @@ mode_update() {
 
   if [ "$DO_PULL" = "1" ]; then
     git_pull_ff_only
+    # Continue with the updated installer, including its version and migrations.
+    local -a options=(--update --home "$BONGHOS_HOME")
+    if [ "$ASSUME_YES" = 1 ]; then options+=(--yes); fi
+    exec bash "$PROJECT_ROOT/setup.sh" "${options[@]}"
   else
     info "Building the source currently present here (no source retrieval)."
   fi
@@ -665,20 +688,9 @@ mode_update() {
   stamp="$(date +%Y-%m-%d_%H-%M-%S)"
   safety="$BONGHOS_HOME/system/temp/update-$stamp"
   (umask 077; mkdir "$safety") || die "could not create the safety copy directory"
-  if [ -f "$BONGHOS_HOME/system/data/bonghos.db" ]; then
-    "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" database-snapshot "$safety/bonghos.db" || die "could not take a consistent database snapshot"
-    ok "Database snapshot saved to $safety"
-  fi
-  [ -f "$BONGHOS_HOME/system/config/bonghos.toml" ] && cp -p "$BONGHOS_HOME/system/config/bonghos.toml" "$safety/" || true
-  cp -p "$BIN_PATH" "$safety/bonghos.previous" || true
-
-  # secret.key must exist and is never copied into logs or safety archives.
-  if [ -f "$BONGHOS_HOME/system/config/secret.key" ]; then
-    ok "secret.key present and preserved"
-  else
-    warn "secret.key is missing; encrypted data (TOTP secrets) cannot be read without it."
-  fi
-
+  # Restore services if any pre-install stop, snapshot or copy fails.
+  if [ "$cp_was_active" = 1 ]; then resume_on_failure+=(bonghos.service); fi
+  if [ "$mc_was_active" = 1 ]; then resume_on_failure+=(bonghos-minecraft.service); fi
   # Stop scheduling before taking down the running game services.
   if [ "$cp_was_active" = "1" ]; then
     info "Stopping the control plane ..."
@@ -696,19 +708,43 @@ mode_update() {
   fi
   if [ "${#running_units[@]}" -gt 0 ]; then
     info "Stopping installed game supervisors ..."
+    resume_on_failure+=("${running_units[@]}")
     systemctl --user stop "${running_units[@]}" || die "could not stop all game supervisors"
   fi
 
   if [ "${SYSTEMD_OK:-0}" = "1" ] && systemctl --user is-active --quiet bonghos-playit.service; then
     if [ "$(systemctl --user show --property=WorkingDirectory --value bonghos-playit.service)" = "$BONGHOS_HOME" ]; then
       info "Stopping the Bonghos-managed Playit agent ..."
+      resume_on_failure+=(bonghos-playit.service)
       systemctl --user stop bonghos-playit.service || die "could not stop the Playit agent"
     fi
+  fi
+
+  # A foreground panel or unmanaged game could keep writing during migration.
+  local lease
+  for lease in "$BONGHOS_HOME/system/runtime/"{0.panel,*.supervisor}.lock; do
+    [ -f "$lease" ] || continue
+    flock -n "$lease" true || die "Stop the foreground panel and unmanaged games before updating."
+  done
+
+  if [ -f "$BONGHOS_HOME/system/data/bonghos.db" ]; then
+    "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" database-snapshot "$safety/bonghos.db" || die "could not take a consistent database snapshot"
+    ok "Database snapshot saved to $safety"
+  fi
+  if [ -f "$config_file" ]; then cp -p "$config_file" "$safety/"; fi
+  cp -p "$BIN_PATH" "$safety/bonghos.previous" || die "Could not save previous executable"
+
+  # secret.key must exist and is never copied into logs or safety archives.
+  if [ -f "$BONGHOS_HOME/system/config/secret.key" ]; then
+    ok "secret.key present and preserved"
+  else
+    warn "secret.key is missing; encrypted data (TOTP secrets) cannot be read without it."
   fi
 
   head1 "Installing the new version"
   install_binary "$TMP_ROOT/bonghos"
 
+  resume_on_failure=()
   # Migrations, service repair and diagnostics.
   info "Applying migrations and checking the installation ..."
   if ! "$BIN_PATH" --home "$BONGHOS_HOME" doctor --repair; then
@@ -718,7 +754,19 @@ mode_update() {
       err "Previous executable restored."
     fi
     err "Safety copies kept at: $safety"
-    err "The executable rollback leaves the current database in place."
+    if [ -f "$safety/bonghos.db" ]; then
+      local db="$BONGHOS_HOME/system/data/bonghos.db" file
+      cp -p "$safety/bonghos.db" "$db.restore"
+      for file in "$db" "$db-wal" "$db-shm"; do
+        if [ -f "$file" ]; then mv -- "$file" "$safety/failed-$(basename "$file")"; fi
+      done
+      mv -- "$db.restore" "$db"
+    fi
+    if [ -f "$safety/bonghos.toml" ]; then cp -p "$safety/bonghos.toml" "$config_file"; fi
+    flock -u 9
+    if [ "$cp_was_active" = 1 ]; then systemctl --user start bonghos.service; fi
+    if [ "$mc_was_active" = 1 ]; then systemctl --user start bonghos-minecraft.service; fi
+    for unit in "${running_units[@]}"; do systemctl --user start "$unit"; done
     exit 1
   fi
 
@@ -727,6 +775,7 @@ mode_update() {
   fi
 
   # Restore prior running state.
+  flock -u 9
   install_command_launcher || warn "Could not update the bonghos shortcut."
   if [ "$cp_was_active" = "1" ]; then
     info "Starting the control plane ..."
@@ -748,6 +797,7 @@ mode_update() {
       systemctl --user is-active --quiet "$unit" || warn "could not restart server $sid"
   done
 
+  remember_checkout
   ok "Updated to $("$BIN_PATH" version | awk '{print $2}')"
   say ""
   say "Safety copies (remove when you are satisfied): $safety"

@@ -6,9 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
 // OpenRegular resolves a relative file below root and opens its resolved
@@ -37,24 +34,10 @@ func OpenRegular(root, relative string) (*os.File, error) {
 	if rel == "." {
 		return nil, errors.New("expected a regular file")
 	}
-	fd, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	file, err := openResolved(root, rel, path)
 	if err != nil {
 		return nil, err
 	}
-	parts := strings.Split(rel, string(os.PathSeparator))
-	for i, name := range parts {
-		flags := unix.O_RDONLY | unix.O_NONBLOCK | unix.O_NOFOLLOW | unix.O_CLOEXEC
-		if i < len(parts)-1 {
-			flags = unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
-		}
-		next, err := unix.Openat(fd, name, flags, 0)
-		_ = unix.Close(fd)
-		if err != nil {
-			return nil, err
-		}
-		fd = next
-	}
-	file := os.NewFile(uintptr(fd), path)
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		file.Close()

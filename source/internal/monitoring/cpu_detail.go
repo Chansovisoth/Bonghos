@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,52 +25,23 @@ func (c *Collector) CPUDetails() ([]CPUCore, *float64) {
 	if time.Since(c.coreSampleAt) < 900*time.Millisecond {
 		return c.cores, c.cpuTemperature()
 	}
-	data, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return nil, c.cpuTemperature()
-	}
 	previous := c.coreTicks
-	next := make(map[int]cpuTicks)
+	next := readCoreTicks()
 	var cores []CPUCore
 	temps, _ := cpuSensors()
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 5 || !strings.HasPrefix(fields[0], "cpu") || fields[0] == "cpu" {
-			continue
-		}
-		index, err := strconv.Atoi(strings.TrimPrefix(fields[0], "cpu"))
-		if err != nil {
-			continue
-		}
-		var ticks cpuTicks
-		for i, field := range fields[1:] {
-			if i >= 8 {
-				break
-			}
-			n, err := strconv.ParseUint(field, 10, 64)
-			if err != nil {
-				ticks = cpuTicks{}
-				break
-			}
-			ticks.total += n
-			if i == 3 || i == 4 {
-				ticks.idle += n
-			}
-		}
-		if ticks.total == 0 {
-			continue
-		}
-		next[index] = ticks
+	for index, ticks := range next {
 		core := CPUCore{Index: index}
 		old, ok := previous[index]
 		if ok && ticks.total > old.total && ticks.idle >= old.idle && ticks.idle-old.idle <= ticks.total-old.total {
 			core.UsagePercent = 100 * float64((ticks.total-old.total)-(ticks.idle-old.idle)) / float64(ticks.total-old.total)
 		}
-		pkg := readInt(fmt.Sprintf("/sys/devices/system/cpu/cpu%d/topology/physical_package_id", index))
-		physical := readInt(fmt.Sprintf("/sys/devices/system/cpu/cpu%d/topology/core_id", index))
-		if v, ok := temps[[2]int{pkg, physical}]; ok {
-			value := v
-			core.TempCelsius = &value
+		if len(temps) > 0 {
+			pkg := readInt(fmt.Sprintf("/sys/devices/system/cpu/cpu%d/topology/physical_package_id", index))
+			physical := readInt(fmt.Sprintf("/sys/devices/system/cpu/cpu%d/topology/core_id", index))
+			if v, ok := temps[[2]int{pkg, physical}]; ok {
+				value := v
+				core.TempCelsius = &value
+			}
 		}
 		cores = append(cores, core)
 	}
@@ -91,6 +63,9 @@ func readInt(path string) int {
 func (c *Collector) cpuTemperature() *float64 { _, avg := cpuSensors(); return avg }
 func cpuSensors() (map[[2]int]float64, *float64) {
 	values := map[[2]int]float64{}
+	if runtime.GOOS != "linux" {
+		return values, nil
+	}
 	var sum float64
 	count := 0
 	dirs, _ := filepath.Glob("/sys/class/hwmon/hwmon*")

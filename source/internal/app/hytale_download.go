@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,7 +27,7 @@ import (
 
 const downloaderURL = "https://downloader.hytale.com/hytale-downloader.zip"
 
-// Pin the Linux executable, not the outer ZIP. A new release requires review.
+// Pin each platform executable, not the outer ZIP. A new release requires review.
 const downloaderSHA = "52574d96cb67363c0eb4b5f1734348b00db4f39b7dcedfa8d56232eeced4705c"
 
 // A panel crash skips the normal deferred cleanup. Only remove private
@@ -58,13 +59,13 @@ func (a *App) handleHytaleDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		// Device codes never enter persistent operation details, event streams or logs.
 		value, _ := a.hytaleDownloadCodes.Load(op.ID)
-		code, _ := value.(string)
+		device, _ := value.(hytaleDevicePrompt)
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, 200, map[string]any{"stage": op.Stage, "error": op.Error, "code": code})
+		writeJSON(w, 200, map[string]any{"stage": op.Stage, "error": op.Error, "code": device.Code, "verification_url": device.URL})
 		return
 	}
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		writeErr(w, 409, errors.New("the official Hytale Downloader requires Linux x86-64. Import an archive instead"))
+	if runtime.GOARCH != "amd64" {
+		writeErr(w, 409, errors.New("the official Hytale Downloader requires x86-64. Import an archive instead"))
 		return
 	}
 	var req struct {
@@ -115,31 +116,65 @@ func unpackDownloader(path, dir string) (string, error) {
 		return "", err
 	}
 	defer z.Close()
-	f, err := z.Open("hytale-downloader-linux-amd64")
+	name, sha := "hytale-downloader-linux-amd64", downloaderSHA
+	if runtime.GOOS == "windows" {
+		name = "hytale-downloader-windows-amd64.exe"
+		sha = "4b8aa98917368be71705a0903d15d2fc7e64fa2d60c5f5917e3015778afb704b"
+	}
+	f, err := z.Open(name)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	bin, err := io.ReadAll(io.LimitReader(f, 32<<20))
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(bin)) != downloaderSHA {
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(bin)) != sha {
 		return "", errors.New("the Hytale Downloader has changed. Update Bonghos or import an official archive")
 	}
 	dest := filepath.Join(dir, "hytale-downloader")
+	if runtime.GOOS == "windows" {
+		dest += ".exe"
+	}
 	return dest, os.WriteFile(dest, bin, 0o700)
 }
 
 var downloaderCode = regexp.MustCompile(`Authorization code:\s*([a-zA-Z0-9-]{4,40})[\r\n]`)
+var downloaderVerify = regexp.MustCompile(`(?i)(?:please )?visit(?: the following URL to authenticate)?:\s*(https://[^\s]+)`)
+
+type hytaleDevicePrompt struct {
+	Code string
+	URL  string
+}
+
+func hytaleVerificationURL(raw, code string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" {
+		return ""
+	}
+	if !(u.Host == "accounts.hytale.com" && u.EscapedPath() == "/device") &&
+		!(u.Host == "oauth.accounts.hytale.com" && u.EscapedPath() == "/oauth2/device/verify") {
+		return ""
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || (len(q) > 0 && (len(q) != 1 || len(q["user_code"]) != 1 || q.Get("user_code") != code)) {
+		return ""
+	}
+	return u.String()
+}
 
 type hytalePrompt struct {
 	pending string
-	ready   func(string)
+	ready   func(hytaleDevicePrompt)
 }
 
 func (p *hytalePrompt) Write(b []byte) (int, error) {
 	if p.ready != nil {
 		p.pending += string(b)
 		if match := downloaderCode.FindStringSubmatch(p.pending); match != nil {
-			p.ready(match[1])
+			device := hytaleDevicePrompt{Code: match[1]}
+			if link := downloaderVerify.FindStringSubmatch(p.pending); link != nil {
+				device.URL = hytaleVerificationURL(link[1], device.Code)
+			}
+			p.ready(device)
 			p.ready = nil
 			p.pending = ""
 		} else if len(p.pending) > 4096 {
@@ -176,8 +211,11 @@ func (a *App) runHytaleDownloader(ctx context.Context, id, dir, bin string) (str
 	cmd := exec.CommandContext(ctx, bin, "-skip-update-check", "-download-path", dest, "-credentials-path", credentials)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8"}
-	prompt := &hytalePrompt{ready: func(code string) {
-		a.hytaleDownloadCodes.Store(id, code)
+	if runtime.GOOS == "windows" {
+		cmd.Env = append(cmd.Env, "SystemRoot="+os.Getenv("SystemRoot"), "TEMP="+dir, "TMP="+dir, "USERPROFILE="+dir)
+	}
+	prompt := &hytalePrompt{ready: func(device hytaleDevicePrompt) {
+		a.hytaleDownloadCodes.Store(id, device)
 		a.Operations.SetStage(id, "awaiting_authorization", "Sign in to Hytale to download the release")
 	}}
 	cmd.Stdout, cmd.Stderr = prompt, prompt
@@ -207,7 +245,7 @@ func (a *App) runHytaleDownloader(ctx context.Context, id, dir, bin string) (str
 			entries, err := os.ReadDir(dir)
 			if err == nil {
 				for _, e := range entries {
-					if e.Name() == "download.complete" || e.Name() == "credentials.json" || e.Name() == "hytale-downloader" {
+					if e.Name() == "download.complete" || e.Name() == "credentials.json" || e.Name() == "hytale-downloader" || e.Name() == "hytale-downloader.exe" {
 						continue
 					}
 					if info, eErr := e.Info(); eErr == nil && info.Mode().IsRegular() {

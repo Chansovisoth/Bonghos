@@ -2,7 +2,21 @@
 
 This checkout supports independent game servers on one host. [RC4 setup and maintenance](RC4.md) · [Offline instructions](../../Tutorial.txt)
 
+## Panel controls
+
+The Owner can use **System → Settings → Bonghos controls** on Linux and Windows. Monitoring mode disables these controls. Each request checks the current game list, rejects overlapping updates and records an audit event.
+
+| Action | Effect |
+| --- | --- |
+| Restart Web UI | Reloads the panel and its settings. Game supervisors keep running. |
+| Restart | Requests a graceful stop, reloads the panel and starts the games that were running. |
+| Shutdown | Stops games and Bonghos. The computer stays on. |
+
+If a game fails to stop, the panel stays available. Check its console before trying again. These controls do not force-kill a game.
+
 ## Services and console
+
+See [Windows setup](WINDOWS.md) for the tray, named pipes and optional service. Linux uses the following systemd user units.
 
 | User unit | Responsibility |
 | --- | --- |
@@ -20,6 +34,9 @@ This section applies to builds from this checkout. The installer adds `~/.local/
 
 | Task | Command |
 | --- | --- |
+| Update from the installation’s Git checkout | `bonghos update` |
+| Use another clean tracking checkout | `bonghos update --source /path/to/installer` |
+| Use the folder containing a standalone binary | `./bonghos --portable serve` |
 | Start the installed user service | `bonghos` or `bonghos web start` |
 | Run in a terminal without systemd | `bonghos serve` |
 | Check the panel and loaded game services | `bonghos service status` |
@@ -69,3 +86,22 @@ Game packages execute under the Linux service account. Use trusted software and 
 Start with the [contributor guide](../../.github/CONTRIBUTING.md) and [frontend preview](../web/README.md). The entry point is `source/cmd/bonghos`. Backend packages live in `source/internal` and database migrations in `source/migrations`.
 
 Bonghos draws inspiration from BisectHosting, Hostinger, Apex Hosting, Shockbyte, Crafty Controller and Pterodactyl. [AGPL-3.0-only](../../LICENSE)
+
+### Server access
+
+Roles apply across the whole Bonghos installation. A server selector chooses the target of an operation. It does not restrict which servers a user can access. For example, console viewing applies to every managed server. Use separate installations and OS accounts for groups that need isolated access.
+
+A delegated user manager can invite or assign a lower role only if they hold all its effective permissions. Bonghos checks the inviter again at activation. Owners can manage roles directly.
+
+### HTTPS proxy and session settings
+
+Set these optional values under [web] in system/config/bonghos.toml and restart Bonghos. Replace the example origin and peer with your own.
+
+    public_origin = "https://panel.example.com"
+    trusted_proxies = "127.0.0.1"
+    client_ip_header = "CF-Connecting-IP"
+    session_idle_minutes = 30
+
+Keep the public Host header intact and enforce HTTPS at the edge. The public hostname receives Secure cookies and supplies the expected Turnstile hostname. Direct access on a different local hostname still works. Trust only exact, comma-separated proxy peer addresses. Trusting loopback also trusts other local processes. Leave both proxy fields empty unless your proxy replaces the client header or appends the actual peer to X-Forwarded-For. For the latter, set client_ip_header to "X-Forwarded-For".
+
+An idle timeout of zero preserves the default session lifetime. Authenticated HTTP requests, including automatic refreshes, count as activity. Receiving console output alone does not extend a session. Use a fresh authenticator code for each sign-in or sensitive action. Previously issued recovery codes still work until used or replaced.

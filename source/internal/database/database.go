@@ -47,6 +47,10 @@ func sqliteURI(path, query string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	path = filepath.ToSlash(path)
+	if len(path) > 2 && path[1] == ':' {
+		path = "/" + path
+	}
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: query}).String(), nil
 }
 

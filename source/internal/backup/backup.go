@@ -25,6 +25,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/security"
@@ -63,9 +64,10 @@ type Record struct {
 
 // Manager coordinates backup operations for a Bonghos home.
 type Manager struct {
-	Home           string
-	DB             *sql.DB
-	RestoreReserve int64
+	Home               string
+	DB                 *sql.DB
+	RestoreReserve     int64
+	MaxBytes, MaxFiles int64
 	// HytaleSnapshot replaces the live universe for one online backup.
 	HytaleSnapshot string
 }
@@ -148,7 +150,7 @@ func selectPaths(serverDir string, t Type, includes, excludes []string, profile 
 	case TypeConfig:
 		candidates := append([]string{
 			"server.properties", "eula.txt", "user_jvm_args.txt",
-			"run.sh", "start.sh", "startserver.sh", "server-start.sh", "start-server.sh",
+			"run.bat", "start.bat", "run.cmd", "start.cmd", "run.sh", "start.sh", "startserver.sh", "server-start.sh", "start-server.sh",
 			"config", "defaultconfigs", "kubejs", "scripts",
 			"whitelist.json", "ops.json", "banned-players.json", "banned-ips.json",
 			"server-icon.png", "variables.txt",
@@ -342,7 +344,7 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 			return nil, err
 		}
 	}
-	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, &entries, progress, world, m.HytaleSnapshot)
+	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, &entries, progress, world, m.HytaleSnapshot, m.archiveLimits())
 	if err != nil {
 		m.DB.Exec(`UPDATE backups SET verification_status='failed' WHERE backup_id=?`, backupID)
 		return nil, err
@@ -435,13 +437,14 @@ func (r cancelReader) Read(b []byte) (int, error) {
 }
 
 func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, total int64, included *[]files.ArchiveEntry,
-	progress func(string, int64, int64), world, snapshot string) (uncompressed int64, count int64, err error) {
+	progress func(string, int64, int64), world, snapshot string, limits files.Limits) (uncompressed int64, count int64, err error) {
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer f.Close()
-	zw, err := zstd.NewWriter(f, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	budget := files.Budget{Limits: limits}
+	zw, err := zstd.NewWriter(files.ReserveWriter(f, limits.FreeSpaceReserve), zstd.WithEncoderLevel(zstd.SpeedDefault))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -516,6 +519,9 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, tota
 				hdr.Name = filepath.ToSlash(rel)
 				if info.IsDir() {
 					hdr.Name += "/"
+				}
+				if err := budget.Add(hdr.Size); err != nil {
+					return err
 				}
 				if err := tw.WriteHeader(hdr); err != nil {
 					return err
@@ -695,7 +701,7 @@ func scopeWants(scope, name string, worlds []string) bool {
 			return true
 		}
 		// Startup scripts are configuration too.
-		return strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".txt") ||
+		return strings.HasSuffix(name, ".bat") || strings.HasSuffix(name, ".cmd") || strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".txt") ||
 			strings.HasSuffix(name, ".cfg") || strings.HasSuffix(name, ".toml")
 	default: // ScopeFull
 		return true
@@ -776,7 +782,11 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 		return nil, err
 	}
 	journalPath := config.ServerRuntimePath(m.Home, target.ID, ".restore.json")
-	journal := restoreJournal{Root: root, Work: filepath.Base(work), Inode: inode(info)}
+	_, ino, err := host.Identity(root, info)
+	if err != nil {
+		return nil, err
+	}
+	journal := restoreJournal{Root: root, Work: filepath.Base(work), Inode: ino}
 	armed := false
 	defer func() {
 		var err error
@@ -796,7 +806,7 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 	if err := os.Mkdir(filepath.Join(work, "original"), 0o700); err != nil {
 		return nil, err
 	}
-	if err := files.ExtractContext(ctx, archive, stagingDir, files.Limits{FreeSpaceReserve: m.RestoreReserve}, nil); err != nil {
+	if err := files.ExtractContext(ctx, archive, stagingDir, m.archiveLimits(), nil); err != nil {
 		return nil, err
 	}
 	var names []string
@@ -1239,4 +1249,8 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return out.Close()
+}
+
+func (m *Manager) archiveLimits() files.Limits {
+	return files.Limits{MaxBytes: m.MaxBytes, MaxFiles: m.MaxFiles, FreeSpaceReserve: m.RestoreReserve}
 }

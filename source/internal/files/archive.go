@@ -19,6 +19,8 @@ import (
 	"syscall"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/Chansovisoth/Bonghos/internal/host"
 )
 
 // Limits bound extraction to protect against decompression bombs.
@@ -105,6 +107,9 @@ func safeEntryPath(dest, name string) (string, error) {
 		case "", ".":
 			continue
 		}
+		if filepath.Separator == '\\' && (!filepath.IsLocal(part) || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ")) {
+			return "", ErrTraversal
+		}
 		out = filepath.Join(out, part)
 		if i == len(parts)-1 {
 			continue
@@ -123,16 +128,13 @@ func safeEntryPath(dest, name string) (string, error) {
 	return out, nil
 }
 
-var ErrDiskSpace = errors.New("not enough free disk space to extract this archive safely")
+var ErrDiskSpace = errors.New("not enough free disk space to keep the configured reserve")
 
 // FreeSpace returns the bytes available to an unprivileged user on the
 // filesystem holding dir. A zero result can also mean statistics are unavailable.
 func FreeSpace(dir string) int64 {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0
-	}
-	return int64(st.Bavail) * int64(st.Bsize)
+	_, free, _ := host.Disk(dir)
+	return free
 }
 
 // CheckSpace verifies that a prospective write leaves the configured reserve.
@@ -140,11 +142,11 @@ func CheckSpace(dir string, incoming, reserve int64) error {
 	if reserve <= 0 {
 		return nil
 	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
+	_, free, err := host.Disk(dir)
+	if err != nil {
 		return err
 	}
-	free := int64(st.Bavail) * int64(st.Bsize)
+
 	if free < reserve || incoming > free-reserve {
 		return ErrDiskSpace
 	}
@@ -172,6 +174,19 @@ func ExtractWithProgress(ctx context.Context, src, dest string, lim Limits, prog
 	if err != nil {
 		return err
 	}
+	return extract(ctx, src, format, nil, dest, lim, progress)
+}
+
+// ExtractBackup keeps using the already verified file handle through restoration.
+func ExtractBackup(ctx context.Context, file io.Reader, dest string, lim Limits, progress func(int64)) error {
+	return extract(ctx, "", "backup", file, dest, lim, func(done, _ int64) {
+		if progress != nil {
+			progress(done)
+		}
+	})
+}
+
+func extract(ctx context.Context, src, format string, backup io.Reader, dest string, lim Limits, progress func(int64, int64)) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
@@ -190,6 +205,8 @@ func ExtractWithProgress(ctx context.Context, src, dest string, lim Limits, prog
 		x.progress = func(done int64) { progress(done, x.expected) }
 	}
 	switch format {
+	case "backup":
+		err = x.readTar(backup, "tar.zst")
 	case "zip":
 		err = x.zip(src)
 	case "tar", "tar.gz", "tar.zst":
@@ -224,18 +241,45 @@ type extraction struct {
 // StageDirectory gives a host folder the same size, file count, and link
 // checks as an extracted archive. The caller supplies a fresh destination.
 func StageDirectory(ctx context.Context, src, dest string, limits Limits, progress func(int64)) error {
+	if err := os.Mkdir(dest, 0700); err != nil {
+		return err
+	}
+	return StageIntoEmpty(ctx, src, dest, limits, progress, nil)
+}
+
+// StageIntoEmpty preserves an already claimed staging directory. Progress is
+// cumulative and filtered directories are skipped before opening their files.
+func StageIntoEmpty(ctx context.Context, src, dest string, limits Limits, progress func(int64), exclude func(string) bool) error {
+	info, err := os.Lstat(dest)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return ErrUnsafeLink
+	}
+	if entries, err := os.ReadDir(dest); err != nil {
+		return err
+	} else if len(entries) > 0 {
+		return errors.New("staging directory must be empty")
+	}
+	if err := CheckSpace(dest, 0, limits.FreeSpaceReserve); err != nil {
+		return err
+	}
 	root, err := os.OpenRoot(src)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if err := os.Mkdir(dest, 0o700); err != nil {
-		return err
-	}
 	x := extraction{ctx: ctx, dest: dest, limits: limits, progress: progress}
 	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || name == "." {
 			return err
+		}
+		if exclude != nil && exclude(name) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		out, err := x.entry(name)
 		if err != nil {
@@ -253,7 +297,7 @@ func StageDirectory(ctx context.Context, src, dest string, limits Limits, progre
 		case !entry.Type().IsRegular():
 			return fmt.Errorf("%w: unsupported entry type for %s", ErrUnsupported, name)
 		}
-		file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+		file, err := root.OpenFile(name, host.ReadFlags, 0)
 		if err != nil {
 			return err
 		}
@@ -289,7 +333,7 @@ func (x *extraction) entry(name string) (string, error) {
 }
 
 func (x *extraction) regular(out string, r io.Reader, mode os.FileMode, size int64) error {
-	if size < 0 || (x.limits.MaxBytes > 0 && size > x.limits.MaxBytes-x.total) {
+	if size < 0 || size > 1<<63-1-x.total || (x.limits.MaxBytes > 0 && size > x.limits.MaxBytes-x.total) {
 		return ErrTooLarge
 	}
 	if err := CheckSpace(x.dest, size, x.limits.FreeSpaceReserve); err != nil {
@@ -302,11 +346,11 @@ func (x *extraction) regular(out string, r io.Reader, mode os.FileMode, size int
 	if err != nil {
 		return err
 	}
-	var outFile io.Writer = f
+	outFile := ReserveWriter(f, x.limits.FreeSpaceReserve)
 	if x.progress != nil && size > 1<<20 {
 		// Keep a large single-file extraction moving between entry boundaries.
 		var written int64
-		outFile = progressWriter{destination: f, onWrite: func(n int64) {
+		outFile = progressWriter{destination: outFile, onWrite: func(n int64) {
 			written += n
 			if written < size {
 				x.progress(x.total + written)
@@ -349,11 +393,22 @@ func (r archiveReader) Read(p []byte) (int, error) {
 }
 
 func (x *extraction) zip(src string) error {
-	zr, err := zip.OpenReader(src)
+	file, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	defer zr.Close()
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if err := checkZIPDirectory(x.ctx, file, info.Size(), x.limits.MaxFiles); err != nil {
+		return err
+	}
+	zr, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		return err
+	}
 	if x.progress != nil {
 		for _, f := range zr.File {
 			if !f.Mode().IsRegular() {
@@ -420,6 +475,9 @@ func (x *extraction) tarFile(src, format string) error {
 		return err
 	}
 	defer f.Close()
+	return x.readTar(f, format)
+}
+func (x *extraction) readTar(f io.Reader, format string) error {
 	switch format {
 	case "tar.gz":
 		r, err := gzip.NewReader(f)
@@ -457,6 +515,9 @@ func (x *extraction) tar(src io.Reader) error {
 		if err != nil {
 			return err
 		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Size != 0 {
+			return fmt.Errorf("%w: unexpected data on a non-regular tar entry", ErrUnsupported)
+		}
 		out, err := x.entry(hdr.Name)
 		if err != nil {
 			return err
@@ -478,6 +539,11 @@ func (x *extraction) tar(src io.Reader) error {
 			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 				return err
 			}
+			// Restores and exports can expand every name to a separate copy.
+			if fi.Size() > 1<<63-1-x.total || x.limits.MaxBytes > 0 && fi.Size() > x.limits.MaxBytes-x.total {
+				return ErrTooLarge
+			}
+			x.total += fi.Size()
 			err = os.Link(target, out)
 		case tar.TypeReg:
 			err = x.regular(out, tr, os.FileMode(hdr.Mode), hdr.Size)
@@ -585,7 +651,7 @@ func ValidateLink(root, rel string) error {
 // real root can be identified safely by server markers.
 func FindServerRoot(staging string) (string, error) {
 	markers := []string{
-		"server.properties", "server.jar", "eula.txt", "run.sh", "start.sh", "startserver.sh",
+		"server.properties", "server.jar", "eula.txt", "run.bat", "start.bat", "run.cmd", "start.cmd", "run.sh", "start.sh", "startserver.sh",
 		"server-start.sh", "start-server.sh", "mods", "libraries", "user_jvm_args.txt",
 	}
 	hasMarker := func(dir string) bool {

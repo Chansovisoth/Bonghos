@@ -1,0 +1,19 @@
+/* Keep the panel login and invitation styles as the single source of truth. */
+.login-wrap { grid-template-columns: minmax(0, 1fr) }
+.login-card, .activation-step, .activation-step > * { min-width: 0 }
+.activation-step { grid-template-columns: minmax(0, 1fr) }
+.activation-step .qr-box { margin: 0 }
+.qr-box svg { display: block; margin: auto }
+.auth-actions .btn { padding-inline: var(--space-2) }
+.auth-actions .btn.ghost { grid-column: 1; grid-row: 1 }
+.code-field { position: relative; cursor: text }
+.otp-wrap[hidden], #feedback:empty { display: none }
+.code-field:focus-within .otp-wrap span { border-color: var(--accent) }
+.code-field .otp-wrap.error span { border-color: var(--danger) }
+.activation-recovery-codes pre { padding: var(--space-3); font-size: clamp(12px, 3.5vw, 15px); line-height: 1.85; overflow-x: auto }
+[role=alert] { margin: 0; color: var(--danger); overflow-wrap: anywhere }
+@media (max-width: 400px) {
+  .login-card { padding: var(--space-4) }
+  .activation-recovery-codes pre { padding: var(--space-2); font-size: 12px }
+  .login-card .btn { white-space: normal }
+}

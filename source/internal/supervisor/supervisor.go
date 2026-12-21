@@ -12,16 +12,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/creack/pty"
-	"golang.org/x/sys/unix"
-
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 )
 
@@ -97,6 +96,8 @@ type Supervisor struct {
 	ready        bool
 	cmd          *exec.Cmd
 	tty          *os.File
+	closeJob     func()
+	configPath   string
 	scriptPID    int
 	pgid         int
 	startedAt    time.Time
@@ -365,13 +366,19 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	if launch.TerrariaConfig != "" {
 		// Inherit a private, unlinked config. Do not leave passwords in runtime
 		// files, process arguments or the panel's console history.
-		file, err := os.CreateTemp("", "bonghos-terraria-*")
+		tempDir := ""
+		if runtime.GOOS == "windows" {
+			tempDir = filepath.Join(s.cfg.Home, "system", "runtime")
+		}
+		file, err := os.CreateTemp(tempDir, "bonghos-terraria-*")
 		if err != nil {
 			return err
 		}
 		defer file.Close()
-		if err := os.Remove(file.Name()); err != nil {
-			return err
+		if runtime.GOOS != "windows" {
+			if err := os.Remove(file.Name()); err != nil {
+				return err
+			}
 		}
 		if _, err := file.WriteString(launch.TerrariaConfig); err != nil {
 			return err
@@ -379,28 +386,39 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 		if _, err := file.Seek(0, 0); err != nil {
 			return err
 		}
-		cmd.ExtraFiles = []*os.File{file}
-		cmd.Args[2] = "/proc/self/fd/3"
+		if runtime.GOOS == "windows" {
+			cmd.Args[2] = file.Name()
+			s.configPath = file.Name()
+		} else {
+			cmd.ExtraFiles = []*os.File{file}
+			cmd.Args[2] = "/proc/self/fd/3"
+		}
 	}
 	cmd.Dir = launch.Dir
 	if cmd.Dir == "" {
 		cmd.Dir = s.cfg.ServerDir
 	}
 	cmd.Env = launch.Environment()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // own session+pgid; pty gives controlling terminal
-
-	tty, output, err := startConsole(cmd, s.cfg.Profile.ID == game.Terraria)
+	host.Detach(cmd)
+	cleanup, err := prepareJob(cmd)
 	if err != nil {
+		return err
+	}
+
+	tty, output, err := startConsole(cmd, runtime.GOOS == "windows" || s.cfg.Profile.ID == game.Terraria)
+	if err != nil {
+		cleanup()
 		return fmt.Errorf("starting server console: %w", err)
 	}
 	s.mu.Lock()
 	s.cmd = cmd
+	s.closeJob = cleanup
 	s.endpoints = launch.Endpoints
 	s.tty = tty
 	done := make(chan struct{})
 	s.readerDone = done
 	s.scriptPID = cmd.Process.Pid
-	s.pgid, _ = syscall.Getpgid(cmd.Process.Pid)
+	s.pgid, _ = group(cmd.Process.Pid)
 	s.state = StateStarting
 	s.mu.Unlock()
 	s.persist()
@@ -441,18 +459,16 @@ func startConsole(cmd *exec.Cmd, pipes bool) (*os.File, *os.File, error) {
 			reader.Close()
 			return nil, nil, err
 		}
+		if err := activate(cmd); err != nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+			writer.Close()
+			reader.Close()
+			return nil, nil, err
+		}
 		return writer, reader, nil
 	}
-	tty, err := pty.Start(cmd)
-	if err != nil {
-		return nil, nil, err
-	}
-	_ = pty.Setsize(tty, &pty.Winsize{Rows: 40, Cols: 160})
-	if terminal, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS); err == nil {
-		terminal.Lflag &^= unix.ECHO | unix.ECHONL
-		_ = unix.IoctlSetTermios(int(tty.Fd()), unix.TCSETS, terminal)
-	}
-	return tty, tty, nil
+	return startTerminal(cmd)
 }
 
 // readConsole streams server output to subscribers, history and log files.
@@ -602,6 +618,13 @@ func (s *Supervisor) suppressed(line string) bool {
 	return false
 }
 
+func consoleLine(cmd, platform string) string {
+	if platform == "windows" {
+		return cmd + "\r\n"
+	}
+	return cmd + "\n"
+}
+
 // SendCommand accepts input only during the game's ready phase. A launcher
 // can own the same terminal while the server is starting or stopping.
 func (s *Supervisor) SendCommand(raw string) error {
@@ -624,7 +647,15 @@ func (s *Supervisor) SendCommand(raw string) error {
 	defer tty.SetWriteDeadline(time.Time{})
 	// A typed stop is intentional even when the launch wrapper exits with
 	// a non-zero status. Record it before wait can classify that exit.
-	verb := strings.ToLower(strings.TrimPrefix(cmd, "/"))
+	bare := strings.TrimPrefix(cmd, "/")
+	if s.cfg.Profile.ID == game.Terraria {
+		// The dedicated server accepts bare verbs, including playing and save.
+		if bare == "" || strings.TrimSpace(bare) != bare || strings.HasPrefix(bare, "/") {
+			return errors.New("invalid Terraria command")
+		}
+		cmd = bare
+	}
+	verb := strings.ToLower(bare)
 	if verb == s.cfg.Profile.Stop || (s.cfg.Profile.MinecraftJava && verb == "minecraft:stop") ||
 		(s.cfg.Profile.ID == game.Terraria && verb == "exit-nosave") {
 		s.mu.Lock()
@@ -632,7 +663,7 @@ func (s *Supervisor) SendCommand(raw string) error {
 			s.mu.Unlock()
 			return errors.New("server console changed")
 		}
-		_, err := tty.WriteString(verb + "\n")
+		_, err := tty.WriteString(consoleLine(verb, runtime.GOOS))
 		if err == nil {
 			s.stopIntent = ClassCleanStop
 			s.state = StateStopping
@@ -649,7 +680,7 @@ func (s *Supervisor) SendCommand(raw string) error {
 	if s.tty != tty || s.state != StateRunning {
 		return errors.New("server console changed")
 	}
-	_, err = tty.WriteString(cmd + "\n")
+	_, err = tty.WriteString(consoleLine(cmd, runtime.GOOS))
 	return err
 }
 
@@ -664,6 +695,11 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 		return -1, ""
 	}
 	err := cmd.Wait()
+	s.closeJob()
+	if s.configPath != "" {
+		os.Remove(s.configPath)
+		s.configPath = ""
+	}
 	if tty != nil {
 		tty.Close()
 	}
@@ -680,7 +716,7 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 	s.mu.Unlock()
 
 	if pgid > 0 {
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = signalGroup(pgid, syscall.SIGKILL)
 	}
 
 	if err == nil {
@@ -700,16 +736,17 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 
 // Stop leaves the server offline until a new start is requested.
 func (s *Supervisor) Stop(graceful bool) error {
-	return s.stop(graceful, ClassCleanStop)
+	return s.stop(graceful, ClassCleanStop, true)
 }
 
 // Shutdown is used when the service manager terminates the supervisor.
 // Remember only a game that was running before the termination signal.
 func (s *Supervisor) Shutdown() error {
-	return s.stop(true, ClassHostShutdown)
+	return s.stop(true, ClassHostShutdown, true)
 }
 
-func (s *Supervisor) stop(graceful bool, reason string) error {
+func (s *Supervisor) Drain() error { return s.stop(true, ClassCleanStop, false) }
+func (s *Supervisor) stop(graceful bool, reason string, escalate bool) error {
 	s.mu.Lock()
 	if reason == ClassRequestedRestart && s.state != StateRunning && s.state != StateStarting {
 		s.mu.Unlock()
@@ -736,7 +773,7 @@ func (s *Supervisor) stop(graceful bool, reason string) error {
 	if graceful && tty != nil {
 		s.commandMu.Lock()
 		_ = tty.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		_, _ = tty.WriteString(s.cfg.Profile.Stop + "\n")
+		_, _ = tty.WriteString(consoleLine(s.cfg.Profile.Stop, runtime.GOOS))
 		_ = tty.SetWriteDeadline(time.Time{})
 		s.commandMu.Unlock()
 		deadline := time.Now().Add(time.Duration(s.cfg.GracefulStopSeconds) * time.Second)
@@ -747,9 +784,12 @@ func (s *Supervisor) stop(graceful bool, reason string) error {
 			time.Sleep(500 * time.Millisecond)
 		}
 	}
+	if !escalate {
+		return errors.New("server did not finish saving and stopping before the deadline")
+	}
 	// escalate: TERM then KILL to the process group
 	if pgid > 0 {
-		syscall.Kill(-pgid, syscall.SIGTERM)
+		signalGroup(pgid, syscall.SIGTERM)
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
 			if !processAlive(pid) {
@@ -757,7 +797,7 @@ func (s *Supervisor) stop(graceful bool, reason string) error {
 			}
 			time.Sleep(500 * time.Millisecond)
 		}
-		syscall.Kill(-pgid, syscall.SIGKILL)
+		signalGroup(pgid, syscall.SIGKILL)
 	}
 	return nil
 }
@@ -765,7 +805,7 @@ func (s *Supervisor) stop(graceful bool, reason string) error {
 // Restart flags a requested restart then performs a graceful stop; the Run
 // loop starts the server again.
 func (s *Supervisor) Restart() error {
-	return s.stop(true, ClassRequestedRestart)
+	return s.stop(true, ClassRequestedRestart, true)
 }
 
 // ForceStop kills the process group immediately.
@@ -780,42 +820,9 @@ func (s *Supervisor) ForceStop() error {
 	s.mu.Unlock()
 	s.persist()
 	if pgid > 0 {
-		syscall.Kill(-pgid, syscall.SIGKILL)
+		signalGroup(pgid, syscall.SIGKILL)
 	}
 	return nil
-}
-
-// findJavaPID scans /proc for a java child of the script's process group.
-func (s *Supervisor) findJavaPID() int {
-	if s.pgid <= 0 {
-		return 0
-	}
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return 0
-	}
-	for _, e := range entries {
-		pid := 0
-		if _, err := fmt.Sscanf(e.Name(), "%d", &pid); err != nil || pid <= 0 {
-			continue
-		}
-		commData, err := os.ReadFile(filepath.Join("/proc", e.Name(), "comm"))
-		if err != nil || strings.TrimSpace(string(commData)) != "java" {
-			continue
-		}
-		if pgid, err := syscall.Getpgid(pid); err == nil && pgid == s.pgid {
-			return pid
-		}
-	}
-	return 0
-}
-
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
-	return err == nil
 }
 
 // LoadPersisted reads the last supervisor-state.json (may be stale).
@@ -878,34 +885,4 @@ func Orphaned(ps *PersistedState) bool {
 
 func verifiedProcess(pid int, identity string) bool {
 	return pid > 0 && identity != "" && processIdentity(pid) == identity
-}
-
-func legacyGroupAlive(pid, group int) bool {
-	if pid <= 0 || group <= 0 || processIdentity(pid) == "" {
-		return false
-	}
-	actual, err := syscall.Getpgid(pid)
-	return err == nil && actual == group
-}
-
-// processIdentity includes the kernel boot ID and process start ticks so that
-// an old state file cannot claim a recycled Linux PID.
-func processIdentity(pid int) string {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return ""
-	}
-	end := strings.LastIndexByte(string(stat), ')')
-	if end < 0 {
-		return ""
-	}
-	fields := strings.Fields(string(stat[end+1:]))
-	if len(fields) <= 19 || fields[0] == "Z" {
-		return ""
-	}
-	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(boot)) + ":" + fields[19]
 }

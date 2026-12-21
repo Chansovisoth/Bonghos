@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
@@ -27,7 +29,7 @@ var (
 
 // JavaServerMessage recognizes console messages emitted by the game thread,
 // including prefixes used by vanilla, Forge and Fabric.
-var javaServerPrefix = regexp.MustCompile(`^(?:\[[0-9:.]+\] \[Server thread/INFO\](?: \[[^\r\n\]]+\])?:|\[[0-9:.]+\] \[Server thread/INFO\] \[[^\r\n\]]+\]/:) +`)
+var javaServerPrefix = regexp.MustCompile(`^(?:\[(?:\d{2}[A-Za-z]{3}\d{4} )?[0-9:.]+\] \[Server thread/INFO\](?: \[[^\r\n\]]+\])?:|\[(?:\d{2}[A-Za-z]{3}\d{4} )?[0-9:.]+\] \[Server thread/INFO\] \[[^\r\n\]]+\]/:) +`)
 
 func JavaServerMessage(line string) string {
 	i := javaServerPrefix.FindStringIndex(line)
@@ -237,8 +239,14 @@ func WriteProperty(serverDir, key, value string) error {
 	return WritePropertyFile(serverDir, "server.properties", key, value)
 }
 
+var propertyName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
 // WritePropertyFile updates a property in a file at the server root.
 func WritePropertyFile(serverDir, filename, key, value string) error {
+	// An odd trailing backslash continues the following line in a Java properties file.
+	if !propertyName.MatchString(key) || !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.ContainsAny(value, "\u2028\u2029") || (len(value)-len(strings.TrimRight(value, "\\")))%2 != 0 {
+		return errors.New("expected a property name and a single-line value")
+	}
 	path := filepath.Join(serverDir, filename)
 	data, err := security.ReadRegular(serverDir, filename, 2<<20)
 	if err != nil {

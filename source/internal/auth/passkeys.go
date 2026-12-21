@@ -132,6 +132,12 @@ func (s *Store) ListPasskeys(userID int64) ([]Passkey, error) {
 }
 
 func (s *Store) AddPasskey(userID int64, rpID, name string, credential *webauthn.Credential) (*Passkey, error) {
+	return s.addPasskey(userID, rpID, name, credential, nil)
+}
+func (s *Store) AddSessionPasskey(userID int64, rpID, name string, credential *webauthn.Credential, token string) (*Passkey, error) {
+	return s.addPasskey(userID, rpID, name, credential, &token)
+}
+func (s *Store) addPasskey(userID int64, rpID, name string, credential *webauthn.Credential, token *string) (*Passkey, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "Passkey"
@@ -147,13 +153,26 @@ func (s *Store) AddPasskey(userID int64, rpID, name string, credential *webauthn
 		return nil, err
 	}
 	created := now()
-	res, err := s.DB.Exec(`INSERT INTO passkeys
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if token != nil {
+		if err := requireLiveSession(tx, userID, *token); err != nil {
+			return nil, err
+		}
+	}
+	res, err := tx.Exec(`INSERT INTO passkeys
 		(user_id, credential_id, credential_json, rp_id, name, created_at)
 		VALUES (?,?,?,?,?,?)`, userID, credential.ID, raw, rpID, name, created)
 	if err != nil {
 		if strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
 			return nil, errors.New("this passkey is already registered")
 		}
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()

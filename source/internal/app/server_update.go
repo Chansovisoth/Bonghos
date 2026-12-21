@@ -471,7 +471,7 @@ func (a *App) prepareModdedUpdate(ctx context.Context, p *preparedServerUpdate, 
 		}
 	}
 	if selected == nil {
-		return errors.New("the server pack must include a Linux startup script")
+		return errors.New("the server pack must include a compatible startup script")
 	}
 	target := &p.Review.Target
 	target.StartupScript = selected.Path
@@ -951,8 +951,7 @@ func (a *App) extractUpdateBackup(ctx context.Context, id, backupID string, serv
 	}
 	defer file.Close()
 	// Use the already validated open archive through extraction.
-	path := fmt.Sprintf("/proc/self/fd/%d", file.Fd())
-	return files.ExtractContext(ctx, path, dest, files.Limits{FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20}, a.updateByteProgress(id, rec.UncompressedSize))
+	return files.ExtractBackup(ctx, file, dest, a.archiveLimits(), a.updateByteProgress(id, rec.UncompressedSize))
 }
 
 func moddedUpdateWorld(root string) (string, error) {

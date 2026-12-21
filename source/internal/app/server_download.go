@@ -72,7 +72,7 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	if err := writeServerZip(r, tmp, inst.AbsoluteDir(a.Home)); err != nil {
+	if err := writeProjectZip(r, tmp, inst.AbsoluteDir(a.Home), "", a.archiveLimits()); err != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("could not create server archive: %w", err))
 		return
 	}
@@ -95,12 +95,9 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, inst.Slug+"-server.zip", info.ModTime(), tmp)
 }
 
-func writeServerZip(r *http.Request, dest *os.File, root string) error {
-	return writeProjectZip(r, dest, root, "")
-}
-
-func writeProjectZip(r *http.Request, dest *os.File, root, prefix string) error {
-	archive := zip.NewWriter(dest)
+func writeProjectZip(r *http.Request, dest *os.File, root, prefix string, limits files.Limits) error {
+	budget := files.Budget{Limits: limits}
+	archive := zip.NewWriter(files.ReserveWriter(dest, limits.FreeSpaceReserve))
 	err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -124,6 +121,13 @@ func writeProjectZip(r *http.Request, dest *os.File, root, prefix string) error 
 		if !info.IsDir() && !info.Mode().IsRegular() {
 			return fmt.Errorf("server contains an unsupported file: %s", rel)
 		}
+		var size int64
+		if !info.IsDir() {
+			size = info.Size()
+		}
+		if err := budget.Add(size); err != nil {
+			return err
+		}
 		header, err := zip.FileInfoHeader(info)
 		if err != nil {
 			return err
@@ -146,7 +150,7 @@ func writeProjectZip(r *http.Request, dest *os.File, root, prefix string) error 
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(writer, file)
+		_, copyErr := io.CopyN(writer, file, size)
 		return errors.Join(copyErr, file.Close())
 	})
 	if err != nil {

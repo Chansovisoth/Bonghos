@@ -273,7 +273,7 @@ func normalizeHytaleLayout(dir string) error {
 		}
 	}
 	if !game.HytaleUpdateLayout(dir) {
-		return errors.New("this Hytale release does not contain a launcher. Add the official start.sh and retry")
+		return errors.New("this Hytale release does not contain a launcher. Add the official launcher and retry")
 	}
 	return nil
 }

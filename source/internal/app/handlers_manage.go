@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/files"
@@ -42,8 +43,11 @@ func (a *App) activeFiles(r *http.Request) (*files.Manager, *instance.Instance, 
 	// MaxEditBytes keeps the text editor away from huge or binary files;
 	// browsing, download and upload are unaffected.
 	return &files.Manager{
-		Root:         inst.AbsoluteDir(a.Home),
-		MaxEditBytes: maxTextEditBytes,
+		Root:             inst.AbsoluteDir(a.Home),
+		MaxEditBytes:     maxTextEditBytes,
+		MaxUploadFile:    min(a.Cfg.MaxUploadBytes, 4<<30),
+		MaxCopyBytes:     a.Cfg.MaxArchiveBytes,
+		FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20,
 	}, inst, nil
 }
 
@@ -234,6 +238,10 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		if part.FormName() != "file" || part.FileName() == "" {
 			continue
 		}
+		if a.Cfg.MaxArchiveFiles > 0 && int64(len(saved)) >= a.Cfg.MaxArchiveFiles {
+			writeErr(w, 400, files.ErrTooMany)
+			return
+		}
 		name := filepath.Base(part.FileName())
 		rel := filepath.ToSlash(filepath.Join(dir, name))
 		if _, err := fm.SaveUpload(rel, part); err != nil {
@@ -400,7 +408,10 @@ func (a *App) handleConfigJVM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	inst.JVMXms, inst.JVMXmx = req.Xms, req.Xmx
-	_ = a.Instances.Update(inst)
+	if err := a.Instances.Update(inst); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
 	a.auditServer(inst.ID, u.ID, u.Username, "jvm_updated", inst.Slug, fmt.Sprintf("Xms=%s Xmx=%s", req.Xms, req.Xmx), remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true, "restart_required": true})
 }
@@ -463,6 +474,9 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Key = "serverconfig.txt"
+	} else if err := game.ValidateEditorProperty(inst.ServerType, req.Key, req.Value, u.Role == authorization.RoleOwner); err != nil {
+		writeErr(w, 400, err)
+		return
 	} else if err := minecraft.WriteProperty(inst.AbsoluteDir(a.Home), req.Key, req.Value); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -553,6 +567,25 @@ func (a *App) handleBackupList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, list)
 }
 
+type backupProgress struct {
+	ID         string `json:"id"`
+	InstanceID int64  `json:"instance_id"`
+	Kind       string `json:"kind"`
+	Stage      string `json:"stage"`
+	Bytes      int64  `json:"bytes_processed"`
+	Total      int64  `json:"total_bytes"`
+}
+
+func (a *App) handleBackupProgress(w http.ResponseWriter, _ *http.Request) {
+	current := []backupProgress{}
+	a.backupProgress.Range(func(_, value any) bool {
+		current = append(current, value.(backupProgress))
+		return true
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, current)
+}
+
 func parseBackupType(value string) (backup.Type, error) {
 	switch value {
 	case "world", string(backup.TypeWorld):
@@ -628,6 +661,15 @@ func (a *App) runBackupLocked(ctx context.Context, inst *instance.Instance, t ba
 }
 
 func (a *App) runBackupLockedWithProgress(ctx context.Context, inst *instance.Instance, t backup.Type, trigger string, by int64, alreadyOffline bool, progress func(string, int64, int64)) (*backup.Record, error) {
+	updateProgress := func(stage string, done, total int64) {
+		a.backupProgress.Store(inst.ID, backupProgress{
+			ID: "backup-" + strconv.FormatInt(inst.ID, 10), InstanceID: inst.ID,
+			Kind: "backup", Stage: stage, Bytes: done, Total: total,
+		})
+	}
+	updateProgress("preparing_backup", 0, 0)
+	defer a.backupProgress.Delete(inst.ID)
+
 	if err := a.checkStorage(inst); err != nil {
 		return nil, err
 	}
@@ -686,9 +728,7 @@ func (a *App) runBackupLockedWithProgress(ctx context.Context, inst *instance.In
 			if progress != nil {
 				progress(stage, done, total)
 			}
-			a.broadcastServer(inst.ID, "backups", "progress", map[string]any{
-				"stage": stage, "bytes_processed": done, "total_bytes": total,
-			})
+			updateProgress(stage, done, total)
 		}, func() error {
 			if err := a.checkStorage(inst); err != nil {
 				return err
@@ -704,7 +744,7 @@ func (a *App) runBackupLockedWithProgress(ctx context.Context, inst *instance.In
 	if err != nil {
 		return nil, err
 	}
-	a.broadcastServer(inst.ID, "backups", "created", rec)
+	a.Hub.Broadcast("backups", "created", rec)
 	if trigger != "emergency-pre-restore" && trigger != "emergency-pre-world-reset" && trigger != "pre-update" {
 		a.pruneBackups(inst.ID)
 	}
@@ -745,7 +785,7 @@ func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		if _, err := a.runBackup(context.Background(), inst, t, mode, "manual", u.ID); err != nil {
 			a.Logf("manual backup failed: %v", err)
-			a.broadcastServer(inst.ID, "backups", "failed", map[string]string{"error": err.Error()})
+			a.Hub.Broadcast("backups", "failed", map[string]string{"error": err.Error()})
 		}
 	}()
 	a.auditServer(inst.ID, u.ID, u.Username, "backup_started", inst.Slug, string(t), remoteIP(r))
@@ -1299,6 +1339,9 @@ func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instan
 
 // applyJVMMemory rewrites the detected editable JVM source with new values.
 func (a *App) applyJVMMemory(inst *instance.Instance, xms, xmx string) error {
+	if err := minecraft.ValidateMemory(xms, xmx, 0); err != nil {
+		return err
+	}
 	dir := inst.AbsoluteDir(a.Home)
 	jvm, err := minecraft.DetectJVMConfig(dir, inst.StartupScript)
 	if err != nil || jvm == nil {
@@ -1307,7 +1350,7 @@ func (a *App) applyJVMMemory(inst *instance.Instance, xms, xmx string) error {
 	if !jvm.Editable {
 		return fmt.Errorf("JVM memory is defined in %s which Bonghos cannot safely edit; adjust it in the file browser", jvm.SourceFile)
 	}
-	fm := &files.Manager{Root: dir}
+	fm := &files.Manager{Root: dir, MaxEditBytes: maxTextEditBytes, FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20}
 	content, err := fm.ReadText(jvm.SourceFile)
 	if err != nil {
 		return err

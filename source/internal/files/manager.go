@@ -3,6 +3,7 @@ package files
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,9 +17,11 @@ import (
 // Manager exposes constrained file operations inside one server root.
 // Every path is canonically validated; the manager can never reach outside.
 type Manager struct {
-	Root          string
-	MaxEditBytes  int64 // refuse text-editing larger files
-	MaxUploadFile int64
+	Root             string
+	MaxEditBytes     int64 // refuse text-editing larger files
+	MaxUploadFile    int64
+	MaxCopyBytes     int64
+	FreeSpaceReserve int64
 }
 
 type Entry struct {
@@ -29,21 +32,24 @@ type Entry struct {
 	Modified string `json:"modified"`
 }
 
-func (m *Manager) resolve(rel string) (string, error) {
-	rel = strings.TrimPrefix(strings.TrimSpace(rel), "/")
-	abs, err := security.SafeJoin(m.Root, rel)
-	if err != nil {
-		return "", err
+// Clean names lexically. The rooted operations below enforce containment at
+// use time, including when a directory is replaced after validation.
+func localName(rel string) (string, error) {
+	name := filepath.Clean(strings.TrimPrefix(strings.TrimSpace(rel), "/"))
+	if !filepath.IsLocal(name) || name == "." {
+		return "", security.ErrPathEscape
 	}
-	return security.EvalWithinRoot(m.Root, abs)
+	return name, nil
 }
 
 func (m *Manager) List(rel string) ([]Entry, error) {
-	dir, err := m.resolve(rel)
+	root, err := os.OpenRoot(m.Root)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(dir)
+	defer root.Close()
+	dir := filepath.ToSlash(filepath.Clean(strings.TrimPrefix(strings.TrimSpace(rel), "/")))
+	entries, err := fs.ReadDir(root.FS(), dir)
 	if err != nil {
 		return nil, err
 	}
@@ -85,20 +91,20 @@ func (m *Manager) ReadText(rel string) (string, error) {
 // WriteText saves a text file atomically after creating a timestamped backup
 // for important files.
 func (m *Manager) WriteText(rel, content string) error {
-	p, err := m.resolve(rel)
+	name, err := localName(rel)
 	if err != nil {
 		return err
 	}
 	if m.MaxEditBytes > 0 && int64(len(content)) > m.MaxEditBytes {
 		return errors.New("content too large")
 	}
-	if info, err := os.Stat(p); err == nil && !info.IsDir() {
-		backupImportant(p)
+	if importantNames[filepath.Base(name)] {
+		if err := m.CopyFile(name, name+".bonghos-backup-"+nowStamp()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	return atomicWrite(p, []byte(content), 0o644)
+	_, err = m.replace(name, strings.NewReader(content), m.MaxEditBytes)
+	return err
 }
 
 var importantNames = map[string]bool{
@@ -107,42 +113,40 @@ var importantNames = map[string]bool{
 	"banned-ips.json": true,
 }
 
-func backupImportant(p string) {
-	if !importantNames[filepath.Base(p)] {
-		return
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return
-	}
-	stamp := nowStamp()
-	os.WriteFile(p+".bonghos-backup-"+stamp, data, 0o644)
-}
-
 func (m *Manager) Mkdir(rel string) error {
-	p, err := m.resolve(rel)
+	name, err := localName(rel)
 	if err != nil {
 		return err
 	}
-	return os.MkdirAll(p, 0o755)
+	root, err := os.OpenRoot(m.Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.MkdirAll(name, 0755)
 }
 
 func (m *Manager) Rename(fromRel, toRel string) error {
-	from, err := m.resolve(fromRel)
+	from, err := localName(fromRel)
 	if err != nil {
 		return err
 	}
-	to, err := m.resolve(toRel)
+	to, err := localName(toRel)
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(to); err == nil {
+	root, err := os.OpenRoot(m.Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Lstat(to); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("destination already exists")
 	}
-	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(to), 0755); err != nil {
 		return err
 	}
-	return os.Rename(from, to)
+	return root.Rename(from, to)
 }
 
 // CopyFile copies one regular file inside this project without overwriting.
@@ -152,18 +156,17 @@ func (m *Manager) CopyFile(from, to string) error {
 		return err
 	}
 	defer root.Close()
-	info, err := root.Stat(from)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("source must be a regular file")
-	}
-	in, err := root.Open(from)
+	in, info, err := m.Open(from)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	if m.MaxCopyBytes > 0 && info.Size() > m.MaxCopyBytes {
+		return ErrTooLarge
+	}
+	if err := CheckSpace(filepath.Join(m.Root, filepath.Dir(to)), info.Size(), m.FreeSpaceReserve); err != nil {
+		return err
+	}
 	token, err := security.RandomToken(16)
 	if err != nil {
 		return err
@@ -174,7 +177,7 @@ func (m *Manager) CopyFile(from, to string) error {
 		return err
 	}
 	defer root.Remove(tmp)
-	_, copyErr := io.Copy(out, in)
+	_, copyErr := io.CopyN(ReserveWriter(out, m.FreeSpaceReserve), in, info.Size())
 	if err := errors.Join(copyErr, out.Close()); err != nil {
 		return err
 	}
@@ -187,22 +190,24 @@ func (m *Manager) CopyFile(from, to string) error {
 }
 
 func (m *Manager) Delete(rel string) error {
-	p, err := m.resolve(rel)
+	name, err := localName(rel)
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(p) == filepath.Clean(m.Root) {
-		return errors.New("refusing to delete the server root")
+	root, err := os.OpenRoot(m.Root)
+	if err != nil {
+		return err
 	}
-	return os.RemoveAll(p)
+	defer root.Close()
+	return root.RemoveAll(name)
 }
 
 func (m *Manager) Open(rel string) (*os.File, os.FileInfo, error) {
-	p, err := m.resolve(rel)
+	name, err := localName(rel)
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := os.Open(p)
+	f, err := security.OpenRegular(m.Root, name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -211,42 +216,57 @@ func (m *Manager) Open(rel string) (*os.File, os.FileInfo, error) {
 		f.Close()
 		return nil, nil, err
 	}
-	if info.IsDir() {
-		f.Close()
-		return nil, nil, errors.New("is a directory")
-	}
 	return f, info, nil
 }
 
 func (m *Manager) SaveUpload(rel string, r io.Reader) (int64, error) {
-	p, err := m.resolve(rel)
+	name, err := localName(rel)
 	if err != nil {
-		return 0, err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return 0, err
 	}
 	limit := m.MaxUploadFile
 	if limit <= 0 {
 		limit = 4 << 30
 	}
-	// Keep the previous file usable until the entire replacement is durable.
-	mode := os.FileMode(0o644)
-	if info, err := os.Lstat(p); err == nil {
+	return m.replace(name, r, limit)
+}
+
+// Write into a fresh inode. Never truncate an existing link or leave a
+// partially written upload at the destination.
+func (m *Manager) replace(name string, r io.Reader, limit int64) (int64, error) {
+	root, err := os.OpenRoot(m.Root)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	dir := filepath.Dir(name)
+	if err := root.MkdirAll(dir, 0755); err != nil {
+		return 0, err
+	}
+	mode := os.FileMode(0644)
+	if info, err := root.Lstat(name); err == nil {
 		if !info.Mode().IsRegular() {
-			return 0, errors.New("upload destination must be a regular file")
+			return 0, errors.New("destination must be a regular file")
 		}
 		mode = info.Mode().Perm()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return 0, err
 	}
-	f, err := os.CreateTemp(filepath.Dir(p), ".bonghos-upload-*")
+	token, err := security.RandomToken(16)
 	if err != nil {
 		return 0, err
 	}
-	defer os.Remove(f.Name())
-	n, err := io.Copy(f, io.LimitReader(r, limit+1))
-	if n > limit {
+	tmp := filepath.Join(dir, ".bonghos-upload-"+token)
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Remove(tmp)
+	if limit > 0 && limit < 1<<63-1 {
+		r = io.LimitReader(r, limit+1)
+	}
+	n, err := io.Copy(ReserveWriter(f, m.FreeSpaceReserve), r)
+	if limit > 0 && n > limit {
 		err = errors.New("upload exceeds size limit")
 	}
 	if err == nil {
@@ -258,7 +278,7 @@ func (m *Manager) SaveUpload(rel string, r io.Reader) (int64, error) {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return n, err
 	}
-	return n, os.Rename(f.Name(), p)
+	return n, root.Rename(tmp, name)
 }
 
 // Search finds filenames containing q (case-insensitive), capped at 500 hits.
@@ -268,7 +288,16 @@ func (m *Manager) Search(q string) ([]Entry, error) {
 		return nil, nil
 	}
 	var out []Entry
-	err := filepath.Walk(m.Root, func(p string, info os.FileInfo, err error) error {
+	root, err := os.OpenRoot(m.Root)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	err = fs.WalkDir(root.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
+		if err != nil || rel == "." {
+			return err
+		}
+		info, err := entry.Info()
 		if err != nil {
 			return nil
 		}
@@ -276,7 +305,7 @@ func (m *Manager) Search(q string) ([]Entry, error) {
 			return errors.New("done")
 		}
 		if strings.Contains(strings.ToLower(info.Name()), q) {
-			rel, _ := filepath.Rel(m.Root, p)
+
 			out = append(out, Entry{
 				Name: info.Name(), Path: filepath.ToSlash(rel),
 				IsDir: info.IsDir(), Size: info.Size(),
@@ -398,24 +427,6 @@ func (w progressWriter) Write(data []byte) (int, error) {
 	return n, err
 }
 
-func atomicWrite(path string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".bonghos-tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	tmp.Chmod(mode)
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, path)
-}
-
 func nowStamp() string {
-	return time.Now().UTC().Format("2006-01-02_15-04-05")
+	return time.Now().UTC().Format("2006-01-02_15-04-05.000000000")
 }

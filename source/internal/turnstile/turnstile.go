@@ -170,6 +170,9 @@ type verifyResponse struct {
 }
 
 func (s *Service) VerifyLogin(ctx context.Context, token, requestHost string) error {
+	return s.VerifyClient(ctx, token, requestHost, "")
+}
+func (s *Service) VerifyClient(ctx context.Context, token, requestHost, ip string) error {
 	stored, err := s.Store.load()
 	if err != nil {
 		return ErrUnavailable
@@ -188,6 +191,9 @@ func (s *Service) VerifyLogin(ctx context.Context, token, requestHost string) er
 		return ErrRejected
 	}
 	form := url.Values{"secret": {string(stored.secret)}, "response": {token}}
+	if ip != "" {
+		form.Set("remoteip", ip)
+	}
 	verifyURL := s.VerifyURL
 	if verifyURL == "" {
 		verifyURL = defaultVerifyURL

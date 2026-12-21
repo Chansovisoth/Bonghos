@@ -44,7 +44,7 @@ func (s *Store) ListRecoveryCodes(userID int64) ([]RecoveryCode, error) {
 
 // ReplaceRecoveryCodes revokes every existing code and returns a fresh set.
 // Plaintext values exist only in this return value and are never persisted.
-func (s *Store) ReplaceRecoveryCodes(userID int64) ([]string, error) {
+func (s *Store) ReplaceRecoveryCodes(userID int64, currentSessionToken string) ([]string, error) {
 	codes, err := GenerateRecoveryCodes(8)
 	if err != nil {
 		return nil, err
@@ -54,7 +54,10 @@ func (s *Store) ReplaceRecoveryCodes(userID int64) ([]string, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := replaceRecoveryCodes(tx, userID, codes); err != nil {
+	if err := requireLiveSession(tx, userID, currentSessionToken); err != nil {
+		return nil, err
+	}
+	if err := s.replaceRecoveryCodes(tx, userID, codes); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -63,14 +66,14 @@ func (s *Store) ReplaceRecoveryCodes(userID int64) ([]string, error) {
 	return codes, nil
 }
 
-func replaceRecoveryCodes(tx *sql.Tx, userID int64, codes []string) error {
+func (s *Store) replaceRecoveryCodes(tx *sql.Tx, userID int64, codes []string) error {
 	if _, err := tx.Exec(`DELETE FROM recovery_codes WHERE user_id=?`, userID); err != nil {
 		return err
 	}
 	created := now()
 	for _, code := range codes {
 		if _, err := tx.Exec(`INSERT INTO recovery_codes (user_id, code_hash, created_at)
-			VALUES (?,?,?)`, userID, HashToken(code), created); err != nil {
+			VALUES (?,?,?)`, userID, s.recoveryDigest(code), created); err != nil {
 			return err
 		}
 	}
@@ -92,7 +95,10 @@ func (s *Store) ChangePassword(userID int64, currentSessionToken, newPassword st
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE users SET password_hash=?, updated_at=? WHERE id=?`, hash, now(), userID)
+	if err := requireLiveSession(tx, userID, currentSessionToken); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`UPDATE users SET credential_revision=credential_revision+1,password_hash=?, updated_at=? WHERE id=?`, hash, now(), userID)
 	if err != nil {
 		return err
 	}
@@ -109,7 +115,11 @@ func (s *Store) ChangePassword(userID int64, currentSessionToken, newPassword st
 // ChangeTOTP atomically confirms the replacement secret, rotates all recovery
 // codes, and revokes other sessions. The previous secret remains valid until
 // this transaction commits.
-func (s *Store) ChangeTOTP(userID int64, currentSessionToken, secret string) ([]string, error) {
+func (s *Store) ChangeTOTP(userID int64, currentSessionToken, secret, code string) ([]string, error) {
+	step := matchingStep(secret, code, time.Now())
+	if step < 0 {
+		return nil, ErrInvalidCredentials
+	}
 	enc, err := security.Encrypt(s.SecretKey, []byte(secret))
 	if err != nil {
 		return nil, err
@@ -123,14 +133,17 @@ func (s *Store) ChangeTOTP(userID int64, currentSessionToken, secret string) ([]
 		return nil, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE users SET totp_secret_enc=?, updated_at=? WHERE id=?`, enc, now(), userID)
+	if err := requireLiveSession(tx, userID, currentSessionToken); err != nil {
+		return nil, err
+	}
+	res, err := tx.Exec(`UPDATE users SET credential_revision=credential_revision+1,last_totp_step=?,totp_secret_enc=?, updated_at=? WHERE id=?`, step, enc, now(), userID)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return nil, sql.ErrNoRows
 	}
-	if err := replaceRecoveryCodes(tx, userID, codes); err != nil {
+	if err := s.replaceRecoveryCodes(tx, userID, codes); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(`UPDATE sessions SET revoked=1 WHERE user_id=? AND id<>?`,

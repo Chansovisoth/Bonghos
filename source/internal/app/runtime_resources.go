@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/playit"
@@ -36,8 +38,8 @@ func protectInternalStorage(home, path string) error {
 	if err != nil {
 		return err
 	}
-	for _, relative := range []string{config.DirSystem, config.DirBackups} {
-		protected, err := filepath.EvalSymlinks(filepath.Join(home, relative))
+	for _, relative := range []string{config.DirSystem, config.DirBackups, "installer"} {
+		protected, err := canonicalPathAllowMissing(filepath.Join(home, relative))
 		if err != nil {
 			return err
 		}
@@ -79,8 +81,8 @@ func (a *App) validateCustomServerDirectory(path string) (string, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	for _, relative := range []string{config.DirSystem, config.DirBackups} {
-		protected, err := filepath.EvalSymlinks(filepath.Join(a.Home, relative))
+	for _, relative := range []string{config.DirSystem, config.DirBackups, "installer"} {
+		protected, err := canonicalPathAllowMissing(filepath.Join(a.Home, relative))
 		if err != nil {
 			return "", err
 		}
@@ -245,6 +247,15 @@ func mountFor(dir string) (string, error) {
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return "", err
+	}
+	if runtime.GOOS == "windows" {
+		f, err := os.Open(dir)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		vol, _, err := host.FileID(f)
+		return fmt.Sprintf("%x", vol), err
 	}
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {

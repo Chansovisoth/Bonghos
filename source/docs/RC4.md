@@ -2,7 +2,7 @@
 
 [Install RC4](../../README.md#install-bonghos) · [Open the panel](../../README.md#open-the-panel) · [Release files](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.4)
 
-This guide covers **v0.3.0-rc.4**. The examples use the default installation at `~/bonghos`. [Terminal reference](TECHNICAL.md#terminal-reference)
+This guide covers Linux RC4 and updates in this checkout. See the [native Windows preview](WINDOWS.md) for Windows setup. The examples use the default installation at `~/bonghos`. [Terminal reference](TECHNICAL.md#terminal-reference)
 
 ## Before you install
 
@@ -68,7 +68,11 @@ If the older panel uses a custom backup directory, use that version’s `bonghos
 ./setup.sh --update
 ```
 
-**Following a Git branch?** Use `./setup.sh --update --pull` only in a clean checkout tracking the intended branch. This follows that branch. It won’t switch to a new release tag.
+**Following a Git branch?** Run `bonghos update`. It fast-forwards the recorded checkout and runs the installer’s tests and build. It requires a clean branch with an upstream. It never switches release tags.
+
+Older installations can keep a separate source folder. Update once with `./setup.sh --update --home /path/to/bonghos` from this checkout. If the source was deleted, clone a replacement into an empty directory and run `bonghos update --source /path/to/installer`. The installed panel keeps working without the checkout.
+
+Only the installer uses `system/config/installer.path`. It records a relative location for a nested checkout. A custom home outside the checkout keeps an absolute reference. The installer, local pointer files, temporary upgrades and Git metadata stay out of portable exports.
 
 For RC4, make sure both the panel and game services can find Java. Check `/usr/lib/jvm`, `/opt/java` or a custom JDK on the service path. Review custom role permissions, which survive upgrades.
 

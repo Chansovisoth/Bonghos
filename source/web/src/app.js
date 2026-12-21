@@ -1224,7 +1224,7 @@ async function demoApi(path, opts = {}) {
   }
   if (clean === "/server-directories" && method === "POST") {
     const path = String(opts.json?.path || "").trim().replace(/\/+$/, "");
-    if (!path.startsWith("/")) throw new Error("Enter an absolute directory path.");
+    if (!absoluteHostPath(path)) throw new Error("Enter an absolute directory path.");
     let dir = DEMO_DIRECTORIES.find((entry) => entry.path === path);
     if (!dir) {
       dir = { id: Date.now(), path };
@@ -1696,6 +1696,7 @@ async function demoApi(path, opts = {}) {
     case "/bots": return structuredClone(DEMO_BOTS);
     case "/bots/options": return { servers: demoRouteServerOptions() };
     case "/playit": return demoPlayitConfig();
+    case "/health": return {ok:true};
     case "/version": return { version: "0.3.0-rc.4-demo" };
     case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
       states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped",
@@ -1942,7 +1943,7 @@ function selectedServerAPIPath(path) {
   const id = explicitId || S.selectedServerId;
   if (!id || url.searchParams.get("root") === "servers") return path;
   const endpoint = url.pathname.replace(/^\/server\//, "/");
-  if (!/^\/(?:start|stop|restart|force-stop|status|diagnostics|command|overview|events|metrics|console\/history|players(?:\/action)?|backups(?:\/(?!storage$)[^/]+(?:\/(?:verify|restore|protect))?)?|schedules(?:\/[^/]+(?:\/(?:run|history))?)?|files(?:\/[^/]+)?|configuration(?:\/[^/]+)?)$/.test(endpoint)) return path;
+  if (!/^\/(?:start|stop|restart|force-stop|status|diagnostics|command|overview|events|metrics|console\/history|players(?:\/action)?|backups(?:\/(?!(?:storage|progress)$)[^/]+(?:\/(?:verify|restore|protect))?)?|schedules(?:\/[^/]+(?:\/(?:run|history))?)?|files(?:\/[^/]+)?|configuration(?:\/[^/]+)?)$/.test(endpoint)) return path;
   url.searchParams.delete("server_id");
   return `/servers/${encodeURIComponent(id)}${endpoint}${url.search}`;
 }
@@ -2249,7 +2250,7 @@ function connectWS() {
 function handleEvent(m) {
   const { topic, type, data } = m;
   if ((topic === "console" || topic === "console_auth") && type === "line") {
-    if (topic === "console_auth") receiveHytaleDeviceCode(m.server_id, data.line);
+    receiveHytaleDeviceCode(m.server_id, data.line);
     if (S.page === "console") {
       S.consoleLines.push(data.line);
       trimConsoleLines();
@@ -2310,7 +2311,6 @@ function handleEvent(m) {
   } else if (topic === "backups") {
     if (type === "created") { toast("Backup completed: " + data.backup_id, "ok"); if (S.page === "backups") renderPage(); }
     if (type === "failed") toast("Backup failed: " + data.error, "err");
-    if (type === "progress" && S.page === "backups") updateBackupProgress(data);
   } else if (topic === "activity" && S.page === "activity") {
     renderPage();
   }
@@ -2534,8 +2534,8 @@ function setLoginCodeMode(mode, focus = true) {
 }
 
 function normalizeRecoveryCode(value) {
-  const compact = String(value || "").toLowerCase().replace(/[^0-9a-f]/g, "").slice(0, 10);
-  return compact.length > 5 ? `${compact.slice(0, 5)}-${compact.slice(5)}` : compact;
+  const compact = String(value || "").toLowerCase().replace(/[^0-9a-f]/g, "").slice(0, 20);
+  return compact.match(/.{1,5}/g)?.join("-") || "";
 }
 
 function currentLoginCode() {
@@ -2642,7 +2642,7 @@ $("#login-passkey").addEventListener("click", async () => {
     const credential = await navigator.credentials.get({
       publicKey: passkeyRequestOptions(started.options.publicKey),
     });
-    S.me = await api(`/auth/passkey/finish?flow=${encodeURIComponent(started.flow)}`, {
+    S.me = await api(`/auth/passkey/finish`, { headers: { "X-Bonghos-Flow": started.flow },
       method: "POST",
       json: passkeyCredentialJSON(credential),
     });
@@ -4216,17 +4216,23 @@ async function pagePlayers(main) {
   const tbody = el("tbody");
   let request = 0;
   const isCurrent = () => tbody.isConnected && S.page === "players" && S.selectedServerId === serverId;
-  const refresh = async () => {
+  const refresh = async (reportErrors = true) => {
     if (!isCurrent()) return;
     const id = ++request;
     try {
       const data = await api("/players");
       if (isCurrent() && request === id) update(data);
     } catch (err) {
-      if (isCurrent() && request === id) toast(err.message, "err");
+      if (isCurrent() && request === id && reportErrors) toast(err.message, "err");
     }
   };
   tbody.addEventListener("refresh", refresh);
+  const refreshWhileVisible = async () => {
+    if (!isCurrent()) return;
+    await refresh(false);
+    if (isCurrent()) setTimeout(refreshWhileVisible, 8000);
+  };
+  if (!DEMO_MODE) setTimeout(refreshWhileVisible, 8000);
   const afterAction = (result) => {
     if (!hytale && !terraria) return draw();
     // A running Hytale server persists commands asynchronously. Only show
@@ -6290,7 +6296,8 @@ async function pageConfiguration(main) {
     propertyOptions[key] = propertyOptions["online-mode"];
   }
   const propInputs = {};
-  const propRows = commonProps.filter((k) => k in props).map((k) => {
+  const ownerProperties = new Set(["online-mode", "level-name", "default-player-permission-level", "enable-lan-visibility", "transport", "server-udp-ports"]);
+  const propRows = commonProps.filter((k) => k in props && (!ownerProperties.has(k) || S.me?.role === "owner")).map((k) => {
     const current = esc(configurationValue(props[k]));
     let v;
     if (propertyOptions[k]) {
@@ -6960,6 +6967,7 @@ async function pageBackups(main) {
       event.currentTarget.textContent = showing ? "Hide tips" : "Show tips";
     },
   }, "Show tips");
+  const progressHost = el("div", { id: "backup-progress", "aria-label": "Backups in progress" });
   main.append(
     pageHeader("Backups", scopedServer && !serverGameType(scopedServer).startsWith("minecraft-java-")
       ? "Stop the server before creating a backup." : "Create and manage server backups.", [
@@ -6969,11 +6977,12 @@ async function pageBackups(main) {
       onclick: () => navigate("servers", { serverTargetId: scopedServer.id }),
     }, solarIcon("alt-arrow-left-linear")) : null, "mobile-header-action-row"),
     ...(scopedServer ? [] : [typeStrip]),
-    el("div", { class: "progress hidden", id: "backup-progress" }, el("div", { style: "width:0%" })),
+    progressHost,
     groupsHost,
     el("div", { class: "security-yapping-toggle-row" }, tipsToggle),
     backupTips);
   draw();
+  if (!DEMO_MODE) pollBackupProgress(progressHost);
 }
 
 function backupActionIcon(name) {
@@ -7055,13 +7064,32 @@ function backupActions(backup, server) {
   return el("div", { class: "responsive-row-actions" }, desktop, mobile);
 }
 
-function updateBackupProgress(d) {
-  const p = $("#backup-progress");
-  if (!p) return;
-  p.classList.remove("hidden");
-  const bar = p.firstChild;
-  if (d.total_bytes > 0) bar.style.width = Math.min(100, (d.bytes_processed / d.total_bytes) * 100) + "%";
-  else p.classList.add("indeterminate");
+async function pollBackupProgress(host) {
+  if (!host.isConnected || S.page !== "backups") return;
+  try {
+    const active = await api("/backups/progress");
+    if (!host.isConnected || S.page !== "backups") return;
+    const visible = active.filter((op) => !S.backupServerId || op.instance_id === S.backupServerId);
+    const ids = new Set(visible.map((op) => op.id));
+    let finished = false;
+    for (const card of [...host.children]) {
+      if (ids.has(card.dataset.op)) continue;
+      card.remove();
+      finished = true;
+    }
+    if (finished) {
+      await renderPage();
+      return;
+    }
+    for (const op of visible) {
+      const existing = host.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
+      if (existing) operationCardUpdates.get(existing)?.(op);
+      else host.append(opCard(op));
+    }
+  } catch {
+    // Keep the last visible progress during a transient disconnect.
+  }
+  if (host.isConnected && S.page === "backups") setTimeout(() => pollBackupProgress(host), 1000);
 }
 
 function restoreBackup(b, server) {
@@ -7472,7 +7500,7 @@ async function pagePerformance(main) {
 
   main.innerHTML = "";
   main.append(
-    pageHeader("Performance", "Live server process and Linux host telemetry for the active server. History covers the last hour.", [
+    pageHeader("Performance", "Live server process and host telemetry for the active server. History covers the last hour.", [
       el("div", { class: "performance-interval-control" },
         el("label", { for: "performance-interval" }, "Update interval"),
         el("span", { class: "performance-interval-row" },
@@ -7500,7 +7528,7 @@ async function pagePerformance(main) {
           "Whole-machine load, server process usage, temperatures, and every logical CPU.", "cpu-bold")),
       el("div", { class: "performance-domain-readouts" },
         performanceReadout("Machine usage", "performance-host-cpu", "Average across all logical CPUs"),
-        performanceReadout("Average temperature", "performance-cpu-temp", "Best available Linux CPU sensors"),
+        performanceReadout("Average temperature", "performance-cpu-temp", "Best available CPU sensors"),
         performanceReadout(nativeServer() ? "Server process" : "Java process", "performance-process-cpu", "100% = one full CPU core"),
         performanceReadout("Load average", "performance-load", "1 minute")),
       el("div", { class: "grid cols-2 performance-domain-charts" },
@@ -7508,7 +7536,7 @@ async function pagePerformance(main) {
         performanceChartPanel("CPU temperature", "Avg of CPU sensors", "performance-chart-cpu-temp")),
       el("div", { class: "performance-core-heading" },
         el("h3", {}, "Logical CPUs"),
-        el("span", { class: "metric-note" }, "Temperature is shown only when Linux exposes a matching per-core sensor.")),
+        el("span", { class: "metric-note" }, "Temperature is shown only when the host exposes a matching per-core sensor.")),
       el("div", { class: "performance-core-grid", id: "performance-core-grid" })),
 
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-memory-title" },
@@ -9181,7 +9209,7 @@ function updateProject(server) {
           el("p", { class: "muted" }, [target.minecraft_version, [target.modloader, target.modloader_version].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || "Version details are unavailable for this pack."),
           el("p", { class: "muted" }, "The update replaces the installed mods, scripts, and pack files. Bonghos carries forward the configured world, server settings, access lists, icon, and user JVM arguments."),
           el("label", { class: "check-row" }, keepConfig, " Keep the existing config folder"),
-        ] : [el("p", { class: "muted" }, terraria ? "The Linux server files will be updated. Worlds, settings and bans stay in place." : "Bonghos replaces the server JAR and keeps your world and settings.")]),
+        ] : [el("p", { class: "muted" }, terraria ? "The server files will be updated. Worlds, settings and bans stay in place." : "Bonghos replaces the server JAR and keeps your world and settings.")]),
         el("p", { class: "muted" }, "Bonghos stops the server if it is running and creates a protected backup before applying the update."),
         ...(stopLabel ? [stopLabel] : [])),
       ...[diffSection("Mods added", review.added_mods), diffSection("Mods removed", review.removed_mods)].filter(Boolean),
@@ -9288,7 +9316,7 @@ function moveProject(server) {
   const targets = [
     ...(server.external_directory || server.server_directory !== managedPath
       ? [{ id: 0, name: "Bonghos storage", path: managedPath }] : []),
-    ...directories.map((dir) => ({ id: dir.id, name: dir.path, path: `${dir.path}/${server.slug}` })),
+    ...directories.map((dir) => ({ id: dir.id, name: dir.path, path: dir.path.replace(/[\\/]+$/, "") + pathHint("/", "\\") + server.slug })),
   ];
   const choices = el("select", { id: "move-server-directory", required: "" },
     el("option", { value: "" }, "Choose destination"),
@@ -9492,7 +9520,7 @@ async function dismissServerDirectoryNotice(dir) {
 }
 
 function linkServerDirectory(existing = null, preferredProject = null) {
-  const path = el("input", { value: existing?.path || "", placeholder: "/mnt/hdd/servers", autocomplete: "off", readonly: existing ? "" : null });
+  const path = el("input", { value: existing?.path || "", placeholder: pathHint("/mnt/HDD1/servers", "D:\\Servers"), autocomplete: "off", readonly: existing ? "" : null });
   let saving = false;
   modal(existing ? "Relink" : "Link directory", [
     el("p", { class: "muted" }, existing
@@ -10340,7 +10368,8 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
       detecting_java: "Checking Java", detecting_jvm_configuration: "Checking JVM",
       preparing_move: "Preparing", copying_move: "Copying", finalizing_move: "Finalizing",
       preparing_update: "Preparing", copying_update_source: "Copying", stopping_for_update: "Stopping",
-      backing_up_update: "Backing up", verifying_update_backup: "Verifying backup",
+      preparing_backup: "Preparing backup", archiving: "Creating backup",
+      verifying: "Verifying backup", backing_up_update: "Backing up", verifying_update_backup: "Verifying backup",
       applying_update: rollback ? "Rolling back" : "Updating", finalizing_update: "Finalizing",
       starting_after_update: "Starting", staged: "Ready to apply" };
     if (updating) Object.assign(titles, { receiving_upload: "Uploading", resolving_source: "Checking release",
@@ -10576,8 +10605,8 @@ function serverSourceFields({ create = false, vanilla = false, onFile }) {
     el("option", { value: "local" }, "Existing archive on host"),
     el("option", { value: "dir" }, "Existing folder on host"));
   const url = el("input", { placeholder: vanilla ? "https://…/server.jar" : "https://…/server-pack.zip" });
-  const localPath = el("input", { placeholder: vanilla ? "/home/user/Downloads/server.jar" : "/home/user/Downloads/pack.tar.gz" });
-  const dirPath = el("input", { placeholder: "/home/user/existing-server" });
+  const localPath = el("input", { placeholder: vanilla ? pathHint("/home/user/Downloads/server.jar", "D:\\Downloads\\server.jar") : pathHint("/home/user/Downloads/pack.tar.gz", "D:\\Downloads\\pack.zip") });
+  const dirPath = el("input", { placeholder: pathHint("/home/user/existing-server", "D:\\Servers\\existing-server") });
   const accept = ".zip,.tar,.gz,.tgz,.xz,.zst,.7z,.rar" + (vanilla ? ",.jar" : "");
   const fileInput = el("input", { type: "file", accept, hidden: "" });
   const chosen = el("div", { class: "hint mono", role: "status" });
@@ -10625,7 +10654,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   const game = el("select",{"aria-label":"Game"},...types.map((p)=>el("option",{value:p.id},p.name)));
   const name = el("input", { placeholder: "My Minecraft Server", maxlength: "100" });
   const linkedPaths = [...new Set((S.serverDirectories || []).filter((dir) => dir.linked && dir.path).map((dir) => dir.path))];
-  const serverPath = el("input", { placeholder: "/mnt/hdd/servers", autocomplete: "off", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "create-server-linked-paths" });
+  const serverPath = el("input", { placeholder: pathHint("/mnt/HDD1/servers", "D:\\Servers"), autocomplete: "off", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "create-server-linked-paths" });
   const linkedPathSuggestions = el("div", { id: "create-server-linked-paths", class: "path-suggestions", role: "listbox", hidden: "" });
   let matchingPaths = [];
   let highlightedPath = -1;
@@ -10788,7 +10817,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   function updateVersionHint() {
     const catalog = catalogs.get(game.value);
     olderRow.hidden = version.value !== "older";
-    let hint = olderRow.hidden ? "" : "Exact versions install while Minecraft still hosts the Linux archive.";
+    let hint = olderRow.hidden ? "" : "Exact versions install while Minecraft still hosts the archive for this platform.";
     if (game.value === javaID && catalog?.latest_java_major && catalog.recommended !== catalog.latest) {
       if (version.value === catalog.recommended) hint = `${catalog.latest} requires Java ${catalog.latest_java_major}. This release matches the installed Java.`;
       else if (version.value === catalog.latest) hint = `This release requires Java ${catalog.latest_java_major} on the host.`;
@@ -10845,8 +10874,8 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     bedrockZip.disabled = !bedrock;
     name.placeholder = terraria ? "My Terraria Server" : hytale ? "My Hytale Server" : "My Minecraft Server";
     method.querySelector('[value="local"]').textContent = "Existing archive on host";
-    localPath.placeholder = hytale ? "/path/to/game.zip" : "/home/user/Downloads/pack.tar.gz";
-    dirPath.placeholder = hytale ? "/path/to/hytale-server" : "/home/user/existing-server";
+    localPath.placeholder = hytale ? pathHint("/path/to/game.zip", "D:\\Downloads\\game.zip") : pathHint("/home/user/Downloads/pack.tar.gz", "D:\\Downloads\\pack.zip");
+    dirPath.placeholder = hytale ? pathHint("/path/to/hytale-server", "D:\\Servers\\hytale-server") : pathHint("/home/user/existing-server", "D:\\Servers\\existing-server");
     method.value = hasOfficialDownload?"official":hytale?"upload":"url";
     if (hytale) loadHytaleJava();
     port.value = terraria ? "7777" : bedrock ? "19132" : "25565";
@@ -10913,8 +10942,8 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
         const link = method.value === "dir" && dirMode.value === "link";
         if (hytale) {
           if (!name.value.trim()) throw new Error("Enter a server folder name.");
-          if (method.value === "local" && !localPath.value.trim().startsWith("/")) throw new Error("Enter the absolute path of the Hytale archive.");
-          if (method.value === "dir" && !dirPath.value.trim().startsWith("/")) throw new Error("Enter the absolute path of the Hytale folder.");
+          if (method.value === "local" && !absoluteHostPath(localPath.value.trim())) throw new Error("Enter the absolute path of the Hytale archive.");
+          if (method.value === "dir" && !absoluteHostPath(dirPath.value.trim())) throw new Error("Enter the absolute path of the Hytale folder.");
           if (!link && !hytalePort.checkValidity()) throw new Error("Enter a valid Hytale UDP port.");
         }
         const settings = modded ? {
@@ -10999,11 +11028,11 @@ function importWizard() {
   const method = el("select", {},
     el("option", { value: "upload" }, "Upload archive from this device"),
     el("option", { value: "url" }, "Download from URL (host downloads it)"),
-    el("option", { value: "local" }, "Archive already on the Linux machine"),
-    el("option", { value: "dir" }, "Existing server directory on the Linux machine"));
+    el("option", { value: "local" }, "Archive already on this host"),
+    el("option", { value: "dir" }, "Existing server directory on this host"));
   const url = el("input", { placeholder: "https://…/server-pack.zip" });
-  const localPath = el("input", { placeholder: "/home/user/Downloads/pack.tar.gz" });
-  const dirPath = el("input", { placeholder: "/home/user/existing-server" });
+  const localPath = el("input", { placeholder: pathHint("/home/user/Downloads/pack.tar.gz", "D:\\Downloads\\pack.zip") });
+  const dirPath = el("input", { placeholder: pathHint("/home/user/existing-server", "D:\\Servers\\existing-server") });
   const dirMode = el("select", {},
     el("option", { value: "copy" }, "Copy into Bonghos (source untouched)"),
     el("option", { value: "move" }, "Move into Bonghos"),
@@ -11517,7 +11546,7 @@ function verifyAccountAction(purpose, hasLocalPasskey, onVerified) {
       const credential = await navigator.credentials.get({
         publicKey: passkeyRequestOptions(started.options.publicKey),
       });
-      const verified = await api(`/account/reauth/passkey/finish?flow=${encodeURIComponent(started.flow)}`, {
+      const verified = await api(`/account/reauth/passkey/finish`, { headers: { "X-Bonghos-Flow": started.flow },
         method: "POST", json: passkeyCredentialJSON(credential),
       });
       await finish(close, verified.action_token);
@@ -11753,7 +11782,7 @@ function openPasskeyEnrollment() {
         const credential = await navigator.credentials.create({
           publicKey: passkeyCreationOptions(started.options.publicKey),
         });
-        await api(`/passkeys/register/finish?flow=${encodeURIComponent(started.flow)}`, {
+        await api(`/passkeys/register/finish`, { headers: { "X-Bonghos-Flow": started.flow },
           method: "POST",
           json: passkeyCredentialJSON(credential),
         });
@@ -13391,7 +13420,7 @@ function aboutSettingsSection(versionResponse, host, canViewHost) {
     active: ["Active", "running"], activating: ["Starting", "starting"],
     deactivating: ["Stopping", "stopping"], inactive: ["Inactive", "stopped"], failed: ["Failed", "crashed"],
   };
-  const [serviceLabel, serviceTone] = host?.systemd === false ? ["Unmanaged"]
+  const [serviceLabel, serviceTone] = host?.systemd === false && !host.windows_service ? ["Unmanaged"]
     : services[host?.service_bonghos_state] || ["Unavailable"];
   const serviceStatus = (summary = false) => {
     const label = summary ? `Panel ${serviceLabel.toLowerCase()}` : serviceLabel;
@@ -13431,7 +13460,7 @@ function aboutSettingsSection(versionResponse, host, canViewHost) {
         host ? group("Network", technicalFact("Listen address", listenAddress),
           technicalFact("Direct LAN address", host.direct_lan_address, loopbackOnly ? "Loopback only" : "Unavailable")) : null),
       host ? group("Runtime",
-        fact("Panel service", host.systemd === false ? el("span", { class: "muted" }, "None")
+        fact("Panel service", host.systemd === false && !host.windows_service ? el("span", { class: "muted" }, "None")
           : configurationValue(host.service_bonghos_name) ? el("span", { class: "mono" }, host.service_bonghos_name) : null),
         fact("Service status", serviceStatus()),
         fact("Active game servers", gameCount === null ? null : el("span", { class: "mono" }, gameCount)))
@@ -13446,6 +13475,48 @@ function aboutSettingsSection(versionResponse, host, canViewHost) {
         el("i", { class: "fa fa-github", "aria-hidden": "true" }), "Made by ",
         external("Chansovisoth", "https://github.com/Chansovisoth")),
       el("div", { class: "settings-footer-line" }, `Bonghos © ${new Date().getFullYear()} · GNU AGPL v3`)));
+}
+
+// Path hints follow the server OS, even when the browser runs elsewhere.
+function pathHint(linux, windows) {
+  return S.me?.host_os === "windows" ? windows : linux;
+}
+
+function absoluteHostPath(value) {
+  return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value);
+}
+
+function lifecycleSection() {
+  async function request(action, label) {
+    const servers = await api("/system/lifecycle");
+    const names = servers.map((server) => server.Name).join(", ");
+    const detail = action === "restart-web" ? "Running games stay online."
+      : (names ? "Games that will stop: " + names + ". " : "") +
+        (action === "restart" ? "Bonghos will restart these games." : "Start Bonghos again from the host.");
+    confirmModal(label + "?", detail, label, async () => {
+      await api("/system/lifecycle", { method: "POST", json: { action, servers } });
+      if (action === "shutdown") {
+        modal("Bonghos is shutting down", [el("p", {}, "Start Bonghos on the host to reconnect.")], []);
+        return;
+      }
+      toast("Restarting Bonghos…");
+      for (let attempt = 0; attempt < 60; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        try {
+          await api("/health");
+          location.reload();
+          return;
+        } catch { /* Wait for the new listener. */ }
+      }
+      toast("Panel is still offline. Check the host logs.", "err");
+    }, action !== "restart-web");
+  }
+  const actions = [["restart-web", "Restart Web UI"], ["restart", "Restart"], ["shutdown", "Shutdown"]];
+  return el("section", { class: "settings-page-section", "aria-labelledby": "lifecycle-title" },
+    settingsSectionHeading("lifecycle-title", "Bonghos controls", "Restart the Web UI to keep games online. Restart and Shutdown also stop running games."),
+    el("div", { class: "lifecycle-actions" }, ...actions.map(([action, label]) =>
+      el("button", { class: action === "shutdown" ? "btn danger" : "btn",
+        onclick: () => request(action, label).catch((error) => toast(error.message, "err")) }, label))));
 }
 
 async function pageSettings(main) {
@@ -13464,6 +13535,7 @@ async function pageSettings(main) {
     ...(can("playit.manage") && rawPlayit ? [playitSettingsSection(rawPlayit)] : []),
     ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
     ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
+    ...(S.me?.role === "owner" && can("host.manage") && !DEMO_MODE ? [lifecycleSection()] : []),
     aboutSettingsSection(version, host, canViewHost));
 }
 
@@ -13693,7 +13765,7 @@ async function activationFlow(token) {
         form.append(
           authBrandLogo(),
           el("h1", { class: "activation-title" }, "Account created"),
-          el("p", {}, "Store these one-time recovery codes safely:"),
+          el("p", {}, "Save these recovery codes. Use the next code from your authenticator to sign in."),
           el("div", { class: "activation-recovery-codes" },
             el("pre", { class: "mono" }, recoveryCodes),
             el("button", {
@@ -13790,7 +13862,20 @@ function hytaleAuthNotice() {
     running && can("server.console.use") ? signIn : null);
 }
 
-const HYTALE_DEVICE_VERIFY = "https://oauth.accounts.hytale.com/oauth2/device/verify";
+const HYTALE_DEVICE_VERIFY = "https://accounts.hytale.com/device";
+
+function hytaleVerificationURL(raw, code) {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || url.username || url.password || url.hash || url.port) return null;
+    if (!(url.hostname === "accounts.hytale.com" && url.pathname === "/device") &&
+        !(url.hostname === "oauth.accounts.hytale.com" && url.pathname === "/oauth2/device/verify")) return null;
+    const params = [...url.searchParams];
+    if (params.length && (params.length !== 1 || params[0][0] !== "user_code" || params[0][1] !== code)) return null;
+    return url;
+  } catch { return null; }
+}
 
 function clearHytaleDeviceFlow() {
   const flow = hytaleDeviceFlow;
@@ -13806,7 +13891,10 @@ function setHytaleDevicePhase(flow, phase, message = "") {
   clearTimeout(flow.timer);
   flow.phase = phase;
   flow.message = message;
-  if (phase !== "waiting") flow.code = "";
+  if (phase !== "waiting") {
+    flow.code = "";
+    flow.verification = null;
+  }
   flow.render?.();
   syncConsoleAuthSubscription();
 }
@@ -13814,11 +13902,33 @@ function setHytaleDevicePhase(flow, phase, message = "") {
 function receiveHytaleDeviceCode(serverId, line) {
   const flow = hytaleDeviceFlow;
   if (!flow || flow.serverId !== serverId || !["requesting", "waiting"].includes(flow.phase)) return;
-  const code = /^(?:\[\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+[A-Z]+\]\s*)?(?:\[AbstractCommand\]\s*)?Enter code:\s*([A-Za-z0-9-]{4,40})$/.exec(line.trim())?.[1];
+  const message = line.trim().replace(/^(?:\[\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+[A-Z]+\]\s*)?(?:\[AbstractCommand\]\s*)?/, "");
+  const link = /^(?:Or )?Visit:\s*(https:\/\/\S+)$/i.exec(message)?.[1];
+  if (link) {
+    const verification = hytaleVerificationURL(link, flow.code);
+    if (verification) {
+      flow.verification = verification.href;
+      if (flow.code) flow.render?.();
+    }
+    return;
+  }
+  const expiry = /^Waiting for authorization \(expires in (\d+) seconds\)\.{3}$/.exec(message)?.[1];
+  if (expiry && flow.phase === "waiting") {
+    scheduleHytaleCodeExpiry(flow, Number(expiry));
+    return;
+  }
+  const code = /^(?:\[AbstractCommand\]\s*)?Enter code:\s*([A-Za-z0-9-]{4,40})$/.exec(message)?.[1];
   if (!code || code === flow.code) return;
   flow.code = code;
-  setHytaleDevicePhase(flow, "waiting", "After authorizing in your browser, give Hytale up to a minute to confirm sign-in, even if Console reports a failure.");
-  flow.timer = setTimeout(() => setHytaleDevicePhase(flow, "retry", "This code has expired. Request a new one to try again."), 600_000);
+  setHytaleDevicePhase(flow, "waiting", "Keep the server running until Hytale confirms sign-in.");
+  scheduleHytaleCodeExpiry(flow, 900);
+}
+
+function scheduleHytaleCodeExpiry(flow, seconds) {
+  clearTimeout(flow.timer);
+  flow.timer = setTimeout(() => {
+    if (hytaleDeviceFlow === flow) setHytaleDevicePhase(flow, "retry", "This code has expired. Request a new one to try again.");
+  }, Math.min(900, seconds) * 1000);
 }
 
 function completeHytaleDeviceFlow(serverId, auth) {
@@ -13829,9 +13939,8 @@ function completeHytaleDeviceFlow(serverId, auth) {
   }
 }
 
-function renderHytaleVerification(code, codeField, actions) {
-  const url = new URL(HYTALE_DEVICE_VERIFY);
-  url.searchParams.set("user_code", code);
+function renderHytaleVerification(code, verification, codeField, actions) {
+  const url = hytaleVerificationURL(verification, code);
   const verifyLink = (href, label, accessibleLabel, cls) => el("a", {
     href, class: cls, "aria-label": accessibleLabel, target: "_blank", rel: "noopener noreferrer",
   }, label);
@@ -13841,8 +13950,12 @@ function renderHytaleVerification(code, codeField, actions) {
   }, solarIcon("copy-linear")), "Copy verification code");
   codeField.append(el("span", { class: "field-label" }, "Verification code"),
     el("div", { class: "hytale-device-code" }, el("code", {}, code), copy));
-  actions.append(verifyLink(HYTALE_DEVICE_VERIFY, "Manual", "Enter code manually", "btn"),
-    verifyLink(url.href, "Verify", "Verify on Hytale", "btn primary"));
+  if (url?.search) {
+    actions.append(verifyLink(url.origin + url.pathname, "Enter code manually", "Enter code manually", "btn"),
+      verifyLink(url.href, "Verify", "Verify on Hytale", "btn primary"));
+  } else {
+    actions.append(verifyLink(url?.href || HYTALE_DEVICE_VERIFY, "Open Hytale", "Open Hytale to enter the code", "btn primary"));
+  }
 }
 
 function showHytaleDownload(id) {
@@ -13872,7 +13985,7 @@ function showHytaleDownload(id) {
         clearScreenCaption(field);
         field.replaceChildren();
         actions.querySelectorAll("a").forEach(link => link.remove());
-        renderHytaleVerification(result.code, field, actions);
+        renderHytaleVerification(result.code, result.verification_url, field, actions);
       }
     } catch (error) { status.textContent = error.message; }
     if (status.isConnected) timer = setTimeout(poll, 1200);
@@ -13889,8 +14002,18 @@ function showHytaleDeviceDialog(serverId) {
   const codeField = el("div", { class: "hytale-device-field" });
   const status = el("p", { class: "muted", role: "status" });
   const body = el("div", { class: "hytale-dialog-content" }, codeField, status);
-  const requestCode = () => {
+  const requestCode = async () => {
+    const retry = flow.phase === "retry";
     setHytaleDevicePhase(flow, "requesting", "Requesting a verification code…");
+    if (retry) {
+      try {
+        await api(`/servers/${serverId}/command`, { method: "POST", json: { command: "auth cancel" } });
+      } catch (error) {
+        if (hytaleDeviceFlow === flow) setHytaleDevicePhase(flow, "retry", error.message);
+        return;
+      }
+      if (hytaleDeviceFlow !== flow || S.selectedServerId !== serverId) return;
+    }
     // The scoped socket processes the protected subscription before the
     // command, so a fast reply cannot arrive before the popup is listening.
     if (!wsSend({ action: "console_command", command: "auth login device" })) {
@@ -13914,7 +14037,7 @@ function showHytaleDeviceDialog(serverId) {
     if (flow.phase === "retry") {
       actions.append(el("button", { class: "btn primary", type: "button", onclick: requestCode }, "Request new code"));
     } else if (flow.phase === "waiting") {
-      renderHytaleVerification(flow.code, codeField, actions);
+      renderHytaleVerification(flow.code, flow.verification, codeField, actions);
     } else if (flow.phase === "complete") {
       actions.append(el("button", { class: "btn", type: "button", onclick: flow.close }, "Done"));
     }

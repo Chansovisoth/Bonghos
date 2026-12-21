@@ -9,14 +9,14 @@ import (
 // Changing worlds also produces this line, so the runner tracks the UUID
 // until the universe removes the player from the server.
 const (
-	hytaleLogInfo    = `^\[\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\s+INFO\]\s+`
+	hytaleLogInfo    = `^\[\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?\s+INFO\]\s+`
 	hytalePlayerName = `'([^'\x00-\x1f]{1,64})'`
 	hytalePlayerID   = ` \(([[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12})\)$`
 )
 
 var (
 	hytaleWorldJoin     = regexp.MustCompile(hytaleLogInfo + `\[World\|[^\]\r\n]+\] Player ` + hytalePlayerName + ` joined world '.+' at location .+` + hytalePlayerID)
-	hytaleUniverseLeave = regexp.MustCompile(hytaleLogInfo + `\[Universe\|P\] Removing player ` + hytalePlayerName + hytalePlayerID)
+	hytaleUniverseLeave = regexp.MustCompile(hytaleLogInfo + `\[Universe(?:\|P)?\] Removing player ` + hytalePlayerName + hytalePlayerID)
 )
 
 func HytalePlayerEvent(line string) (name, uuid string, joined bool) {

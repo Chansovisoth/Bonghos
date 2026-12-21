@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -196,7 +195,7 @@ func TestHytalePlayersReconnect(t *testing.T) {
 	inst, root, _ := updateFixture(t, env, game.Hytale)
 	r := env.app.RunnerFor(inst.ID)
 	run := func(day int) {
-		ps := fmt.Sprintf(`{"instance_id":%d,"state":"running","script_pid":%d,"pgid":%d,"started_at":"2020-12-%02dT19:00:00Z"}`, inst.ID, os.Getpid(), syscall.Getpgrp(), day)
+		ps := fmt.Sprintf(`{"instance_id":%d,"state":"running","script_pid":%d,"pgid":%d,"started_at":"2020-12-%02dT19:00:00Z"}`, inst.ID, os.Getpid(), testGroupID(), day)
 		if err := config.AtomicWrite(config.SupervisorState(env.home, inst.ID), []byte(ps), 0600); err != nil {
 			t.Fatal(err)
 		}

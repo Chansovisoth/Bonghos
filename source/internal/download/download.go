@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/host"
 )
 
 var (
@@ -344,11 +346,11 @@ func Fetch(ctx context.Context, rawURL, destDir string, o Options,
 }
 
 func checkSpace(dir string, incoming int64, o Options) error {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
+	_, free, err := host.Disk(dir)
+	if err != nil {
 		return nil // cannot determine; do not block
 	}
-	free := int64(st.Bavail) * st.Bsize
+
 	need := o.FreeSpaceReserve
 	if incoming > 0 {
 		need += incoming

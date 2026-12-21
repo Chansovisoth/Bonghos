@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-resolved-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex,nofollow">
+<title>Set up Bonghos</title>
+<link rel="icon" type="image/png" href="/{{.Token}}/bonghos-icon.png">
+<link rel="stylesheet" href="/{{.Token}}/style.css">
+<link rel="stylesheet" href="/{{.Token}}/setup.css">
+<script defer src="/{{.Token}}/setup.js"></script>
+</head>
+<body>
+<main class="login-wrap">
+  <form class="login-card" method="post" autocomplete="off">
+    <div class="brand brand-logo" aria-label="Bonghos">
+      <span class="brand-name">&gt;BONGHOS</span>
+      <svg class="brand-symbol" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M0 0h24v24H0z" fill="none"></path>
+        <path fill="currentColor" d="M23 11v2h-1v1h-7v1h-1v2h-1v1h-1v2h-1v1h-1v1H7v-3h1v-3h1v-2H5v1H4v1H3v1H1v-3h1v-4H1V7h2v1h1v1h1v1h4V8H8V5H7V2h3v1h1v1h1v2h1v1h1v2h1v1h7v1z"></path>
+      </svg>
+    </div>
+    {{if .Codes}}
+    <h1 class="activation-title">Account created</h1>
+    <p class="muted activation-intro">Save these recovery codes somewhere private. Each one works once if you lose your authenticator.</p>
+    <div class="activation-recovery-codes">
+      <pre class="mono" id="codes">{{range .Codes}}{{.}}
+{{end}}</pre>
+      <button type="button" class="btn ghost icon-button" data-copy="codes" aria-label="Copy recovery codes" title="Copy recovery codes">{{template "copy"}}</button>
+    </div>
+    <p class="hint">Once you’ve saved your codes, sign in with the next code from your authenticator.</p>
+    <button class="btn primary" name="step" value="done">Open Bonghos</button>
+    {{else}}
+    <p class="muted activation-intro">You’re setting up Bonghos as Owner.</p>
+    <div class="activation-step">
+      {{if .CodeStep}}
+      <span class="activation-step-kicker">Step 3 of 3</span>
+      <h1 class="activation-title">Verify your account</h1>
+      <p class="muted activation-intro">Enter the six-digit code for <strong>{{.Name}}</strong> from your authenticator app.</p>
+      <label class="code-field">
+        <span class="otp-wrap{{if .Error}} error{{end}}" aria-hidden="true" hidden><span></span><span></span><span></span><span></span><span></span><span></span></span>
+        <input name="code" aria-label="Six-digit authenticator code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required autofocus>
+      </label>
+      {{template "error" .}}
+      <div class="auth-actions">
+        <button class="btn primary" name="step" value="verify">Verify</button>
+        <button class="btn ghost" name="step" value="qr" formnovalidate>Back</button>
+      </div>
+      {{else if .QR}}
+      <span class="activation-step-kicker">Step 2 of 3</span>
+      <h1 class="activation-title">Scan QR code</h1>
+      <p class="muted activation-intro">Scan this code with your authenticator app.</p>
+      <div class="qr-box">{{.QR}}</div>
+      <details class="activation-manual">
+        <summary>Can’t scan the QR code?</summary>
+        <div class="activation-secret-row">
+          <code class="activation-secret" id="secret">{{.Secret}}</code>
+          <button type="button" class="btn ghost icon-button" data-copy="secret" aria-label="Copy authenticator secret" title="Copy authenticator secret">{{template "copy"}}</button>
+        </div>
+      </details>
+      {{template "error" .}}
+      <div class="auth-actions">
+        <button class="btn primary" name="step" value="code">Next</button>
+        <button class="btn ghost" name="step" value="account">Back</button>
+      </div>
+      {{else}}
+      <span class="activation-step-kicker">Step 1 of 3</span>
+      <h1 class="activation-title">Create your account</h1>
+      <label>Data folder
+        <input name="home" value="{{.Home}}" spellcheck="false" required aria-describedby="folder-help">
+        <span class="hint" id="folder-help">Keep this folder for a portable setup, or choose another for games and backups.</span>
+      </label>
+      <label>Username<input name="name" value="{{.Name}}" required minlength="3" maxlength="32" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus></label>
+      <label>Password (min 10 characters)<input name="password" type="password" required minlength="10" autocomplete="new-password"></label>
+      <label>Confirm password<input name="repeat" type="password" required minlength="10" autocomplete="new-password"></label>
+      {{template "error" .}}
+      <button class="btn primary" name="step" value="enrol">Next</button>
+      {{end}}
+    </div>
+    {{end}}
+    <span id="feedback" role="status" class="hint"></span>
+  </form>
+</main>
+</body>
+</html>
+{{define "error"}}{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{end}}
+{{define "copy"}}<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h2"/></svg>{{end}}

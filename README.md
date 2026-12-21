@@ -8,17 +8,18 @@ Bonghos is a self-hosted control panel for game servers. Manage players, follow 
 
 ## Install Bonghos
 
+### Linux
+
 Use a **regular Linux account** on x86-64 or ARM64. You’ll need Git, internet access and an authenticator app. [Check build tools and game requirements](source/docs/RC4.md#before-you-install) before you begin.
 
 For a **new installation**, run these commands on the server. [Already installed?](source/docs/RC4.md#update-bonghos)
 
 ```bash
-git clone --depth 1 --branch main https://github.com/Chansovisoth/Bonghos.git ~/bonghos-source
-cd ~/bonghos-source
-./setup.sh
+git clone --depth 1 https://github.com/Chansovisoth/Bonghos.git ~/bonghos/installer
+~/bonghos/installer/setup.sh
 ```
 
-1. Review the dependency prompts. Press **Enter** to keep your games and backups in `~/bonghos`, separate from the source code.
+1. Review the dependency prompts. Press **Enter** to keep your games and backups in `~/bonghos`, or enter a custom folder such as `/mnt/HDD1/bonghos`.
 2. Create the **Owner** account. Scan the QR code, enter the six-digit code and save your recovery codes somewhere private.
 3. Accept the systemd user services. Start the panel and enable it for future logins.
 
@@ -28,7 +29,13 @@ systemctl --user enable --now bonghos.service
 
 If you skipped the services, run `~/bonghos/system/bin/bonghos serve` and keep that terminal open.
 
-For the original RC4 release, use the tag `v0.3.0-rc.4` in the clone command.
+For a single folder on another drive, clone into `/mnt/HDD1/bonghos/installer` and select `/mnt/HDD1/bonghos` during setup. The installer keeps source separate from `servers`, `backups` and `system`. Keep the checkout for `bonghos update`. Existing installations can keep their current directories.
+
+### Windows preview
+
+The native build targets **Windows 11 x64** and **Windows Server 2025 x64**. It’s awaiting Windows acceptance testing. The published RC4 assets are for Linux.
+
+Extract the preview ZIP into a private, writable folder such as `D:\Bonghos`. Double-click `bonghos.exe` and follow the local browser wizard. Save the recovery codes. The tray menu opens the panel, checks for updates and controls Bonghos. [Headless setup and moving your data](source/docs/WINDOWS.md)
 
 ## Open the panel
 
@@ -46,7 +53,7 @@ Sign in and choose **Servers → Create Server**. [Pick a game](source/docs/RC4.
 
 **Status: v0.3.0-rc.4** · [Offline guide](Tutorial.txt)
 
-The `main` branch includes the latest CLI and sign-in copy updates on top of RC4. The [terminal reference](source/docs/TECHNICAL.md#terminal-reference) covers background startup, service logs and per-game commands.
+In **System → Settings**, the Owner can restart the Web UI while games stay online, restart Bonghos and the running games, or shut them down. The [terminal reference](source/docs/TECHNICAL.md#terminal-reference) covers background startup, service logs and per-game commands.
 
 [Technical reference](source/docs/TECHNICAL.md) · [Changes](source/docs/CHANGELOG.md) · [Contribute](.github/CONTRIBUTING.md) · [Report a security issue](.github/SECURITY.md)
 

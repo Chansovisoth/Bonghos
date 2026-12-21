@@ -10,7 +10,7 @@ import (
 const (
 	webUsage     = "bonghos web <start|stop|restart|status|logs|enable|disable>"
 	serverUsage  = "bonghos server <list|status|select|import|start|stop|restart|force-stop>"
-	userUsage    = "bonghos user <list|invite|disable|enable|revoke-sessions|reset-password>"
+	userUsage    = "bonghos user <list|invite|disable|enable|revoke-sessions|reset-password|reset-credentials>"
 	backupUsage  = "bonghos backup <create|list|verify|restore> ..."
 	serviceUsage = "bonghos service <install|repair|uninstall|status>"
 	consoleUsage = "bonghos console [--server ID|SLUG] [--direct]"

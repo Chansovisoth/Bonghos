@@ -1,17 +1,13 @@
-// Package monitoring collects baseline process and host metrics from /proc
-// without requiring any Minecraft-side mod. Resident memory is reported as
-// RSS, never mislabeled as Java heap.
+// Package monitoring collects host and game process metrics. Resident memory
+// is reported separately from Java heap limits.
 package monitoring
 
 import (
 	"database/sql"
-	"fmt"
-	"os"
-	"strconv"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/host"
 )
 
 // Sample is one metrics snapshot.
@@ -58,18 +54,6 @@ func NewCollector() *Collector {
 type processTicks struct {
 	process uint64
 	total   uint64
-}
-
-func numCPU() int {
-	data, err := os.ReadFile("/proc/cpuinfo")
-	if err != nil {
-		return 1
-	}
-	n := strings.Count(string(data), "processor\t")
-	if n < 1 {
-		return 1
-	}
-	return n
 }
 
 // ProcessCPU returns CPU percent of pid since the previous call.
@@ -130,53 +114,9 @@ func (c *Collector) ForgetProcess(pid int) {
 	}
 }
 
-func readProcTicks(pid int) uint64 {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0
-	}
-	// fields after the (comm) which may contain spaces
-	s := string(data)
-	idx := strings.LastIndex(s, ")")
-	if idx < 0 {
-		return 0
-	}
-	fields := strings.Fields(s[idx+1:])
-	if len(fields) < 13 {
-		return 0
-	}
-	utime, _ := strconv.ParseUint(fields[11], 10, 64)
-	stime, _ := strconv.ParseUint(fields[12], 10, 64)
-	return utime + stime
-}
-
 func readTotalTicks() uint64 {
 	total, _ := readHostTicks()
 	return total
-}
-
-func readHostTicks() (total, idle uint64) {
-	data, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return 0, 0
-	}
-	line, _, _ := strings.Cut(string(data), "\n")
-	fields := strings.Fields(line)
-	if len(fields) < 9 || fields[0] != "cpu" {
-		return 0, 0
-	}
-	// Guest times are already counted in user and nice.
-	for i, field := range fields[1:9] {
-		ticks, err := strconv.ParseUint(field, 10, 64)
-		if err != nil {
-			return 0, 0
-		}
-		total += ticks
-		if i == 3 || i == 4 {
-			idle += ticks
-		}
-	}
-	return total, idle
 }
 
 // HostCPU reports utilization across all cores. Reuse recent measurements so
@@ -203,70 +143,15 @@ func (c *Collector) HostCPU() float64 {
 }
 
 // ProcessRSS returns the resident set size of pid in bytes.
-func ProcessRSS(pid int) int64 {
-	if pid <= 0 {
-		return 0
-	}
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "VmRSS:") {
-			f := strings.Fields(line)
-			if len(f) >= 2 {
-				kb, _ := strconv.ParseInt(f[1], 10, 64)
-				return kb << 10
-			}
-		}
-	}
-	return 0
-}
 
 // HostMemory returns (totalBytes, availableBytes).
-func HostMemory() (int64, int64) {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0, 0
-	}
-	var total, avail int64
-	for _, line := range strings.Split(string(data), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			continue
-		}
-		kb, _ := strconv.ParseInt(f[1], 10, 64)
-		switch f[0] {
-		case "MemTotal:":
-			total = kb << 10
-		case "MemAvailable:":
-			avail = kb << 10
-		}
-	}
-	return total, avail
-}
 
 // LoadAvg returns the 1-minute load average.
-func LoadAvg() float64 {
-	data, err := os.ReadFile("/proc/loadavg")
-	if err != nil {
-		return 0
-	}
-	f := strings.Fields(string(data))
-	if len(f) < 1 {
-		return 0
-	}
-	v, _ := strconv.ParseFloat(f[0], 64)
-	return v
-}
 
 // DiskUsage returns (total, free) bytes for the filesystem containing path.
 func DiskUsage(path string) (int64, int64) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return 0, 0
-	}
-	return int64(st.Blocks) * st.Bsize, int64(st.Bavail) * st.Bsize
+	total, free, _ := host.Disk(path)
+	return total, free
 }
 
 // StoreSample inserts a sample into the metrics table.

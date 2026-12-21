@@ -8,18 +8,21 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Chansovisoth/Bonghos/internal/auth"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/Chansovisoth/Bonghos/internal/auth"
 )
 
 const passkeyFlowLifetime = 5 * time.Minute
 
 type passkeyFlow struct {
+	ClientIP  string
 	Kind      string
 	UserID    int64
 	Purpose   string
@@ -114,12 +117,18 @@ func (a *App) putPasskeyFlow(flow passkeyFlow) (string, error) {
 	if a.passkeyFlows == nil {
 		a.passkeyFlows = make(map[string]passkeyFlow)
 	}
+	logins, perIP := 0, 0
 	for id, existing := range a.passkeyFlows {
 		if now.After(existing.ExpiresAt) {
 			delete(a.passkeyFlows, id)
+		} else if existing.Kind == "login" {
+			logins++
+			if existing.ClientIP == flow.ClientIP {
+				perIP++
+			}
 		}
 	}
-	if len(a.passkeyFlows) >= 512 {
+	if len(a.passkeyFlows) >= 512 || (flow.Kind == "login" && (logins >= 448 || perIP >= 16)) {
 		return "", errors.New("too many passkey requests; try again shortly")
 	}
 	a.passkeyFlows[token] = flow
@@ -151,6 +160,11 @@ func (a *App) handlePasskeyList(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
+	sessionToken, err := currentSessionToken(r)
+	if err != nil {
+		writeErr(w, 401, err)
+		return
+	}
 	var req struct {
 		Name     string `json:"name"`
 		Password string `json:"password"`
@@ -188,7 +202,7 @@ func (a *App) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	flowToken, err := a.putPasskeyFlow(passkeyFlow{
-		Kind: "register", UserID: u.ID, RPID: rpID, Origin: origin,
+		SessionID: auth.HashToken(sessionToken), Kind: "register", UserID: u.ID, RPID: rpID, Origin: origin,
 		Name: strings.TrimSpace(req.Name), Session: *session, ExpiresAt: time.Now().Add(passkeyFlowLifetime),
 	})
 	if err != nil {
@@ -206,7 +220,12 @@ func (a *App) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err)
 		return
 	}
-	flow, err := a.takePasskeyFlow(r.URL.Query().Get("flow"), "register", origin, rpID, u.ID)
+	sessionToken, err := currentSessionToken(r)
+	if err != nil {
+		writeErr(w, 401, err)
+		return
+	}
+	flow, err := a.takePasskeyFlow(r.Header.Get("X-Bonghos-Flow"), "register", origin, rpID, u.ID)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -216,13 +235,17 @@ func (a *App) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Request
 		writeErr(w, 500, err)
 		return
 	}
+	if flow.SessionID != auth.HashToken(sessionToken) {
+		writeErr(w, 403, auth.ErrInvalidCredentials)
+		return
+	}
 	credential, err := wa.FinishRegistration(passkeyUser, flow.Session, r)
 	if err != nil {
 		a.Logf("passkey registration verification failed for user %d: %v", u.ID, err)
 		writeErr(w, 400, errors.New("passkey could not be verified"))
 		return
 	}
-	item, err := a.Auth.AddPasskey(u.ID, rpID, flow.Name, credential)
+	item, err := a.Auth.AddSessionPasskey(u.ID, rpID, flow.Name, credential, sessionToken)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -302,7 +325,7 @@ func (a *App) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flowToken, err := a.putPasskeyFlow(passkeyFlow{
-		Kind: "login", RPID: rpID, Origin: origin, Session: *session,
+		ClientIP: remoteIP(r), Kind: "login", RPID: rpID, Origin: origin, Session: *session,
 		ExpiresAt: time.Now().Add(passkeyFlowLifetime),
 	})
 	if err != nil {
@@ -318,7 +341,7 @@ func (a *App) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	flow, err := a.takePasskeyFlow(r.URL.Query().Get("flow"), "login", origin, rpID, 0)
+	flow, err := a.takePasskeyFlow(r.Header.Get("X-Bonghos-Flow"), "login", origin, rpID, 0)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -329,7 +352,7 @@ func (a *App) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		return resolved, err
 	}, flow.Session, r)
 	if err != nil || resolved == nil {
-		a.Logf("passkey login verification failed: %v", err)
+		a.audit(0, "", "login_passkey_failed", rpID, "", remoteIP(r))
 		writeErr(w, http.StatusUnauthorized, errors.New("passkey sign-in failed"))
 		return
 	}
@@ -338,16 +361,16 @@ func (a *App) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, errors.New("passkey sign-in failed"))
 		return
 	}
-	sess, err := a.Auth.CreateSession(u.ID, remoteIP(r), r.UserAgent())
+	sess, err := a.Auth.CreateSession(u, remoteIP(r), r.UserAgent())
 	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
 	a.setSessionCookie(w, r, sess.Token, sess.ExpiresAt)
-	a.issueCSRF(w, r)
+	a.writeCSRF(w, r, a.sessionCSRF(sess.Token))
 	a.audit(u.ID, u.Username, "login_passkey", rpID, "", remoteIP(r))
 	writeJSON(w, 200, map[string]any{
 		"id": u.ID, "username": u.Username, "role": u.Role,
-		"permissions": a.permissions(u.Role),
+		"permissions": a.permissions(u.Role), "host_os": runtime.GOOS,
 	})
 }

@@ -109,21 +109,24 @@ func TOTPCode(secret string, at time.Time) (string, error) {
 
 // VerifyTOTP accepts the current step and one step of clock skew either way.
 func VerifyTOTP(secret, code string, at time.Time) bool {
+	return matchingStep(secret, code, at) >= 0
+}
+func matchingStep(secret, code string, at time.Time) int64 {
 	code = strings.TrimSpace(code)
 	if len(code) != 6 {
-		return false
+		return -1
 	}
-	ok := false
+	matched := int64(-1)
 	for _, skew := range []time.Duration{0, -30 * time.Second, 30 * time.Second} {
 		want, err := TOTPCode(secret, at.Add(skew))
 		if err != nil {
-			return false
+			return -1
 		}
 		if subtle.ConstantTimeCompare([]byte(want), []byte(code)) == 1 {
-			ok = true // do not early-return: keep work uniform
+			matched = at.Add(skew).Unix() / 30 // do not early-return: keep work uniform
 		}
 	}
-	return ok
+	return matched
 }
 
 // DummyTOTPWork performs equivalent TOTP computation for anti-enumeration.
@@ -158,12 +161,18 @@ func HashToken(tok string) string {
 func GenerateRecoveryCodes(n int) ([]string, error) {
 	codes := make([]string, n)
 	for i := range codes {
-		raw := make([]byte, 5)
+		raw := make([]byte, 10)
 		if _, err := rand.Read(raw); err != nil {
 			return nil, err
 		}
 		s := strings.ToLower(hex.EncodeToString(raw))
-		codes[i] = s[:5] + "-" + s[5:]
+		codes[i] = s[:5] + "-" + s[5:10] + "-" + s[10:15] + "-" + s[15:]
 	}
 	return codes, nil
+}
+
+func (s *Store) recoveryDigest(code string) string {
+	mac := hmac.New(sha256.New, s.SecretKey)
+	mac.Write([]byte("bonghos/recovery/v1\x00" + code))
+	return "v1:" + hex.EncodeToString(mac.Sum(nil))
 }

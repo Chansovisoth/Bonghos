@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
@@ -197,6 +199,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/java", a.requirePerm(authorization.PermConfigManage, a.handleJavaList))
 
 	// --- backups ------------------------------------------------------------
+	mux.HandleFunc("GET /api/backups/progress", a.requirePerm(authorization.PermBackupsView, a.handleBackupProgress))
 	a.serverRoute(mux, "GET", "/api/backups", "backups", authorization.PermBackupsView, a.handleBackupList)
 	a.serverRoute(mux, "GET", "/api/backups/preview", "backups/preview", authorization.PermBackupsCreate, a.handleBackupPreview)
 	a.serverRoute(mux, "POST", "/api/backups", "backups", authorization.PermBackupsCreate, a.handleBackupCreate)
@@ -226,8 +229,14 @@ func (a *App) routes() http.Handler {
 	// server did rather than what a person did, so anyone who can see the
 	// dashboard can see it.
 	a.serverRoute(mux, "GET", "/api/events", "events", authorization.PermServerView, a.handleEvents)
+	mux.HandleFunc("GET /api/system/lifecycle", a.requireAuth(a.handleLifecycle))
+	mux.HandleFunc("POST /api/system/lifecycle", a.requireAuth(a.handleLifecycle))
 	mux.HandleFunc("GET /api/host", a.requirePerm(authorization.PermHostView, a.handleHost))
-	mux.HandleFunc("GET /api/version", a.handleVersion)
+	mux.HandleFunc("GET /api/version", a.requireAuth(a.handleVersion))
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
 
 	// --- websocket ----------------------------------------------------------
 	mux.HandleFunc("GET /api/ws", a.handleWS)
@@ -236,7 +245,7 @@ func (a *App) routes() http.Handler {
 	// --- frontend -----------------------------------------------------------
 	mux.Handle("/", a.spaHandler())
 
-	return a.secureHeaders(a.restrictTrustedLAN(a.csrfProtect(mux)))
+	return a.secureHeaders(a.restrictTrustedLAN(a.proxyIdentity(a.csrfProtect(mux))))
 }
 
 // ---------------------------------------------------------------------------
@@ -265,23 +274,29 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	u, err := a.Auth.Login(req.Username, req.Password, req.Code, remoteIP(r))
 	if err != nil {
 		status := 401
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			a.audit(0, "", "login_failed", "", "", remoteIP(r))
+		}
 		if errors.Is(err, auth.ErrRateLimited) {
 			status = 429
+		} else if !errors.Is(err, auth.ErrInvalidCredentials) {
+			writeErr(w, 500, errors.New("sign-in temporarily unavailable"))
+			return
 		}
 		writeErr(w, status, err)
 		return
 	}
-	sess, err := a.Auth.CreateSession(u.ID, remoteIP(r), r.UserAgent())
+	sess, err := a.Auth.CreateSession(u, remoteIP(r), r.UserAgent())
 	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
 	a.setSessionCookie(w, r, sess.Token, sess.ExpiresAt)
-	a.issueCSRF(w, r)
+	a.writeCSRF(w, r, a.sessionCSRF(sess.Token))
 	a.audit(u.ID, u.Username, "login_success", "", "", remoteIP(r))
 	writeJSON(w, 200, map[string]any{
 		"id": u.ID, "username": u.Username, "role": u.Role,
-		"permissions": a.permissions(u.Role),
+		"permissions": a.permissions(u.Role), "host_os": runtime.GOOS,
 	})
 }
 
@@ -293,7 +308,7 @@ func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		a.Hub.DisconnectSession(auth.HashToken(c.Value))
 	}
-	a.clearSessionCookie(w)
+	a.clearSessionCookie(w, r)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -301,7 +316,7 @@ func (a *App) handleMe(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	writeJSON(w, 200, map[string]any{
 		"id": u.ID, "username": u.Username, "role": u.Role,
-		"permissions": a.permissions(u.Role),
+		"permissions": a.permissions(u.Role), "host_os": runtime.GOOS,
 	})
 }
 
@@ -326,9 +341,9 @@ func (a *App) handleInvitationTOTP(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 	}
 	_ = readJSON(r, &req, 1<<14)
-	secret, err := auth.GenerateTOTPSecret()
+	secret, err := a.Auth.BeginEnrollment(r.PathValue("token"), req.Username)
 	if err != nil {
-		writeErr(w, 500, err)
+		writeErr(w, 400, errors.New("check your username and invitation"))
 		return
 	}
 	uri := auth.TOTPProvisioningURI(req.Username, secret)
@@ -397,6 +412,10 @@ func (a *App) handleUserInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	inv, err := a.Auth.CreateInvitation(u.ID, role, 72*time.Hour)
 	if err != nil {
+		if errors.Is(err, auth.ErrGrantDenied) {
+			writeErr(w, 403, err)
+			return
+		}
 		writeErr(w, 500, err)
 		return
 	}
@@ -436,7 +455,11 @@ func (a *App) handleUserRole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, errors.New("permission denied"))
 		return
 	}
-	if err := a.Auth.SetRole(target.ID, newRole); err != nil {
+	if err := a.Auth.SetRoleBy(actor.ID, target.ID, newRole); err != nil {
+		if errors.Is(err, auth.ErrGrantDenied) {
+			writeErr(w, 403, err)
+			return
+		}
 		writeErr(w, 400, err)
 		return
 	}
@@ -463,7 +486,11 @@ func (a *App) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, errors.New("permission denied"))
 		return
 	}
-	if err := a.Auth.SetDisabled(target.ID, req.Disabled); err != nil {
+	if err := a.Auth.SetDisabledBy(actor.ID, target.ID, req.Disabled); err != nil {
+		if errors.Is(err, auth.ErrGrantDenied) {
+			writeErr(w, 403, err)
+			return
+		}
 		writeErr(w, 400, err)
 		return
 	}
@@ -1171,12 +1198,20 @@ func (a *App) handleHost(w http.ResponseWriter, r *http.Request) {
 		"version":               Version,
 		"note":                  "Local listening does not prove public accessibility. Port forwarding, firewalls and tunnels remain your responsibility.",
 	}
+	if runtime.GOOS == "windows" {
+		out["service_bonghos_name"] = ""
+		if host.InService() {
+			out["windows_service"] = true
+			out["service_bonghos_name"] = "Bonghos"
+			out["service_bonghos_state"] = "active"
+		}
+	}
 	if r.URL.Query().Get("check_lan") == "1" {
 		out["direct_lan_address"] = a.directLANAddress(r.Context(), lanIP)
 	}
 	// Keep legacy status text for callers already allowed to read it. The
 	// About section uses the short state, which never includes journal logs.
-	if a.hasPermission(currentUser(r).Role, authorization.PermConfigManage) {
+	if runtime.GOOS == "linux" && a.hasPermission(currentUser(r).Role, authorization.PermConfigManage) {
 		out["service_bonghos"] = systemd.Status(systemd.ServiceControlPlane)
 		out["service_minecraft"] = systemd.Status(systemd.ServiceMinecraft)
 	}

@@ -280,8 +280,18 @@ func TestDelegatedUserManagementFollowsRoleHierarchy(t *testing.T) {
 		t.Fatalf("Member managing lower Viewer = %d (%s), want 200", status, body)
 	}
 	if status, body := memberClient.do("POST", "/api/users/invite",
-		map[string]string{"role": "viewer"}, nil); status != 200 {
-		t.Fatalf("Member inviting Viewer = %d (%s), want 200", status, body)
+		map[string]string{"role": "viewer"}, nil); status != 403 {
+		t.Fatalf("Member missing console access inviting Viewer = %d (%s), want 403", status, body)
+	}
+	if status, _ := memberClient.do("POST", "/api/users/"+itoa(viewer)+"/disable", map[string]bool{"disabled": false}, nil); status != 403 {
+		t.Fatal(status)
+	}
+	permissions = append(permissions, string(authorization.PermConsoleView), string(authorization.PermPerformanceView))
+	if status, body := putRolePermissions(ownerClient, "member", permissions, 1, nil); status != 200 {
+		t.Fatal(status, body)
+	}
+	if status, body := memberClient.do("POST", "/api/users/invite", map[string]string{"role": "viewer"}, nil); status != 200 {
+		t.Fatal(status, body)
 	}
 	if status, body := memberClient.do("POST", "/api/users/invite",
 		map[string]string{"role": "member"}, nil); status != 403 {

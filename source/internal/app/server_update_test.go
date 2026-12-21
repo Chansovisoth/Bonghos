@@ -19,9 +19,9 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
-	"golang.org/x/sys/unix"
 )
 
 func writeUpdateFixture(t *testing.T, root string, fixtures map[string]string) {
@@ -450,7 +450,7 @@ func TestServerUpdateRecoveryAfterFileExchange(t *testing.T) {
 	if err := env.app.saveServerUpdateSwap(inst.ID, swap); err != nil {
 		t.Fatal(err)
 	}
-	if err := unix.Renameat2(unix.AT_FDCWD, swap.Target, unix.AT_FDCWD, swap.candidate(), unix.RENAME_EXCHANGE); err != nil {
+	if err := host.Swap(swap.Target, swap.candidate()); err != nil {
 		t.Fatal(err)
 	}
 	if unlock, err := operations.ServerLock(env.home, inst.ID); err == nil {

@@ -283,6 +283,11 @@ func (a *App) handleRolePermissionsUpdate(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusConflict, errors.New("role permissions changed elsewhere; reload and try again"))
 		return
 	}
+	var live authorization.Role
+	if err := tx.QueryRow("SELECT role FROM users WHERE id=? AND disabled=0", actor.ID).Scan(&live); err != nil || live != actor.Role {
+		writeErr(w, 403, errors.New("permission denied"))
+		return
+	}
 	if actor.Role != authorization.RoleOwner {
 		actorState, err := loadRolePermissionState(tx, actor.Role)
 		if err != nil {
@@ -409,4 +414,24 @@ func (a *App) handleRolePermissionsUpdate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+func (a *App) canDelegate(tx *sql.Tx, actor, target authorization.Role) bool {
+	if !a.webPermissionAllowed(authorization.PermUsersManage) {
+		return false
+	}
+	from, err := loadRolePermissionState(tx, actor)
+	if err != nil || !from.Permissions[authorization.PermUsersManage] {
+		return false
+	}
+	to, err := loadRolePermissionState(tx, target)
+	if err != nil {
+		return false
+	}
+	for permission, allowed := range to.Permissions {
+		if allowed && !from.Permissions[permission] {
+			return false
+		}
+	}
+	return true
 }

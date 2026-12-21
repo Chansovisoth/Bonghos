@@ -8,8 +8,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/Chansovisoth/Bonghos/internal/host"
 )
 
 // Well-known relative paths inside BONGHOS_HOME. All internal storage uses
@@ -117,8 +120,13 @@ func InitHome(home string) error {
 			return fmt.Errorf("creating %s: %w", d, err)
 		}
 	}
-	for _, d := range []string{DirConfig, DirData, DirRuntime} {
-		if err := os.Chmod(filepath.Join(home, d), 0o700); err != nil {
+	serviceSID := host.ServiceAccess(home)
+	private := []string{DirConfig, DirData, DirRuntime}
+	if runtime.GOOS == "windows" {
+		private = []string{DirSystem, DirServers, DirConfig, DirData, DirRuntime, DirTemp}
+	}
+	for _, d := range private {
+		if err := host.PrivateDir(filepath.Join(home, d), serviceSID); err != nil {
 			return err
 		}
 	}
@@ -128,6 +136,9 @@ func InitHome(home string) error {
 	info, err := os.Lstat(backups)
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		return host.PrivateDir(backups, serviceSID)
 	}
 	if info.IsDir() && info.Mode().Perm() != 0o700 {
 		return os.Chmod(backups, 0o700)
@@ -143,6 +154,9 @@ type Config struct {
 	BindAddress          string
 	Port                 int
 	WebMonitorOnly       bool
+	PublicOrigin         string
+	TrustedProxies       string
+	ClientIPHeader       string
 	AllowInsecureHTTPURL bool
 	TrustedDownloadHosts []string
 	MaxUploadBytes       int64
@@ -152,6 +166,7 @@ type Config struct {
 	MetricsIntervalSec   int
 	MetricsRetentionDays int
 	SessionHours         int
+	SessionIdleMinutes   int
 	FreeSpaceReserveMB   int64
 	LogLevel             string
 }
@@ -216,6 +231,12 @@ func Load(home string) (*Config, error) {
 			}
 		case "port":
 			c.Port = atoi(v, c.Port)
+		case "public_origin":
+			c.PublicOrigin = v
+		case "trusted_proxies":
+			c.TrustedProxies = v
+		case "client_ip_header":
+			c.ClientIPHeader = v
 		case "web_monitor_only":
 			if monitorConfigured || (v != "true" && v != "false") {
 				return nil, errors.New("web_monitor_only must be specified once as true or false")
@@ -244,10 +265,18 @@ func Load(home string) (*Config, error) {
 			c.MetricsIntervalSec = atoi(v, c.MetricsIntervalSec)
 		case "metrics_retention_days":
 			c.MetricsRetentionDays = atoi(v, c.MetricsRetentionDays)
+		case "session_idle_minutes":
+			c.SessionIdleMinutes = atoi(v, -1)
+			if c.SessionIdleMinutes < 0 || c.SessionIdleMinutes > 525600 {
+				return nil, errors.New("session_idle_minutes must be between 0 and 525600")
+			}
 		case "session_hours":
 			c.SessionHours = atoi(v, c.SessionHours)
 		case "free_space_reserve_mb":
-			c.FreeSpaceReserveMB = atoi64(v, c.FreeSpaceReserveMB)
+			c.FreeSpaceReserveMB = atoi64(v, -1)
+			if c.FreeSpaceReserveMB < 0 || c.FreeSpaceReserveMB > (1<<63-1)>>20 {
+				return nil, errors.New("free_space_reserve_mb is out of range")
+			}
 		case "log_level":
 			c.LogLevel = v
 		}
@@ -271,11 +300,14 @@ func Load(home string) (*Config, error) {
 			return nil, errors.New("lan_trusted_subnet must be private and contain lan_bind_address")
 		}
 	}
-	return c, nil
+	return c, c.ValidateProxy()
 }
 
 // Save writes bonghos.toml atomically.
 func Save(home string, c *Config) error {
+	if err := c.ValidateProxy(); err != nil {
+		return err
+	}
 	var b strings.Builder
 	b.WriteString("# Bonghos configuration\n\n[web]\n")
 	fmt.Fprintf(&b, "bind_address = %q\n", c.BindAddress)
@@ -286,7 +318,9 @@ func Save(home string, c *Config) error {
 		fmt.Fprintf(&b, "lan_trusted_subnet = %q\n", c.LANTrustedSubnet)
 	}
 	fmt.Fprintf(&b, "port = %d\n", c.Port)
+	fmt.Fprintf(&b, "public_origin = %q\ntrusted_proxies = %q\nclient_ip_header = %q\n", c.PublicOrigin, c.TrustedProxies, c.ClientIPHeader)
 	fmt.Fprintf(&b, "web_monitor_only = %t\n", c.WebMonitorOnly)
+	fmt.Fprintf(&b, "session_idle_minutes = %d\n", c.SessionIdleMinutes)
 	fmt.Fprintf(&b, "session_hours = %d\n\n", c.SessionHours)
 	b.WriteString("[downloads]\n")
 	fmt.Fprintf(&b, "allow_insecure_http_url = %t\n", c.AllowInsecureHTTPURL)

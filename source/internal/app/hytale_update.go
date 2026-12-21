@@ -316,7 +316,7 @@ func (a *App) handleHytaleUpdate(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if !details.Running || !details.Supported {
-		writeErr(w, 409, errors.New("start Hytale with its Server folder, Assets.zip and start.sh to use the native updater"))
+		writeErr(w, 409, errors.New("start Hytale with its Server folder, Assets.zip and the official launcher to use the native updater"))
 		return
 	}
 	if req.PathValue("action") == "cancel" {

@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
 <title>Bonghos</title>
+<link rel="icon" type="image/png" href="/bonghos-icon.png">
 <script src="/theme-init.js"></script>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -44,7 +45,7 @@
       </div>
       <div id="login-recovery-mode" class="hidden">
         <label for="login-recovery">Recovery code
-          <input id="login-recovery" class="login-recovery-input" inputmode="text" pattern="[0-9A-Fa-f]{5}-[0-9A-Fa-f]{5}" maxlength="11" placeholder="xxxxx-xxxxx" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="login-recovery-help" disabled>
+          <input id="login-recovery" class="login-recovery-input" inputmode="text" pattern="[0-9A-Fa-f]{5}-[0-9A-Fa-f]{5}(-[0-9A-Fa-f]{5}-[0-9A-Fa-f]{5})?" maxlength="23" placeholder="xxxxx-xxxxx-xxxxx-xxxxx" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="login-recovery-help" disabled>
         </label>
         <p id="login-recovery-help" class="hint">Enter one unused recovery code. It will be consumed after sign-in.</p>
       </div>

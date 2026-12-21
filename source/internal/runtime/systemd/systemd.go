@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -99,7 +100,7 @@ NoNewPrivileges=true
 
 // Available reports whether a systemd user manager is reachable.
 func Available() bool {
-	if os.Getenv("BONGHOS_NO_SYSTEMD") == "1" {
+	if runtime.GOOS != "linux" || os.Getenv("BONGHOS_NO_SYSTEMD") == "1" {
 		return false
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {

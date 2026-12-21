@@ -10,13 +10,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/bot"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
@@ -211,7 +211,7 @@ func (r *Runner) spawnDetachedSupervisor() error {
 	}
 	cmd := exec.Command(self, "--home", r.app.Home, "supervisor", "--server", strconv.FormatInt(r.id, 10))
 	cmd.Dir = r.app.Home
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	host.Detach(cmd)
 	logPath := filepath.Join(r.app.Home, config.DirLogs, fmt.Sprintf("supervisor-%d.log", r.id))
 	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		cmd.Stdout, cmd.Stderr = f, f
@@ -331,6 +331,11 @@ func (r *Runner) startNoLock(ctx context.Context) error {
 }
 
 func (r *Runner) startInstanceLocked(ctx context.Context, inst *instance.Instance) error {
+	release, err := operations.StartLease(r.app.Home)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -485,6 +490,7 @@ func (r *Runner) attachConsole() {
 				c.Close()
 				r.app.broadcastStatus(r.id)
 			}()
+			var replay []string
 			for {
 				m, err := c.Read()
 				if err != nil {
@@ -492,13 +498,10 @@ func (r *Runner) attachConsole() {
 				}
 				switch m.Type {
 				case "history":
-					for _, ln := range m.Lines {
-						r.handleConsoleLine(ln, false)
-					}
-					if inst, err := r.server(); err == nil && inst.ServerType == game.Hytale && r.app.checkStorage(inst) == nil {
-						r.recoverHytaleSessions(inst.AbsoluteDir(r.app.Home))
-						_, runtime := r.State()
-						r.publishHytaleAuth(r.hytaleAuthForRun(runtime))
+					replay = append(replay, m.Lines...)
+					if !m.MoreHistory {
+						r.recoverConsoleHistory(replay)
+						replay = nil
 					}
 				case "line":
 					r.handleConsoleLine(m.Line, true)
@@ -508,6 +511,91 @@ func (r *Runner) attachConsole() {
 			}
 		}()
 		return
+	}
+}
+
+// recoverConsoleHistory updates presence for joins and departures received
+// before the panel attached. Replayed events must not notify bots or count
+// a second join on reconnect.
+func (r *Runner) recoverConsoleHistory(lines []string) {
+	for _, line := range lines {
+		r.handleConsoleLine(line, false)
+	}
+	inst, err := r.server()
+	if err != nil {
+		return
+	}
+	state, ps := r.State()
+	if state != "running" || ps == nil {
+		return
+	}
+	switch inst.ServerType {
+	case game.Hytale:
+		if r.app.checkStorage(inst) == nil {
+			r.recoverHytaleSessions(inst.AbsoluteDir(r.app.Home))
+			r.publishHytaleAuth(r.hytaleAuthForRun(ps))
+		}
+	case game.VanillaJava, game.ModdedJava, game.Terraria:
+		profile, _ := game.Lookup(inst.ServerType)
+		r.recoverPlayerPresence(profile, lines)
+	}
+}
+
+func (r *Runner) recoverPlayerPresence(profile game.Profile, lines []string) {
+	known := map[string]bool{}
+	complete := false
+	for _, line := range lines {
+		if profile.Ready(line) {
+			clear(known)
+			complete = true
+			continue
+		}
+		if profile.ID == game.Terraria {
+			if name, joined := game.TerrariaPlayerEvent(line); name != "" {
+				known[name] = joined
+			}
+			continue
+		}
+		event := minecraft.ParseLogLine(line)
+		if event == nil {
+			continue
+		}
+		switch event.Kind {
+		case "joined", "left":
+			known[event.Player] = event.Kind == "joined"
+		case "list":
+			clear(known)
+			complete = true
+			for _, name := range event.Online {
+				known[name] = true
+			}
+		}
+	}
+	if complete {
+		online := make([]string, 0, len(known))
+		for name, joined := range known {
+			if joined {
+				online = append(online, name)
+			}
+		}
+		r.app.reconcileOnline(r.id, online)
+	} else {
+		// The buffer can roll over while the panel is away. Preserve members
+		// whose latest event was outside it.
+		for name, joined := range known {
+			if joined {
+				r.app.recordPlayerJoinIfNew(r.id, name)
+			} else {
+				var online bool
+				if r.app.DB.QueryRow("SELECT is_online FROM players WHERE instance_id=? AND username=?", r.id, name).Scan(&online) == nil && online {
+					r.app.recordPlayerLeave(r.id, name)
+				}
+			}
+		}
+	}
+	if complete || len(known) > 0 {
+		r.app.broadcastServer(r.id, "players", "refresh", nil)
+		r.app.broadcastServer(r.id, "overview", "players", nil)
 	}
 }
 

@@ -50,12 +50,13 @@ func TestTurnstileSettingsAreOwnerOnlyAndEnforcedAtLogin(t *testing.T) {
 		t.Fatal("Turnstile secret was stored as plaintext")
 	}
 
+	env.app.Cfg.PublicOrigin = "https://panel.example"
 	verify := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		form, _ := url.ParseQuery(string(raw))
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"success":  form.Get("response") == "valid-login-token",
-			"hostname": "127.0.0.1",
+			"success":  form.Get("response") == "valid-login-token" && form.Get("remoteip") == "127.0.0.1",
+			"hostname": "panel.example",
 			"action":   "login",
 		})
 	}))
@@ -71,6 +72,7 @@ func TestTurnstileSettingsAreOwnerOnlyAndEnforcedAtLogin(t *testing.T) {
 		t.Fatalf("unsafe public config: %+v", publicConfig)
 	}
 
+	nextTestPeriod(owner)
 	code, err := auth.TOTPCode(ownerSecret, time.Now())
 	if err != nil {
 		t.Fatal(err)

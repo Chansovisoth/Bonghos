@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Linux setup now defaults to an installer checkout alongside servers, backups and system data. Run `bonghos update` to update from a clean tracking branch.
+- Added a native Windows x64 preview with a local setup wizard, tray, optional service and signed update verification.
+- Added Owner controls to restart the Web UI, restart Bonghos with its active games, or shut down gracefully.
+
 - Removed linked servers stay out of automatic discovery. Their files remain available for manual linking, and active servers must be stopped before removal.
 - Promoted the multi-game RC4 source to `main`. See the [previous single-server changelog](https://github.com/Chansovisoth/Bonghos/blob/5f6eab8e9b194149c0ec80aece75a1a7b4d23594/source/docs/CHANGELOG.md) for earlier releases.
 - Upgrades stop early when a legacy external backup directory needs to be moved.

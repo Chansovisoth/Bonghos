@@ -61,6 +61,7 @@ type client struct {
 
 // Hub tracks connected clients and their subscriptions.
 type Hub struct {
+	closed  bool
 	mu      sync.RWMutex
 	clients map[*client]bool
 }
@@ -158,6 +159,11 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, userID, serverID int
 		topics: map[string]bool{}, intervals: map[string]time.Duration{}, lastSent: map[string]time.Time{}, userID: userID, serverID: serverID, sessionKey: sessionKey, canUse: canUse,
 	}
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		conn.Close()
+		return
+	}
 	h.clients[c] = true
 	h.mu.Unlock()
 
@@ -168,6 +174,16 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, userID, serverID int
 	delete(h.clients, c)
 	h.mu.Unlock()
 	close(c.send)
+}
+
+// Close detaches upgraded connections that http.Server.Shutdown does not own.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closed = true
+	for c := range h.clients {
+		_ = c.conn.Close()
+	}
 }
 
 // DisconnectUser applies account changes to all of its existing sockets.

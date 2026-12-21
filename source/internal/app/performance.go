@@ -13,10 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
 )
 
@@ -38,8 +38,8 @@ func dirSizes(ctx context.Context, root string) (map[string]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	rootStat, ok := rootInfo.Sys().(*syscall.Stat_t)
-	if !ok {
+	rootDevice, _, err := host.Identity(root, rootInfo)
+	if err != nil {
 		return nil, errors.New("filesystem identity unavailable")
 	}
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -56,7 +56,7 @@ func dirSizes(ctx context.Context, root string) (map[string]int64, error) {
 		if err != nil {
 			return err
 		}
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Dev != rootStat.Dev {
+		if device, _, err := host.Identity(path, info); entry.IsDir() && (err != nil || device != rootDevice) {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}

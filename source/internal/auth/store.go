@@ -12,6 +12,7 @@ import (
 )
 
 var (
+	ErrGrantDenied        = errors.New("cannot grant permissions outside your current role")
 	ErrInvalidCredentials = errors.New("the username, password, or authentication code is incorrect")
 	ErrRateLimited        = errors.New("too many attempts; try again shortly")
 	ErrLastOwner          = errors.New("the final Owner cannot be deleted, demoted or disabled")
@@ -19,18 +20,23 @@ var (
 )
 
 type User struct {
-	ID        int64
-	Username  string
-	Role      authorization.Role
-	Disabled  bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// Captured during authentication. A reset invalidates even an in-flight login.
+	credentialRevision int64
+	ID                 int64
+	Username           string
+	Role               authorization.Role
+	Disabled           bool
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 type Store struct {
-	DB        *sql.DB
-	SecretKey []byte
-	Sessions  time.Duration
+	Idle time.Duration
+	// CanDelegate checks customized permissions in the same transaction as the grant.
+	CanDelegate func(*sql.Tx, authorization.Role, authorization.Role) bool
+	DB          *sql.DB
+	SecretKey   []byte
+	Sessions    time.Duration
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
@@ -80,6 +86,10 @@ func (s *Store) createUser(username, password, totpSecret string, role authoriza
 	if err != nil {
 		return nil, nil, err
 	}
+	return s.insertUser(username, hash, totpSecret, role, beforeCommit)
+}
+
+func (s *Store) insertUser(username, hash, totpSecret string, role authorization.Role, beforeCommit func(*sql.Tx, int64) error) (*User, []string, error) {
 	enc, err := security.Encrypt(s.SecretKey, []byte(totpSecret))
 	if err != nil {
 		return nil, nil, err
@@ -104,7 +114,7 @@ func (s *Store) createUser(username, password, totpSecret string, role authoriza
 	id, _ := res.LastInsertId()
 	for _, c := range codes {
 		if _, err := tx.Exec(`INSERT INTO recovery_codes (user_id, code_hash) VALUES (?,?)`,
-			id, HashToken(c)); err != nil {
+			id, s.recoveryDigest(c)); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -124,7 +134,7 @@ func scanUser(row *sql.Row) (*User, string, []byte, error) {
 	var role, hash, created, updated string
 	var enc []byte
 	var disabled int
-	err := row.Scan(&u.ID, &u.Username, &hash, &enc, &role, &disabled, &created, &updated)
+	err := row.Scan(&u.ID, &u.Username, &hash, &enc, &role, &disabled, &created, &updated, &u.credentialRevision)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -135,7 +145,7 @@ func scanUser(row *sql.Row) (*User, string, []byte, error) {
 	return &u, hash, enc, nil
 }
 
-const userCols = `id, username, password_hash, totp_secret_enc, role, disabled, created_at, updated_at`
+const userCols = `id, username, password_hash, totp_secret_enc, role, disabled, created_at, updated_at,credential_revision`
 
 func (s *Store) UserByID(id int64) (*User, error) {
 	u, _, _, err := scanUser(s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
@@ -189,7 +199,36 @@ func guardLastOwner(tx *sql.Tx, targetID int64) error {
 	return nil
 }
 
+func (s *Store) authorizeGrant(tx *sql.Tx, actorID, targetID int64, role authorization.Role) error {
+	var actor, current authorization.Role
+	if err := tx.QueryRow("SELECT role FROM users WHERE id=? AND disabled=0", actorID).Scan(&actor); err != nil {
+		return ErrGrantDenied
+	}
+	if targetID != 0 {
+		if err := tx.QueryRow("SELECT role FROM users WHERE id=?", targetID).Scan(&current); err != nil {
+			return ErrGrantDenied
+		}
+		if role == "" {
+			role = current
+		}
+		if !authorization.CanManageUser(actor, actorID, current, targetID, &role) {
+			return ErrGrantDenied
+		}
+	} else if !authorization.CanInviteRole(actor, role) {
+		return ErrGrantDenied
+	}
+	if actor != authorization.RoleOwner && (s.CanDelegate == nil || !s.CanDelegate(tx, actor, role)) {
+		return ErrGrantDenied
+	}
+	return nil
+}
+
 func (s *Store) SetRole(targetID int64, role authorization.Role) error {
+	return s.SetRoleBy(0, targetID, role)
+}
+
+// SetRoleBy rechecks a delegated change. Actor zero is reserved for local maintenance.
+func (s *Store) SetRoleBy(actorID, targetID int64, role authorization.Role) error {
 	if !authorization.ValidRole(role) {
 		return errors.New("invalid role")
 	}
@@ -198,6 +237,11 @@ func (s *Store) SetRole(targetID int64, role authorization.Role) error {
 		return err
 	}
 	defer tx.Rollback()
+	if actorID != 0 {
+		if err := s.authorizeGrant(tx, actorID, targetID, role); err != nil {
+			return err
+		}
+	}
 	if role != authorization.RoleOwner {
 		if err := guardLastOwner(tx, targetID); err != nil {
 			return err
@@ -210,11 +254,19 @@ func (s *Store) SetRole(targetID int64, role authorization.Role) error {
 }
 
 func (s *Store) SetDisabled(targetID int64, disabled bool) error {
+	return s.SetDisabledBy(0, targetID, disabled)
+}
+func (s *Store) SetDisabledBy(actorID, targetID int64, disabled bool) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if !disabled && actorID != 0 {
+		if err := s.authorizeGrant(tx, actorID, targetID, ""); err != nil {
+			return err
+		}
+	}
 	if disabled {
 		if err := guardLastOwner(tx, targetID); err != nil {
 			return err
@@ -252,25 +304,52 @@ const (
 	rateMaxFails = 8
 )
 
-func (s *Store) recordAttempt(identifier string, success bool) {
-	s.DB.Exec(`INSERT INTO login_attempts (identifier, attempted_at, success) VALUES (?,?,?)`,
-		identifier, now(), boolInt(success))
-	s.DB.Exec(`DELETE FROM login_attempts WHERE attempted_at < ?`,
-		time.Now().UTC().Add(-24*time.Hour).Format(time.RFC3339))
-}
-
-func (s *Store) rateLimited(identifiers ...string) bool {
-	since := time.Now().UTC().Add(-rateWindow).Format(time.RFC3339)
-	for _, id := range identifiers {
-		var fails int
-		s.DB.QueryRow(`SELECT COUNT(*) FROM login_attempts
-			WHERE identifier=? AND success=0 AND attempted_at > ?`, id, since).Scan(&fails)
-		if fails >= rateMaxFails {
-			return true
+// Reservations count as failures until both factors succeed. Admission
+// and recording happen in a single SQLite transaction.
+func (s *Store) reserveLogin(user, ip string) ([2]int64, error) {
+	var ids [2]int64
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return ids, err
+	}
+	defer tx.Rollback()
+	at := time.Now().UTC()
+	since := at.Add(-rateWindow).Format(time.RFC3339)
+	for i, key := range []string{"u:" + user, "ip:" + ip} {
+		var n int
+		if err = tx.QueryRow("SELECT COUNT(*) FROM login_attempts WHERE identifier=? AND success=0 AND attempted_at>?", key, since).Scan(&n); err != nil {
+			return ids, err
+		}
+		if n >= rateMaxFails {
+			return ids, ErrRateLimited
+		}
+		res, err := tx.Exec("INSERT INTO login_attempts(identifier,attempted_at,success) VALUES(?,?,0)", key, at.Format(time.RFC3339))
+		if err != nil {
+			return ids, err
+		}
+		ids[i], err = res.LastInsertId()
+		if err != nil {
+			return ids, err
 		}
 	}
-	return false
+	if _, err = tx.Exec("DELETE FROM login_attempts WHERE attempted_at<?", at.Add(-24*time.Hour).Format(time.RFC3339)); err != nil {
+		return ids, err
+	}
+	return ids, tx.Commit()
 }
+
+// Bound password work including unknown accounts and invitation activation.
+var passwordSlots = make(chan struct{}, 2)
+
+func acquireSlot() bool {
+	select {
+	case passwordSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+func releaseSlot() { <-passwordSlots }
 
 // ----- login -----------------------------------------------------------------
 
@@ -279,14 +358,13 @@ func (s *Store) rateLimited(identifiers ...string) bool {
 // not the account exists, and one generic error is returned for any failure.
 func (s *Store) Login(username, password, code, remoteAddr string) (*User, error) {
 	norm := NormalizeUsername(username)
-	if s.rateLimited("u:"+norm, "ip:"+remoteAddr) {
+	if !acquireSlot() {
 		return nil, ErrRateLimited
 	}
-
-	fail := func() (*User, error) {
-		s.recordAttempt("u:"+norm, false)
-		s.recordAttempt("ip:"+remoteAddr, false)
-		return nil, ErrInvalidCredentials
+	defer releaseSlot()
+	ids, err := s.reserveLogin(norm, remoteAddr)
+	if err != nil {
+		return nil, ErrRateLimited
 	}
 
 	row := s.DB.QueryRow(`SELECT `+userCols+` FROM users WHERE username = ?`, username)
@@ -295,7 +373,7 @@ func (s *Store) Login(username, password, code, remoteAddr string) (*User, error
 		// equalize work for nonexistent accounts
 		DummyVerify(password)
 		DummyTOTPWork(code)
-		return fail()
+		return nil, ErrInvalidCredentials
 	}
 	if err != nil {
 		return nil, err
@@ -303,35 +381,50 @@ func (s *Store) Login(username, password, code, remoteAddr string) (*User, error
 	passOK := VerifyPassword(password, hash)
 
 	secret, decErr := security.Decrypt(s.SecretKey, enc)
-	codeOK := false
+	step := int64(-1)
 	if decErr == nil {
-		codeOK = VerifyTOTP(string(secret), code, time.Now())
+		step = matchingStep(string(secret), code, time.Now())
 	} else {
 		DummyTOTPWork(code)
 	}
-	if !codeOK {
-		// try recovery code (single use)
-		codeOK = s.consumeRecoveryCode(u.ID, code)
+	if !passOK || u.Disabled || decErr != nil {
+		return nil, ErrInvalidCredentials
 	}
-	if !passOK || !codeOK || u.Disabled {
-		return fail()
-	}
-	s.recordAttempt("u:"+norm, true)
-	return u, nil
-}
-
-func (s *Store) consumeRecoveryCode(userID int64, code string) bool {
-	code = strings.ToLower(strings.TrimSpace(code))
-	if len(code) < 8 {
-		return false
-	}
-	res, err := s.DB.Exec(`UPDATE recovery_codes SET used_at=?
-		WHERE user_id=? AND code_hash=? AND used_at IS NULL`, now(), userID, HashToken(code))
+	tx, err := s.DB.Begin()
 	if err != nil {
-		return false
+		return nil, err
 	}
-	n, _ := res.RowsAffected()
-	return n == 1
+	defer tx.Rollback()
+	var current authorization.Role
+	if err = tx.QueryRow("SELECT role FROM users WHERE id=? AND disabled=0 AND password_hash=? AND totp_secret_enc=?", u.ID, hash, enc).Scan(&current); err != nil {
+		return nil, ErrInvalidCredentials
+	}
+	u.Role = current
+	var res sql.Result
+	if step >= 0 {
+		res, err = tx.Exec("UPDATE users SET last_totp_step=? WHERE id=? AND last_totp_step<?", step, u.ID, step)
+	} else {
+		code = strings.ToLower(strings.TrimSpace(code))
+		digest := s.recoveryDigest(code)
+		// Existing installations keep their old codes until rotation.
+		if len(code) == 11 {
+			digest = HashToken(code)
+		}
+		res, err = tx.Exec("UPDATE recovery_codes SET used_at=? WHERE user_id=? AND code_hash=? AND used_at IS NULL", now(), u.ID, digest)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return nil, ErrInvalidCredentials
+	}
+	if _, err = tx.Exec("UPDATE login_attempts SET success=1 WHERE id IN (?,?)", ids[0], ids[1]); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return u, nil
 }
 
 // TOTPSecretFor decrypts a user's TOTP secret (setup/QR display during
@@ -356,18 +449,29 @@ type Session struct {
 	ExpiresAt time.Time
 }
 
-func (s *Store) CreateSession(userID int64, remoteAddr, userAgent string) (*Session, error) {
+func (s *Store) CreateSession(user *User, remoteAddr, userAgent string) (*Session, error) {
 	tok, hash, err := NewToken()
 	if err != nil {
 		return nil, err
 	}
 	exp := time.Now().UTC().Add(s.Sessions)
-	_, err = s.DB.Exec(`INSERT INTO sessions (id, user_id, created_at, expires_at, last_seen_at, remote_addr, user_agent)
-		VALUES (?,?,?,?,?,?,?)`, hash, userID, now(), exp.Format(time.RFC3339), now(), remoteAddr, userAgent)
+	res, err := s.DB.Exec(`INSERT INTO sessions (id, user_id, created_at, expires_at, last_seen_at, remote_addr, user_agent)
+ SELECT ?,id,?,?,?,?,? FROM users WHERE id=? AND disabled=0 AND credential_revision=?`, hash, now(), exp.Format(time.RFC3339), now(), remoteAddr, userAgent, user.ID, user.credentialRevision)
 	if err != nil {
 		return nil, err
 	}
-	return &Session{Token: tok, UserID: userID, ExpiresAt: exp}, nil
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return nil, ErrInvalidCredentials
+	}
+	return &Session{Token: tok, UserID: user.ID, ExpiresAt: exp}, nil
+}
+
+func (s *Store) idleExpired(lastSeen string) bool {
+	if s.Idle <= 0 {
+		return false
+	}
+	last, err := time.Parse(time.RFC3339, lastSeen)
+	return err != nil || time.Since(last) >= s.Idle
 }
 
 // ValidateSession resolves a cookie token to an active, non-disabled user.
@@ -377,15 +481,15 @@ func (s *Store) ValidateSession(token string) (*User, error) {
 	}
 	hash := HashToken(token)
 	var userID int64
-	var expires string
+	var expires, lastSeen string
 	var revoked int
-	err := s.DB.QueryRow(`SELECT user_id, expires_at, revoked FROM sessions WHERE id=?`, hash).
-		Scan(&userID, &expires, &revoked)
+	err := s.DB.QueryRow(`SELECT user_id, expires_at,last_seen_at, revoked FROM sessions WHERE id=?`, hash).
+		Scan(&userID, &expires, &lastSeen, &revoked)
 	if err != nil {
 		return nil, ErrInvalidCredentials
 	}
 	exp, _ := time.Parse(time.RFC3339, expires)
-	if revoked != 0 || time.Now().UTC().After(exp) {
+	if revoked != 0 || !time.Now().Before(exp) || s.idleExpired(lastSeen) {
 		return nil, ErrInvalidCredentials
 	}
 	u, err := s.UserByID(userID)
@@ -400,15 +504,15 @@ func (s *Store) ValidateSession(token string) (*User, error) {
 // timestamp for every message delivered by a game server.
 func (s *Store) SessionRole(token string, userID int64) (authorization.Role, error) {
 	var role authorization.Role
-	var expires string
-	err := s.DB.QueryRow(`SELECT u.role, s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id
+	var expires, lastSeen string
+	err := s.DB.QueryRow(`SELECT u.role,s.expires_at,s.last_seen_at FROM sessions s JOIN users u ON u.id=s.user_id
 		WHERE s.id=? AND s.user_id=? AND s.revoked=0 AND u.disabled=0`,
-		HashToken(token), userID).Scan(&role, &expires)
+		HashToken(token), userID).Scan(&role, &expires, &lastSeen)
 	if err != nil {
 		return "", ErrInvalidCredentials
 	}
 	expiry, err := time.Parse(time.RFC3339, expires)
-	if err != nil || !time.Now().Before(expiry) || !authorization.ValidRole(role) {
+	if err != nil || !time.Now().Before(expiry) || s.idleExpired(lastSeen) || !authorization.ValidRole(role) {
 		return "", ErrInvalidCredentials
 	}
 	return role, nil
@@ -445,12 +549,23 @@ func (s *Store) CreateInvitation(createdBy int64, role authorization.Role, ttl t
 		return nil, err
 	}
 	exp := time.Now().UTC().Add(ttl)
-	res, err := s.DB.Exec(`INSERT INTO invitations (token_hash, role, created_by, created_at, expires_at)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = s.authorizeGrant(tx, createdBy, 0, role); err != nil {
+		return nil, err
+	}
+	res, err := tx.Exec(`INSERT INTO invitations (token_hash, role, created_by, created_at, expires_at)
 		VALUES (?,?,?,?,?)`, hash, string(role), createdBy, now(), exp.Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
 	return &Invitation{ID: id, Token: tok, Role: role, ExpiresAt: exp}, nil
 }
 
@@ -472,20 +587,62 @@ func (s *Store) CheckInvitation(token string) (authorization.Role, int64, error)
 	return authorization.Role(role), id, nil
 }
 
+// Only the newest QR issued for this invitation and username can be used.
+func (s *Store) BeginEnrollment(token, username string) (string, error) {
+	if err := ValidateUsername(username); err != nil {
+		return "", err
+	}
+	secret, err := GenerateTOTPSecret()
+	if err != nil {
+		return "", err
+	}
+	res, err := s.DB.Exec("UPDATE invitations SET enrollment_hash=?, enrollment_expires=? WHERE token_hash=? AND revoked=0 AND used_at IS NULL AND used_by IS NULL AND expires_at>?", enrollmentHash(username, secret), time.Now().UTC().Add(15*time.Minute).Format(time.RFC3339), HashToken(token), now())
+	if err != nil {
+		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return "", errors.New("invitation is invalid or expired")
+	}
+	return secret, nil
+}
+func enrollmentHash(username, secret string) string {
+	return HashToken(NormalizeUsername(username) + "\x00" + secret)
+}
+
 // ActivateInvitation atomically consumes an invitation and creates the user.
 func (s *Store) ActivateInvitation(token, username, password, totpSecret, totpCode string) (*User, []string, error) {
 	role, invID, err := s.CheckInvitation(token)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !VerifyTOTP(totpSecret, totpCode, time.Now()) {
+	digest := enrollmentHash(username, totpSecret)
+	var ok int
+	if err = s.DB.QueryRow("SELECT 1 FROM invitations WHERE id=? AND enrollment_hash=? AND enrollment_expires>?", invID, digest, now()).Scan(&ok); err != nil {
+		return nil, nil, errors.New("restart authenticator setup and scan the new QR code")
+	}
+	step := matchingStep(totpSecret, totpCode, time.Now())
+	if step < 0 {
 		return nil, nil, errors.New("authentication code did not match; scan the QR again and retry")
 	}
+	if !acquireSlot() {
+		return nil, nil, ErrRateLimited
+	}
+	defer releaseSlot()
 	return s.createUser(username, password, totpSecret, role, func(tx *sql.Tx, userID int64) error {
+		if _, err := tx.Exec("UPDATE users SET last_totp_step=? WHERE id=?", step, userID); err != nil {
+			return err
+		}
+		var creator int64
+		if err := tx.QueryRow("SELECT created_by FROM invitations WHERE id=?", invID).Scan(&creator); err != nil {
+			return ErrGrantDenied
+		}
+		if err := s.authorizeGrant(tx, creator, 0, role); err != nil {
+			return err
+		}
 		ts := now()
-		res, err := tx.Exec(`UPDATE invitations SET used_by=?, used_at=?
-   WHERE id=? AND role=? AND used_by IS NULL AND used_at IS NULL AND revoked=0 AND expires_at>?`,
-			userID, ts, invID, string(role), ts)
+		res, err := tx.Exec(`UPDATE invitations SET used_by=?, used_at=?, enrollment_hash=NULL, enrollment_expires=NULL
+   WHERE id=? AND role=? AND enrollment_hash=? AND enrollment_expires>? AND used_by IS NULL AND used_at IS NULL AND revoked=0 AND expires_at>?`,
+			userID, ts, invID, string(role), digest, ts, ts)
 		if err != nil {
 			return err
 		}
@@ -531,7 +688,7 @@ func (s *Store) ResetPassword(userID int64, newPassword string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE users SET password_hash=?, updated_at=? WHERE id=?`, hash, now(), userID); err != nil {
+	if _, err := tx.Exec(`UPDATE users SET credential_revision=credential_revision+1,password_hash=?, updated_at=? WHERE id=?`, hash, now(), userID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE sessions SET revoked=1 WHERE user_id=?`, userID); err != nil {

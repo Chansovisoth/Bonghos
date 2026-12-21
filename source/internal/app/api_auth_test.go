@@ -281,3 +281,20 @@ func TestActivityEndpointMatchesTheSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthAndVersion(t *testing.T) {
+	e := newTestEnv(t)
+	c := e.newClient()
+	if status, body := c.do("GET", "/api/version", nil, nil); status != 401 || strings.Contains(body, "version") {
+		t.Fatal(status, body)
+	}
+	if status, body := c.do("GET", "/api/health", nil, nil); status != 200 || strings.TrimSpace(body) != `{"ok":true}` {
+		t.Fatal(status, body)
+	}
+	secret := e.createUser("viewer", "correct horse battery", authorization.RoleViewer)
+	c.mustLogin("viewer", "correct horse battery", secret)
+	var out struct{ Version string }
+	if status, _ := c.do("GET", "/api/version", nil, &out); status != 200 || out.Version != Version {
+		t.Fatal(status, out.Version)
+	}
+}

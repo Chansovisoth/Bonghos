@@ -40,15 +40,15 @@ func newerTerrariaVersion(installed, release string) bool {
 	return false
 }
 
-// Only overlay files from the official Linux runtime. Keep the original
+// Only overlay files from the official runtime for this host. Keep the original
 // layout, including custom worlds, rollbacks, ban lists and configuration.
 func (a *App) stageTerrariaUpdate(id, root, pack, candidate, version string) error {
 	if version == "" || game.TerrariaVersion(pack) != version {
 		return errors.New("Terraria package changed after preparation")
 	}
 	prefix := ""
-	if _, err := os.Lstat(filepath.Join(root, "TerrariaServer.bin.x86_64")); errors.Is(err, os.ErrNotExist) {
-		prefix = "Linux"
+	if _, err := os.Lstat(filepath.Join(root, game.TerrariaBinary())); errors.Is(err, os.ErrNotExist) {
+		prefix = game.DistributionFolder()
 	}
 	size := files.DirSize(root) + files.DirSize(pack)
 	report := a.updateByteProgress(id, size)
