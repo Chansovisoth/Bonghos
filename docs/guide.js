@@ -1,12 +1,15 @@
 "use strict";
 
-const pixels = document.querySelector(".loader-pixels");
-for (let row = 0; row < 5; row++) {
-  for (let column = 0; column < 8; column++) {
-    const pixel = document.createElement("i");
-    const level = Math.max(0, row + column - 6);
-    pixel.style.setProperty("--pixel-opacity", (level * .012).toFixed(3));
-    pixels.append(pixel);
+for (const pixels of document.querySelectorAll(".loader-pixels")) {
+  const topCorner = pixels.classList.contains("loader-pixels-top");
+  for (let row = 0; row < 5; row++) {
+    for (let column = 0; column < 8; column++) {
+      const pixel = document.createElement("i");
+      const distance = topCorner ? (4 - row) + (7 - column) : row + column;
+      const level = Math.max(0, distance - 6);
+      pixel.style.setProperty("--pixel-opacity", (level * .012).toFixed(3));
+      pixels.append(pixel);
+    }
   }
 }
 
