@@ -185,7 +185,7 @@ kbd, code, pre { font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", 
   font-size: 1.25rem;
   font-weight: 400;
 }
-.search-toggle { padding-block: .23rem; line-height: 1; }
+.search-toggle { padding-block: .23rem; border-width: 2px; line-height: 1; }
 .nav-toggle svg, .search-icon { width: 1.2rem; height: 1.2rem; display: block; }
 .search-icon { display: none; }
 .search-toggle:hover, .nav-toggle:hover, .search-close:hover {
@@ -281,10 +281,12 @@ strong, dt, th { color: var(--text); }
   transition: transform .08s ease, box-shadow .08s ease;
 }
 .start-links .primary-link { box-shadow: 0 5px 0 oklch(55% 0.14 72); }
+.search-toggle { box-shadow: 0 7px 0 var(--line); }
 .start-links a:active, .search-toggle:active, .nav-toggle:active {
   transform: translateY(5px);
   box-shadow: 0 0 0 transparent;
 }
+.search-toggle:active { transform: translateY(7px); }
 @media (prefers-reduced-motion: reduce) {
   .start-links a, .search-toggle, .nav-toggle { transition: none; }
 }
