@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Install, update, back up and troubleshoot Bonghos on Linux and Windows.">
+  <meta name="description" content="Install Bonghos, manage game servers, protect your account and troubleshoot the panel on Linux and Windows.">
   <meta name="color-scheme" content="dark">
-  <title>Install and maintain Bonghos</title>
+  <title>Bonghos documentation</title>
   <link rel="icon" href="./bonghos-icon.png" type="image/png">
   <script>document.documentElement.classList.add("fonts-loading"); setTimeout(() => document.documentElement.classList.remove("fonts-loading", "splash-fading"), 6500);</script>
   <link rel="stylesheet" href="./guide.css">
@@ -45,24 +45,73 @@
 
   <div class="layout">
     <aside class="sidebar">
-      <nav id="guide-nav" aria-label="On this page">
-        <p>On this page</p>
-        <a href="#before-you-start">Before you start</a>
-        <a href="#install-linux">Install on Linux</a>
-        <a href="#install-windows">Install on Windows</a>
-        <a href="#open-the-panel">Open the panel</a>
-        <a href="#create-a-server">Create a server</a>
+      <nav id="guide-nav" aria-label="Documentation">
+        <p>Getting started</p>
+        <div class="nav-group">
+          <a href="#quickstart">Quickstart</a>
+          <div id="quickstart-links" class="subtabs">
+            <a href="#before-you-start">Before you start</a>
+            <a href="#install-linux">Install on Linux</a>
+            <a href="#install-windows">Install on Windows</a>
+            <a href="#open-the-panel">Open the panel</a>
+            <a href="#create-a-server">Create a server</a>
+          </div>
+        </div>
+        <a href="#panel-guide">Panel guide</a>
+        <p>Maintenance</p>
         <a href="#update">Update Bonghos</a>
         <a href="#backup-and-recovery">Back up, move and recover</a>
         <a href="#uninstall">Uninstall</a>
         <a href="#troubleshooting">Troubleshooting</a>
+        <p>Manage</p>
+        <a href="#servers">Servers</a>
+        <a href="#overview">Overview</a>
+        <a href="#console">Console</a>
+        <a href="#performance">Performance</a>
+        <a href="#players">Players</a>
+        <a href="#files">Files</a>
+        <a href="#configuration">Configuration</a>
+        <div class="nav-group">
+          <a href="#backups">Backups</a>
+          <div id="backups-links" class="subtabs">
+            <a href="#backups-create-and-check-an-archive">Create and check</a>
+            <a href="#backups-restore-a-previous-save">Restore a save</a>
+          </div>
+        </div>
+        <a href="#schedules">Schedules</a>
+        <p>System</p>
+        <a href="#activity">Activity</a>
+        <a href="#users">Users</a>
+        <div class="nav-group">
+          <a href="#settings">Settings</a>
+          <div id="settings-links" class="subtabs">
+            <a href="#settings-playit">Playit.gg</a>
+            <a href="#settings-bots">Notification bots</a>
+            <a href="#settings-login">Login protection</a>
+            <a href="#settings-bonghos-controls-and-about">Panel controls</a>
+          </div>
+        </div>
+        <p>Account</p>
+        <a href="#account">Account access</a>
+        <div class="nav-group">
+          <a href="#security">Security</a>
+          <div id="security-links" class="subtabs">
+            <a href="#security-totp">Authenticator (TOTP)</a>
+            <a href="#security-passkeys">Passkeys</a>
+            <a href="#security-recovery">Recovery codes</a>
+            <a href="#security-change">Change credentials</a>
+            <a href="#security-locked-out">Locked out</a>
+            <a href="#security-protection">Account protection</a>
+          </div>
+        </div>
+        <a href="#appearance">Appearance</a>
       </nav>
     </aside>
 
     <main id="main">
-      <header class="intro">
-        <h1>Install and maintain Bonghos</h1>
-        <p>Set up your game servers, keep Bonghos up to date, and protect your worlds and settings.</p>
+      <header class="intro" id="quickstart">
+        <h1>Bonghos documentation</h1>
+        <p>Choose your host’s operating system, <a href="#open-the-panel">open the panel</a> and <a href="#create-a-server">create your first game server</a>. Already installed? Explore the <a href="#panel-guide">panel guide</a>.</p>
         <div class="start-links">
           <a class="primary-link" href="#install-linux"><svg class="platform-icon" aria-hidden="true"><use href="#icon-linux"></use></svg>Install on Linux</a>
           <a class="primary-link" href="#install-windows"><svg class="platform-icon" aria-hidden="true"><use href="#icon-windows"></use></svg>Install on Windows</a>
@@ -139,11 +188,11 @@
 
       <section id="open-the-panel" aria-labelledby="panel-title">
         <h2 id="panel-title">Open the panel</h2>
-        <p>On the Bonghos host, open <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a> and sign in. For remote administration over SSH, run this on your own computer with the host’s SSH login.</p>
+        <p>On the Bonghos host, open <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a> and sign in with your password and a fresh <a href="#security-totp">authenticator code</a>. For remote administration over SSH, run this on your own computer with the host’s SSH login.</p>
         <div class="code-block"><pre><code>ssh -N -L 18080:127.0.0.1:8080 user@your-server</code></pre></div>
         <p>Leave SSH connected and open <a href="http://127.0.0.1:18080">http://127.0.0.1:18080</a> on that computer. Give players the game address and port. Keep the administration port private.</p>
-        <p>Passkeys work with a supported browser on localhost or on an HTTPS panel address. For a LAN hostname or IP address, configure HTTPS before enrolling a passkey there. <a href="https://github.com/Chansovisoth/Bonghos/blob/main/source/docs/TECHNICAL.md#https-proxy-and-session-settings">HTTPS proxy settings</a></p>
-        <p>Use <strong>System → Settings → Bonghos controls</strong> as the Owner. <strong>Restart Web UI</strong> leaves game supervisors running. <strong>Restart</strong> stops and brings back the running games. <strong>Shutdown</strong> stops Bonghos and its games.</p>
+        <p><a href="#security-passkeys">Passkeys and security keys</a> work with a supported browser on localhost or on an HTTPS panel address. For a LAN hostname or IP address, configure HTTPS before enrolling a passkey there. <a href="https://github.com/Chansovisoth/Bonghos/blob/main/source/docs/TECHNICAL.md#https-proxy-and-session-settings">HTTPS proxy settings</a></p>
+        <p>Open <a href="#servers">Servers</a> to select a game or <a href="#create-a-server">create your first server</a>. Owners can manage the panel itself under <a href="#settings-bonghos-controls-and-about">System → Settings → Bonghos controls</a>.</p>
       </section>
 
       <section id="create-a-server" aria-labelledby="server-title">
@@ -165,8 +214,20 @@
         <ol>
           <li>Select <strong>Minecraft Java Vanilla</strong> and <strong>Download from Minecraft</strong>. Choose a release and name the server.</li>
           <li>Check the Java runtime, memory and port. Review and accept the Minecraft EULA when prompted.</li>
-          <li>Press <strong>Start</strong>. Use <strong>Console</strong> to follow startup, then join using the game address and port.</li>
+          <li>Press <strong>Start</strong>. Use <a href="#console">Console</a> to follow startup, then find the game address and port in <a href="#overview">Overview</a>.</li>
         </ol>
+      </section>
+
+      <section id="panel-guide" aria-labelledby="guide-title">
+        <h2 id="guide-title">Panel guide</h2>
+        <p>Start in <a href="#servers">Servers</a> and open a server card to unlock the <strong>Manage</strong> pages. Each browser tab has its own selection. Check the server name before sending a command or editing files.</p>
+        <dl class="requirements">
+          <div><dt>Run a game</dt><dd>Check <a href="#overview">Overview</a>, follow startup in <a href="#console">Console</a>, investigate lag in <a href="#performance">Performance</a> or manage <a href="#players">Players</a>.</dd></div>
+          <div><dt>Make changes</dt><dd>Edit <a href="#files">Files</a> or <a href="#configuration">Configuration</a>, protect saves with <a href="#backups">Backups</a> and automate tasks with <a href="#schedules">Schedules</a>.</dd></div>
+          <div><dt>Manage the panel</dt><dd>Review <a href="#activity">Activity</a>, invite <a href="#users">Users</a> or open <a href="#settings">Settings</a> for tunnels, notifications and panel controls.</dd></div>
+          <div><dt>Your account</dt><dd>Manage sign-in methods in <a href="#security">Security</a>, change <a href="#appearance">Appearance</a> or see why only <a href="#account">Account</a> is available.</dd></div>
+        </dl>
+        <p>Your role controls which pages and actions you see. For example, a Viewer can read the console by default. Sending commands requires a separate permission.</p>
       </section>
 
       <section id="update" aria-labelledby="update-title">
@@ -191,7 +252,7 @@
       <section id="backup-and-recovery" aria-labelledby="backup-title">
         <h2 id="backup-title">Back up, move and recover</h2>
         <h3>Protect a game</h3>
-        <p>Stop the game for a consistent copy. In <strong>Backups</strong>, create and verify a full backup. Keep a copy off the host. To test a restore, use a separate destination and stop that destination before restoring.</p>
+        <p>Stop the game for a consistent copy. In <a href="#backups">Backups</a>, create a <strong>Server backup</strong>, run <strong>Check</strong> and download a copy to keep off the host. The panel’s <strong>Restore</strong> action replaces data on the associated server. Check the server name and scope before confirming.</p>
         <h3>Protect the whole installation</h3>
         <p>Stop the games, panel and optional Playit agent before copying the data folder and any linked game folders. Preserve permissions and keep these files private.</p>
         <dl class="file-list">
@@ -223,7 +284,7 @@
         <dl class="requirements">
           <div><dt>Panel won’t open</dt><dd>On the host, check <code>bonghos web status</code> or <code>.\bonghos.exe web status</code>. If you use an SSH tunnel, keep it running and visit the forwarded local port.</dd></div>
           <div><dt>Linux command missing</dt><dd>Use <code>~/bonghos/system/bin/bonghos</code> directly, or run <code>./setup.sh --repair</code> for the correct home. Check that <code>~/.local/bin</code> is on your PATH.</dd></div>
-          <div><dt>Login or game authorization fails</dt><dd>For a Bonghos login, check the clocks on the host and your phone, then try a fresh authenticator code or an unused recovery code. If Hytale reports an expired device request, start a fresh request in Bonghos and approve the newest code.</dd></div>
+          <div><dt>Login or game authorization fails</dt><dd>For a Bonghos login, check the clocks on the host and your phone, then try a fresh authenticator code or an unused recovery code. See <a href="#security-locked-out">account recovery</a> if you’re locked out. If Hytale reports an expired device request, start a fresh request in Bonghos and approve the newest code.</dd></div>
           <div><dt>Game stops during startup</dt><dd>Open its <strong>Console</strong> and find the first error. Check the required runtime, memory, game files and port.</dd></div>
           <div><dt>Update can’t pull source</dt><dd>Check that the installer checkout is clean, on a branch and has an upstream. To switch versions from a release tag, use the fresh-source update above.</dd></div>
         </dl>
@@ -233,11 +294,256 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         <p>For help, include the Bonghos version, OS and a short error excerpt with secrets removed. <a href="https://github.com/Chansovisoth/Bonghos/issues/new/choose">Get help on GitHub</a></p>
       </section>
 
+      <article id="servers">
+        <h1>Servers</h1>
+        <p>Choose which game to manage. Each card shows its name, game version, status and player count. Use the game tabs, search or filters to find a running server or one stored in an external folder.</p>
+        <h2>Open or switch servers</h2>
+        <p>Select a card to open its <a href="#overview">Overview</a>. Click the selected server name in the sidebar to return to the list. Switching servers leaves running games online. To add another game, choose <a href="#create-a-server">Create Server</a>.</p>
+        <h2>Manage game files on another drive</h2>
+        <p>Use <strong>Link directory</strong> to register a host folder containing server folders. Use <strong>Rescan</strong> after adding projects there. If a card says <strong>Folder unavailable</strong>, check the drive mount and folder permissions before starting the game.</p>
+        <p><strong>Unlink</strong> detaches the directory and keeps its files, settings and backup history. Relink it to use those projects again. For bulk operations, choose <strong>Select</strong>, check the target servers and review the selection before choosing <strong>Move</strong> or <strong>Delete</strong>. Press Escape to leave selection mode.</p>
+        <h2>Update a game</h2>
+        <p>Make a <a href="#backups">Server backup</a> first. Where available, open the card menu and choose <strong>Update</strong>. For Minecraft Java and Terraria, choose the source, select <strong>Next</strong> and review the prepared changes before applying them. For Hytale, download the update and confirm the restart when ready. Follow startup in <a href="#console">Console</a>.</p>
+        <p>For the management panel itself, follow <a href="#update">Update Bonghos</a>.</p>
+      </article>
+
+      <article id="overview">
+        <h1>Overview</h1>
+        <p>Check whether the selected game is running, how long it has been up and who is online. Use <strong>Start</strong>, <strong>Stop</strong> or <strong>Restart</strong> here. If startup stalls, follow the messages in <a href="#console">Console</a>.</p>
+        <p>Use <strong>Stop</strong> for a normal shutdown so the game can save. If the process is stuck, <strong>Force stop</strong> ends it immediately and can lose unsaved progress.</p>
+        <h2>Find the join address</h2>
+        <p>Look under <strong>Project</strong>. For players on the same network, copy the LAN IP and give them the game port. If the address says <strong>Local only</strong>, it works on the host alone. For a configured tunnel, copy the public or Playit address. See <a href="#settings-playit">Playit.gg</a> to set up remote access for players.</p>
+        <p>Select the port’s edit control to open <a href="#configuration">Configuration</a>. If you change it, check the target of any tunnel and give players the updated address.</p>
+        <h2>Investigate a change</h2>
+        <p>Read <strong>Recent activity</strong> around the time of a restart. Check the crash and reboot policies, last backup and next schedule under <strong>Project</strong>. Open <strong>Players online</strong> for the <a href="#players">roster</a> or select a resource card to inspect its trend in <a href="#performance">Performance</a>.</p>
+      </article>
+
+      <article id="console">
+        <h1>Console</h1>
+        <p>Follow the game’s live output, review recent lines and send commands to the selected server. For changes made by panel users, see <a href="#activity">Activity</a>.</p>
+        <h2>Find a startup error</h2>
+        <ol>
+          <li>Choose <strong>Errors only</strong> or <strong>Warnings only</strong>. Use <strong>Search buffer</strong> to find a mod name, file or port.</li>
+          <li>Choose <strong>Pause</strong> to stop automatic scrolling while the game continues. Switch to <strong>All lines</strong> and clear the search to read the context around the first error. Turn on <strong>Wrap text</strong> for long lines.</li>
+          <li>Select <strong>Resume</strong> to follow new output. <strong>Clear</strong> empties the panel’s buffer. Saved game logs remain on disk.</li>
+        </ol>
+        <aside class="note"><strong>Sharing logs</strong><p><strong>Copy</strong> copies the whole buffer, including lines hidden by filters. Paste it into a private editor and remove secrets and personal details before sharing an excerpt.</p></aside>
+        <h2>Send a game command</h2>
+        <p>Once the server is running, enter a command and press Enter. For example, use <code>list</code> on Minecraft Java to see connected players. Use the up and down arrows to recall commands. Quick command buttons send their commands immediately.</p>
+        <p>If the field says <strong>Read-only console</strong>, ask an Owner to review <strong>Use console</strong> under <a href="#users">Role permissions</a>. This grants access to game and plugin commands.</p>
+      </article>
+
+      <article id="performance">
+        <h1>Performance</h1>
+        <p>Compare the selected server with the machine running it. Charts show the last hour of available samples. Use <strong>Update interval</strong> to change how often live readings refresh. When players report lag, compare CPU and memory around the same time.</p>
+        <h2>Read the graphs</h2>
+        <dl class="requirements">
+          <div><dt>CPU</dt><dd>Machine CPU averages all logical CPUs. For the server process, 100% represents one fully occupied core. Check <strong>Logical CPUs</strong> for a busy core even when the average looks low.</dd></div>
+          <div><dt>Memory</dt><dd>Resident memory (RSS) is the physical memory the process uses. For Java, this includes the heap and other allocations. Compare it with available host memory before changing <a href="#configuration">JVM memory</a>.</dd></div>
+          <div><dt>Storage</dt><dd>Machine filesystem capacity refers to the drive containing the Bonghos home folder. Use the Bonghos breakdown to see how much space servers and backups use. Check a separately mounted game drive on the host.</dd></div>
+        </dl>
+        <h2>Check the host connection</h2>
+        <p><strong>Internet</strong> reports DNS, connection and HTTPS timing from the host. Reliability counts successes in the last ten checks. An individual player’s route to the server can differ.</p>
+        <p>For an estimate of upload and download speed, select <strong>Test → Run test</strong>. This requires the speed test permission and transfers about 14 MB through Cloudflare. Pick a quiet time because the test can slow active games.</p>
+      </article>
+
+      <article id="players">
+        <h1>Players</h1>
+        <p>Find current and recent players for one game. <strong>Online</strong> counts current connections. <strong>Observed</strong> counts players Bonghos has seen. First seen, last seen and playtime reflect the history available to Bonghos.</p>
+        <h2>Find a player</h2>
+        <p>Search by name or, for Hytale, UUID. Filter to <strong>Online only</strong> to find someone currently connected, or sort by last seen or playtime. Where supported, badges show operator (OP), whitelist (WL) and ban status.</p>
+        <h2>Manage access to the game</h2>
+        <ul>
+          <li><strong>Minecraft Java and Hytale.</strong> Use a player’s row or <strong>Manage player</strong> to ban, whitelist or grant operator access. To reverse a change, use <strong>Unban</strong>, <strong>Unwhitelist</strong> or <strong>Deop</strong>. For a new Hytale player, use their UUID when granting OP or editing access while the server is stopped.</li>
+          <li><strong>Terraria.</strong> Select an online character to kick or ban them. Offline characters remain available for history.</li>
+          <li><strong>Minecraft Bedrock.</strong> Use the roster to check connections. Manage access through the game’s supported commands and settings.</li>
+        </ul>
+        <p><strong>Kick</strong> disconnects a player. <strong>Ban</strong> blocks a return. Operator privileges apply inside the game. To grant access to the Bonghos panel, invite the person through <a href="#users">Users</a>.</p>
+      </article>
+
+      <article id="files">
+        <h1>Files</h1>
+        <p>Browse the selected project’s folders, edit text files, preview images and download individual files. Check the server name and folder path before uploading or saving.</p>
+        <h2>Edit a file</h2>
+        <ol>
+          <li>Make a <a href="#backups">backup</a> before replacing game files. Stop the game if it writes to the same file while running.</li>
+          <li>Navigate to the folder and open the text file. For common game properties, <a href="#configuration">Configuration</a> provides labeled fields.</li>
+          <li>Edit the text and choose <strong>Save</strong>. <strong>Download</strong> retrieves the saved version. Start the game again and check <a href="#console">Console</a> for errors.</li>
+        </ol>
+        <h2>Organize a project</h2>
+        <p>Inside a writable project, choose <strong>New folder</strong>, <strong>New file</strong> or <strong>Upload</strong>. Open an entry’s actions to rename, move or delete it. For a second copy of a file, choose <strong>Copy</strong> and select the destination. Use <strong>Select</strong> for several entries.</p>
+      </article>
+
+      <article id="configuration">
+        <h1>Configuration</h1>
+        <p>Change the selected game’s startup options, network settings and behavior after a crash or host reboot. The available fields depend on the game and your permissions.</p>
+        <h2>Change the game port</h2>
+        <ol>
+          <li>Open the port from <a href="#overview">Overview</a> or find it under <strong>server.properties</strong> for Minecraft or <strong>Configuration files</strong> for Hytale and Terraria.</li>
+          <li>Choose a free port for the game’s protocol. Check additional listeners such as Bedrock’s IPv6 port. Choose <strong>Save changes</strong>, or <strong>Discard</strong> to undo pending edits.</li>
+          <li>Restart when prompted, check the new port in Overview and update any <a href="#settings-playit">tunnel</a> that points to the old one.</li>
+        </ol>
+        <h2>Java and game files</h2>
+        <p>Under <strong>Startup</strong>, check the Java installation and any selected startup script. <strong>JVM memory</strong> controls the initial heap (<code>-Xms</code>) and maximum heap (<code>-Xmx</code>). If the fields are read-only, follow the detected source to edit the file that supplies them.</p>
+        <p>For Hytale, open <strong>Manage mods</strong> to work with the mods folder. Server Discovery links the project to its listing. Complete the game’s own sign-in separately when prompted in Overview or Console.</p>
+        <h2>Automation</h2>
+        <p><strong>After a crash</strong> chooses whether to restart or stay stopped. <strong>Resume after host reboots</strong> brings back a game that was running before the reboot. For a restart at a specific time, use <a href="#schedules">Schedules</a>.</p>
+      </article>
+
+      <article id="backups">
+        <h1>Backups</h1>
+        <p>Save a game before changing its software, settings or world. Open <strong>Backup</strong> from a server card for that project alone, or find its name in the grouped Backups list.</p>
+        <div class="topic">
+          <h2 id="backups-create-and-check-an-archive">Create and check an archive</h2>
+          <ol>
+            <li>Stop the game for a consistent copy. Choose <strong>Backup</strong> beside the correct server.</li>
+            <li>Choose <strong>Server backup</strong> for the whole project, <strong>World backup</strong> for world data or <strong>Config backup</strong> for settings. Review the files in the preview and select <strong>Create</strong>. Available scopes vary by game.</li>
+            <li>When the job finishes, select <strong>Check</strong> to verify integrity. Use <strong>Protect</strong> to guard against deletion and <strong>Download</strong> to keep a copy off the host.</li>
+          </ol>
+        </div>
+        <div class="topic">
+          <h2 id="backups-restore-a-previous-save">Restore a previous save</h2>
+          <p>Stop the target server and confirm the server name, archive date and backup type. Choose <strong>Restore</strong> and review the scope. A world-only restore replaces the world data. A full restore can also replace software and configuration.</p>
+          <p>Bonghos creates an emergency backup before replacing files. Wait for completion, start the game and check that the expected world loads. For panel accounts, settings and secrets, follow <a href="#backup-and-recovery">Back up, move and recover</a>.</p>
+        </div>
+      </article>
+
+      <article id="schedules">
+        <h1>Schedules</h1>
+        <p>Run a server task once or on a repeating schedule. Available actions include starting, stopping or restarting a game, sending a command or broadcast, saving a world and creating a backup.</p>
+        <h2>Schedule a daily backup</h2>
+        <ol>
+          <li>Find the server and select <strong>Schedule</strong>. Give the task a name, choose <strong>Daily</strong> and set the time and timezone.</li>
+          <li>Choose <strong>Create backup</strong> and select the backup type. For Terraria, make sure the game will be stopped at that time.</li>
+          <li>Review <strong>Run behavior</strong>. Decide what to do if a run was missed or the task conflicts with another operation. Check that the schedule is enabled, then save it.</li>
+          <li>Check <strong>Next run</strong>. After that time, check <strong>Last result</strong> and find the archive in <a href="#backups">Backups</a>.</li>
+        </ol>
+        <p>Filter for failed or skipped runs to investigate missed work. Use <strong>Edit</strong> to adjust timing, or <strong>Duplicate</strong> to start from an existing task. <strong>Run now</strong> executes the action immediately, including a stop or restart.</p>
+      </article>
+
+      <article id="activity">
+        <h1>Activity</h1>
+        <p>Use the audit trail to find who changed something in Bonghos and when. Each entry shows the user, action, target and any recorded detail.</p>
+        <h2>Trace a change</h2>
+        <p>Search for a username or target, then choose <strong>Security only</strong> for account events or <strong>Server management only</strong> for operations on games. Sort by oldest first to reconstruct the sequence. Choose <strong>My activity only</strong> to review your own actions.</p>
+        <p>For example, if a game stopped unexpectedly, look for a stop or restart around that time. Check <a href="#schedules">Schedules</a> for an automated run and <a href="#console">Console</a> for the game’s shutdown messages.</p>
+      </article>
+
+      <article id="users">
+        <h1>Users</h1>
+        <p>Manage who can sign in to the panel and what they can do. People who only join a game need its address and any game-specific access. Manage those players in <a href="#players">Players</a>.</p>
+        <h2>Invite someone</h2>
+        <ol>
+          <li>Choose <strong>Invite user</strong>, select an available role and choose <strong>Create invite</strong>. Share the link privately. It works once and expires after 72 hours.</li>
+          <li>The recipient opens the link, chooses their username and password, enrolls an authenticator and saves their <a href="#security-recovery">recovery codes</a>.</li>
+          <li>Find the new account by username. Check its role and status. Use <strong>Role</strong> to change one person’s access.</li>
+        </ol>
+        <h2>Review role permissions</h2>
+        <p>With the default permissions, a <strong>Viewer</strong> can monitor servers, see players and read the console. A <strong>Member</strong> can see players and start, stop or restart games. An <strong>Admin</strong> can also manage players and create backups. An <strong>Owner</strong> has full control.</p>
+        <p>Open <strong>Role permissions</strong> to check your installation’s actual grants. Review the prerequisites, then choose <strong>Save permissions</strong> for the selected role. Changes apply to everyone with that role. For example, <strong>Use console</strong> allows unrestricted game commands, while <strong>View console</strong> allows reading output.</p>
+        <h2>End access</h2>
+        <p><strong>Revoke sessions</strong> signs the user out. <strong>Disable</strong> also prevents sign-in until you enable the account again. Delegated managers can act on lower roles. Bonghos protects the last active Owner against removal, disabling or demotion.</p>
+      </article>
+
+      <article id="settings">
+        <h1>Settings</h1>
+        <p>Manage services shared by the installation. The sections you see depend on your role. For one game’s options, open <a href="#configuration">Configuration</a>. For your own password or passkeys, open <a href="#security">Security</a>.</p>
+        <div class="topic">
+          <h2 id="settings-playit">Playit.gg</h2>
+          <p>Use a tunnel to give players a public address for a game. Keep the panel’s administration port private.</p>
+          <ol>
+            <li>Open the Playit.gg editor. If the agent is missing, use the installation guide shown there. Choose <strong>Set up guest</strong> or <strong>Link Playit account</strong> and approve the agent when prompted.</li>
+            <li>For a Bonghos-managed agent, choose <strong>Add tunnel</strong>, give it a name and assign the game server. Check the local port and protocol against the game’s settings.</li>
+            <li>Start the game, confirm the agent is online and check the tunnel status. Copy the public address from the tunnel or <a href="#overview">Overview</a>. If forwarding is paused or mismatched, check the assigned target.</li>
+          </ol>
+        </div>
+        <div class="topic">
+          <h2 id="settings-bots">Discord and Telegram bots</h2>
+          <ol>
+            <li>Under <strong>Bots</strong>, choose <strong>Add bot</strong>. Enter a name, provider and bot token. Choose default notifications and save the bot.</li>
+            <li>Invite the bot and run <code>/bonghos</code> in the intended Discord channel or Telegram chat or topic. In the bot editor, check the destination name and choose <strong>Approve destination</strong> if prompted.</li>
+            <li>Assign a game server to the destination. Choose which start, stop, join and leave events to send. Enable the bot and the route, then use <strong>Send test</strong> and check the receiving channel.</li>
+          </ol>
+        </div>
+        <div class="topic">
+          <h2 id="settings-login">Login protection</h2>
+          <p>The Owner can enable Cloudflare Turnstile for panel sign-ins. Open <strong>Login protection</strong>, edit the site key and secret key, then enable the check. Keep the current session open and test sign-in in a private window. Each user still manages their sign-in methods under <a href="#security">Account → Security</a>.</p>
+        </div>
+        <div class="topic">
+          <h2 id="settings-bonghos-controls-and-about">Bonghos controls and About</h2>
+          <p>As Owner, choose <strong>Restart Web UI</strong> to restart the panel while game supervisors continue running. <strong>Restart</strong> also stops and brings back running games. <strong>Shutdown</strong> stops Bonghos and its games.</p>
+          <p>Check <strong>About</strong> for the installed version. With host access, you can also check the listening address and service status when <a href="#troubleshooting">troubleshooting</a>.</p>
+        </div>
+      </article>
+
+      <article id="account">
+        <h1>Account</h1>
+        <p>If you see <strong>No primary workspace assigned</strong>, your role currently has no server or system pages. You can still open <a href="#security">Account security</a> and <a href="#appearance">Appearance</a>.</p>
+        <p>To request access, tell an Owner which task you need to perform. They can check your role under <a href="#users">Users</a>. If you already see <a href="#servers">Servers</a> but the Manage pages are disabled, select a game server first.</p>
+      </article>
+
+      <article id="security">
+        <h1>Security</h1>
+        <p>Open <strong>Account → Security</strong> to manage your sign-in methods. Every Bonghos account requires a password and an authenticator app. You can also <a href="#security-passkeys">register a passkey</a> on a phone, computer or FIDO2 security key.</p>
+        <p>Lost your phone? Use a <a href="#security-recovery">recovery code</a> or a registered passkey, then <a href="#security-change">replace your authenticator</a>. If you can’t sign in at all, see <a href="#security-locked-out">host recovery</a>.</p>
+        <div class="topic">
+          <h2 id="security-totp">Set up mandatory two-factor authentication</h2>
+          <ol>
+            <li>During Owner setup or invitation activation, choose a password of at least 10 characters.</li>
+            <li>Scan the QR code with an authenticator app. It generates a six-digit time-based one-time password (TOTP). Enter the current code to finish enrollment.</li>
+            <li>Save the eight recovery codes somewhere private that you can reach if you lose your phone. Bonghos shows the codes only when it generates them.</li>
+          </ol>
+          <p>To sign in with your password, enter your username and password, choose <strong>Continue</strong> and enter a fresh six-digit code. If you just used a code during setup, wait for the next one. Check the time on the phone and host if fresh codes fail.</p>
+        </div>
+        <div class="topic">
+          <h2 id="security-passkeys">Add a passkey or security key</h2>
+          <p>Use a WebAuthn-compatible browser on HTTPS or localhost. Open the panel at the hostname you normally use. A passkey registered on localhost belongs to that address. Register another one if you also use a different hostname.</p>
+          <ol>
+            <li>In <strong>Passkeys</strong>, select <strong>Add passkey</strong>. Give it a name you’ll recognize, such as “Office USB key”.</li>
+            <li>Enter your current password and a fresh authenticator code or unused recovery code. Choose <strong>Add passkey</strong> to open the browser prompt.</li>
+            <li>Choose this device, another device or a compatible USB or NFC security key. Complete the browser’s verification prompt. A hardware key must support storing a passkey and verifying its user.</li>
+            <li>Check the entry under <strong>Passkeys</strong>. Try <strong>Sign in with a passkey</strong> in a private window using the same hostname.</li>
+          </ol>
+          <p>Passkey sign-in skips the username, password and TOTP prompts. Your password and authenticator remain available. Review each passkey’s address and last use, rename it for clarity or remove a lost key after verifying your identity.</p>
+        </div>
+        <div class="topic">
+          <h2 id="security-recovery">Use or replace recovery codes</h2>
+          <p>Enter your username and password, choose <strong>Continue → Use a recovery code</strong> and enter one unused code. Each code works once. If you use a code to sign in, you’ll need another unused code or a registered passkey to verify an authenticator change.</p>
+          <p><strong>Recovery codes</strong> shows how many remain. Choose <strong>Replace codes</strong> if you lose the list or run low, or <strong>Generate codes</strong> if you have none. Replacing the set revokes every old code immediately. Save the new set before closing the dialog.</p>
+        </div>
+        <div class="topic">
+          <h2 id="security-change">Change a password or replace a phone</h2>
+          <p>Under <strong>Sign-in credentials</strong>, choose <strong>Change password</strong> or <strong>Change authenticator</strong>. Verify with your password and a fresh authenticator or recovery code, or choose <strong>Use passkey</strong> when offered. Both changes sign out your other sessions.</p>
+          <p>For a new phone, scan the replacement QR code and enter the code from the new app. The old authenticator works until the new code is confirmed. Save the new recovery codes because the previous set is revoked.</p>
+        </div>
+        <div class="topic">
+          <h2 id="security-locked-out">Recover a locked account on the host</h2>
+          <p>Try a registered passkey first. If you can’t sign in, the installation administrator can run the appropriate command on the host. Replace <code>USERNAME</code> with the panel username. In Windows PowerShell, run <code>.\bonghos.exe</code> from the installation folder in place of <code>bonghos</code>.</p>
+          <p>For a forgotten password, set a new one and revoke existing sessions. The authenticator, recovery codes and passkeys stay registered.</p>
+          <div class="code-block"><pre><code>bonghos user reset-password USERNAME</code></pre></div>
+          <p>If all sign-in methods are lost, use a full credential reset. Confirm the username, set a new password, enroll the new authenticator and save the new recovery codes.</p>
+          <aside class="note"><strong>Full reset</strong><p>This removes all passkeys, replaces the previous credentials, ends the account’s sessions and cancels outstanding invitations it issued.</p></aside>
+          <div class="code-block"><pre><code>bonghos user reset-credentials USERNAME</code></pre></div>
+        </div>
+        <div class="topic">
+          <h2 id="security-protection">Review account protection</h2>
+          <p>Choose <strong>Show yapping</strong> at the bottom of Security to expand <strong>Account protection</strong>. Check whether your current connection uses HTTPS and review the session information. Bonghos hashes passwords with Argon2id, temporarily limits repeated failed sign-ins and uses HttpOnly, SameSite session cookies and CSRF checks.</p>
+          <p>For installation-wide browser checks, see <a href="#settings-login">Login protection</a>. To report a security concern privately, follow the <a href="https://github.com/Chansovisoth/Bonghos/blob/main/.github/SECURITY.md">security policy</a>.</p>
+        </div>
+      </article>
+
+      <article id="appearance">
+        <h1>Appearance</h1>
+        <p>Open <strong>Account → Appearance → Theme</strong>. Choose <strong>System</strong> to follow your device’s color scheme, or choose <strong>Dark</strong> or <strong>Light</strong> to keep one theme.</p>
+        <p>The choice applies to this browser. If you use the panel on a phone and a computer, set the theme separately on each device.</p>
+      </article>
+
       <footer class="footer">
+        <a href="#panel-guide">Panel guide</a>
         <a href="https://icon-sets.iconify.design/fa-brands/linux/">Linux icon by Dave Gandy · CC BY 4.0</a>
         <a href="https://github.com/Chansovisoth/Bonghos/blob/main/source/docs/TECHNICAL.md">Technical reference</a>
         <a href="https://github.com/Chansovisoth/Bonghos/blob/main/.github/SECURITY.md">Security policy</a>
-        <a href="#main">Back to top</a>
+        <a class="back-to-top" href="#main">Back to top</a>
       </footer>
     </main>
   </div>

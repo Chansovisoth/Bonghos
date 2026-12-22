@@ -33,7 +33,8 @@ const nav = document.querySelector("#guide-nav");
 const sidebar = nav.closest(".sidebar");
 const navToggle = document.querySelector(".nav-toggle");
 const navLinks = [...nav.querySelectorAll("a")];
-const sections = [...document.querySelectorAll("main section[id]")];
+const sections = [...document.querySelectorAll("main > .intro, main > section[id]")];
+const guideTitle = document.title;
 const searchToggle = document.querySelector(".search-toggle");
 const dialog = document.querySelector(".search-dialog");
 const search = document.querySelector("#search-query");
@@ -65,9 +66,9 @@ document.addEventListener("click", (event) => {
   }, pressTime);
 }, true);
 
-for (const heading of document.querySelectorAll("main section h2, main section h3")) {
-  const section = heading.closest("section");
-  if (heading.tagName === "H2") {
+for (const heading of document.querySelectorAll("main section :is(h2, h3), main article :is(h1, h2)")) {
+  const section = heading.closest("section, article");
+  if (heading === section.firstElementChild) {
     heading.dataset.linkTarget = section.id;
   } else {
     const slug = heading.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -89,9 +90,31 @@ for (const heading of document.querySelectorAll("main section h2, main section h
   heading.append(link);
 }
 
+function expandGroup(group, expanded) {
+  group.querySelector("button").setAttribute("aria-expanded", String(expanded));
+  group.querySelector(".subtabs").hidden = !expanded;
+}
+
+for (const group of nav.querySelectorAll(".nav-group")) {
+  const parent = group.querySelector("a");
+  const children = group.querySelector(".subtabs");
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.setAttribute("aria-label", parent.textContent + " topics");
+  toggle.setAttribute("aria-controls", children.id);
+  toggle.addEventListener("click", () => {
+    expandGroup(group, children.hidden);
+    if (!children.hidden) revealNavItem(parent);
+  });
+  parent.addEventListener("click", () => expandGroup(group, true));
+  parent.after(toggle);
+  expandGroup(group, parent.hash === "#quickstart");
+}
+
 function showContents(open) {
   navToggle.setAttribute("aria-expanded", String(open));
   sidebar.classList.toggle("is-open", open);
+  if (open) revealNavItem(nav.querySelector("[aria-current]"));
 }
 
 navToggle.addEventListener("click", () => showContents(!sidebar.classList.contains("is-open")));
@@ -100,14 +123,42 @@ nav.addEventListener("click", (event) => {
 });
 
 let scrollFrame = null;
+let currentArticle = null;
+let currentTopic = null;
+function updatePage() {
+  const target = document.getElementById(location.hash.slice(1));
+  currentArticle = target?.closest("article");
+  currentTopic = target?.closest(".topic")?.querySelector("h2");
+  document.title = currentArticle ? currentArticle.querySelector("h1").textContent + " · " + guideTitle : guideTitle;
+  for (const link of document.querySelectorAll(".skip-link, .back-to-top")) {
+    link.hash = currentArticle?.id ?? "main";
+  }
+  scheduleSectionUpdate();
+}
+
+function revealNavItem(link) {
+  if (!link) return;
+  const bounds = nav.getBoundingClientRect();
+  const group = link.closest(".nav-group")?.getBoundingClientRect();
+  const row = group && group.height <= bounds.height ? group : link.getBoundingClientRect();
+  if (row.bottom > bounds.bottom) nav.scrollTop += row.bottom - bounds.bottom;
+  if (row.top < bounds.top) nav.scrollTop -= bounds.top - row.top;
+}
+
 function updateCurrentSection() {
   scrollFrame = null;
   const headerBottom = document.querySelector(".topbar").getBoundingClientRect().bottom;
-  const current = sections.findLast((section) => section.getBoundingClientRect().top <= headerBottom + 40);
-  for (const link of navLinks) {
-    if (link.hash === "#" + current?.id) link.setAttribute("aria-current", "location");
-    else link.removeAttribute("aria-current");
-  }
+  const current = currentTopic ?? currentArticle
+    ?? sections.findLast((section) => section.getBoundingClientRect().top <= headerBottom + 40)
+    ?? sections[0];
+  const active = navLinks.find((link) => link.hash === "#" + current?.id);
+  const previous = nav.querySelector("[aria-current]");
+  if (active === previous) return;
+  previous?.removeAttribute("aria-current");
+  active?.setAttribute("aria-current", "location");
+  const group = active?.closest(".nav-group");
+  if (group) expandGroup(group, true);
+  revealNavItem(active);
 }
 
 function scheduleSectionUpdate() {
@@ -116,7 +167,8 @@ function scheduleSectionUpdate() {
 
 document.addEventListener("scroll", scheduleSectionUpdate, { passive: true });
 window.addEventListener("resize", scheduleSectionUpdate);
-scheduleSectionUpdate();
+window.addEventListener("hashchange", updatePage);
+updatePage();
 
 async function copyText(code) {
   const value = code.textContent;
@@ -164,12 +216,17 @@ for (const block of document.querySelectorAll(".code-block")) {
   block.prepend(tools);
 }
 
-const pages = sections.map((section) => {
-  const title = section.querySelector("h2").textContent;
-  const excerpts = [...section.querySelectorAll("h3, p, dt, dd, li, td, pre")]
+const pages = navLinks.map((link) => {
+  const id = link.hash.slice(1);
+  const target = document.getElementById(id);
+  const section = target.closest(".topic") ?? target;
+  const parent = link.closest(".subtabs")?.parentElement.querySelector("a");
+  const title = parent ? parent.textContent + " · " + link.textContent : link.textContent;
+  const excerpts = [...section.querySelectorAll("h2, h3, p, dt, dd, li, th, td, pre, summary")]
+    .filter((element) => !element.closest(".topic") || section.classList.contains("topic"))
     .map((element) => element.textContent.replace(/\s+/g, " ").trim());
   return {
-    id: section.id,
+    id,
     title,
     excerpts,
     keywords: [title, ...excerpts].join(" ").toLowerCase(),

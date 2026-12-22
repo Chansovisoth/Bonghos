@@ -2,6 +2,15 @@
 
 The complete guide includes search, section navigation and copyable commands. For offline use, open `docs/index.html` in your browser from a checkout or an extracted source release. [Read the guide online](https://chansovisoth.github.io/Bonghos/)
 
+Expand **Quickstart** in the sidebar for requirements, installation, sign-in and your first game server. [Linux](https://chansovisoth.github.io/Bonghos/#install-linux) · [Windows](https://chansovisoth.github.io/Bonghos/#install-windows)
+
+## Panel guide
+
+- Choose a server and check its status, console, resource usage and players. [Manage a game](https://chansovisoth.github.io/Bonghos/#panel-guide)
+- Edit files, change startup settings, create backups and schedule tasks. [Configuration](https://chansovisoth.github.io/Bonghos/#configuration) · [Backups](https://chansovisoth.github.io/Bonghos/#backups) · [Schedules](https://chansovisoth.github.io/Bonghos/#schedules)
+- Invite people, review permissions and configure Playit.gg or notification bots. [Users](https://chansovisoth.github.io/Bonghos/#users) · [Settings](https://chansovisoth.github.io/Bonghos/#settings)
+- Set up mandatory TOTP, add a passkey or FIDO2 security key, and recover a locked account. [Security](https://chansovisoth.github.io/Bonghos/#security)
+
 ## Linux
 
 - [Quick installation](../README.md#linux) covers the guided installer and starting the panel.
