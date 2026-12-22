@@ -117,7 +117,7 @@ kbd, code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
   border-color: var(--accent);
   color: var(--accent);
 }
-kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(--line); border-radius: 3px; }
+kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 2px 0 var(--line); }
 .nav-toggle { display: none; }
 
 .layout {
