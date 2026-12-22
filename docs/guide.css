@@ -185,7 +185,7 @@ kbd, code, pre { font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", 
   font-size: 1.25rem;
   font-weight: 400;
 }
-.search-toggle { padding-block: .23rem; border-width: 2px; line-height: 1; }
+.search-toggle { padding-block: .23rem; line-height: 1; }
 .nav-toggle svg, .search-icon { width: 1.2rem; height: 1.2rem; display: block; }
 .search-icon { display: none; }
 .search-toggle:hover, .nav-toggle:hover, .search-close:hover {
@@ -281,16 +281,14 @@ strong, dt, th { color: var(--text); }
   transition: transform .08s ease, box-shadow .08s ease;
 }
 .start-links .primary-link { box-shadow: 0 5px 0 oklch(55% 0.14 72); }
-.search-toggle { box-shadow: 0 7px 0 var(--line); }
 .start-links a:active, .search-toggle:active, .search-toggle.is-shortcut-pressed, .nav-toggle:active {
   transform: translateY(5px);
   box-shadow: 0 0 0 transparent;
 }
-.search-toggle:active, .search-toggle.is-shortcut-pressed { transform: translateY(7px); }
 @media (prefers-reduced-motion: reduce) {
   .start-links a, .search-toggle, .nav-toggle { transition: none; }
 }
-main section { margin-block-start: clamp(2.4rem, 6vw, 4.05rem); padding-block-start: 1.55rem; border-top: 1px solid var(--line); }
+main section { margin-block-start: clamp(3.5rem, 8vw, 5.5rem); padding-block-start: 2rem; border-top: 1px solid var(--line); }
 
 code { font-size: .9em; overflow-wrap: anywhere; }
 :not(pre) > code { border: 1px solid var(--line); border-radius: .22rem; background: color-mix(in oklch, var(--surface) 65%, var(--line)); padding: .09em .25em; color: var(--text); }
@@ -378,7 +376,7 @@ tbody th { width: 28%; }
   overflow: auto;
   border: 2px solid var(--line);
   border-radius: 0;
-  box-shadow: 0 5px 0 var(--line);
+  box-shadow: 0 7px 0 var(--line);
   padding: 1.5rem;
   background: var(--background);
   color: var(--text);
