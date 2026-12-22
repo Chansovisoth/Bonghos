@@ -215,7 +215,7 @@ pre code { font-size: inherit; overflow-wrap: normal; }
   border-radius: 0;
   background: transparent;
 }
-.copy-button svg { width: 1.1rem; height: 1.1rem; }
+.copy-button svg { width: 1rem; height: 1rem; }
 .copy-button:hover { background: var(--surface); color: var(--accent); }
 .copy-button.is-copied { background: var(--accent); color: var(--code); }
 .code-tools + pre { padding-inline-end: 3rem; }
