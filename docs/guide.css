@@ -1,4 +1,12 @@
 @font-face {
+  font-family: "JetBrains Mono";
+  src: url("./fonts/jetbrains-mono.ttf") format("truetype");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "Jersey 10";
   src: url("./fonts/jersey-10.ttf") format("truetype");
   font-weight: 400;
@@ -55,7 +63,7 @@ a:hover { color: var(--accent-hover); }
 button, input { font: inherit; }
 button { cursor: pointer; }
 button, kbd { color: var(--text); }
-kbd, code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
+kbd, code, pre { font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", Consolas, monospace; }
 .icon-library { position: absolute; }
 .platform-icon { flex: none; width: 1.2em; height: 1.2em; }
 .platform-heading { display: flex; align-items: center; gap: .5em; }
@@ -126,7 +134,7 @@ kbd, code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
   font-size: 1.25rem;
   font-weight: 400;
 }
-.search-toggle { padding-block: .12rem; line-height: 1; }
+.search-toggle { padding-block: .23rem; line-height: 1; }
 .search-toggle:hover, .nav-toggle:hover, .search-close:hover {
   color: var(--accent);
 }

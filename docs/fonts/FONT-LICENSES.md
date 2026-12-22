@@ -1,5 +1,11 @@
 # Vendored Font Assets
 
+## JetBrains Mono
+
+- File: `jetbrains-mono.ttf`
+- Source: https://github.com/google/fonts/tree/main/ofl/jetbrainsmono
+- License: SIL Open Font License 1.1, in `JETBRAINS-MONO-OFL.txt`
+
 ## Jersey 10
 
 - File: `jersey-10.ttf`
