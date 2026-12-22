@@ -68,7 +68,7 @@ body { margin: 0; }
 .loader-label { font-family: "Jersey 10", sans-serif; font-size: 1.3rem; }
 @keyframes reveal-wordmark {
   from { clip-path: inset(0 100% 0 0); }
-  80% { clip-path: inset(0 22% 0 0); }
+  80% { clip-path: inset(0 16% 0 0); }
   to { clip-path: inset(0 16% 0 0); }
 }
 @keyframes fly-reveal {
