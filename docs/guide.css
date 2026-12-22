@@ -173,7 +173,9 @@ kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(
   border-radius: 0 .35rem .35rem 0;
   padding: .58rem .65rem;
   color: var(--muted);
-  font-size: .88rem;
+  font-family: "Jersey 10", sans-serif;
+  font-size: 1.2rem;
+  font-weight: 400;
   text-decoration: none;
 }
 #guide-nav a:hover, #guide-nav a[aria-current="location"] {
