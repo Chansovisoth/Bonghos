@@ -1,5 +1,12 @@
 # Vendored Font Assets
 
+## Jersey 10
+
+- File: `jersey-10.ttf`
+- Designer: Sarah Maura and the Jersey project contributors
+- Source: https://fonts.google.com/specimen/Jersey+10
+- License: SIL Open Font License 1.1, in `JERSEY-10-OFL.txt`
+
 ## Projekt Blackbird v2
 
 - File: `projekt-blackbird-v2.otf`

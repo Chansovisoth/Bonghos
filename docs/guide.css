@@ -1,4 +1,12 @@
 @font-face {
+  font-family: "Jersey 10";
+  src: url("./fonts/jersey-10.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "Projekt Blackbird";
   src: url("./fonts/projekt-blackbird-v2.otf") format("opentype");
   font-weight: 400;
@@ -113,8 +121,12 @@ kbd, code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
   font-size: .85rem;
   white-space: nowrap;
 }
+.search-toggle, .nav-toggle, .start-links a {
+  font-family: "Jersey 10", sans-serif;
+  font-size: 1.25rem;
+  font-weight: 400;
+}
 .search-toggle:hover, .nav-toggle:hover, .search-close:hover {
-  border-color: var(--accent);
   color: var(--accent);
 }
 kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 2px 0 var(--line); }
@@ -188,23 +200,23 @@ strong, dt, th { color: var(--text); }
   gap: .42rem;
   min-height: 2.65rem;
   padding: .43rem .82rem;
-  border: 1px solid var(--line);
+  border: 2px solid var(--line);
   border-radius: 0;
+  background: var(--surface);
   color: var(--text);
-  font-size: .9rem;
-  font-weight: 640;
+  font-size: 1.25rem;
+  font-weight: 400;
   text-decoration: none;
 }
-.start-links a:hover { border-color: var(--accent); }
 .start-links .primary-link { border-color: var(--accent); background: var(--accent); color: var(--code); }
 .start-links .primary-link:hover { background: var(--accent-hover); }
 .start-links a, .search-toggle, .nav-toggle {
-  box-shadow: 0 3px 0 var(--line);
+  box-shadow: 0 5px 0 var(--line);
   transition: transform .08s ease, box-shadow .08s ease;
 }
-.start-links .primary-link { box-shadow: 0 3px 0 oklch(55% 0.14 72); }
+.start-links .primary-link { box-shadow: 0 5px 0 oklch(55% 0.14 72); }
 .start-links a:active, .search-toggle:active, .nav-toggle:active {
-  transform: translateY(3px);
+  transform: translateY(5px);
   box-shadow: 0 0 0 transparent;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -336,7 +348,7 @@ tbody th { width: 28%; }
 }
 
 @media (max-width: 30rem) {
-  .start-links a { padding-inline: .45rem; font-size: .875rem; }
+  .start-links a { padding-inline: .45rem; font-size: 1.15rem; }
   .start-links .platform-icon { width: 1em; height: 1em; }
 }
 
