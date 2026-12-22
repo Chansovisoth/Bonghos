@@ -124,9 +124,9 @@ kbd, code, pre { font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", 
 }
 .brand-name { white-space: nowrap; }
 .brand-symbol { width: 1.05em; height: 1.05em; display: block; flex: 0 0 auto; }
-.top-link { color: var(--muted); font-family: "Jersey 10", sans-serif; font-size: 1.25rem; font-weight: 400; text-decoration: none; }
+.top-link { color: var(--muted); font-family: "Jersey 10", sans-serif; font-size: 1.4rem; font-weight: 400; text-decoration: none; }
 .github-link { display: inline-flex; align-items: center; gap: .4rem; }
-.github-link img { width: 1.25rem; height: 1.25rem; image-rendering: pixelated; }
+.github-link img { width: 1.4rem; height: 1.4rem; image-rendering: pixelated; }
 .search-toggle, .nav-toggle, .search-close {
   border: 1px solid var(--line);
   border-radius: 0;
@@ -170,8 +170,9 @@ kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(
   margin: 0 0 .6rem;
   padding-inline-start: .75rem;
   color: var(--text);
-  font-size: .83rem;
-  font-weight: 700;
+  font-family: "Jersey 10", sans-serif;
+  font-size: 1.3rem;
+  font-weight: 400;
 }
 #guide-nav a {
   display: block;
@@ -180,7 +181,7 @@ kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(
   padding: .58rem .65rem;
   color: var(--muted);
   font-family: "Jersey 10", sans-serif;
-  font-size: 1.2rem;
+  font-size: 1.35rem;
   font-weight: 400;
   text-decoration: none;
 }
