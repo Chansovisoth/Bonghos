@@ -131,7 +131,7 @@ function updateSearch() {
   if (query) {
     matches.sort((a, b) => Number(b.title.toLowerCase().includes(query)) - Number(a.title.toLowerCase().includes(query)));
   }
-  searchStatus.textContent = query ? `${matches.length} matching ${matches.length === 1 ? "section" : "sections"}` : "Browse sections or type a search.";
+  searchStatus.textContent = query ? `${matches.length} matching ${matches.length === 1 ? "section" : "sections"}` : "Browse sections or type a keyword";
   results.replaceChildren();
   for (const page of matches) {
     const li = document.createElement("li");

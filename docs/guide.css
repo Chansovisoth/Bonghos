@@ -292,7 +292,9 @@ tbody th { width: 28%; }
 .search-dialog::backdrop { background: rgb(12 9 6 / 75%); }
 .search-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .8rem; }
 .search-header h2 { margin: 0; font-size: 1.6rem; }
-.search-dialog input { width: 100%; padding: .5rem .7rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--code); color: var(--text); }
+.search-close { display: inline-grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 0; background: transparent; }
+.search-close svg { width: 1rem; height: 1rem; }
+.search-dialog input { width: 100%; padding: .5rem 0; border: 0; border-radius: 0; background: transparent; color: var(--text); }
 .search-status { font-size: .87rem; color: var(--muted); }
 .search-results { margin-block: 0; padding: 0; list-style: none; }
 .search-results a { display: block; border-radius: .4rem; padding: .5rem .6rem; text-decoration: none; }

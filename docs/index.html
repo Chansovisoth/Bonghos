@@ -242,9 +242,9 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
   </template>
 
   <dialog class="search-dialog" aria-labelledby="search-title">
-    <div class="search-header"><h2 id="search-title">Search docs</h2><button type="button" class="search-close">Close</button></div>
+    <div class="search-header"><h2 id="search-title">Search docs</h2><button type="button" class="search-close" aria-label="Close search" title="Close"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3l10 10M13 3 3 13"></path></svg></button></div>
     <label class="sr-only" for="search-query">Search terms</label>
-    <input id="search-query" type="search" autocomplete="off" placeholder="Try Windows, backups or SSH">
+    <input id="search-query" type="search" autocomplete="off" placeholder="Search">
     <p class="search-status" role="status"></p>
     <ul class="search-results"></ul>
   </dialog>
