@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.0-rc.6](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.6)
+
+- Published the next 0.3.0 release candidate for Linux and the native Windows preview. See RC5 below for the feature and upgrade notes.
+
 ## 0.3.0-rc.5
 
 - Added portable Linux and Windows builds, native Windows console validation, and backup progress.

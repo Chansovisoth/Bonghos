@@ -2,7 +2,7 @@
 
 Bonghos is a self-hosted control panel for game servers. Manage players, follow the live console, schedule restarts and restore backups from your browser.
 
-**[RC5](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.5)** runs Minecraft Java, Minecraft Bedrock, Hytale and Terraria side by side. It’s a prerelease. For the stable build, see [v0.2.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.2.0).
+**[RC6](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.6)** runs Minecraft Java, Minecraft Bedrock, Hytale and Terraria side by side. It’s a prerelease. For the stable build, see [v0.2.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.2.0).
 
 [Game setup](source/docs/RC4.md#add-a-game) · [Backups](source/docs/RC4.md#protect-your-saves) · [Updates](source/docs/RC4.md#update-bonghos) · [Troubleshooting](source/docs/RC4.md#troubleshooting)
 
@@ -51,7 +51,7 @@ Sign in and choose **Servers → Create Server**. [Pick a game](source/docs/RC4.
 
 ## About this checkout
 
-**Status: v0.3.0-rc.5** · [Offline guide](Tutorial.txt)
+**Status: v0.3.0-rc.6** · [Offline guide](Tutorial.txt)
 
 In **System → Settings**, the Owner can restart the Web UI while games stay online, restart Bonghos and the running games, or shut them down. The [terminal reference](source/docs/TECHNICAL.md#terminal-reference) covers background startup, service logs and per-game commands.
 
