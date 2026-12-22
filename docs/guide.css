@@ -118,9 +118,9 @@ kbd, code, pre { font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", 
 }
 .brand-name { white-space: nowrap; }
 .brand-symbol { width: 1.05em; height: 1.05em; display: block; flex: 0 0 auto; }
-.top-link { color: var(--muted); font-size: .91rem; text-decoration: none; }
+.top-link { color: var(--muted); font-family: "Jersey 10", sans-serif; font-size: 1.25rem; font-weight: 400; text-decoration: none; }
 .github-link { display: inline-flex; align-items: center; gap: .4rem; }
-.github-link svg { width: 1rem; height: 1rem; }
+.github-link img { width: 1.25rem; height: 1.25rem; image-rendering: pixelated; }
 .search-toggle, .nav-toggle, .search-close {
   border: 1px solid var(--line);
   border-radius: 0;
