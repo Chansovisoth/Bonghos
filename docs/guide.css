@@ -282,11 +282,11 @@ strong, dt, th { color: var(--text); }
 }
 .start-links .primary-link { box-shadow: 0 5px 0 oklch(55% 0.14 72); }
 .search-toggle { box-shadow: 0 7px 0 var(--line); }
-.start-links a:active, .search-toggle:active, .nav-toggle:active {
+.start-links a:active, .search-toggle:active, .search-toggle.is-shortcut-pressed, .nav-toggle:active {
   transform: translateY(5px);
   box-shadow: 0 0 0 transparent;
 }
-.search-toggle:active { transform: translateY(7px); }
+.search-toggle:active, .search-toggle.is-shortcut-pressed { transform: translateY(7px); }
 @media (prefers-reduced-motion: reduce) {
   .start-links a, .search-toggle, .nav-toggle { transition: none; }
 }

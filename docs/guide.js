@@ -202,6 +202,7 @@ function updateSearch() {
 
 if (typeof dialog.showModal === "function") {
   searchToggle.hidden = false;
+  let shortcutPending = false;
   const openSearch = () => {
     showContents(false);
     updateSearch();
@@ -234,9 +235,16 @@ if (typeof dialog.showModal === "function") {
       navToggle.focus();
     }
     const editable = event.target.closest("input, textarea, select, [contenteditable]");
-    if (event.key === "/" && !editable && !dialog.open && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (event.key === "/" && !editable && !dialog.open && !shortcutPending && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
-      openSearch();
+      shortcutPending = true;
+      searchToggle.classList.add("is-shortcut-pressed");
+      const pressTime = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 140;
+      setTimeout(() => {
+        searchToggle.classList.remove("is-shortcut-pressed");
+        shortcutPending = false;
+        if (!dialog.open) openSearch();
+      }, pressTime);
     }
   });
 }
