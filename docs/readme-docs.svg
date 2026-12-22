@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="34" viewBox="0 0 100 34">
+  <path fill="#efb637" d="M0 0h100v34H0z"/>
+  <path d="M13.5 10.5h4c1.6 0 3 .5 4 1.5 1-1 2.4-1.5 4-1.5h4v12h-4c-1.6 0-3 .5-4 1.5-1-1-2.4-1.5-4-1.5h-4zm8 1.5v12" fill="none" stroke="#1c150c" stroke-width="1.5"/>
+  <text x="40" y="22" fill="#1c150c" font-family="system-ui, Segoe UI, sans-serif" font-size="13" font-weight="700">Docs</text>
+</svg>

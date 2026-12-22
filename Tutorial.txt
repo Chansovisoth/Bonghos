@@ -2,8 +2,8 @@ BONGHOS   |   Operator guide
 Bonghos version: 0.3.0-rc.6
 https://github.com/Chansovisoth/Bonghos
 
-Use this guide for Minecraft Java, Bedrock, Hytale and Terraria. See
-source/docs/RC4.md for game requirements and a longer troubleshooting guide.
+Use this guide for Minecraft Java, Bedrock, Hytale and Terraria. Open
+docs/index.html in a browser for the complete setup and maintenance guide.
 
 Windows preview (Windows 11 or Server 2025, x64)
 ------------------------------------------------

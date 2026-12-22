@@ -1,60 +1,38 @@
-# Bonghos
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/bonghos-wordmark-dark.png">
+    <img src="docs/bonghos-wordmark-light.png" width="209" height="34" alt="Bonghos">
+  </picture>
+</p>
+<p align="center">A self-hosted control panel for game servers on Linux and Windows.</p>
+<p align="center">
+  <a href="https://chansovisoth.github.io/Bonghos/"><img src="docs/readme-docs.svg" width="100" height="34" alt="Docs"></a>
+  <a href="https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.0-rc.6/Bonghos-v0.3.0-rc.6-windows-amd64-preview.zip"><img src="docs/readme-windows.svg" width="212" height="34" alt="Download Windows x64 preview"></a>
+</p>
 
-Bonghos is a self-hosted control panel for game servers. Manage players, follow the live console, schedule restarts and restore backups from your browser.
+Run **Minecraft Java, modded Java, Bedrock, Hytale and Terraria** side by side. Manage the live console, players, scheduled tasks and backups from your browser.
 
-**[RC6](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.6)** runs Minecraft Java, Minecraft Bedrock, Hytale and Terraria side by side. It’s a prerelease. For the stable build, see [v0.2.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.2.0).
+**Status: v0.3.0-rc.6** · [Prerelease notes](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.6) · [Stable release](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.2.0)
 
-[Game setup](source/docs/RC4.md#add-a-game) · [Backups](source/docs/RC4.md#protect-your-saves) · [Updates](source/docs/RC4.md#update-bonghos) · [Troubleshooting](source/docs/RC4.md#troubleshooting)
-
-## Install Bonghos
+## Install
 
 ### Linux
 
-Use a **regular Linux account** on x86-64 or ARM64. You’ll need Git, internet access and an authenticator app. [Check build tools and game requirements](source/docs/RC4.md#before-you-install) before you begin.
-
-For a **new installation**, run these commands on the server. [Already installed?](source/docs/RC4.md#update-bonghos)
+Run these commands on the host as a regular user with Git installed.
 
 ```bash
 git clone --depth 1 https://github.com/Chansovisoth/Bonghos.git ~/bonghos/installer
 ~/bonghos/installer/setup.sh
 ```
 
-1. Review the dependency prompts. Press **Enter** to keep your games and backups in `~/bonghos`, or enter a custom folder such as `/mnt/HDD1/bonghos`.
-2. Create the **Owner** account. Scan the QR code, enter the six-digit code and save your recovery codes somewhere private.
-3. Accept the systemd user services. Start the panel and enable it for future logins.
+Choose a data folder and create the Owner account. If you accepted the systemd user service, start it with `systemctl --user enable --now bonghos.service`. [Custom storage, updates and troubleshooting](docs/README.md)
 
-```bash
-systemctl --user enable --now bonghos.service
-```
+### Windows
 
-If you skipped the services, run `~/bonghos/system/bin/bonghos serve` and keep that terminal open.
-
-For a single folder on another drive, clone into `/mnt/HDD1/bonghos/installer` and select `/mnt/HDD1/bonghos` during setup. The installer keeps source separate from `servers`, `backups` and `system`. Keep the checkout for `bonghos update`. Existing installations can keep their current directories.
-
-### Windows preview
-
-The native build targets **Windows 11 x64** and **Windows Server 2025 x64**. Native Windows Server CI covers the portable setup and console. The unsigned Windows preview is available for manual installation.
-
-Extract the preview ZIP into a private, writable folder such as `D:\Bonghos`. Double-click `bonghos.exe` and follow the local browser wizard. Save the recovery codes. The tray menu opens the panel, checks for updates and controls Bonghos. [Headless setup and moving your data](source/docs/WINDOWS.md)
+On Windows 11 x64 or Windows Server 2025 x64, extract the unsigned preview ZIP into a writable folder, open `bonghos.exe` and follow the setup wizard. [Windows setup and updates](docs/README.md#windows)
 
 ## Open the panel
 
-**On the server**, open <http://127.0.0.1:8080>.
+Save your recovery codes during setup. On the host, open <http://127.0.0.1:8080> and choose **Servers → Create Server**. Share the game address with players and keep the panel private. [Remote access](docs/README.md#remote-access)
 
-**From another computer**, replace `user@your-server` with your SSH login and run the command below. Leave the connection open and visit <http://127.0.0.1:18080>.
-
-```bash
-ssh -N -L 18080:127.0.0.1:8080 user@your-server
-```
-
-Sign in and choose **Servers → Create Server**. [Pick a game](source/docs/RC4.md#add-a-game), finish its setup and press **Start**. Share only the game address with players. Keep the panel port private.
-
-## About this checkout
-
-**Status: v0.3.0-rc.6** · [Offline guide](Tutorial.txt)
-
-In **System → Settings**, the Owner can restart the Web UI while games stay online, restart Bonghos and the running games, or shut them down. The [terminal reference](source/docs/TECHNICAL.md#terminal-reference) covers background startup, service logs and per-game commands.
-
-[Technical reference](source/docs/TECHNICAL.md) · [Changes](source/docs/CHANGELOG.md) · [Contribute](.github/CONTRIBUTING.md) · [Report a security issue](.github/SECURITY.md)
-
-Bonghos (បង្ហោះ) means *hosting* in Khmer. It’s free software under [AGPL-3.0-only](LICENSE) and runs without Docker, a subscription or a cloud account.
+[Changelog](source/docs/CHANGELOG.md) · [Contribute](.github/CONTRIBUTING.md) · [Security](.github/SECURITY.md) · [AGPL-3.0-only](LICENSE)

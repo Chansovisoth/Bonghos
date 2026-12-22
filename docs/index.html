@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Install, update, back up and troubleshoot Bonghos on Linux and Windows.">
+  <meta name="color-scheme" content="dark">
+  <title>Install and maintain Bonghos</title>
+  <link rel="icon" href="./bonghos-icon.png" type="image/png">
+  <link rel="stylesheet" href="./guide.css">
+  <script src="./guide.js" defer></script>
+</head>
+<body>
+  <svg class="icon-library" width="0" height="0" aria-hidden="true">
+    <symbol id="icon-linux" viewBox="0 0 24 24">
+      <path d="M7.75 8.75V7a4.25 4.25 0 0 1 8.5 0v1.75c.9 1.4 3.5 4.35 3.5 6.7 0 .81-.9 1.13-1.48.68l-1.3-1-.15 2.3 2.04 1.2c1.09.65.63 2.33-.62 2.33h-2.52c-1 0-1.66-.58-2.08-1.04h-3.28c-.42.46-1.08 1.04-2.08 1.04H5.76c-1.25 0-1.71-1.68-.62-2.33l2.04-1.2-.15-2.3-1.3 1c-.58.45-1.48.13-1.48-.68 0-2.35 2.6-5.3 3.5-6.7Z" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M10 7.25h.05m3.9 0H14m-3.46 3.02L12 11l1.46-.73" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-windows" viewBox="0 0 24 24">
+      <path d="M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z" fill="currentColor"/>
+    </symbol>
+  </svg>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./index.html" aria-label="Bonghos documentation">
+        <span class="brand-name">&gt;BONGHOS</span>
+        <svg class="brand-symbol" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="currentColor" d="M23 11v2h-1v1h-7v1h-1v2h-1v1h-1v2h-1v1h-1v1H7v-3h1v-3h1v-2H5v1H4v1H3v1H1v-3h1v-4H1V7h2v1h1v1h1v1h4V8H8V5H7V2h3v1h1v1h1v2h1v1h1v2h1v1h7v1z"></path>
+        </svg>
+      </a>
+      <button class="nav-toggle" type="button" aria-controls="guide-nav" aria-expanded="false" hidden>Contents</button>
+      <button class="search-toggle" type="button" aria-label="Search docs" aria-haspopup="dialog" hidden>Search <kbd>/</kbd></button>
+      <a class="top-link" href="https://github.com/Chansovisoth/Bonghos/releases">Releases</a>
+      <a class="top-link" href="https://github.com/Chansovisoth/Bonghos">GitHub</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <nav id="guide-nav" aria-label="On this page">
+        <p>On this page</p>
+        <a href="#before-you-start">Before you start</a>
+        <a href="#install-linux">Install on Linux</a>
+        <a href="#install-windows">Install on Windows</a>
+        <a href="#open-the-panel">Open the panel</a>
+        <a href="#create-a-server">Create a server</a>
+        <a href="#update">Update Bonghos</a>
+        <a href="#backup-and-recovery">Back up, move and recover</a>
+        <a href="#uninstall">Uninstall</a>
+        <a href="#troubleshooting">Troubleshooting</a>
+      </nav>
+    </aside>
+
+    <main id="main">
+      <header class="intro">
+        <h1>Install and maintain Bonghos</h1>
+        <p>Set up your game servers, keep Bonghos up to date, and protect your worlds and settings.</p>
+        <div class="start-links">
+          <a class="primary-link" href="#install-linux"><svg class="platform-icon" aria-hidden="true"><use href="#icon-linux"></use></svg>Install on Linux</a>
+          <a href="#install-windows"><svg class="platform-icon" aria-hidden="true"><use href="#icon-windows"></use></svg>Install on Windows</a>
+          <a href="#update">Update an existing install</a>
+        </div>
+      </header>
+
+      <section id="before-you-start" aria-labelledby="requirements-title">
+        <h2 id="requirements-title">Before you start</h2>
+        <p>This guide covers the <strong>0.3.0 release candidates</strong>. Check the target release notes before upgrading from an older series. <a href="https://github.com/Chansovisoth/Bonghos/releases">Bonghos releases</a></p>
+        <dl class="requirements">
+          <div><dt>Linux</dt><dd>x86-64 or ARM64, a regular user account, Git, internet access, and space for games and backups. The guided installer builds from source using GCC, Go with automatic toolchains, tar and gzip. On APT systems, setup can offer to install missing tools.</dd></div>
+          <div><dt>Windows preview</dt><dd>Windows 11 x64 or Windows Server 2025 x64 and a private, writable NTFS folder. The native executable includes the panel and database.</dd></div>
+          <div><dt>Both</dt><dd>An authenticator app for the Owner account. Game requirements vary by title and version.</dd></div>
+        </dl>
+      </section>
+
+      <section id="install-linux" aria-labelledby="linux-title">
+        <h2 id="linux-title" class="platform-heading"><svg class="platform-icon" aria-hidden="true"><use href="#icon-linux"></use></svg>Install on Linux</h2>
+        <ol class="steps">
+          <li>
+            <h3>Clone and run the installer</h3>
+            <p>Run these commands on the host as the user who will manage the servers.</p>
+            <div class="code-block"><pre><code>git clone --depth 1 https://github.com/Chansovisoth/Bonghos.git ~/bonghos/installer
+~/bonghos/installer/setup.sh</code></pre></div>
+            <details>
+              <summary>Use a drive such as <code>/mnt/HDD1</code></summary>
+              <p>Use a mounted, writable drive. The installer, settings, games and backups can all share one Bonghos folder.</p>
+              <div class="code-block"><pre><code>git clone --depth 1 https://github.com/Chansovisoth/Bonghos.git /mnt/HDD1/bonghos/installer
+/mnt/HDD1/bonghos/installer/setup.sh --home /mnt/HDD1/bonghos</code></pre></div>
+            </details>
+            <details>
+              <summary>Install a specific release</summary>
+              <p>Download the source archive and <code>SHA256SUMS.txt</code> from the same release. In the download folder, run <code>sha256sum --check --ignore-missing SHA256SUMS.txt</code> and check that the archive says <strong>OK</strong>. Extract the archive, enter the folder with <code>setup.sh</code> and run <code>bash setup.sh</code> as your regular user.</p>
+            </details>
+            <details>
+              <summary>Run a standalone Linux binary</summary>
+              <p>Download and verify the binary for your CPU with the release checksums. Place it in a private, writable folder. This example is for x86-64. Substitute <code>bonghos-linux-arm64</code> on ARM64.</p>
+              <div class="code-block"><pre><code>chmod u+x bonghos-linux-amd64
+./bonghos-linux-amd64 --portable setup
+./bonghos-linux-amd64 --portable serve</code></pre></div>
+              <p>This uses the executable’s own folder for data and runs the panel in the foreground.</p>
+            </details>
+          </li>
+          <li>
+            <h3>Choose storage and create the Owner</h3>
+            <p>Accept <code>~/bonghos</code> or choose a custom data location. Create the Owner, enroll your authenticator and save the recovery codes somewhere private.</p>
+          </li>
+          <li>
+            <h3>Start the panel</h3>
+            <p>Accept the systemd user services if offered. Start the panel and enable it for future logins.</p>
+            <div class="code-block"><pre><code>systemctl --user enable --now bonghos.service</code></pre></div>
+            <p>For an installed user service, <code>bonghos</code> or <code>bonghos web start</code> starts the panel in the background. For a foreground session, run <code>~/bonghos/system/bin/bonghos serve</code> and leave that terminal open. Substitute your own folder if you picked a custom home.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section id="install-windows" aria-labelledby="windows-title">
+        <h2 id="windows-title" class="platform-heading"><svg class="platform-icon" aria-hidden="true"><use href="#icon-windows"></use></svg>Install on Windows</h2>
+        <ol class="steps">
+          <li><h3>Download and extract the preview</h3><p>From GitHub Releases, choose the Windows x64 preview ZIP. Extract it into a folder such as <code>D:\Bonghos</code>. <a href="https://github.com/Chansovisoth/Bonghos/releases">Get Bonghos</a></p></li>
+          <li><h3>Open the setup wizard</h3><p>Double-click <code>bonghos.exe</code>. The wizard opens in your browser on the same computer. Choose your data folder, create the Owner, enroll your authenticator and save your recovery codes.</p></li>
+          <li><h3>Use the tray</h3><p>Right-click the Bonghos tray icon to open the panel or data folder and control Bonghos. The panel also has Owner controls in <strong>System → Settings</strong>.</p></li>
+        </ol>
+        <details>
+          <summary>Set up without a desktop</summary>
+          <p>In PowerShell, open the extracted folder and run the setup and start commands.</p>
+          <div class="code-block"><pre><code>.\bonghos.exe setup
+.\bonghos.exe web start
+.\bonghos.exe web status</code></pre></div>
+          <p>For separate storage, put <code>--home D:\GameData</code> before each command. To start automatically as a Windows service, stop the panel and games, then run <code>.\bonghos.exe service install</code> and <code>.\bonghos.exe web start</code> in an elevated PowerShell. The service account needs access to the program, JDKs and game folders. <a href="https://github.com/Chansovisoth/Bonghos/blob/main/source/docs/WINDOWS.md">Windows service details</a></p>
+        </details>
+      </section>
+
+      <section id="open-the-panel" aria-labelledby="panel-title">
+        <h2 id="panel-title">Open the panel</h2>
+        <p>On the Bonghos host, open <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a> and sign in. For remote administration over SSH, run this on your own computer with the host’s SSH login.</p>
+        <div class="code-block"><pre><code>ssh -N -L 18080:127.0.0.1:8080 user@your-server</code></pre></div>
+        <p>Leave SSH connected and open <a href="http://127.0.0.1:18080">http://127.0.0.1:18080</a> on that computer. Give players the game address and port. Keep the administration port private.</p>
+        <p>Passkeys work with a supported browser on localhost or on an HTTPS panel address. For a LAN hostname or IP address, configure HTTPS before enrolling a passkey there. <a href="https://github.com/Chansovisoth/Bonghos/blob/main/source/docs/TECHNICAL.md#https-proxy-and-session-settings">HTTPS proxy settings</a></p>
+        <p>Use <strong>System → Settings → Bonghos controls</strong> as the Owner. <strong>Restart Web UI</strong> leaves game supervisors running. <strong>Restart</strong> stops and brings back the running games. <strong>Shutdown</strong> stops Bonghos and its games.</p>
+      </section>
+
+      <section id="create-a-server" aria-labelledby="server-title">
+        <h2 id="server-title">Create a server</h2>
+        <p>In <strong>Servers → Create Server</strong>, choose a game and how to obtain its files. Use a separate folder and an available port for each game. Run packages and scripts from sources you trust.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Game setup requirements">
+          <table>
+            <thead><tr><th scope="col">Game</th><th scope="col">What you need</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Minecraft Java</th><td>The JDK required by your release. Choose the official download or import an existing server, then review the EULA.</td></tr>
+              <tr><th scope="row">Modded Java</th><td>A trusted server pack, the right JDK and enough memory. Use a launcher for your OS, such as a <code>.bat</code> or <code>.cmd</code> file on Windows.</td></tr>
+              <tr><th scope="row">Minecraft Bedrock</th><td>The package for your host and a free UDP port. The official Linux package targets x86-64.</td></tr>
+              <tr><th scope="row">Hytale</th><td>Java 25. Approve the device code for the official download, then authenticate the running server separately. Use the newest code shown by Bonghos.</td></tr>
+              <tr><th scope="row">Terraria</th><td>The official vanilla package or an existing server folder. The default game port is TCP 7777.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>First Minecraft Java server</h3>
+        <ol>
+          <li>Select <strong>Minecraft Java Vanilla</strong> and <strong>Download from Minecraft</strong>. Choose a release and name the server.</li>
+          <li>Check the Java runtime, memory and port. Review and accept the Minecraft EULA when prompted.</li>
+          <li>Press <strong>Start</strong>. Use <strong>Console</strong> to follow startup, then join using the game address and port.</li>
+        </ol>
+      </section>
+
+      <section id="update" aria-labelledby="update-title">
+        <h2 id="update-title">Update Bonghos</h2>
+        <aside class="note"><strong>Before updating</strong><p>Read the release notes, create a backup and plan for downtime. Stop your games and close any foreground panel before upgrading. Keep your rollback files until you’ve checked your settings and worlds.</p></aside>
+        <h3>Linux with a Git checkout</h3>
+        <p>Run this when the recorded installer checkout is clean and tracks an upstream branch.</p>
+        <div class="code-block"><pre><code>bonghos update</code></pre></div>
+        <p>The installer fast-forwards the checkout, tests the source and builds the update. If the checkout is missing, clone it into an empty folder and point Bonghos there.</p>
+        <div class="code-block"><pre><code>bonghos update --source /path/to/installer</code></pre></div>
+        <h3>Linux from a tag, archive or older install</h3>
+        <p>Get the new version’s verified source in a fresh folder. From the folder with <code>setup.sh</code>, point the installer at your existing home.</p>
+        <div class="code-block"><pre><code>./setup.sh --update --home "$HOME/bonghos"</code></pre></div>
+        <p>Replace <code>"$HOME/bonghos"</code> if your data lives elsewhere. The updater saves the old executable, database and configuration to <code>system/temp/</code>. If it reports legacy external backup storage, use the old version’s backup storage controls to move those archives back to <code>BONGHOS_HOME/backups</code> before retrying.</p>
+        <p>For a standalone Linux binary, stop Bonghos, save a copy of the old binary and replace it with the verified release binary in the same folder. Use <code>--portable</code> again when you start it.</p>
+        <h3>Windows</h3>
+        <p>Use <strong>Check for Updates…</strong> in the tray, or <code>.\bonghos.exe update</code> with the panel running. In-app installation requires a signed release manifest and a build with the matching verification key.</p>
+        <p>For an unsigned preview, download the new ZIP and <code>SHA256SUMS.txt</code> from the same release. Use <code>Get-FileHash -Algorithm SHA256</code> on the ZIP and compare the full hash with its entry. Shut down Bonghos, save the old executable and replace only <code>bonghos.exe</code>. Start it from the same location so it uses your existing data.</p>
+        <p>After either update, check the installed version, open the panel and confirm your server list before starting games.</p>
+      </section>
+
+      <section id="backup-and-recovery" aria-labelledby="backup-title">
+        <h2 id="backup-title">Back up, move and recover</h2>
+        <h3>Protect a game</h3>
+        <p>Stop the game for a consistent copy. In <strong>Backups</strong>, create and verify a full backup. Keep a copy off the host. To test a restore, use a separate destination and stop that destination before restoring.</p>
+        <h3>Protect the whole installation</h3>
+        <p>Stop the games, panel and optional Playit agent before copying the data folder and any linked game folders. Preserve permissions and keep these files private.</p>
+        <dl class="file-list">
+          <div><dt><code>servers/</code></dt><dd>Game files, worlds and mods</dd></div>
+          <div><dt><code>backups/</code></dt><dd>Default backup archives</dd></div>
+          <div><dt><code>system/</code></dt><dd>Panel configuration, database, secrets and logs</dd></div>
+        </dl>
+        <p>Keep <code>system/config/secret.key</code> with <code>system/data/bonghos.db</code> when recovering accounts and settings.</p>
+        <h3>Move or roll back</h3>
+        <ul>
+          <li><strong>Linux move.</strong> Copy your stopped installation, mount any external storage and run <code>./setup.sh --repair --home /new/path/bonghos</code> from matching source. Check the service and linked game paths.</li>
+          <li><strong>Windows move.</strong> Move the executable with its portable data, or review <code>bonghos.home</code> beside the EXE if you chose separate storage. If you installed the Windows service, run <code>.\bonghos.exe service repair</code> from the new location in an elevated terminal and verify its data and JDK access.</li>
+          <li><strong>Rollback.</strong> Stop the new installation and restore the previous executable and its matching database and configuration from the same backup. Keep the current files separately until recovery is verified.</li>
+        </ul>
+      </section>
+
+      <section id="uninstall" aria-labelledby="uninstall-title">
+        <h2 id="uninstall-title">Uninstall</h2>
+        <h3>Linux</h3>
+        <p>From the installer checkout, run the uninstall command for your data folder and confirm the prompt. It removes Bonghos services and the executable. Game files, backups and the database stay in the data folder.</p>
+        <div class="code-block"><pre><code>./setup.sh --uninstall --home "$HOME/bonghos"</code></pre></div>
+        <p>If you use a standalone binary, stop Bonghos and remove the binary from its folder. Keep the data you plan to use again.</p>
+        <h3>Windows</h3>
+        <p>Shut down Bonghos and its games. If you installed the Windows service, run <code>.\bonghos.exe service uninstall</code> in an elevated terminal. Remove the application executable and keep your data folders and any linked game folders you plan to use again.</p>
+      </section>
+
+      <section id="troubleshooting" aria-labelledby="troubleshooting-title">
+        <h2 id="troubleshooting-title">Troubleshooting</h2>
+        <dl class="requirements">
+          <div><dt>Panel won’t open</dt><dd>On the host, check <code>bonghos web status</code> or <code>.\bonghos.exe web status</code>. If you use an SSH tunnel, keep it running and visit the forwarded local port.</dd></div>
+          <div><dt>Linux command missing</dt><dd>Use <code>~/bonghos/system/bin/bonghos</code> directly, or run <code>./setup.sh --repair</code> for the correct home. Check that <code>~/.local/bin</code> is on your PATH.</dd></div>
+          <div><dt>Login or game authorization fails</dt><dd>For a Bonghos login, check the clocks on the host and your phone, then try a fresh authenticator code or an unused recovery code. If Hytale reports an expired device request, start a fresh request in Bonghos and approve the newest code.</dd></div>
+          <div><dt>Game stops during startup</dt><dd>Open its <strong>Console</strong> and find the first error. Check the required runtime, memory, game files and port.</dd></div>
+          <div><dt>Update can’t pull source</dt><dd>Check that the installer checkout is clean, on a branch and has an upstream. To switch versions from a release tag, use the fresh-source update above.</dd></div>
+        </dl>
+        <h3>Linux panel logs</h3>
+        <div class="code-block"><pre><code>systemctl --user status bonghos.service
+journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
+        <p>For help, include the Bonghos version, OS and a short error excerpt with secrets removed. <a href="https://github.com/Chansovisoth/Bonghos/issues/new/choose">Get help on GitHub</a></p>
+      </section>
+
+      <footer class="footer">
+        <a href="https://github.com/Chansovisoth/Bonghos/blob/main/source/docs/TECHNICAL.md">Technical reference</a>
+        <a href="https://github.com/Chansovisoth/Bonghos/blob/main/.github/SECURITY.md">Security policy</a>
+        <a href="#main">Back to top</a>
+      </footer>
+    </main>
+  </div>
+
+  <dialog class="search-dialog" aria-labelledby="search-title">
+    <div class="search-header"><h2 id="search-title">Search docs</h2><button type="button" class="search-close">Close</button></div>
+    <label class="sr-only" for="search-query">Search terms</label>
+    <input id="search-query" type="search" autocomplete="off" placeholder="Try Windows, backups or SSH">
+    <p class="search-status" role="status"></p>
+    <ul class="search-results"></ul>
+  </dialog>
+</body>
+</html>

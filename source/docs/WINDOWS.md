@@ -8,7 +8,7 @@ Targets Windows 11 x64 and Windows Server 2025 x64. Native Windows Server CI cov
 2. Open `bonghos.exe`. Choose a data folder in the loopback setup wizard. Accept the suggested folder to keep everything together.
 3. Create the Owner, scan the authenticator code and save your recovery codes. Sign in and choose **Servers → Create Server**.
 
-The tray menu opens the panel and data folder. **Check for Updates…** offers installation after confirmation or a link to the release. [Restart and shutdown controls](TECHNICAL.md#panel-controls) also appear in Settings.
+The tray menu opens the panel and data folder. **Check for Updates…** can install signed updates after confirmation. Unsigned previews use the manual download. [Restart and shutdown controls](TECHNICAL.md#panel-controls) also appear in Settings.
 
 ## Start without a desktop
 
@@ -47,4 +47,4 @@ Build the embedded assets and compile with CGO enabled and a Windows x64 GCC too
 
 Before publishing, test both Windows targets with each real game. Check first run, tray and headless operation, service permissions, console, graceful stop, backup and restore, moving drives, server deletion, update and rollback. Verify a changed ZIP is rejected. Test host reboot and service repair after moving the installation.
 
-Windows packaging stays disabled until `BONGHOS_WINDOWS_VERIFIED` is set to `true` in repository variables. Configure `BONGHOS_RELEASE_SIGNING_KEY` with a private Ed25519 PEM key in GitHub Actions secrets. Keep the same signing key across upgrades. The build embeds its public key and signs `SHA256SUMS.txt`. This signature authenticates the update manifest and is separate from Windows Authenticode.
+Prereleases can include an unsigned ZIP for manual installation. To publish the signed Windows update package, set `BONGHOS_WINDOWS_VERIFIED` to `true` and configure `BONGHOS_RELEASE_SIGNING_KEY` with a private Ed25519 PEM key in GitHub Actions secrets. Keep the same signing key across upgrades. The build embeds its public key and signs `SHA256SUMS.txt` to authenticate the update manifest.

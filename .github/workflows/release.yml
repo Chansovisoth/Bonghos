@@ -91,7 +91,7 @@ jobs:
               --exclude='./source/bin' \
               --transform "s,^\./,Bonghos-$v/," \
               -czf "Bonghos-$v-source.tar.gz" \
-              ./setup.sh ./Tutorial.txt ./README.md ./LICENSE ./source ./.github
+              ./setup.sh ./Tutorial.txt ./README.md ./LICENSE ./docs ./source ./.github
 
       - name: Package and sign the verified Windows build
         if: vars.BONGHOS_WINDOWS_VERIFIED == 'true'
