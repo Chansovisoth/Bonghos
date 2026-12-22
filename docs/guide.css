@@ -278,7 +278,7 @@ strong, dt, th { color: var(--text); }
 .start-links .primary-link { border-color: var(--accent); background: var(--accent); color: var(--code); }
 .start-links .primary-link:hover { background: var(--accent-hover); }
 .start-links a, .search-toggle, .nav-toggle {
-  box-shadow: 0 5px 0 var(--line);
+  box-shadow: 0 5px 0 color-mix(in oklch, var(--line) 75%, var(--background));
   transition: transform .08s ease, box-shadow .08s ease;
 }
 .start-links .primary-link { box-shadow: 0 5px 0 oklch(55% 0.14 72); }
