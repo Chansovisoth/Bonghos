@@ -7,7 +7,7 @@ for (const pixels of document.querySelectorAll(".loader-pixels")) {
       const pixel = document.createElement("i");
       const distance = topCorner ? (4 - row) + (7 - column) : row + column;
       const level = Math.max(0, distance - 6);
-      pixel.style.setProperty("--pixel-opacity", (level * .045).toFixed(3));
+      pixel.style.setProperty("--pixel-opacity", (level * .028).toFixed(3));
       pixels.append(pixel);
     }
   }

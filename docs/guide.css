@@ -73,7 +73,7 @@ body { margin: 0; }
 .loader-pixels { position: absolute; display: grid; grid-template-columns: repeat(8, 48px); grid-template-rows: repeat(5, 48px); pointer-events: none; }
 .loader-pixels-top { top: 0; left: 0; }
 .loader-pixels-bottom { right: 0; bottom: 0; }
-.loader-pixels i { width: 48px; height: 48px; background: #ffc52e; opacity: var(--pixel-opacity); }
+.loader-pixels i { width: 48px; height: 48px; background: var(--accent); opacity: var(--pixel-opacity); }
 .loader-progress { position: absolute; right: 0; bottom: 0; left: 0; height: 4px; background: var(--surface); }
 .loader-progress-fill { width: 100%; height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left; animation: load-progress 4.5s cubic-bezier(.16, 1, .3, 1) forwards; }
 .splash-fading .loader-progress-fill { animation: none; transform: scaleX(1); }
