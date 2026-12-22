@@ -1,14 +1,29 @@
 "use strict";
 
+const pixels = document.querySelector(".loader-pixels");
+for (let row = 0; row < 5; row++) {
+  for (let column = 0; column < 8; column++) {
+    const pixel = document.createElement("i");
+    const level = Math.max(0, row + column - 6);
+    pixel.style.setProperty("--pixel-opacity", (level * .012).toFixed(3));
+    pixels.append(pixel);
+  }
+}
+
 const splashAnimations = document.querySelector(".loader-plane").getAnimations();
-Promise.all([
+const fontsReady = Promise.all([
   document.fonts.load('400 1rem "Projekt Blackbird"'),
   document.fonts.load('400 1rem "Jersey 10"'),
   document.fonts.load('400 1rem "JetBrains Mono"'),
   document.fonts.load('600 1rem "Space Grotesk"'),
-  ...splashAnimations.map((animation) => animation.finished),
-]).catch(() => {}).finally(() => {
-  document.documentElement.classList.remove("fonts-loading");
+]).catch(() => {});
+Promise.all([
+  Promise.race([fontsReady, new Promise((resolve) => setTimeout(resolve, 4500))]),
+  ...splashAnimations.map((animation) => animation.finished.catch(() => {})),
+]).then(() => {
+  document.documentElement.classList.add("splash-fading");
+  const fadeTime = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 250;
+  setTimeout(() => document.documentElement.classList.remove("fonts-loading", "splash-fading"), fadeTime);
 });
 
 const nav = document.querySelector("#guide-nav");
