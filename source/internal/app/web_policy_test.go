@@ -58,8 +58,7 @@ func TestWebMonitorOnlyAppliesToOwner(t *testing.T) {
 	}
 	for _, role := range []authorization.Role{authorization.RoleOwner, authorization.RoleAdmin, authorization.RoleMember, authorization.RoleViewer} {
 		for _, p := range authorization.AllPermissions() {
-			if env.app.hasPermission(role, p) != (slices.Contains(want, string(p)) && authorization.Has(role, p) ||
-				p == authorization.PermPerformanceView && authorization.Has(role, authorization.PermServerView)) {
+			if env.app.hasPermission(role, p) != (slices.Contains(want, string(p)) && authorization.Has(role, p)) {
 				t.Errorf("unexpected %s access to %s", role, p)
 			}
 		}

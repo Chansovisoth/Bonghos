@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 
 var (
 	ErrScheme         = errors.New("only https:// URLs are allowed (http:// requires an explicit Owner setting)")
+	ErrPort           = errors.New("only the standard port for the URL scheme is allowed")
 	ErrCredentials    = errors.New("URLs with embedded usernames or passwords are rejected")
 	ErrBlockedAddr    = errors.New("destination address is blocked (private, loopback, link-local or metadata range)")
 	ErrTooManyHops    = errors.New("too many redirects")
@@ -79,6 +81,12 @@ func ValidateURL(raw string, o Options) (*url.URL, error) {
 	if u.Hostname() == "" {
 		return nil, errors.New("URL has no host")
 	}
+	if port := u.Port(); port != "" && (u.Scheme == "https" && port != "443" || u.Scheme == "http" && port != "80") {
+		return nil, ErrPort
+	}
+	if literal, err := netip.ParseAddr(u.Hostname()); err == nil && !allowedPublicAddr(literal) {
+		return nil, ErrBlockedAddr
+	}
 	if len(o.TrustedHosts) > 0 {
 		ok := false
 		for _, h := range o.TrustedHosts {
@@ -95,31 +103,40 @@ func ValidateURL(raw string, o Options) (*url.URL, error) {
 	return u, nil
 }
 
-// blockedIP reports whether an address must never be contacted.
-func blockedIP(ip net.IP) bool {
-	if ip == nil {
-		return true
+// Special-purpose blocks are unsuitable for downloads, even when an OS
+// classifies their addresses as global unicast. Reject translation and
+// tunneling prefixes as a whole.
+var blockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"), netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3fff::/20"),
+}
+
+func allowedPublicAddr(ip netip.Addr) bool {
+	if !ip.IsValid() || ip.Zone() != "" {
+		return false
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return true
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
 	}
-	// Cloud metadata endpoints and other special ranges.
-	blocked := []string{
-		"169.254.0.0/16", // link-local incl. 169.254.169.254 metadata
-		"100.64.0.0/10",  // CGNAT
-		"192.0.0.0/24",   // IETF protocol assignments
-		"198.18.0.0/15",  // benchmarking
-		"0.0.0.0/8",
-		"fd00::/8", "fc00::/7", // unique local
-		"::1/128",
-	}
-	for _, cidr := range blocked {
-		if _, n, err := net.ParseCIDR(cidr); err == nil && n.Contains(ip) {
-			return true
+	for _, prefix := range blockedPrefixes {
+		if prefix.Contains(ip) {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+func blockedIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	return !ok || !allowedPublicAddr(addr)
 }
 
 // safeDialer resolves and vets the destination address at connect time.
@@ -128,9 +145,12 @@ func safeDialer(o Options) *net.Dialer {
 	return &net.Dialer{
 		Timeout: o.ConnectTimeout,
 		Control: func(network, address string, c syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
+			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return err
+			}
+			if port != "80" && port != "443" {
+				return ErrPort
 			}
 			ip := net.ParseIP(host)
 			if blockedIP(ip) {

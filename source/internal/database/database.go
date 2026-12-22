@@ -94,7 +94,7 @@ func Snapshot(source, dest string) error {
 	if err := IntegrityCheck(copyDB); err != nil {
 		return err
 	}
-	snapshot, err := os.Open(dest)
+	snapshot, err := os.OpenFile(dest, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}

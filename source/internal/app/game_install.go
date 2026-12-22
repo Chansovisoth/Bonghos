@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -34,7 +35,8 @@ const bedrockCatalog = "https://net-secondary.web.minecraft-services.net/api/v1.
 var bedrockVersion = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,4}){3}$`)
 
 var mojangHTTP = &http.Client{
-	Timeout: 5 * time.Minute,
+	Timeout:   5 * time.Minute,
+	Transport: download.ProviderTransport(download.PublicProviderDialer()),
 	CheckRedirect: func(r *http.Request, previous []*http.Request) error {
 		if len(previous) >= 4 || !mojangURL(r.URL) {
 			return errors.New("invalid Mojang download redirect")
@@ -138,6 +140,8 @@ func parseBedrockURL(u *url.URL) (id, channel string, ok bool) {
 
 const terrariaAPI = "https://terraria.org/api/"
 
+var terrariaHTTP = download.ProviderClient(5*time.Minute, true)
+
 var terrariaRelease = regexp.MustCompile(`^terraria-server-([0-9]{4,8})\.zip$`)
 
 func fetchTerraria(ctx context.Context, raw string) (*http.Response, error) {
@@ -148,8 +152,7 @@ func fetchTerraria(ctx context.Context, raw string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Do(req)
+	res, err := terrariaHTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -762,7 +765,8 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 	defer endDownload()
 	a.Operations.Progress(opID, 0, total)
 	hash := sha1.New() // Minecraft supplies SHA-1 for the official Java archive.
-	writer := io.MultiWriter(file, hash)
+	sha256Hash := sha256.New()
+	writer := io.MultiWriter(file, hash, sha256Hash)
 	reader := download.ControlledReader(ctx, io.LimitReader(response.Body, limit+1), func(ctx context.Context) error {
 		return a.Operations.WaitForDownload(ctx, opID)
 	})
@@ -796,6 +800,11 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 	}
 	if received == 0 || (artifact.Size > 0 && (received != artifact.Size || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), artifact.SHA1))) {
 		return errors.New("the official download failed its size or checksum check")
+	}
+	if officialDigestURL(artifact.URL) {
+		if err := a.checkOfficialDigest(ctx, artifact.URL, hex.EncodeToString(sha256Hash.Sum(nil))); err != nil {
+			return err
+		}
 	}
 	a.Operations.Progress(opID, received, total)
 	return file.Close()

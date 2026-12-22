@@ -856,7 +856,7 @@ func (a *App) reportInstalled(opID string, inst *instance.Instance) {
 	_ = a.Instances.SetDefaultIfEmpty(inst.ID)
 	a.Operations.SetStage(opID, "completed", "Ready")
 	a.Operations.Finish(opID, "completed", "")
-	a.Hub.Broadcast("servers", "installed", inst)
+	a.Hub.Broadcast("servers", "installed", viewerInstance(inst))
 }
 
 // opLog appends to a protected per-operation log file.

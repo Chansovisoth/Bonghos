@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/download"
 )
 
 type Sender struct {
@@ -386,7 +388,7 @@ func (s *Sender) DiscoverTelegramGroups(ctx context.Context, token string) (Tele
 
 func NewSender() *Sender {
 	return &Sender{
-		Client:                 &http.Client{Timeout: 12 * time.Second},
+		Client:                 download.ProviderClient(12*time.Second, false),
 		TelegramBaseURL:        "https://api.telegram.org",
 		TelegramFileBaseURL:    "https://api.telegram.org",
 		DiscordBaseURL:         envURL("BONGHOS_DISCORD_BASE_URL", "https://discord.com/api/v10"),

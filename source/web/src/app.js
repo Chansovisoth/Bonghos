@@ -209,12 +209,30 @@ async function loadSolarIcons() {
   }
 }
 
+function safeElementURL(tag, attribute, value) {
+  try {
+    const raw = String(value).trim();
+    const url = new URL(raw, location.href);
+    if (url.username || url.password) return false;
+    if (url.protocol === "https:" || (url.protocol === "http:" && url.origin === location.origin)) return true;
+    if (url.protocol === "blob:" && url.origin === location.origin) return true;
+    return tag === "img" && attribute === "src" && /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(raw);
+  } catch {
+    return false;
+  }
+}
+
 const el = (tag, attrs = {}, ...children) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (k === "class") n.className = v;
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-    else if (v !== null && v !== undefined) n.setAttribute(k, v);
+    else if (v !== null && v !== undefined) {
+      const attribute = k.toLowerCase();
+      if (["href", "src", "poster", "action", "formaction"].includes(attribute)
+          && !safeElementURL(tag, attribute, v)) continue;
+      n.setAttribute(k, v);
+    }
   }
   for (const c of children.flat()) {
     if (c === null || c === undefined) continue;
@@ -224,7 +242,7 @@ const el = (tag, attrs = {}, ...children) => {
   return n;
 };
 loadSolarIcons();
-const esc = (s) => String(s ?? "");
+const asText = (s) => String(s ?? "");
 const fmtBytes = (b) => {
   if (b === null || b === undefined || isNaN(b)) return "—";
   const u = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -2030,7 +2048,7 @@ function syncCurrentUserUI() {
   if (!S.me) return;
   const whoami = $("#whoami");
   whoami.classList.toggle("hidden", DEMO_MODE);
-  if (!DEMO_MODE) whoami.textContent = `${esc(S.me.username)} · ${esc(S.me.role)}`;
+  if (!DEMO_MODE) whoami.textContent = `${asText(S.me.username)} · ${asText(S.me.role)}`;
   const control = $("#demo-role-control");
   const select = $("#demo-role-select");
   control?.classList.toggle("hidden", !DEMO_MODE);
@@ -3437,13 +3455,13 @@ async function pageOverview(main) {
     ...(publicAddress ? [
       el("dt", {}, publicAddressLabel), el("dd", {}, copyAddressButton(publicAddress, publicAddressLabel)),
     ] : []),
-    el("dt", {}, "LAN IP"), el("dd", {},
+    ...(can("host.view") ? [el("dt", {}, "LAN IP"), el("dd", {},
       overviewLanIP ? el("button", {
         class: "copy-value mono", type: "button", title: "Copy LAN IP",
         "aria-label": `Copy LAN IP ${overviewLanIP}`,
         onclick: () => copyText(overviewLanIP, "LAN IP copied"),
       }, el("span", {}, overviewLanIP), solarIcon("copy-linear")) : "—",
-      loopback ? el("span", { class: "muted overview-loopback-note" }, " Local only") : null),
+      loopback ? el("span", { class: "muted overview-loopback-note" }, " Local only") : null)] : []),
     el("dt", {}, "Port"), el("dd", {},
       overviewPort && inst?.id && can("server.configuration.manage") ? el("button", {
         class: "copy-value mono", type: "button", title: "Edit port in Configuration",
@@ -3452,7 +3470,7 @@ async function pageOverview(main) {
       }, el("span", {}, overviewPort), solarIcon("pen-new-square-linear")) : overviewPort || "—"),
     ...(gameType.startsWith("minecraft-java-") ? [
       el("dt", {}, "Modloader"), el("dd", {}, inst?.modloader || "unknown"),
-      el("dt", {}, "Startup script"), el("dd", { class: "mono" }, inst?.startup_script || "not selected"),
+      ...(can("server.configuration.manage") ? [el("dt", {}, "Startup script"), el("dd", { class: "mono" }, inst?.startup_script || "not selected")] : []),
     ] : []),
     el("dt", {}, "After a crash"), el("dd", {}, ["on-failure", "always"].includes(inst?.restart_policy) ? "Restart server" : "Stay stopped"),
     el("dt", {}, "After host reboot"), el("dd", {}, inst?.autostart_enabled ? "Resume if running" : "Stay stopped"),
@@ -3802,6 +3820,7 @@ function overlappingServerPort(serverId, endpoints) {
     const server = S.servers.find((entry) => entry.id === Number(id));
     if (!server) continue;
     for (const active of status.detail?.endpoints || []) {
+      if (!Object.hasOwn(active, "address")) continue;
       for (const endpoint of endpoints) {
         const port = Math.max(endpoint.port, active.port);
         if (endpoint.protocol !== active.protocol ||
@@ -6298,7 +6317,7 @@ async function pageConfiguration(main) {
   const propInputs = {};
   const ownerProperties = new Set(["online-mode", "level-name", "default-player-permission-level", "enable-lan-visibility", "transport", "server-udp-ports"]);
   const propRows = commonProps.filter((k) => k in props && (!ownerProperties.has(k) || S.me?.role === "owner")).map((k) => {
-    const current = esc(configurationValue(props[k]));
+    const current = asText(configurationValue(props[k]));
     let v;
     if (propertyOptions[k]) {
       const options = [...propertyOptions[k]];
@@ -7701,7 +7720,7 @@ function performanceChartPanel(title, description, id) {
 
 function setNodeText(id, value) {
   const node = $("#" + id);
-  if (node) node.textContent = esc(value);
+  if (node) node.textContent = asText(value);
 }
 
 function activatePendingPerformanceTarget() {
@@ -10012,7 +10031,7 @@ async function pageServers(main, createServerIfEmpty = false) {
     }
     for (const dir of directories) {
       const servers = visible.filter((server) => server.server_directory_id === dir.id);
-      if (!servers.length && (!showStorage || (filtered && !(query && dir.path.toLowerCase().includes(query))))) continue;
+      if (!servers.length && (!showStorage || (filtered && !(query && String(dir.path || "").toLowerCase().includes(query))))) continue;
       groups.push(section(dir.linked ? "Linked" : "Unlinked", dir.path, servers,
         dir.linked ? (filtered ? "No matching servers." : "No servers linked here yet.") : "Relink this directory to restore its projects. This notice remains visible for 24 hours after unlinking.",
         can("server.import.manage") ? serverDirectoryMenu(dir) : null,
@@ -12254,7 +12273,8 @@ function botRouteManager(bot) {
         el("span", { class: "bot-route-meta" },
           server?.created_at ? el("span", { class: "muted" }, botDate("Server added", server.created_at)) : null,
           eventsSummary))), solarIcon("alt-arrow-down-linear"));
-    const testReason = () => !destination.connected ? "Reconnect the destination to send a test"
+    const testReason = () => destination.approved === false ? "Approve the destination to send a test"
+      : !destination.connected ? "Reconnect the destination to send a test"
       : !server ? "Assign a game server to send a test" : !bot.enabled || !route.enabled
         ? "Turn on the bot and route to send a test" : "";
     let sending = false;
@@ -12400,11 +12420,22 @@ function botRouteManager(bot) {
             el("span", { class: "bot-channel-copy" }, el("strong", {}, destinationName),
               el("span", { class: "muted bot-destination-meta" },
                 botDate(`${telegram ? (destination.thread_id ? "Topic" : "Destination") : "Channel"} added`, destination.added_at),
-                destination.connected ? null : el("span", { class: "bot-destination-status" }, "Disconnected"))),
+                destination.connected ? (destination.approved === false ? el("span", { class: "bot-destination-status" }, "Pending approval") : null) : el("span", { class: "bot-destination-status" }, "Disconnected"))),
             solarIcon("alt-arrow-down-linear", "bot-channel-chevron")),
           el("div", { class: "bot-route-items" },
             routes.length ? null : el("span", { class: "muted" }, "No game server assigned"),
-            destination.connected ? serverPicker(destination, routes, routes.find((route) => !route.server_id)) : null,
+            destination.connected && destination.approved !== false ? serverPicker(destination, routes, routes.find((route) => !route.server_id)) : null,
+            destination.connected && destination.approved === false ? el("button", {
+              class: "btn", type: "button", onclick: async () => {
+                try {
+                  await api(`/bots/${bot.id}/destinations/${encodeURIComponent(destination.id)}/approve`, {
+                    method: "POST", json: { thread_id: destination.thread_id || 0 },
+                  });
+                  toast("Notification destination approved", "ok");
+                  renderPage();
+                } catch (error) { toast(error.message, "err"); }
+              },
+            }, "Approve destination") : null,
             routes.map((route) => routeRow(destination, route, servers.find((server) => server.id === route.server_id), routes, destinationName)),
             destination.connected ? null : el("p", { class: "hint" }, "Run /bonghos here again to reconnect.")));
       });

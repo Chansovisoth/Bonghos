@@ -160,6 +160,11 @@ func (a *App) handleBotUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) telegramDiscovery(w http.ResponseWriter, r *http.Request, token, dnsServer, auditTarget string, persistBotID int64) {
+	dnsServer, err := bot.NormalizeDNSServer(dnsServer)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	discovery, err := a.BotNotify.Sender.WithDNS(dnsServer).DiscoverTelegramGroups(ctx, token)
@@ -453,4 +458,27 @@ func (a *App) observeBotLifecycle(instanceID int64, phase string) {
 	if sendStopped {
 		a.notifyBotEvent(bot.EventServerStopped, instanceID, phase)
 	}
+}
+
+func (a *App) handleBotDestinationApproval(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var input struct {
+		ThreadID int64 `json:"thread_id"`
+	}
+	if err != nil || readJSON(r, &input, 1024) != nil || input.ThreadID < 0 {
+		writeErr(w, 400, errors.New("invalid destination approval"))
+		return
+	}
+	dest := r.PathValue("destination")
+	if err := a.Bots.ApproveDestination(id, dest, input.ThreadID); err != nil {
+		if errors.Is(err, bot.ErrDestinationNotFound) {
+			writeErr(w, 404, err)
+		} else {
+			writeErr(w, 500, err)
+		}
+		return
+	}
+	user := currentUser(r)
+	a.audit(user.ID, user.Username, "notification_destination_approved", dest, strconv.FormatInt(id, 10), remoteIP(r))
+	writeJSON(w, 200, map[string]bool{"approved": true})
 }

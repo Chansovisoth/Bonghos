@@ -116,9 +116,23 @@ jobs:
           openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS.txt -out SHA256SUMS.txt.sig
           openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey release.pub -sigfile SHA256SUMS.txt.sig -in SHA256SUMS.txt
 
-      - name: Generate Linux checksums
+      - name: Package Windows preview for manual installation
+        if: vars.BONGHOS_WINDOWS_VERIFIED != 'true' && steps.version.outputs.prerelease == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ld="-s -w -extldflags=-static -X github.com/Chansovisoth/Bonghos/internal/app.Version=${TAG#v}"
+          CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc \
+            go -C source build -ldflags "$ld" -o ../bonghos.exe ./cmd/bonghos
+          zip -j "Bonghos-$TAG-windows-amd64-preview.zip" bonghos.exe
+          unzip -t "Bonghos-$TAG-windows-amd64-preview.zip"
+
+      - name: Generate checksums without release signing
         if: vars.BONGHOS_WINDOWS_VERIFIED != 'true'
-        run: sha256sum bonghos-linux-* Bonghos-*-source.tar.gz > SHA256SUMS.txt
+        run: |
+          shopt -s nullglob
+          sha256sum bonghos-linux-* Bonghos-*-source.tar.gz Bonghos-*-windows-amd64-preview.zip > SHA256SUMS.txt
 
       - name: Publish release
         uses: softprops/action-gh-release@c12583777ecdfd3be55c69cf75464299dc01057e # v3
@@ -146,4 +160,4 @@ jobs:
 
             ## Windows
 
-            When a Windows ZIP is listed below, extract it to a writable folder and double-click bonghos.exe. See the included source guide for headless setup and update verification.
+            When a Windows ZIP is listed below, extract it to a writable folder and double-click bonghos.exe. The ZIP ending in `-preview.zip` is unsigned and supports manual installation. See the Windows guide for headless setup and signed update verification.

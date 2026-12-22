@@ -169,7 +169,7 @@ func New(home string, webFS fs.FS) (*App, error) {
 	a.runners = make(map[int64]*Runner)
 	a.Collector = monitoring.NewCollector()
 	a.Collector.HostCPU()
-	a.Sched = &scheduler.Scheduler{DB: db, Exec: &executor{app: a}, Log: a.Logf}
+	a.Sched = &scheduler.Scheduler{DB: db, Exec: &executor{app: a}, Log: a.Logf, Authorize: a.authorizeSchedule}
 
 	a.Operations.OnUpdate(func(op *operations.Operation) {
 		a.Hub.Broadcast("servers", "operation", op.ForViewer(false))
@@ -656,7 +656,7 @@ func (a *App) recordPlayerJoinIfNew(instID int64, name string) {
 func (a *App) audit(userID int64, username, action, target, detail, remote string) {
 	a.Auth.Audit(userID, username, action, target, detail, remote)
 	a.Hub.Broadcast("activity", "event", map[string]any{
-		"username": username, "action": action, "target": target,
+		"username": username, "action": action, "target": viewerAuditTarget(action, target),
 		"at": time.Now().UTC().Format(time.RFC3339),
 	})
 }
@@ -700,7 +700,7 @@ func (a *App) status(id int64) map[string]any {
 }
 
 func (a *App) broadcastStatus(id int64) {
-	payload := a.status(id)
+	payload := viewerStatus(a.status(id))
 	a.broadcastServer(id, "overview", "status", payload)
 	a.broadcastServer(id, "console", "status", payload)
 	a.Hub.Broadcast("servers", "server_status", payload)
@@ -723,7 +723,7 @@ func (a *App) auditServer(id, userID int64, username, action, target, detail, re
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, _ = a.DB.Exec(`INSERT INTO audit_log (occurred_at,user_id,username,action,target,detail,remote_addr,instance_id)
 		VALUES (?,?,?,?,?,?,?,?)`, now, userID, username, action, target, detail, remote, id)
-	a.broadcastServer(id, "activity", "event", map[string]any{"username": username, "action": action, "target": target, "at": now})
+	a.broadcastServer(id, "activity", "event", map[string]any{"username": username, "action": action, "target": viewerAuditTarget(action, target), "at": now})
 }
 
 func consoleAuditDetail(command string) string {

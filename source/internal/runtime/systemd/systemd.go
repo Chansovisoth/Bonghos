@@ -6,11 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/Chansovisoth/Bonghos/internal/host"
 )
 
 const (
@@ -98,15 +99,15 @@ NoNewPrivileges=true
 `, unitArgument("BONGHOS_HOME="+home), strings.ReplaceAll(home, "%", "%%"), unitArgument(bin), unitArgument(home))
 }
 
+// Command is the process runner used by the user service manager.
+var Command = host.HelperCommand
+
 // Available reports whether a systemd user manager is reachable.
 func Available() bool {
 	if runtime.GOOS != "linux" || os.Getenv("BONGHOS_NO_SYSTEMD") == "1" {
 		return false
 	}
-	if _, err := exec.LookPath("systemctl"); err != nil {
-		return false
-	}
-	return exec.Command("systemctl", "--user", "show-environment").Run() == nil
+	return Command("systemctl", "--user", "show-environment").Run() == nil
 }
 
 // Install writes both unit files and reloads the user daemon.
@@ -142,7 +143,7 @@ func Install(bonghosHome string, gracefulStopSeconds int) error {
 // CheckHome prevents one installation from operating a different home's unit
 // when both homes have the same numeric server ID.
 func CheckHome(unit, home string) error {
-	out, err := exec.Command("systemctl", "--user", "show", "--property=WorkingDirectory", "--value", unit).Output()
+	out, err := Command("systemctl", "--user", "show", "--property=WorkingDirectory", "--value", unit).Output()
 	if err != nil {
 		return fmt.Errorf("could not inspect %s: %w", unit, err)
 	}
@@ -208,7 +209,7 @@ func Disable(unit string) error { return run("systemctl", "--user", "disable", u
 
 // LoadedServers lists the supervisor units known to the current user manager.
 func LoadedServers() ([]string, error) {
-	cmd := exec.Command("systemctl", "--user", "list-units", "--all", "--type=service",
+	cmd := Command("systemctl", "--user", "list-units", "--all", "--type=service",
 		"--no-legend", "--plain", "--no-pager", "bonghos-server@*.service")
 	out, err := cmd.Output()
 	if err != nil {
@@ -238,31 +239,31 @@ func Logs(unit string, lines int, follow bool) error {
 	if follow {
 		args = append(args, "--follow")
 	}
-	cmd := exec.Command("journalctl", args...)
+	cmd := Command("journalctl", args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
 
 // IsActive reports whether a unit is currently active.
 func IsActive(unit string) bool {
-	out, _ := exec.Command("systemctl", "--user", "is-active", unit).CombinedOutput()
+	out, _ := Command("systemctl", "--user", "is-active", unit).CombinedOutput()
 	return strings.TrimSpace(string(out)) == "active"
 }
 
 // State reports the short systemd service state.
 func State(unit string) string {
-	out, _ := exec.Command("systemctl", "--user", "is-active", unit).Output()
+	out, _ := Command("systemctl", "--user", "is-active", unit).Output()
 	return strings.TrimSpace(string(out))
 }
 
 // Status returns human-readable unit status text.
 func Status(unit string) string {
-	out, _ := exec.Command("systemctl", "--user", "status", "--no-pager", unit).CombinedOutput()
+	out, _ := Command("systemctl", "--user", "status", "--no-pager", unit).CombinedOutput()
 	return string(out)
 }
 
 func run(bin string, args ...string) error {
-	cmd := exec.Command(bin, args...)
+	cmd := Command(bin, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s %s: %v: %s", bin, strings.Join(args, " "), err, strings.TrimSpace(string(out)))

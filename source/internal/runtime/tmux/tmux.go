@@ -7,9 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/Chansovisoth/Bonghos/internal/host"
 )
 
 func sessionName(home string, id int64) string {
@@ -21,19 +22,19 @@ var ErrNotInstalled = errors.New("tmux is not installed; use 'bonghos console --
 
 // Installed reports whether tmux is available.
 func Installed() bool {
-	_, err := exec.LookPath("tmux")
+	_, err := host.HelperPath("tmux")
 	return err == nil
 }
 
 // SessionExists checks for the named tmux session.
 func SessionExists(name string) bool {
-	cmd := exec.Command("tmux", "has-session", "-t", name)
+	cmd := host.HelperCommand("tmux", "has-session", "-t", name)
 	return cmd.Run() == nil
 }
 
 // sessionCommand returns the command running in the session's first pane.
 func sessionCommand(name string) (string, error) {
-	out, err := exec.Command("tmux", "display-message", "-p", "-t", name,
+	out, err := host.HelperCommand("tmux", "display-message", "-p", "-t", name,
 		"#{pane_start_command}").CombinedOutput()
 	if err != nil {
 		return "", err
@@ -64,7 +65,7 @@ func CreateAndAttach(bonghosBin, home, name string, id int64) error {
 		"new-session", "-s", name,
 		bonghosBin, "--home", home, "console", "attach", "--direct", "--server", strconv.FormatInt(id, 10),
 	}
-	cmd := exec.Command("tmux", args...)
+	cmd := host.HelperCommand("tmux", args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -76,7 +77,7 @@ func Attach(name string) error {
 	if !Installed() {
 		return ErrNotInstalled
 	}
-	cmd := exec.Command("tmux", "attach", "-t", name)
+	cmd := host.HelperCommand("tmux", "attach", "-t", name)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

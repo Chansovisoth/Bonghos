@@ -11,7 +11,11 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/download"
 )
+
+var defaultProviderClient = download.ProviderClient(12*time.Second, true)
 
 const defaultAPIBase = "https://api.playit.gg"
 
@@ -219,7 +223,7 @@ func (c *Client) post(ctx context.Context, path, secret string, request, respons
 	}
 	doer := c.HTTP
 	if doer == nil {
-		doer = &http.Client{Timeout: 12 * time.Second}
+		doer = defaultProviderClient
 	}
 	res, err := doer.Do(req)
 	if err != nil {

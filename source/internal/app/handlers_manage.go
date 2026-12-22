@@ -1049,6 +1049,10 @@ func (a *App) handleScheduleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ID = existing.ID
 	s.InstanceID = existing.InstanceID
+	s.CreatedBy = existing.CreatedBy
+	if errors.Is(a.authorizeSchedule(r.Context(), existing), scheduler.ErrScheduleUnauthorized) {
+		s.CreatedBy = u.ID
+	}
 	if err := a.Sched.Update(&s); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -1093,6 +1097,10 @@ func (a *App) handleScheduleRunNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.Sched.RunNow(context.Background(), s); err != nil {
+		if errors.Is(err, scheduler.ErrScheduleUnauthorized) {
+			writeErr(w, 403, err)
+			return
+		}
 		writeErr(w, 500, err)
 		return
 	}

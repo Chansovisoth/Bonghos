@@ -60,9 +60,10 @@ type Executor interface {
 }
 
 type Scheduler struct {
-	DB   *sql.DB
-	Exec Executor
-	Log  func(format string, args ...any)
+	DB        *sql.DB
+	Exec      Executor
+	Log       func(format string, args ...any)
+	Authorize func(context.Context, *Schedule) error
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
@@ -320,11 +321,11 @@ func (sc *Scheduler) Update(s *Schedule) error {
 	}
 	_, err = sc.DB.Exec(`UPDATE schedules SET name=?, description=?, enabled=?, timezone=?,
 		schedule_type=?, schedule_expression=?, action=?, action_payload_json=?,
-		offline_policy=?, missed_run_policy=?, conflict_policy=?, updated_at=?, next_run_at=?
+		offline_policy=?, missed_run_policy=?, conflict_policy=?, updated_at=?, next_run_at=?, created_by=COALESCE(NULLIF(?,0),created_by)
 		WHERE id=?`,
 		s.Name, s.Description, b2i(s.Enabled), s.Timezone, s.ScheduleType,
 		s.ScheduleExpression, s.Action, string(s.ActionPayload),
-		s.OfflinePolicy, s.MissedRunPolicy, s.ConflictPolicy, now(), nullStr(nextStr), s.ID)
+		s.OfflinePolicy, s.MissedRunPolicy, s.ConflictPolicy, now(), nullStr(nextStr), s.CreatedBy, s.ID)
 	return err
 }
 
@@ -493,6 +494,9 @@ func (sc *Scheduler) dispatch(ctx context.Context, s *Schedule, planned time.Tim
 
 // RunNow persists a distinct manual run and uses the same policy as the timer.
 func (sc *Scheduler) RunNow(ctx context.Context, s *Schedule) error {
+	if err := sc.authorize(ctx, s); err != nil {
+		return err
+	}
 	token, err := security.RandomToken(12)
 	if err != nil {
 		return err
@@ -530,7 +534,7 @@ func (sc *Scheduler) execute(ctx context.Context, s *Schedule, planned time.Time
 	switch {
 	case err == nil:
 		sc.finish(s, key, "succeeded", "")
-	case errors.Is(err, ErrServerOffline):
+	case errors.Is(err, ErrServerOffline), errors.Is(err, ErrScheduleUnauthorized):
 		sc.finish(s, key, "skipped", err.Error())
 	default:
 		sc.finish(s, key, "failed", err.Error())
@@ -539,6 +543,14 @@ func (sc *Scheduler) execute(ctx context.Context, s *Schedule, planned time.Time
 
 // ErrServerOffline marks runs that should be recorded as skipped.
 var ErrServerOffline = errors.New("server offline")
+var ErrScheduleUnauthorized = errors.New("schedule owner is unavailable or no longer has scheduling permission")
+
+func (sc *Scheduler) authorize(ctx context.Context, s *Schedule) error {
+	if sc.Authorize != nil {
+		return sc.Authorize(ctx, s)
+	}
+	return nil
+}
 
 func (sc *Scheduler) waitOnline(ctx context.Context, s *Schedule) error {
 	if sc.Exec.ServerOnline(s.InstanceID) {
@@ -572,6 +584,9 @@ func (sc *Scheduler) waitOnline(ctx context.Context, s *Schedule) error {
 }
 
 func (sc *Scheduler) runAction(ctx context.Context, s *Schedule, planned time.Time) error {
+	if err := sc.authorize(ctx, s); err != nil {
+		return err
+	}
 	var payload struct {
 		Command string         `json:"command"`
 		Message string         `json:"message"`
@@ -591,6 +606,9 @@ func (sc *Scheduler) runAction(ctx context.Context, s *Schedule, planned time.Ti
 		if err := sc.waitOnline(ctx, s); err != nil {
 			return err
 		}
+		if err := sc.authorize(ctx, s); err != nil {
+			return err
+		}
 	}
 
 	switch s.Action {
@@ -604,6 +622,9 @@ func (sc *Scheduler) runAction(ctx context.Context, s *Schedule, planned time.Ti
 				return sc.Exec.StartServer(ctx, s.InstanceID)
 			}
 		} else if err := sc.waitOnline(ctx, s); err != nil {
+			return err
+		}
+		if err := sc.authorize(ctx, s); err != nil {
 			return err
 		}
 		return sc.Exec.RestartServer(ctx, s.InstanceID)
@@ -637,7 +658,7 @@ func (sc *Scheduler) runAction(ctx context.Context, s *Schedule, planned time.Ti
 			if step.Action == "sequence" {
 				return errors.New("nested schedule sequences are unsupported")
 			}
-			sub := &Schedule{InstanceID: s.InstanceID, Action: step.Action, OfflinePolicy: s.OfflinePolicy,
+			sub := &Schedule{ID: s.ID, CreatedBy: s.CreatedBy, InstanceID: s.InstanceID, Action: step.Action, OfflinePolicy: s.OfflinePolicy,
 				ActionPayload: mustJSON(map[string]string{
 					"command": step.Payload, "message": step.Payload, "backup_type": step.Payload,
 				})}

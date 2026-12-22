@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0-rc.5
+
+- Added portable Linux and Windows builds, native Windows console validation, and backup progress.
+- Provider-registered bot destinations wait for approval. Existing destinations without explicit routes may need approval again.
+- Schedules stop running if their owner loses scheduling permission. An authorized editor can adopt a schedule whose owner is unavailable.
+- Official Bedrock and Terraria archives retain a SHA-256 digest per URL. If upstream replaces a file, verify its new digest independently before approving it with `bonghos download approve URL SHA256`.
+- Limited viewer responses and tightened outbound connections and helper execution.
+
+
 These notes follow this branch. See [GitHub Releases](https://github.com/Chansovisoth/Bonghos/releases) for all published versions.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),

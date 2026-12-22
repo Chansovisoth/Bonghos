@@ -47,7 +47,7 @@ import (
 //go:embed all:webdist
 var webEmbed embed.FS
 
-var version = "0.3.0-rc.4"
+var version = "0.3.0-rc.5"
 
 func main() {
 	// Makefile and release builds stamp app.Version. Keep the CLI fallback
@@ -116,6 +116,8 @@ func main() {
 		}
 	case "console":
 		err = cmdConsole(home, args)
+	case "download":
+		err = cmdDownloadApproval(home, args)
 	case "doctor":
 		err = cmdDoctor(home, args)
 	case "fix-permissions":
@@ -214,6 +216,8 @@ Backups:
                             Restore a stopped game (full_server, world_only, configuration_only)
 
 Maintenance:
+  download approve URL SHA256
+                             Approve a changed official server download
   doctor [--repair] [--json]
                             Diagnose (and optionally repair) the installation
   fix-permissions           Restore expected file modes inside the home
@@ -1036,5 +1040,21 @@ func resetCredentials(a *app.App, username string) error {
 	}
 	fmt.Println("Credentials replaced for", u.Username)
 	printRecoveryCodes(codes)
+	return nil
+}
+
+func cmdDownloadApproval(home string, args []string) error {
+	if len(args) != 3 || args[0] != "approve" {
+		return errors.New("usage: bonghos download approve URL SHA256")
+	}
+	a, err := app.New(home, nil)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	if err = a.ApproveOfficialDownload(args[1], args[2]); err != nil {
+		return err
+	}
+	fmt.Println("Official download digest approved.")
 	return nil
 }

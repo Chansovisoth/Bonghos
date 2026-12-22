@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/host"
 )
 
 var daemonVersionPattern = regexp.MustCompile(`(?i)\bv?(\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?)\b`)
@@ -29,17 +31,14 @@ func FindDaemon(home string) (string, error) {
 	if runtime.GOOS == "windows" {
 		candidates = []string{filepath.Join(home, "system", "bin", "playitd.exe")}
 	}
-	if path, err := exec.LookPath("playitd"); err == nil {
-		candidates = append(candidates, path)
-	}
+
 	seen := map[string]bool{}
 	for _, candidate := range candidates {
 		if candidate == "" || seen[candidate] {
 			continue
 		}
 		seen[candidate] = true
-		info, err := os.Stat(candidate)
-		if err == nil && !info.IsDir() && (runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0) {
+		if host.IsExecutable(candidate) {
 			return candidate, nil
 		}
 	}
@@ -60,7 +59,9 @@ func DaemonVersion(home string) (string, error) {
 	probes := versionProbes(home)
 	for _, probe := range probes {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		output, _ := exec.CommandContext(ctx, probe.executable, probe.args...).CombinedOutput()
+		cmd := exec.CommandContext(ctx, probe.executable, probe.args...)
+		cmd.Env = host.HelperEnvironment()
+		output, _ := cmd.CombinedOutput()
 		cancel()
 		if version := parseDaemonVersion(string(output)); version != "" {
 			return version, nil
@@ -86,11 +87,6 @@ func versionProbes(home string) []versionProbe {
 		"/usr/bin/playit-cli",
 		"/usr/bin/playit",
 	}
-	for _, name := range []string{"playit-cli", "playit"} {
-		if path, err := exec.LookPath(name); err == nil {
-			cliCandidates = append(cliCandidates, path)
-		}
-	}
 
 	probes := make([]versionProbe, 0, len(cliCandidates)*3+2)
 	seen := map[string]bool{}
@@ -115,11 +111,7 @@ func versionProbes(home string) []versionProbe {
 }
 
 func isExecutableFile(path string) bool {
-	if strings.TrimSpace(path) == "" {
-		return false
-	}
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir() && (runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0)
+	return host.IsExecutable(path)
 }
 
 func parseDaemonVersion(output string) string {
@@ -180,6 +172,7 @@ func RunManagedAgent(ctx context.Context, home string, store *Store) error {
 		"--secret-path", secretPath,
 		"--socket-path", socketPath,
 		"--log-path", logPath)
+	cmd.Env = host.HelperEnvironment()
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

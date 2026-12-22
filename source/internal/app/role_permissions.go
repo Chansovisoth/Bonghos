@@ -28,8 +28,6 @@ func defaultRolePermissionState(role authorization.Role) rolePermissionState {
 	for _, permission := range authorization.AllPermissions() {
 		permissions[permission] = authorization.Has(role, permission)
 	}
-	// Before roles were customizable, any server viewer could see metrics.
-	permissions[authorization.PermPerformanceView] = permissions[authorization.PermServerView]
 	return rolePermissionState{Permissions: permissions}
 }
 

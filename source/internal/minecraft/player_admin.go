@@ -17,6 +17,8 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/security"
+
+	"github.com/Chansovisoth/Bonghos/internal/download"
 )
 
 // SaveOfflinePlayerAction updates the Java server's access lists. The caller
@@ -108,6 +110,8 @@ func SaveOfflinePlayerAction(ctx context.Context, dir, action, name, reason stri
 	return (&files.Manager{Root: dir, MaxEditBytes: maxListBytes}).WriteText(filename, string(output)+"\n")
 }
 
+var minecraftProfileClient = download.ProviderClient(5*time.Second, true)
+
 func playerAdminProfile(ctx context.Context, name string, onlineMode bool) (WhitelistEntry, error) {
 	if !onlineMode {
 		// Minecraft Java's name-based UUID for standalone offline-mode servers.
@@ -123,7 +127,7 @@ func playerAdminProfile(ctx context.Context, name string, onlineMode bool) (Whit
 	if err != nil {
 		return WhitelistEntry{}, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := minecraftProfileClient.Do(req)
 	if err != nil {
 		return WhitelistEntry{}, errors.New("could not reach Minecraft's username lookup")
 	}

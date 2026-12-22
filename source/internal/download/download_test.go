@@ -20,6 +20,7 @@ func TestValidateURLSchemes(t *testing.T) {
 		"ssh://host/x",
 		"data:text/plain,hi",
 		"javascript:alert(1)",
+		"https://example.com:8080/pack.zip",
 		"https://user:pass@example.com/x", // embedded credentials
 	} {
 		if _, err := ValidateURL(bad, o); err == nil {
@@ -37,6 +38,7 @@ func TestBlockedIPs(t *testing.T) {
 		"127.0.0.1", "10.0.0.5", "192.168.1.1", "172.16.0.9",
 		"169.254.169.254", // cloud metadata / link-local
 		"0.0.0.0", "224.0.0.1", "::1", "fe80::1", "fd00::1",
+		"192.0.2.1", "100.64.0.2", "64:ff9b::1", "64:ff9b:1::1", "2001::1", "2002::1", "::ffff:10.0.0.5",
 	}
 	for _, s := range blocked {
 		if !blockedIPString(s) {

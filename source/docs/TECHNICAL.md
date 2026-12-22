@@ -1,6 +1,6 @@
-# Technical reference · v0.3.0-rc.4
+# Technical reference · v0.3.0-rc.5
 
-This checkout supports independent game servers on one host. [RC4 setup and maintenance](RC4.md) · [Offline instructions](../../Tutorial.txt)
+This checkout supports independent game servers on one host. [Setup and maintenance](RC4.md) · [Offline instructions](../../Tutorial.txt)
 
 ## Panel controls
 

@@ -13,7 +13,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -214,12 +213,13 @@ func extract(ctx context.Context, src, format string, backup io.Reader, dest str
 	case "tar.xz":
 		err = x.external("xz", "--decompress", "--stdout", "--memlimit-decompress=128MiB", "--", src)
 	case "7z", "rar":
-		if _, err := exec.LookPath("bsdtar"); err != nil {
+		bsdtar, helperErr := host.HelperPath("bsdtar")
+		if helperErr != nil {
 			return fmt.Errorf("%w: install libarchive-tools for .7z and .rar imports", ErrUnsupported)
 		}
 		// libarchive converts entries to a stream. Only Bonghos writes extracted
 		// files, applying the same bounds and path validation as for native TAR.
-		err = x.external("prlimit", "--as=536870912", "--", "bsdtar", "-cf", "-", "--format", "pax", "@"+src)
+		err = x.external("prlimit", "--as=536870912", "--", bsdtar, "-cf", "-", "--format", "pax", "@"+src)
 	default:
 		return ErrUnsupported
 	}
@@ -557,7 +557,7 @@ func (x *extraction) tar(src io.Reader) error {
 }
 
 func (x *extraction) external(bin string, args ...string) error {
-	cmd := exec.CommandContext(x.ctx, bin, args...)
+	cmd := host.HelperCommandContext(x.ctx, bin, args...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

@@ -433,6 +433,9 @@ func TestTelegramTopicRoutesKeepIndependentConnectionState(t *testing.T) {
 		if err := store.SetTelegramDestination(config.ID, Destination{ID: chat, Name: "Community", ThreadID: topic}); err != nil {
 			t.Fatal(err)
 		}
+		if err := store.ApproveDestination(config.ID, chat, topic); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := store.CreateRoute(config.ID, chat, topic, 1); err != nil {
 			t.Fatal(err)
 		}

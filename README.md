@@ -2,7 +2,7 @@
 
 Bonghos is a self-hosted control panel for game servers. Manage players, follow the live console, schedule restarts and restore backups from your browser.
 
-**[RC4](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.4)** runs Minecraft Java, Minecraft Bedrock, Hytale and Terraria side by side. It’s a prerelease. For the stable build, see [v0.2.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.2.0).
+**[RC5](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.5)** runs Minecraft Java, Minecraft Bedrock, Hytale and Terraria side by side. It’s a prerelease. For the stable build, see [v0.2.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.2.0).
 
 [Game setup](source/docs/RC4.md#add-a-game) · [Backups](source/docs/RC4.md#protect-your-saves) · [Updates](source/docs/RC4.md#update-bonghos) · [Troubleshooting](source/docs/RC4.md#troubleshooting)
 
@@ -33,7 +33,7 @@ For a single folder on another drive, clone into `/mnt/HDD1/bonghos/installer` a
 
 ### Windows preview
 
-The native build targets **Windows 11 x64** and **Windows Server 2025 x64**. It’s awaiting Windows acceptance testing. The published RC4 assets are for Linux.
+The native build targets **Windows 11 x64** and **Windows Server 2025 x64**. Native Windows Server CI covers the portable setup and console. The unsigned Windows preview is available for manual installation.
 
 Extract the preview ZIP into a private, writable folder such as `D:\Bonghos`. Double-click `bonghos.exe` and follow the local browser wizard. Save the recovery codes. The tray menu opens the panel, checks for updates and controls Bonghos. [Headless setup and moving your data](source/docs/WINDOWS.md)
 
@@ -51,7 +51,7 @@ Sign in and choose **Servers → Create Server**. [Pick a game](source/docs/RC4.
 
 ## About this checkout
 
-**Status: v0.3.0-rc.4** · [Offline guide](Tutorial.txt)
+**Status: v0.3.0-rc.5** · [Offline guide](Tutorial.txt)
 
 In **System → Settings**, the Owner can restart the Web UI while games stay online, restart Bonghos and the running games, or shut them down. The [terminal reference](source/docs/TECHNICAL.md#terminal-reference) covers background startup, service logs and per-game commands.
 

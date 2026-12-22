@@ -61,6 +61,15 @@ func TestBotRoutesFourServersAndSharedOperations(t *testing.T) {
 	if targets, err := env.app.Bots.TargetsFor(bot.EventServerStarted, ids[1]); err != nil || len(targets) != 0 {
 		t.Fatalf("registered but unassigned destination received targets: %+v, %v", targets, err)
 	}
+	if code, body := client.do(http.MethodPost, prefix, map[string]any{"destination_id": channels[0], "server_id": ids[0]}, nil); code != http.StatusBadRequest {
+		t.Fatalf("unapproved route accepted: %d %s", code, body)
+	}
+	for _, dest := range append(channels, operations) {
+		approval := fmt.Sprintf("/api/bots/%d/destinations/%s/approve", config.ID, dest)
+		if code, body := client.do(http.MethodPost, approval, map[string]int64{"thread_id": 0}, nil); code != http.StatusOK {
+			t.Fatalf("approve destination: %d %s", code, body)
+		}
+	}
 	create := func(destination string, serverID int64) bot.Route {
 		t.Helper()
 		var route bot.Route
@@ -225,6 +234,9 @@ func TestHytalePlayerNotifications(t *testing.T) {
 			err = env.app.Bots.SetTelegramDestination(b.ID, bot.Destination{ID: chat, Name: "Community", ThreadID: target.thread})
 		}
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := env.app.Bots.ApproveDestination(b.ID, target.dest, target.thread); err != nil {
 			t.Fatal(err)
 		}
 		route, err := env.app.Bots.CreateRoute(b.ID, target.dest, target.thread, srv.ID)

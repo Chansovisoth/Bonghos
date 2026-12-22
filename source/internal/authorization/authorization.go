@@ -92,7 +92,7 @@ var permissionCatalog = []PermissionDefinition{
 	{PermUsersManage, "People and integrations", "Manage users", "Invite users and manage lower-role accounts and sessions.", nil, []Role{RoleAdmin, RoleMember}},
 	{PermRolesManage, "People and integrations", "Manage role permissions", "Configure permissions for lower roles.", nil, []Role{RoleAdmin}},
 	{PermPlayitManage, "People and integrations", "Manage Playit.gg", "Manage public game server tunnels and the Playit agent.", []Permission{PermServerView}, []Role{RoleAdmin}},
-	{PermBotsManage, "People and integrations", "Manage notification bots", "Configure Discord and Telegram bots.", []Permission{PermServerView}, actionAssignableRoles},
+	{PermBotsManage, "People and integrations", "Manage notification bots", "Configure Discord and Telegram bots.", []Permission{PermServerView, PermPlayersView}, []Role{RoleAdmin}},
 	{PermHostManage, "System", "Manage host", "Manage the local service.", nil, nil},
 	{PermSecurityManage, "System", "Manage security", "Manage host-wide login protection.", nil, nil},
 	{PermPortabilityManage, "System", "Manage portability", "Export or import Bonghos data.", nil, nil},

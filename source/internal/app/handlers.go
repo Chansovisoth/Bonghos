@@ -99,6 +99,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/bots", a.requirePerm(authorization.PermBotsManage, a.handleBotCreate))
 	mux.HandleFunc("POST /api/bots/telegram/discover", a.requirePerm(authorization.PermBotsManage, a.handleBotTelegramDiscover))
 	mux.HandleFunc("PATCH /api/bots/{id}", a.requirePerm(authorization.PermBotsManage, a.handleBotUpdate))
+	mux.HandleFunc("POST /api/bots/{id}/destinations/{destination}/approve", a.requirePerm(authorization.PermBotsManage, a.handleBotDestinationApproval))
 	mux.HandleFunc("PATCH /api/bots/{id}/destinations/{destination}/events", a.requirePerm(authorization.PermBotsManage, a.handleBotDestinationEvents))
 	mux.HandleFunc("DELETE /api/bots/{id}", a.requirePerm(authorization.PermBotsManage, a.handleBotDelete))
 	mux.HandleFunc("POST /api/bots/{id}/routes", a.requirePerm(authorization.PermBotsManage, a.handleBotRoute))
@@ -135,11 +136,11 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("PATCH /api/servers/{id}", a.requirePerm(authorization.PermConfigManage, a.handleServerUpdate))
 	mux.HandleFunc("DELETE /api/servers/{id}", a.requirePerm(authorization.PermImportManage, a.handleServerDelete))
 	mux.HandleFunc("POST /api/servers/{id}/select", a.requirePerm(authorization.PermConfigManage, a.handleServerSelect))
-	mux.HandleFunc("GET /api/servers/{id}/icon", a.requireAuth(a.handleIconGet))
+	mux.HandleFunc("GET /api/servers/{id}/icon", a.requirePerm(authorization.PermServerView, a.handleIconGet))
 	mux.HandleFunc("POST /api/servers/{id}/icon", a.requirePerm(authorization.PermIconManage, a.handleIconUpload))
 	mux.HandleFunc("DELETE /api/servers/{id}/icon", a.requirePerm(authorization.PermIconManage, a.handleIconDelete))
 	mux.HandleFunc("GET /api/servers/{id}/detect", a.requirePerm(authorization.PermConfigManage, a.handleServerDetect))
-	mux.HandleFunc("POST /api/servers/slug-preview", a.requireAuth(a.handleSlugPreview))
+	mux.HandleFunc("POST /api/servers/slug-preview", a.requirePerm(authorization.PermImportManage, a.handleSlugPreview))
 
 	// --- imports ------------------------------------------------------------
 	mux.HandleFunc("POST /api/imports/hytale", a.requirePerm(authorization.PermImportManage, a.handleHytaleDownload))
@@ -555,13 +556,29 @@ func (a *App) handleServerList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	activeID, _ := a.Instances.ActiveID()
+	role := currentUser(r).Role
+	canConfigure := a.hasPermission(role, authorization.PermConfigManage)
 	states := make(map[int64]map[string]any, len(list))
+	servers := make([]any, 0, len(list))
+	if !a.hasPermission(role, authorization.PermImportManage) && !a.hasPermission(role, authorization.PermFilesManage) {
+		for i := range directories {
+			directories[i].Path = ""
+		}
+	}
 	for _, inst := range list {
 		states[inst.ID] = a.status(inst.ID)
+		if !canConfigure {
+			viewerStatus(states[inst.ID])
+		}
 		inst.DirectoryMissing = inst.ExternalDirectory && errors.Is(a.checkStorage(inst), errStorageUnavailable)
 		a.fillServerVersions(inst)
+		if canConfigure {
+			servers = append(servers, inst)
+		} else {
+			servers = append(servers, viewerInstance(inst))
+		}
 	}
-	writeJSON(w, 200, map[string]any{"servers": list, "active_id": activeID, "states": states, "directories": directories})
+	writeJSON(w, 200, map[string]any{"servers": servers, "active_id": activeID, "states": states, "directories": directories})
 }
 
 func (a *App) fillServerVersions(inst *instance.Instance) {
@@ -646,7 +663,7 @@ func (a *App) handleServerGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.fillServerVersions(inst)
-	writeJSON(w, 200, inst)
+	writeJSON(w, 200, a.instanceForRole(currentUser(r).Role, inst))
 }
 
 func (a *App) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
@@ -960,7 +977,7 @@ func (a *App) handleForceStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, a.status(a.requestServerID(r)))
+	writeJSON(w, 200, a.statusForRole(currentUser(r).Role, a.requestServerID(r)))
 }
 
 func (a *App) handleCommand(w http.ResponseWriter, r *http.Request) {
@@ -996,14 +1013,20 @@ func (a *App) handleCommand(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
+	role := currentUser(r).Role
+	canConfigure := a.hasPermission(role, authorization.PermConfigManage)
 	id := a.requestServerID(r)
 	st, ps := a.RunnerFor(id).State()
 	out := map[string]any{"state": st, "version": Version}
 	if ps != nil {
-		out["supervisor"] = ps
+		if canConfigure {
+			out["supervisor"] = ps
+		} else {
+			out["supervisor"] = viewerRuntime(ps)
+		}
 	}
 	if inst, err := a.requestInstance(r); err == nil {
-		out["instance"] = inst
+		out["instance"] = a.instanceForRole(role, inst)
 		out["eula"] = a.eulaAccepted(inst)
 		p, _ := game.Lookup(inst.ServerType)
 		dir := inst.AbsoluteDir(a.Home)
@@ -1034,17 +1057,23 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if inst, err := a.requestInstance(r); err == nil {
 		p, _ := game.Lookup(inst.ServerType)
 		out["game"] = p.Name
-		out["endpoints"], _ = p.Endpoints(inst.AbsoluteDir(a.Home))
+		endpoints, _ := p.Endpoints(inst.AbsoluteDir(a.Home))
 		if ps != nil && a.RunnerFor(id).Online() && len(ps.Endpoints) > 0 {
-			out["endpoints"] = ps.Endpoints
+			endpoints = ps.Endpoints
+		}
+		if canConfigure {
+			out["endpoints"] = endpoints
+		} else {
+			out["endpoints"] = viewerEndpoints(endpoints)
 		}
 		out["player_management"] = p.MinecraftJava || p.ID == game.Hytale || p.ID == game.Terraria
 		out["public_address"], out["playit_address"] = a.publicEndpoints(inst.ID)
-		if ip := localLANIPv4(a.Cfg.BindAddress); ip != "" {
+		if ip := localLANIPv4(a.Cfg.BindAddress); ip != "" && a.hasPermission(role, authorization.PermHostView) {
 			out["lan_ip"] = ip
 		}
-		out["reason"] = a.status(inst.ID)["reason"]
-		out["state"] = a.status(inst.ID)["state"]
+		status := a.statusForRole(role, inst.ID)
+		out["reason"] = status["reason"]
+		out["state"] = status["state"]
 	}
 	if a.hasPermission(currentUser(r).Role, authorization.PermPerformanceView) {
 		out["sample"] = a.collectSample(id)
@@ -1057,7 +1086,7 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 				out["last_backup"] = list[0]
 			}
 		}
-		if scheds, err := a.Sched.List(inst.ID); err == nil {
+		if scheds, err := a.Sched.List(inst.ID); err == nil && a.hasPermission(role, authorization.PermSchedulesManage) {
 			var next *time.Time
 			for _, s := range scheds {
 				if !s.Enabled || s.NextRunAt == "" {
@@ -1263,6 +1292,9 @@ func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
+	role := currentUser(r).Role
+	canAdmin := a.hasPermission(role, authorization.PermSecurityManage)
+	canConsole := a.hasPermission(role, authorization.PermConsoleUse)
 	var out []map[string]any
 	for rows.Next() {
 		var id int64
@@ -1270,6 +1302,12 @@ func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 		var username, action, target, detail, remote, at string
 		if rows.Scan(&id, &userID, &username, &action, &target, &detail, &remote, &at) != nil {
 			continue
+		}
+		if action == "console_command" && !canConsole || action != "console_command" && !canAdmin {
+			detail = ""
+		}
+		if !canAdmin {
+			target = viewerAuditTarget(action, target)
 		}
 		out = append(out, map[string]any{
 			"id": id, "username": username, "action": action,

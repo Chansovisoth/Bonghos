@@ -91,9 +91,9 @@ func (s *Store) CreateRoute(botID int64, destinationID string, threadID, serverI
 	if err != nil {
 		return Route{}, err
 	}
-	var connected bool
-	err = tx.QueryRow(`SELECT connected FROM notification_bot_destinations
-		WHERE bot_id=? AND destination_id=? AND thread_id=?`, botID, destinationID, threadID).Scan(&connected)
+	var connected, approved bool
+	err = tx.QueryRow(`SELECT connected, approved FROM notification_bot_destinations
+		WHERE bot_id=? AND destination_id=? AND thread_id=?`, botID, destinationID, threadID).Scan(&connected, &approved)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Route{}, ErrDestinationNotFound
 	}
@@ -102,6 +102,9 @@ func (s *Store) CreateRoute(botID int64, destinationID string, threadID, serverI
 	}
 	if !connected {
 		return Route{}, ErrDestinationDisconnected
+	}
+	if !approved {
+		return Route{}, ErrDestinationPending
 	}
 	var id int64
 	err = tx.QueryRow(`INSERT INTO notification_bot_routes
@@ -192,18 +195,18 @@ func (s *Store) DeleteRoute(botID, routeID int64) error {
 func (s *Store) routeTestTarget(botID, routeID int64) (Target, string, error) {
 	var target Target
 	var token []byte
-	var botEnabled, routeEnabled, connected bool
+	var botEnabled, routeEnabled, connected, approved bool
 	var serverID int64
 	var serverName string
 	err := s.DB.QueryRow(`SELECT b.id,b.name,b.provider,b.token_enc,b.dns_server,d.destination_id,d.thread_id,d.connection_version,
-		b.enabled,r.enabled,d.connected,COALESCE(r.server_id,0),COALESCE(NULLIF(i.display_name,''),i.slug,'')
+		b.enabled,r.enabled,d.connected,d.approved,COALESCE(r.server_id,0),COALESCE(NULLIF(i.display_name,''),i.slug,'')
 		FROM notification_bot_routes r JOIN notification_bots b ON b.id=r.bot_id
 		JOIN notification_bot_destinations d USING (bot_id,destination_id,thread_id)
 		LEFT JOIN instances i ON i.id=r.server_id AND
 			(i.server_directory_id IS NULL OR EXISTS (SELECT 1 FROM server_directories WHERE id=i.server_directory_id AND linked=1))
 		WHERE r.id=? AND r.bot_id=?`, routeID, botID).Scan(&target.ID, &target.Name, &target.Provider, &token,
 		&target.DNSServer, &target.DestinationID, &target.ThreadID, &target.ConnectionVersion,
-		&botEnabled, &routeEnabled, &connected, &serverID, &serverName)
+		&botEnabled, &routeEnabled, &connected, &approved, &serverID, &serverName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Target{}, "", ErrRouteNotFound
 	}
@@ -217,6 +220,8 @@ func (s *Store) routeTestTarget(botID, routeID int64) (Target, string, error) {
 		return Target{}, "", ErrRouteDisabled
 	case !connected:
 		return Target{}, "", ErrDestinationDisconnected
+	case !approved:
+		return Target{}, "", ErrDestinationPending
 	case serverID == 0 || serverName == "":
 		return Target{}, "", ErrRouteUnassigned
 	}
@@ -234,7 +239,7 @@ func seedLegacyRoutes(tx *sql.Tx, botID int64) error {
 			COALESCE(d.notify_server_started,b.notify_server_started), COALESCE(d.notify_server_stopped,b.notify_server_stopped),
 			COALESCE(d.notify_player_joined,b.notify_player_joined), COALESCE(d.notify_player_left,b.notify_player_left), 1
 		FROM notification_bots b JOIN notification_bot_destinations d ON d.bot_id=b.id
-		WHERE b.id=? AND b.server_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM notification_bot_routes r
+		WHERE b.id=? AND d.approved=1 AND b.server_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM notification_bot_routes r
 			WHERE r.bot_id=d.bot_id AND r.destination_id=d.destination_id AND r.thread_id=d.thread_id
 			AND (r.server_id=b.server_id OR r.legacy=1))`, botID)
 	return err
@@ -296,4 +301,19 @@ func (s *Store) RouteServers() ([]RouteServer, error) {
 		}
 	}
 	return servers, rows.Err()
+}
+
+var ErrDestinationPending = errors.New("approve this notification destination in Bonghos before routing events")
+
+func (s *Store) ApproveDestination(botID int64, destination string, threadID int64) error {
+	result, err := s.DB.Exec(`UPDATE notification_bot_destinations SET approved=1
+   WHERE bot_id=? AND destination_id=? AND thread_id=? AND connected=1`, botID, destination, threadID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrDestinationNotFound
+	}
+	return err
 }

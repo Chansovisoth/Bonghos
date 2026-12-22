@@ -108,6 +108,7 @@ func (s *Sender) httpClient() *http.Client {
 	if configured, ok := s.Client.Transport.(*http.Transport); ok {
 		transport = configured.Clone()
 	}
+	transport.Proxy = nil
 	transport.DialContext = s.netDialer().DialContext
 	client := *s.Client
 	client.Transport = transport
@@ -116,6 +117,7 @@ func (s *Sender) httpClient() *http.Client {
 
 func (s *Sender) discordGatewayDialer() *websocket.Dialer {
 	dialer := *websocket.DefaultDialer
+	dialer.Proxy = nil
 	if s.DNSServer != "" {
 		dialer.NetDialContext = s.netDialer().DialContext
 	}

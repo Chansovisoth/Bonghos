@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
 )
 
 func TestDefaultAndForegroundCommands(t *testing.T) {
@@ -133,7 +135,11 @@ func TestWebControlsUseOnlyTheMatchingUserUnit(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
 	log := filepath.Join(bin, "calls")
-	t.Setenv("PATH", bin)
+	original := systemd.Command
+	systemd.Command = func(name string, args ...string) *exec.Cmd {
+		return exec.Command(filepath.Join(bin, name), args...)
+	}
+	t.Cleanup(func() { systemd.Command = original })
 	t.Setenv("BONGHOS_NO_SYSTEMD", "")
 	t.Setenv("UNIT_HOME", home)
 	t.Setenv("CALL_LOG", log)

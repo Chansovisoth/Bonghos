@@ -3,12 +3,13 @@ package playit
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/host"
 )
 
 type Detection struct {
@@ -36,7 +37,7 @@ func DetectExisting(ctx context.Context) []Detection {
 			found = append(found, item)
 		}
 	}
-	if _, err := exec.LookPath("systemctl"); err == nil {
+	if _, err := host.HelperPath("systemctl"); err == nil {
 		managedActive := commandState(ctx, "systemctl", "--user", "is-active", "bonghos-playit.service") == "active"
 		if managedActive {
 			add(Detection{Kind: "bonghos", Name: "bonghos-playit.service", State: "active", ExternallyManaged: false})
@@ -49,10 +50,10 @@ func DetectExisting(ctx context.Context) []Detection {
 		}
 	}
 	for _, runtimeName := range []string{"docker", "podman"} {
-		if _, err := exec.LookPath(runtimeName); err != nil {
+		if _, err := host.HelperPath(runtimeName); err != nil {
 			continue
 		}
-		out, err := exec.CommandContext(ctx, runtimeName, "ps", "--format", "{{.Image}}\t{{.Names}}").CombinedOutput()
+		out, err := host.HelperCommandContext(ctx, runtimeName, "ps", "--format", "{{.Image}}\t{{.Names}}").CombinedOutput()
 		if err != nil {
 			continue
 		}
@@ -94,6 +95,6 @@ func DetectExisting(ctx context.Context) []Detection {
 }
 
 func commandState(ctx context.Context, name string, args ...string) string {
-	out, _ := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	out, _ := host.HelperCommandContext(ctx, name, args...).CombinedOutput()
 	return strings.TrimSpace(string(out))
 }
