@@ -14,6 +14,29 @@ const searchStatus = document.querySelector(".search-status");
 document.documentElement.classList.add("enhanced");
 navToggle.hidden = false;
 
+for (const heading of document.querySelectorAll("main section h2, main section h3")) {
+  const section = heading.closest("section");
+  if (heading.tagName === "H2") {
+    heading.dataset.linkTarget = section.id;
+  } else {
+    const slug = heading.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    heading.id ||= section.id + "-" + slug;
+    heading.dataset.linkTarget = heading.id;
+  }
+  const link = document.createElement("a");
+  link.className = "heading-link";
+  link.href = "#" + heading.dataset.linkTarget;
+  link.setAttribute("aria-label", "Link to " + heading.textContent.trim());
+  link.title = "Copy link to this heading";
+  link.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="m7.775 3.275 1.25-1.25a3.5 3.5 0 1 1 4.95 4.95l-2.5 2.5a3.5 3.5 0 0 1-4.95 0 .751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018 1.998 1.998 0 0 0 2.83 0l2.5-2.5a2.002 2.002 0 0 0-2.83-2.83l-1.25 1.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042Zm-4.69 9.64a1.998 1.998 0 0 0 2.83 0l1.25-1.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042l-1.25 1.25a3.5 3.5 0 1 1-4.95-4.95l2.5-2.5a3.5 3.5 0 0 1 4.95 0 .751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018 1.998 1.998 0 0 0-2.83 0l-2.5 2.5a1.998 1.998 0 0 0 0 2.83Z"></path></svg>';
+  link.addEventListener("click", () => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(link.href).catch(() => {});
+    }
+  });
+  heading.append(link);
+}
+
 function showContents(open) {
   navToggle.setAttribute("aria-expanded", String(open));
   sidebar.classList.toggle("is-open", open);
