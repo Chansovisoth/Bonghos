@@ -95,7 +95,7 @@ kbd, code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
 .brand-name { white-space: nowrap; }
 .brand-symbol { width: 1.05em; height: 1.05em; display: block; flex: 0 0 auto; }
 .top-link { color: var(--muted); font-size: .91rem; text-decoration: none; }
-.search-toggle, .nav-toggle, .search-close, .copy-button {
+.search-toggle, .nav-toggle, .search-close {
   border: 1px solid var(--line);
   border-radius: 0;
   background: var(--surface);
@@ -103,7 +103,7 @@ kbd, code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
   font-size: .85rem;
   white-space: nowrap;
 }
-.search-toggle:hover, .nav-toggle:hover, .search-close:hover, .copy-button:hover {
+.search-toggle:hover, .nav-toggle:hover, .search-close:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -198,7 +198,19 @@ pre {
 pre code { font-size: inherit; overflow-wrap: normal; }
 .code-block { margin-block: .9rem; overflow: hidden; border: 1px solid var(--line); background: var(--code); }
 .code-tools { display: flex; justify-content: flex-end; padding: .35rem .45rem 0; }
-.copy-button { padding: .15rem .5rem; font-size: .78rem; }
+.copy-button {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.copy-button svg { width: 1.1rem; height: 1.1rem; }
+.copy-button:hover { background: var(--surface); color: var(--accent); }
+.copy-button.is-copied { background: var(--accent); color: var(--code); }
 .code-tools + pre { padding-block-start: .45rem; }
 
 .requirements, .file-list { margin-block: 1rem; }
@@ -224,25 +236,22 @@ details {
   background: var(--surface);
 }
 summary {
-  position: relative;
-  display: block;
-  padding-inline-start: 1.05em;
+  display: flex;
+  align-items: center;
+  gap: .4em;
   color: var(--text);
   cursor: pointer;
   font-weight: 640;
 }
 summary::-webkit-details-marker { display: none; }
 summary::before {
-  position: absolute;
-  inset-block-start: .5em;
-  inset-inline-start: 0;
-  width: .65em;
+  flex: 0 0 .65em;
   height: .65em;
   background: var(--accent);
-  clip-path: polygon(10% 0, 100% 50%, 10% 100%);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
   content: "";
 }
-details[open] > summary::before { transform: rotate(90deg); }
+details[open] > summary::before { clip-path: polygon(0 0, 100% 0, 50% 100%); }
 .note { margin-block: 1rem 1.5rem; padding: .8rem .95rem; border-inline-start: 3px solid var(--accent); border-radius: .2rem; background: var(--surface); }
 .note p { margin-block: .35rem 0; }
 .table-wrap { margin-block: 1rem; overflow: auto; border: 1px solid var(--line); border-radius: .55rem; }

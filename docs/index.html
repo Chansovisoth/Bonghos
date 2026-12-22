@@ -82,17 +82,17 @@
             <div class="code-block"><pre><code>git clone --depth 1 https://github.com/Chansovisoth/Bonghos.git ~/bonghos/installer
 ~/bonghos/installer/setup.sh</code></pre></div>
             <details>
-              <summary>Use a drive such as <code>/mnt/HDD1</code></summary>
+              <summary><span>Use a drive such as <code>/mnt/HDD1</code></span></summary>
               <p>Use a mounted, writable drive. The installer, settings, games and backups can all share one Bonghos folder.</p>
               <div class="code-block"><pre><code>git clone --depth 1 https://github.com/Chansovisoth/Bonghos.git /mnt/HDD1/bonghos/installer
 /mnt/HDD1/bonghos/installer/setup.sh --home /mnt/HDD1/bonghos</code></pre></div>
             </details>
             <details>
-              <summary>Install a specific release</summary>
+              <summary><span>Install a specific release</span></summary>
               <p>Download the source archive and <code>SHA256SUMS.txt</code> from the same release. In the download folder, run <code>sha256sum --check --ignore-missing SHA256SUMS.txt</code> and check that the archive says <strong>OK</strong>. Extract the archive, enter the folder with <code>setup.sh</code> and run <code>bash setup.sh</code> as your regular user.</p>
             </details>
             <details>
-              <summary>Run a standalone Linux binary</summary>
+              <summary><span>Run a standalone Linux binary</span></summary>
               <p>Download and verify the binary for your CPU with the release checksums. Place it in a private, writable folder. This example is for x86-64. Substitute <code>bonghos-linux-arm64</code> on ARM64.</p>
               <div class="code-block"><pre><code>chmod u+x bonghos-linux-amd64
 ./bonghos-linux-amd64 --portable setup
@@ -121,7 +121,7 @@
           <li><h3>Use the tray</h3><p>Right-click the Bonghos tray icon to open the panel or data folder and control Bonghos. The panel also has Owner controls in <strong>System → Settings</strong>.</p></li>
         </ol>
         <details>
-          <summary>Set up without a desktop</summary>
+          <summary><span>Set up without a desktop</span></summary>
           <p>In PowerShell, open the extracted folder and run the setup and start commands.</p>
           <div class="code-block"><pre><code>.\bonghos.exe setup
 .\bonghos.exe web start
@@ -233,6 +233,15 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
       </footer>
     </main>
   </div>
+
+  <template id="copy-command-button">
+    <button class="copy-button" type="button" aria-label="Copy command" title="Copy command">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M6 11c0-2.828 0-4.243.879-5.121C7.757 5 9.172 5 12 5h3c2.828 0 4.243 0 5.121.879C21 6.757 21 8.172 21 11v5c0 2.828 0 4.243-.879 5.121C19.243 22 17.828 22 15 22h-3c-2.828 0-4.243 0-5.121-.879C6 20.243 6 18.828 6 16z"></path>
+        <path d="M6 19a3 3 0 0 1-3-3v-6c0-3.771 0-5.657 1.172-6.828S7.229 2 11 2h4a3 3 0 0 1 3 3"></path>
+      </svg>
+    </button>
+  </template>
 
   <dialog class="search-dialog" aria-labelledby="search-title">
     <div class="search-header"><h2 id="search-title">Search docs</h2><button type="button" class="search-close">Close</button></div>

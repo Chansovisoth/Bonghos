@@ -63,26 +63,27 @@ async function copyText(code) {
   return true;
 }
 
+const copyButtonTemplate = document.querySelector("#copy-command-button");
 for (const block of document.querySelectorAll(".code-block")) {
   const code = block.querySelector("code");
   block.querySelector("pre").tabIndex = 0;
   const tools = document.createElement("div");
   tools.className = "code-tools";
-  const button = document.createElement("button");
-  button.className = "copy-button";
-  button.type = "button";
-  button.textContent = "Copy";
-  button.setAttribute("aria-label", "Copy command");
+  const button = copyButtonTemplate.content.firstElementChild.cloneNode(true);
   const status = document.createElement("span");
   status.setAttribute("role", "status");
   status.className = "sr-only";
   let reset;
   button.addEventListener("click", async () => {
     const copied = await copyText(code);
-    button.textContent = copied ? "Copied" : "Selected";
+    button.title = copied ? "Copied" : "Command selected";
+    button.classList.toggle("is-copied", copied);
     status.textContent = copied ? "Command copied." : "Command selected. Use your system copy shortcut.";
     clearTimeout(reset);
-    reset = setTimeout(() => { button.textContent = "Copy"; }, 1700);
+    reset = setTimeout(() => {
+      button.title = "Copy command";
+      button.classList.remove("is-copied");
+    }, 1700);
   });
   tools.append(button, status);
   block.prepend(tools);
