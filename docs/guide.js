@@ -43,6 +43,28 @@ const searchStatus = document.querySelector(".search-status");
 document.documentElement.classList.add("enhanced");
 navToggle.hidden = false;
 
+let replayingActivation = false;
+document.addEventListener("click", (event) => {
+  const button = event.target.closest(".start-links a, .search-toggle, .nav-toggle");
+  if (!button || replayingActivation || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (button.classList.contains("is-activation-pressed")) return;
+  button.classList.add("is-activation-pressed");
+  const pressTime = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 100;
+  setTimeout(() => {
+    if (button.isConnected) {
+      replayingActivation = true;
+      try {
+        button.click();
+      } finally {
+        replayingActivation = false;
+      }
+    }
+    button.classList.remove("is-activation-pressed");
+  }, pressTime);
+}, true);
+
 for (const heading of document.querySelectorAll("main section h2, main section h3")) {
   const section = heading.closest("section");
   if (heading.tagName === "H2") {
