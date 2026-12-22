@@ -375,9 +375,9 @@ tbody th { width: 28%; }
   max-height: min(34rem, 85vh);
   margin: auto;
   overflow: auto;
-  border: 2px solid var(--line);
+  border: 3px solid var(--line);
   border-radius: 0;
-  box-shadow: 0 7px 0 var(--line);
+  box-shadow: 0 7px 0 color-mix(in oklch, var(--line) 75%, var(--background));
   padding: 1.5rem;
   background: var(--background);
   color: var(--text);
