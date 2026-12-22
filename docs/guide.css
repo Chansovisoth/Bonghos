@@ -242,7 +242,7 @@ kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(
   border-inline-start-color: var(--accent);
   color: var(--text);
 }
-.nav-group > a {
+#guide-nav .nav-group > a {
   display: flex;
   align-items: center;
   justify-content: space-between;
