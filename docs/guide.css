@@ -157,6 +157,8 @@ kbd, code, pre { font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", 
   font-weight: 400;
 }
 .search-toggle { padding-block: .23rem; line-height: 1; }
+.nav-toggle svg, .search-icon { width: 1.2rem; height: 1.2rem; display: block; }
+.search-icon { display: none; }
 .search-toggle:hover, .nav-toggle:hover, .search-close:hover {
   color: var(--accent);
 }
@@ -379,6 +381,11 @@ tbody th { width: 28%; }
     border-bottom: 1px solid var(--line);
   }
   .enhanced .nav-toggle { display: inline-block; }
+  .enhanced .nav-toggle { order: -1; }
+  .nav-toggle, .search-toggle { width: 2.3rem; height: 2.3rem; padding: 0; place-items: center; }
+  .enhanced .nav-toggle, .search-toggle:not([hidden]) { display: inline-grid; }
+  .search-label { display: none; }
+  .search-icon { display: block; }
   .topbar .top-link, .search-toggle kbd { display: none; }
   .brand { font-size: 1.15rem; }
   .table-wrap th, .table-wrap td { padding: .6rem; }
