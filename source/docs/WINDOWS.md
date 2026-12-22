@@ -1,6 +1,6 @@
 # Native Windows preview
 
-Targets Windows 11 x64 and Windows Server 2025 x64. Real-host validation is pending. No WSL, Bash or separate database server is required.
+Targets Windows 11 x64 and Windows Server 2025 x64. Native Windows Server CI covers setup, console transport, and portable storage. Real multiplayer and desktop tray testing are still pending. No WSL, Bash or separate database server is required.
 
 ## Start with the desktop
 

@@ -12,7 +12,7 @@
 BINARY      := bonghos
 BIN_DIR     := bin
 OUT         := $(BIN_DIR)/$(BINARY)
-VERSION     ?= 0.3.0-rc.4
+VERSION     ?= 0.3.0-rc.5
 DEV_HOME    ?= $(CURDIR)/devhome
 
 WEB_SRC     := web/src
