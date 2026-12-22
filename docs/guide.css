@@ -40,6 +40,7 @@
   --accent: #f0b536;
   --accent-hover: #ffc956;
   --bar-height: 4rem;
+  --button-border-width: 2px;
   --heading-font: "Projekt Blackbird", "Arial Narrow", system-ui, sans-serif;
   --subheading-size: 1.47rem;
   font: 16px/1.65 "Segoe UI", system-ui, sans-serif;
@@ -173,7 +174,7 @@ kbd, code, pre { font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", 
 .github-link { display: inline-flex; align-items: center; gap: .4rem; }
 .github-link img { width: 1.6rem; height: 1.6rem; image-rendering: pixelated; }
 .search-toggle, .nav-toggle, .search-close {
-  border: 1px solid var(--line);
+  border: var(--button-border-width) solid var(--line);
   border-radius: 0;
   background: var(--surface);
   padding: .3rem .64rem;
@@ -266,7 +267,7 @@ strong, dt, th { color: var(--text); }
   gap: .42rem;
   min-height: 2.65rem;
   padding: .43rem .82rem;
-  border: 2px solid var(--line);
+  border: var(--button-border-width) solid var(--line);
   border-radius: 0;
   background: var(--surface);
   color: var(--text);
