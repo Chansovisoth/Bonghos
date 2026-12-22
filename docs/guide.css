@@ -242,31 +242,24 @@ kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(
   border-inline-start-color: var(--accent);
   color: var(--text);
 }
-.nav-group {
-  display: grid;
-  grid-template-columns: 1fr 2.65rem;
-  align-items: stretch;
+.nav-group > a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
 }
-.nav-group > button {
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-}
-.nav-group > button:hover { color: var(--accent); background: var(--surface); }
-.nav-group > button::before {
+.nav-group > a::after {
   content: "";
+  flex: none;
   width: .45rem;
   height: .45rem;
+  margin-inline-end: .5rem;
   border: solid currentColor;
   border-width: 0 2px 2px 0;
   transform: rotate(-45deg);
 }
-.nav-group > button[aria-expanded="true"]::before { transform: rotate(45deg); }
+.nav-group > a[aria-expanded="true"]::after { transform: rotate(45deg); }
 .subtabs {
-  grid-column: 1 / -1;
   margin: .1rem 0 .5rem .85rem;
   border-inline-start: 2px solid var(--line);
 }

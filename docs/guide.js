@@ -91,23 +91,24 @@ for (const heading of document.querySelectorAll("main section :is(h2, h3), main 
 }
 
 function expandGroup(group, expanded) {
-  group.querySelector("button").setAttribute("aria-expanded", String(expanded));
+  group.querySelector(":scope > a").setAttribute("aria-expanded", String(expanded));
   group.querySelector(".subtabs").hidden = !expanded;
 }
 
 for (const group of nav.querySelectorAll(".nav-group")) {
   const parent = group.querySelector("a");
   const children = group.querySelector(".subtabs");
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.setAttribute("aria-label", parent.textContent + " topics");
-  toggle.setAttribute("aria-controls", children.id);
-  toggle.addEventListener("click", () => {
+  parent.setAttribute("aria-controls", children.id);
+  parent.addEventListener("click", () => {
     expandGroup(group, children.hidden);
     if (!children.hidden) revealNavItem(parent);
   });
-  parent.addEventListener("click", () => expandGroup(group, true));
-  parent.after(toggle);
+  parent.addEventListener("keydown", (event) => {
+    if (event.key === " ") {
+      event.preventDefault();
+      parent.click();
+    }
+  });
   expandGroup(group, parent.hash === "#quickstart");
 }
 
@@ -119,7 +120,7 @@ function showContents(open) {
 
 navToggle.addEventListener("click", () => showContents(!sidebar.classList.contains("is-open")));
 nav.addEventListener("click", (event) => {
-  if (event.target.closest("a")) showContents(false);
+  if (event.target.closest("a") && !event.target.closest(".nav-group > a")) showContents(false);
 });
 
 let scrollFrame = null;
