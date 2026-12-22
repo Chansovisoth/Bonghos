@@ -139,6 +139,7 @@ kbd, code, pre { font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", 
   color: var(--accent);
 }
 kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 2px 0 var(--line); }
+.search-toggle kbd { font-size: .65em; line-height: 1; vertical-align: middle; }
 .nav-toggle { display: none; }
 
 .layout {
