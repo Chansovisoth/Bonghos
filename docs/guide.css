@@ -259,6 +259,7 @@ pre code { font-size: inherit; overflow-wrap: normal; }
 .copy-button {
   display: inline-grid;
   place-items: center;
+  color: var(--line);
   width: 2rem;
   height: 2rem;
   padding: 0;
