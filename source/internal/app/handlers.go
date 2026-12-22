@@ -1279,6 +1279,9 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
+	role := currentUser(r).Role
+	canAdmin := a.hasPermission(role, authorization.PermSecurityManage)
+	canConsole := a.hasPermission(role, authorization.PermConsoleUse)
 	limit := 100
 	query := `SELECT id, user_id, username, action, target, detail, remote_addr, occurred_at FROM audit_log`
 	var args []any
@@ -1292,9 +1295,6 @@ func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
-	role := currentUser(r).Role
-	canAdmin := a.hasPermission(role, authorization.PermSecurityManage)
-	canConsole := a.hasPermission(role, authorization.PermConsoleUse)
 	var out []map[string]any
 	for rows.Next() {
 		var id int64
