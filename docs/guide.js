@@ -293,6 +293,15 @@ if (typeof dialog.showModal === "function") {
   };
   searchToggle.addEventListener("click", openSearch);
   search.addEventListener("input", updateSearch);
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) {
+      const firstResult = results.querySelector("a");
+      if (firstResult) {
+        event.preventDefault();
+        firstResult.click();
+      }
+    }
+  });
   dialog.addEventListener("close", () => {
     dialog.style.removeProperty("top");
     dialog.style.removeProperty("bottom");

@@ -227,7 +227,7 @@ kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(
 #guide-nav a {
   display: block;
   border-inline-start: 2px solid transparent;
-  border-radius: 0 .35rem .35rem 0;
+  border-radius: 0;
   padding: .38rem .65rem;
   color: var(--muted);
   font-family: "Jersey 10", sans-serif;
@@ -429,7 +429,7 @@ tbody th { width: 28%; }
 .search-dialog input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
 .search-status { font-size: .87rem; color: var(--muted); }
 .search-results { margin-block: 0; padding: 0; list-style: none; }
-.search-results a { display: block; border-radius: .4rem; padding: .5rem .6rem; font-family: "Jersey 10", sans-serif; font-size: 1.3rem; text-decoration: none; }
+.search-results a { display: block; border-radius: 0; padding: .5rem .6rem; font-family: "Jersey 10", sans-serif; font-size: 1.3rem; text-decoration: none; }
 .search-results a:hover { background: var(--surface); }
 .search-results span { display: block; color: var(--muted); font-family: "Segoe UI", system-ui, sans-serif; font-size: .83rem; }
 .search-results mark { color: #fff; background: transparent; }
