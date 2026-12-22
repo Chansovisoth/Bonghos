@@ -62,8 +62,21 @@ body { margin: 0; }
   background: var(--background);
   color: var(--muted);
 }
-.fonts-loading .font-loader img { width: min(209px, 70vw); height: auto; }
-.fonts-loading .font-loader span { font-family: "Jersey 10", sans-serif; font-size: 1.3rem; }
+.loader-logo { position: relative; width: min(209px, 70vw); aspect-ratio: 209 / 34; color: oklch(80% 0.15 82); }
+.loader-wordmark { display: block; width: 100%; height: 100%; clip-path: inset(0 16% 0 0); animation: reveal-wordmark 1.6s ease-out both; }
+.loader-plane { position: absolute; top: 0; right: 0; width: 16.3%; height: 100%; animation: fly-reveal 1.6s ease-out both; }
+.loader-label { font-family: "Jersey 10", sans-serif; font-size: 1.3rem; }
+@keyframes reveal-wordmark {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 16% 0 0); }
+}
+@keyframes fly-reveal {
+  from { transform: translateX(-620%); }
+  to { transform: translateX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loader-wordmark, .loader-plane { animation: none; }
+}
 .fonts-loading body > :not(.font-loader) { visibility: hidden; }
 ::selection { background: var(--accent); color: var(--code); }
 button, a, summary { -webkit-tap-highlight-color: transparent; }
