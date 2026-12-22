@@ -167,10 +167,18 @@ if (typeof dialog.showModal === "function") {
     showContents(false);
     updateSearch();
     dialog.showModal();
+    dialog.style.top = dialog.getBoundingClientRect().top + "px";
+    dialog.style.bottom = "auto";
+    dialog.style.marginBlock = "0";
     search.focus();
   };
   searchToggle.addEventListener("click", openSearch);
   search.addEventListener("input", updateSearch);
+  dialog.addEventListener("close", () => {
+    dialog.style.removeProperty("top");
+    dialog.style.removeProperty("bottom");
+    dialog.style.removeProperty("margin-block");
+  });
   dialog.querySelector(".search-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
