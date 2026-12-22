@@ -41,6 +41,7 @@
   --accent-hover: #ffc956;
   --bar-height: 4rem;
   --button-border-width: 2px;
+  --slab-shadow: 0 5px 0 color-mix(in oklch, var(--line) 75%, var(--background));
   --heading-font: "Projekt Blackbird", "Arial Narrow", system-ui, sans-serif;
   --subheading-size: 1.47rem;
   font: 16px/1.65 "Segoe UI", system-ui, sans-serif;
@@ -317,8 +318,19 @@ strong, dt, th { color: var(--text); }
 .start-links .primary-link { border-color: var(--accent); background: var(--accent); color: var(--code); }
 .start-links .primary-link:hover { background: var(--accent-hover); }
 .start-links a, .search-toggle, .nav-toggle {
-  box-shadow: 0 5px 0 color-mix(in oklch, var(--line) 75%, var(--background));
+  box-shadow: var(--slab-shadow);
   transition: transform .08s ease, box-shadow .08s ease;
+}
+.screenshot-frame {
+  aspect-ratio: 16 / 9;
+  margin-block: 1.25rem 1.75rem;
+  border: var(--button-border-width) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--slab-shadow);
+}
+.screenshot-frame--compact {
+  max-inline-size: 34rem;
+  aspect-ratio: 2 / 1;
 }
 .start-links .primary-link { box-shadow: 0 5px 0 oklch(55% 0.14 72); }
 .start-links a:active, .start-links a.is-activation-pressed, .search-toggle:active, .search-toggle.is-activation-pressed, .search-toggle.is-shortcut-pressed, .nav-toggle:active, .nav-toggle.is-activation-pressed {
