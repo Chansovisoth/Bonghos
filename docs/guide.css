@@ -49,6 +49,12 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
+::selection { background: var(--accent); color: var(--code); }
+button, a, summary { -webkit-tap-highlight-color: transparent; }
+button, .start-links a, #guide-nav a, .top-link, .brand, summary {
+  -webkit-user-select: none;
+  user-select: none;
+}
 @media (forced-colors: none) {
   * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
   *:is(:hover, :focus-within) { scrollbar-color: color-mix(in srgb, var(--text) 20%, transparent) transparent; }
