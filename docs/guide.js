@@ -1,5 +1,14 @@
 "use strict";
 
+Promise.all([
+  document.fonts.load('400 1rem "Projekt Blackbird"'),
+  document.fonts.load('400 1rem "Jersey 10"'),
+  document.fonts.load('400 1rem "JetBrains Mono"'),
+  document.fonts.load('600 1rem "Space Grotesk"'),
+]).catch(() => {}).finally(() => {
+  document.documentElement.classList.remove("fonts-loading");
+});
+
 const nav = document.querySelector("#guide-nav");
 const sidebar = nav.closest(".sidebar");
 const navToggle = document.querySelector(".nav-toggle");
