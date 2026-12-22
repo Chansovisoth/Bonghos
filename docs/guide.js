@@ -133,6 +133,24 @@ const pages = sections.map((section) => {
   };
 });
 
+function appendMatches(element, text, terms) {
+  if (!terms.length) {
+    element.textContent = text;
+    return;
+  }
+  const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp(escaped.sort((a, b) => b.length - a.length).join("|"), "gi");
+  let position = 0;
+  for (const match of text.matchAll(pattern)) {
+    element.append(document.createTextNode(text.slice(position, match.index)));
+    const highlight = document.createElement("mark");
+    highlight.textContent = match[0];
+    element.append(highlight);
+    position = match.index + match[0].length;
+  }
+  element.append(document.createTextNode(text.slice(position)));
+}
+
 function updateSearch() {
   const query = search.value.trim().toLowerCase();
   const terms = query.split(/\s+/).filter(Boolean);
@@ -146,13 +164,13 @@ function updateSearch() {
     const li = document.createElement("li");
     const link = document.createElement("a");
     link.href = "#" + page.id;
-    link.textContent = page.title;
+    appendMatches(link, page.title, terms);
     if (query) {
       const excerpt = page.excerpts.find((line) => line.toLowerCase().includes(query))
         ?? page.excerpts.find((line) => terms.some((word) => line.toLowerCase().includes(word)));
       if (excerpt) {
         const snippet = document.createElement("span");
-        snippet.textContent = excerpt.length > 120 ? excerpt.slice(0, 117) + "…" : excerpt;
+        appendMatches(snippet, excerpt.length > 120 ? excerpt.slice(0, 117) + "…" : excerpt, terms);
         link.append(snippet);
       }
     }
