@@ -126,6 +126,7 @@ kbd, code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
   font-size: 1.25rem;
   font-weight: 400;
 }
+.search-toggle { padding-block: .12rem; line-height: 1; }
 .search-toggle:hover, .nav-toggle:hover, .search-close:hover {
   color: var(--accent);
 }
