@@ -376,7 +376,7 @@ tbody th { width: 28%; }
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: .65rem;
-  padding: 1rem;
+  padding: 1.5rem;
   background: var(--background);
   color: var(--text);
 }
