@@ -63,15 +63,17 @@ body { margin: 0; }
   color: var(--muted);
 }
 .loader-logo { position: relative; width: min(209px, 70vw); aspect-ratio: 209 / 34; color: oklch(80% 0.15 82); }
-.loader-wordmark { display: block; width: 100%; height: 100%; clip-path: inset(0 16% 0 0); animation: reveal-wordmark 1.6s ease-out both; }
-.loader-plane { position: absolute; top: 0; right: 0; width: 16.3%; height: 100%; animation: fly-reveal 1.6s ease-out both; }
+.loader-wordmark { display: block; width: 100%; height: 100%; clip-path: inset(0 16% 0 0); animation: reveal-wordmark 1.1s cubic-bezier(.22, 1, .36, 1) both; }
+.loader-plane { position: absolute; top: 0; right: 0; width: 16.3%; height: 100%; animation: fly-reveal 1.1s cubic-bezier(.22, 1, .36, 1) both; }
 .loader-label { font-family: "Jersey 10", sans-serif; font-size: 1.3rem; }
 @keyframes reveal-wordmark {
   from { clip-path: inset(0 100% 0 0); }
+  80% { clip-path: inset(0 22% 0 0); }
   to { clip-path: inset(0 16% 0 0); }
 }
 @keyframes fly-reveal {
   from { transform: translateX(-620%); }
+  80% { transform: translateX(0); }
   to { transform: translateX(0); }
 }
 @media (prefers-reduced-motion: reduce) {
