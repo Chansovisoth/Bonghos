@@ -201,7 +201,7 @@ strong, dt, th { color: var(--text); }
 main section { margin-block-start: clamp(2.4rem, 6vw, 4.05rem); padding-block-start: 1.55rem; border-top: 1px solid var(--line); }
 
 code { font-size: .9em; overflow-wrap: anywhere; }
-:not(pre) > code { border: 1px solid var(--line); border-radius: .22rem; background: var(--code); padding: .09em .25em; color: var(--text); }
+:not(pre) > code { border: 1px solid var(--line); border-radius: .22rem; background: color-mix(in oklch, var(--surface) 65%, var(--line)); padding: .09em .25em; color: var(--text); }
 pre {
   margin: 0;
   padding: 1rem;
