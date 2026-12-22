@@ -223,6 +223,7 @@ kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(
   font-weight: 400;
 }
 #guide-nav > :is(a, .nav-group) + p { margin-top: 1.25rem; }
+#guide-nav > :is(a, .nav-group) { margin-inline-start: .75rem; }
 #guide-nav a {
   display: block;
   border-inline-start: 2px solid transparent;
