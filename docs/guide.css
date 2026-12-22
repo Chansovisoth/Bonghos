@@ -196,8 +196,8 @@ pre {
   tab-size: 4;
 }
 pre code { font-size: inherit; overflow-wrap: normal; }
-.code-block { margin-block: .9rem; overflow: hidden; border: 1px solid var(--line); background: var(--code); }
-.code-tools { display: flex; justify-content: flex-end; padding: .35rem .45rem 0; }
+.code-block { position: relative; margin-block: .9rem; overflow: hidden; border: 1px solid var(--line); background: var(--code); }
+.code-tools { position: absolute; z-index: 1; inset-block-start: .5rem; inset-inline-end: .5rem; background: var(--code); }
 .copy-button {
   display: inline-grid;
   place-items: center;
@@ -211,7 +211,7 @@ pre code { font-size: inherit; overflow-wrap: normal; }
 .copy-button svg { width: 1.1rem; height: 1.1rem; }
 .copy-button:hover { background: var(--surface); color: var(--accent); }
 .copy-button.is-copied { background: var(--accent); color: var(--code); }
-.code-tools + pre { padding-block-start: .45rem; }
+.code-tools + pre { padding-inline-end: 3rem; }
 
 .requirements, .file-list { margin-block: 1rem; }
 .requirements > div, .file-list > div { padding: .68rem 0; border-bottom: 1px solid var(--line); }
