@@ -28,4 +28,4 @@ jobs:
           cp web/src/* cmd/bonghos/webdist/
           go build -ldflags='-s -w -extldflags=-static -X github.com/Chansovisoth/Bonghos/internal/app.Version=0.3.0' -o "$RUNNER_TEMP/bonghos.exe" ./cmd/bonghos
           export BONGHOS_WINDOWS_SMOKE_EXE="$RUNNER_TEMP/bonghos.exe"
-          go test ./cmd/bonghos -run 'Test(VerifiedExecutable|PortableWizard|WindowsReleaseRuntime)$' -v -timeout 5m
+          go test ./cmd/bonghos -run 'Test(VerifiedExecutable|PortableWizard|WindowsRelease(Runtime|Update))$' -v -timeout 5m
