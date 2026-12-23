@@ -332,6 +332,7 @@ strong, dt, th { color: var(--text); }
   .start-links a, .page-pagination a, .search-toggle, .nav-toggle { transition: none; }
 }
 .page-pagination { display: flex; justify-content: space-between; gap: 1rem; margin-block: 3rem 1rem; }
+.page-pagination:first-child { margin-block-start: 0; }
 .page-pagination a:last-child { margin-inline-start: auto; }
 .page-pagination svg { width: 1rem; height: 1rem; flex: none; }
 main section { margin-block-start: clamp(3.5rem, 8vw, 5.5rem); padding-block-start: 2rem; border-top: 1px solid var(--line); }
