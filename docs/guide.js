@@ -46,7 +46,7 @@ navToggle.hidden = false;
 
 let replayingActivation = false;
 document.addEventListener("click", (event) => {
-  const button = event.target.closest(".start-links a, .search-toggle, .nav-toggle");
+  const button = event.target.closest(".start-links a, .page-pagination a, .search-toggle, .nav-toggle");
   if (!button || replayingActivation || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   event.stopImmediatePropagation();
@@ -122,6 +122,35 @@ navToggle.addEventListener("click", () => showContents(!sidebar.classList.contai
 nav.addEventListener("click", (event) => {
   if (event.target.closest("a") && !event.target.closest(".nav-group > a")) showContents(false);
 });
+
+const pageLinks = [...nav.querySelectorAll(":scope > a, :scope > .nav-group > a")];
+for (const [index, pageLink] of pageLinks.entries()) {
+  const page = document.getElementById(pageLink.hash.slice(1));
+  if (!page) continue;
+  const pagination = document.createElement("nav");
+  pagination.className = "page-pagination";
+  pagination.setAttribute("aria-label", "Page navigation");
+  for (const [offset, label] of [[-1, "Prev"], [1, "Next"]]) {
+    const destination = pageLinks[index + offset];
+    if (!destination) continue;
+    const link = document.createElement("a");
+    link.href = destination.hash;
+    link.setAttribute("aria-label", label + ": " + destination.textContent.trim());
+    const arrow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    arrow.setAttribute("viewBox", "0 0 24 24");
+    arrow.setAttribute("aria-hidden", "true");
+    arrow.setAttribute("fill", "none");
+    arrow.setAttribute("stroke", "currentColor");
+    arrow.setAttribute("stroke-width", "2");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", offset < 0 ? "M19 12H5m0 0 6-6m-6 6 6 6" : "M5 12h14m0 0-6-6m6 6-6 6");
+    arrow.append(path);
+    if (offset < 0) link.append(arrow, document.createTextNode(label));
+    else link.append(document.createTextNode(label), arrow);
+    pagination.append(link);
+  }
+  page.append(pagination);
+}
 
 let scrollFrame = null;
 let currentArticle = null;
