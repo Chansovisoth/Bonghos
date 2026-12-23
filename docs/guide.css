@@ -454,7 +454,7 @@ tbody th { width: 28%; }
   .enhanced .sidebar.is-open {
     display: block;
     position: fixed;
-    z-index: 1;
+    z-index: 3;
     inset: var(--bar-height) 0 auto;
     padding: .2rem 1rem 1rem;
     background: var(--background);
