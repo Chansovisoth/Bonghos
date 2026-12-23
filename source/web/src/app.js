@@ -1002,6 +1002,10 @@ async function developmentBotApi(path, opts = {}) {
   return payload;
 }
 
+let demoPendingInvitations = [];
+let demoInvitationID = 0;
+const demoAccountSessions = new Map();
+
 const demoSchedulesByServer = new Map();
 let demoScheduleId = 2;
 
@@ -1277,6 +1281,40 @@ async function demoApi(path, opts = {}) {
       return addDemoLinkedServer(dir, folder, serverType);
     }
   }
+  if (clean === "/invitations/pending" && method === "GET") return demoPendingInvitations;
+  const pendingInvite = clean.match(/^\/invitations\/pending\/(\d+)$/);
+  if (pendingInvite && method === "DELETE") {
+    demoPendingInvitations = demoPendingInvitations.filter((item) => item.id !== Number(pendingInvite[1]));
+    return { ok: true };
+  }
+  if (clean === "/users/invite" && method === "POST") {
+    const expiresAt = new Date(Date.now() + 72 * 3600000).toISOString();
+    demoPendingInvitations = [{
+      id: ++demoInvitationID, role: opts.json.role, creator: DEMO_ME.username,
+      created_at: new Date().toISOString(), expires_at: expiresAt,
+    }];
+    return { activation_path: "/activate/" + DEMO_INVITE_TOKEN, expires_at: expiresAt };
+  }
+  const demoSessionsRoute = clean.match(/^\/(account|users\/\d+)\/sessions(?:\/([^/]+))?$/);
+  if (demoSessionsRoute) {
+    const account = demoSessionsRoute[1];
+    if (!demoAccountSessions.has(account)) {
+      const dates = {
+        created_at: new Date(Date.now() - 3600000).toISOString(),
+        last_seen_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 24 * 3600000).toISOString(),
+      };
+      demoAccountSessions.set(account, [
+        ...(account === "account" ? [{ ...dates, id: "this-browser", current: true, user_agent: "This browser" }] : []),
+        { ...dates, id: "other-browser", current: false, user_agent: "Example browser" },
+      ]);
+    }
+    const sessions = demoAccountSessions.get(account);
+    if (method === "GET") return sessions;
+    const retained = sessions.filter((session) => session.current || (demoSessionsRoute[2] && session.id !== demoSessionsRoute[2]));
+    demoAccountSessions.set(account, retained);
+    return { revoked: sessions.length - retained.length };
+  }
   const demoGameChange = clean.match(/^\/servers\/(\d+)\/game$/);
   if (demoGameChange && method === "PATCH") {
     const server = DEMO_SERVERS.find((entry) => entry.id === Number(demoGameChange[1]));
@@ -1505,6 +1543,7 @@ async function demoApi(path, opts = {}) {
     }
     if (method === "POST" && clean === "/playit/guest-login") return { url: "https://playit.gg/" };
     if (method === "POST" && clean === "/playit/refresh") return demoPlayitConfig();
+    if (method === "GET" && clean === "/metrics/host") return demoHostPerformance();
     if (method === "POST" && clean === "/metrics/internet/speed-test") {
       await new Promise((resolve) => setTimeout(resolve, 900));
       return {
@@ -2125,7 +2164,7 @@ const OVERVIEW_INTERVAL_SECONDS = 4;
 
 const PAGE_TOPICS = {
   console: "console",
-  performance: "performance",
+  performance: "host_performance",
   players: "players",
   schedules: "schedules",
   activity: "activity",
@@ -2157,7 +2196,7 @@ function savedPerformanceInterval() {
 S.perfIntervalSeconds = savedPerformanceInterval();
 
 function performanceSubscription() {
-  return { action: "subscribe", topic: "performance", interval_seconds: S.perfIntervalSeconds };
+  return { action: "subscribe", topic: "host_performance", interval_seconds: S.perfIntervalSeconds };
 }
 
 function baseTopicSubscription(topic) {
@@ -2196,7 +2235,7 @@ function syncPageSubscription(page) {
   const next = PAGE_TOPICS[page] || null;
   syncConsoleAuthSubscription(page);
   if (next === currentPageTopic) {
-    if (next === "performance") wsSend(performanceSubscription());
+    if (next === "host_performance") wsSend(performanceSubscription());
     syncDemoPerformanceStream();
     return;
   }
@@ -2204,7 +2243,7 @@ function syncPageSubscription(page) {
     wsSend({ action: "unsubscribe", topic: currentPageTopic });
   }
   currentPageTopic = next;
-  if (next) wsSend(next === "performance" ? performanceSubscription() : { action: "subscribe", topic: next });
+  if (next) wsSend(next === "host_performance" ? performanceSubscription() : { action: "subscribe", topic: next });
   syncDemoPerformanceStream();
 }
 
@@ -2313,11 +2352,8 @@ function handleEvent(m) {
     setUptimeBaseline(data);
     updateUptimeDisplay();
     updateLiveStats(data);
-  } else if (type === "sample" && S.page === "performance" && topic === "performance") {
-    appendPerformanceSample(data);
-    setUptimeBaseline(data);
-    updateUptimeDisplay();
-    updateLiveStats(data);
+  } else if (type === "sample" && S.page === "performance" && topic === "host_performance") {
+    applyHostPerformance(data);
   } else if (topic === "overview" && type === "players") {
     refreshOverviewPlayers();
   } else if (topic === "players") {
@@ -2748,12 +2784,12 @@ const PAGES = [
   { section: "", id: "servers", label: "Servers", icon: "server-square-linear", perm: "server.view" },
   { section: "Manage", id: "overview", label: "Overview", icon: "home-2-linear", perm: "server.view" },
   { section: "Manage", id: "console", label: "Console", icon: "command-linear", perm: "server.console.view" },
-  { section: "Manage", id: "performance", label: "Performance", icon: "chart-2-linear", perm: "server.performance.view" },
   { section: "Manage", id: "players", label: "Players", icon: "users-group-rounded-linear", perm: "server.players.view" },
   { section: "Manage", id: "files", label: "Files", icon: "folder-with-files-linear", perm: "server.files.manage" },
   { section: "Manage", id: "configuration", label: "Configuration", icon: "tuning-2-linear", perm: "server.configuration.manage" },
-  { section: "Manage", id: "backups", label: "Backups", icon: "archive-linear", perm: "server.backups.view" },
-  { section: "Manage", id: "schedules", label: "Schedules", icon: "calendar-linear", perm: "server.schedules.manage" },
+  { section: "Manage", id: "backups", allServers: true, label: "Backups", icon: "archive-linear", perm: "server.backups.view" },
+  { section: "Manage", id: "schedules", allServers: true, label: "Schedules", icon: "calendar-linear", perm: "server.schedules.manage" },
+  { section: "System", id: "performance", label: "Performance", icon: "chart-2-linear", perm: "server.performance.view" },
   { section: "System", id: "activity", label: "Activity", icon: "history-linear", perm: "activity.view" },
   { section: "System", id: "users", label: "Users", icon: "users-group-two-rounded-linear", anyPerm: ["users.manage", "roles.manage"] },
   { section: "System", id: "settings", label: "Settings", icon: "settings-linear", anyPerm: ["host.view", "playit.manage", "bots.manage", "security.manage"] },
@@ -2761,6 +2797,10 @@ const PAGES = [
   { section: "Account", id: "security", label: "Security", icon: "shield-keyhole-linear", accountPage: true },
   { section: "Account", id: "appearance", label: "Appearance", icon: "sun-2-linear", accountPage: true },
 ];
+
+function pageRequiresServer(page) {
+  return page?.section === "Manage" && !page.allServers;
+}
 
 function buildNav() {
   const nav = $("#nav"); nav.innerHTML = "";
@@ -2780,7 +2820,7 @@ function buildNav() {
         }) : null));
       lastSection = page.section;
     }
-    const disabled = page.section === "Manage" && !S.selectedServerId;
+    const disabled = pageRequiresServer(page) && !S.selectedServerId;
     const label = el("span", { class: "nav-item-label" }, page.label,
       page.id === "players"
         ? el("span", { class: "nav-player-count", id: "nav-player-count" }, `· ${S.onlinePlayerCount ?? "—"}`)
@@ -2910,7 +2950,7 @@ function selectManagedServer(server) {
     S.lifecyclePending = null;
     S.consoleLines = [];
     S.consoleHistoryRequest++;
-    S.perf = [];
+    if (S.page !== "performance") S.perf = [];
     renderServerPicker();
     buildNav();
     connectWS();
@@ -2926,12 +2966,12 @@ function openServerOverview(server) {
 function navigate(page, opts = {}) {
   let next = pageAllowed(page) ? page : defaultPage();
   const previousPage = S.page;
-  const manage = PAGES.find((entry) => entry.id === next)?.section === "Manage";
-  const needsServer = manage && (!S.selectedServerId || (opts.serverId && opts.fromServers));
+  const requiresServer = pageRequiresServer(PAGES.find((entry) => entry.id === next));
+  const needsServer = requiresServer && (!S.selectedServerId || (opts.serverId && opts.fromServers));
   if (opts.restoreRoute || needsServer) {
     const server = can("server.view") && S.servers.find((entry) => entry.id === opts.serverId);
     if (server || opts.restoreRoute) selectManagedServer(server);
-    if (manage && !server) {
+    if (requiresServer && !server) {
       next = defaultPage();
       opts = { ...opts, replaceHash: true };
     }
@@ -3114,7 +3154,7 @@ async function refreshServers() {
     S.activeId = d.active_id || 0;
     if (S.selectedServerId && can("server.view") && !S.servers.some((server) => server.id === S.selectedServerId)) {
       selectManagedServer(null);
-      if (PAGES.some((page) => page.id === S.page && page.section === "Manage")) navigate("servers", { replaceHash: true });
+      if (pageRequiresServer(PAGES.find((page) => page.id === S.page))) navigate("servers", { replaceHash: true });
       else syncHash(S.page, true);
     }
     applyServerCardSnapshot(d.states, previous);
@@ -3484,8 +3524,8 @@ async function pageOverview(main) {
     "whole-machine average", "overview-live-cpu", "performance-host-cpu-card") : null;
   const temperatureCard = showPerformance ? statCard("CPU temperature", formatCPUTemperature(s.cpu_temp_celsius),
     "Avg of CPU sensors", "overview-live-cpu-temp", "performance-chart-cpu-temp") : null;
-  const processCard = showPerformance ? statCard("Process memory", fmtBytes(s.rss_bytes), nativeServer() ? "Resident memory" : "resident set (not Java heap)",
-    "overview-live-rss", "allocated-memory-card") : null;
+  const processCard = showPerformance ? statCard("Process memory", fmtBytes(s.rss_bytes),
+    el("span", { id: "overview-live-process-detail" }, overviewProcessDetail(s)), "overview-live-rss") : null;
   const trends = showPerformance ? el("div", { class: "grid cols-2 flow-section" },
     overviewCPUTrendCard(), overviewMemoryTrendCard()) : null;
   const controls = lifecycleButtons(true);
@@ -7492,22 +7532,13 @@ function scheduleForm(server, s = null, duplicate = false) {
 
 
 async function pagePerformance(main) {
-  const [history, overview] = await Promise.all([
-    api("/metrics?hours=1"),
-    api("/overview").catch(() => null),
-  ]);
-  if (!main.isConnected) return;
+  const snapshot = await api("/metrics/host?history=1");
+  if (!main.isConnected || S.page !== "performance") return;
   S.perf = [];
   S.perfStorage = null;
   S.perfInternet = null;
   S.perfInternetHistory = [];
-  (history || []).forEach(appendPerformanceSample);
-  const current = overview?.sample;
-  if (current) {
-    appendPerformanceSample(current);
-    setUptimeBaseline(current);
-  }
-  if (overview?.state) S.status = { state: overview.state, detail: overview.supervisor };
+  (snapshot.history || []).forEach(appendPerformanceSample);
   const intervalSelect = el("select", {
     id: "performance-interval",
     onchange: (event) => setPerformanceInterval(Number(event.target.value)),
@@ -7519,7 +7550,7 @@ async function pagePerformance(main) {
 
   main.innerHTML = "";
   main.append(
-    pageHeader("Performance", "Live server process and host telemetry for the active server. History covers the last hour.", [
+    pageHeader("Performance", "Host telemetry and resource usage for running servers. History covers the last hour.", [
       el("div", { class: "performance-interval-control" },
         el("label", { for: "performance-interval" }, "Update interval"),
         el("span", { class: "performance-interval-row" },
@@ -7541,14 +7572,18 @@ async function pagePerformance(main) {
       el("span", { class: "performance-feed-detail", id: "performance-feed-detail" }),
       el("span", { class: "performance-feed-window mono", id: "performance-feed-window" })),
 
+    el("section", { class: "performance-domain", "aria-labelledby": "performance-servers-title" },
+      el("div", { class: "performance-section-heading" },
+        performanceSectionTitle("performance-servers-title", "Running servers", "Memory bars show each process’s share of host RAM. 100% CPU is one core.", "server-square-linear")),
+      el("div", { id: "performance-server-list", class: "performance-server-list" })),
+
     el("section", { class: "performance-domain performance-cpu-domain", "aria-labelledby": "performance-cpu-title" },
       el("div", { class: "performance-section-heading" },
         performanceSectionTitle("performance-cpu-title", "CPU",
-          "Whole-machine load, server process usage, temperatures, and every logical CPU.", "cpu-bold")),
+          "Machine load, temperatures, and usage by logical CPU.", "cpu-bold")),
       el("div", { class: "performance-domain-readouts" },
         performanceReadout("Machine usage", "performance-host-cpu", "Average across all logical CPUs"),
         performanceReadout("Average temperature", "performance-cpu-temp", "Best available CPU sensors"),
-        performanceReadout(nativeServer() ? "Server process" : "Java process", "performance-process-cpu", "100% = one full CPU core"),
         performanceReadout("Load average", "performance-load", "1 minute")),
       el("div", { class: "grid cols-2 performance-domain-charts" },
         performanceChartPanel("Machine CPU usage", "Average utilization across all logical CPUs", "performance-chart-host-cpu"),
@@ -7560,14 +7595,9 @@ async function pagePerformance(main) {
 
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-memory-title" },
       el("div", { class: "performance-section-heading" },
-        performanceSectionTitle("performance-memory-title", "Memory",
-          nativeServer() ? "Host memory and server resident memory." : "Host physical memory, Java process RSS, and configured Java heap limits.", "server-2-linear")),
-      el("div", { class: "performance-meter-grid" },
-        performanceMeter("Machine memory", "host-memory"),
-        performanceMeter(nativeServer() ? "Server memory (RSS / machine)" : "Java process memory (RSS / machine)", "allocated-memory")),
-      el("div", { class: "grid cols-2 performance-domain-charts" },
-        performanceChartPanel("Machine memory", "Physical memory used by the host", "performance-chart-host-memory"),
-        performanceChartPanel(nativeServer() ? "Server resident memory" : "Java resident memory", nativeServer() ? "Physical memory used by the server process" : "RSS includes heap and native memory; -Xmx limits only the heap", "performance-chart-rss"))),
+        performanceSectionTitle("performance-memory-title", "Memory", "Physical memory used by the host.", "server-2-linear")),
+      el("div", { class: "performance-meter-grid" }, performanceMeter("Machine memory", "host-memory")),
+      performanceChartPanel("Machine memory", "Physical memory used by the host", "performance-chart-host-memory")),
 
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-storage-title" },
       el("div", { class: "performance-section-heading has-action" },
@@ -7607,7 +7637,7 @@ async function pagePerformance(main) {
         internetSpeedTestPanel())));
 
   syncPageSubscription("performance");
-  updatePerformanceView(current || latestPerformanceSample());
+  applyHostPerformance(snapshot);
   renderStorageVisual();
   renderInternetVisual();
   activatePendingPerformanceTarget();
@@ -7638,21 +7668,8 @@ async function refreshPerformanceMetrics() {
     button.setAttribute("aria-label", "Refreshing performance");
   }
   try {
-    const overview = await api("/overview");
-    if (S.page !== "performance") return;
-    const received = overview?.sample;
-    if (!received) throw new Error("No performance sample was returned");
-    const sample = DEMO_MODE
-      ? { ...(latestPerformanceSample() || received), collected_at: new Date().toISOString() }
-      : received;
-    appendPerformanceSample(sample);
-    setUptimeBaseline(sample);
-    if (overview?.state) {
-      S.status = { state: overview.state, detail: overview.supervisor };
-      renderStatusPill();
-    }
-    updatePerformanceView(latestPerformanceSample());
-    updatePerformanceFreshness();
+    const snapshot = await api("/metrics/host");
+    if (S.page === "performance" && button?.isConnected) applyHostPerformance(snapshot);
   } catch (error) {
     toast("Performance refresh failed: " + error.message, "err");
   } finally {
@@ -7771,8 +7788,14 @@ function formatCPUTemperature(value, fallback = "—") {
   return Number.isFinite(temperature) ? temperature.toFixed(1) + " °C" : fallback;
 }
 
+function overviewProcessDetail(sample) {
+  const fields = ["Resident memory"];
+  if (sample.jvm_xms_bytes > 0) fields.push(`${fmtBytes(sample.jvm_xms_bytes)} min heap`);
+  if (sample.jvm_xmx_bytes > 0) fields.push(`${fmtBytes(sample.jvm_xmx_bytes)} max heap`);
+  return fields.join(" · ");
+}
+
 function updateLiveStats(sample) {
-  if (S.page === "performance") updatePerformanceView(sample);
   if (S.page === "overview" && sample) {
     const hostCPU = Number(sample.host_cpu_percent);
     const rss = Number(sample.rss_bytes);
@@ -7782,6 +7805,7 @@ function updateLiveStats(sample) {
     const diskFree = Number(sample.disk_free);
     setNodeText("overview-live-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—");
     setNodeText("overview-live-rss", Number.isFinite(rss) ? fmtBytes(rss) : "—");
+    setNodeText("overview-live-process-detail", overviewProcessDetail(sample));
     setNodeText("overview-live-host-memory", hostTotal > 0 && Number.isFinite(hostAvail) ? fmtBytes(hostTotal - hostAvail) : "—");
     setNodeText("overview-live-disk-free", diskTotal > 0 && Number.isFinite(diskFree) ? fmtBytes(diskFree) : "—");
     setNodeText("overview-live-cpu-temp", formatCPUTemperature(sample.cpu_temp_celsius));
@@ -7794,36 +7818,69 @@ function updatePerformanceView(sample = latestPerformanceSample()) {
     updatePerformanceFreshness();
     return;
   }
-  const processCPU = Number(sample.cpu_percent);
-  const hostCPU = Number(sample.host_cpu_percent);
-  const rss = Number(sample.rss_bytes);
-  const xms = Number(sample.jvm_xms_bytes);
-  const xmx = Number(sample.jvm_xmx_bytes);
+  const hostCPU = sample.host_cpu_percent;
   const hostTotal = Number(sample.host_mem_total);
   const hostAvail = Number(sample.host_mem_avail);
   const hostUsed = hostTotal - hostAvail;
 
   setNodeText("performance-host-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—");
   setNodeText("performance-cpu-temp", formatCPUTemperature(sample.cpu_temp_celsius, "Unavailable"));
-  setNodeText("performance-process-cpu", Number.isFinite(processCPU) ? processCPU.toFixed(1) + "%" : "—");
-  setNodeText("performance-load", Number.isFinite(Number(sample.load1)) ? Number(sample.load1).toFixed(2) : "—");
-
+  setNodeText("performance-load", Number.isFinite(sample.load1) ? sample.load1.toFixed(2) : "—");
   updatePerformanceMeter("host-memory", hostUsed, hostTotal,
-    `${fmtBytes(hostUsed)} / ${fmtBytes(hostTotal)} · ${fmtBytes(hostAvail)} available`);
-  const heapLimits = [];
-  if (xms > 0) heapLimits.push(`${fmtBytes(xms)} min heap (-Xms)`);
-  if (xmx > 0) heapLimits.push(`${fmtBytes(xmx)} max heap (-Xmx)`);
-  updatePerformanceMeter("allocated-memory", rss, hostTotal,
-    nativeServer() ? `${fmtBytes(rss)} resident` : `${fmtBytes(rss)} resident · ${heapLimits.length ? heapLimits.join(" · ") : "configured heap limits not detected"}`);
+    hostTotal > 0 ? `${fmtBytes(hostUsed)} / ${fmtBytes(hostTotal)} · ${fmtBytes(hostAvail)} available` : "Unavailable");
 
   renderCPUCoreGrid(sample);
   renderPerformanceCharts();
   updatePerformanceFreshness();
 }
 
+function applyHostPerformance(snapshot) {
+  const list = $("#performance-server-list");
+  if (!list || !snapshot?.host) return;
+  const timestamp = sampleTimestamp(snapshot.host);
+  if (timestamp < Number(list.dataset.sampleAt || 0)) return;
+  list.dataset.sampleAt = timestamp;
+  appendPerformanceSample(snapshot.host);
+  updatePerformanceView(snapshot.host);
+  const servers = snapshot.servers || [];
+  const identity = JSON.stringify(servers.map((server) => [server.id, server.display_name, server.icon_revision, server.server_type]));
+  if (list.dataset.identity !== identity) {
+    list.dataset.identity = identity;
+    list.replaceChildren(...(servers.length ? servers.map((server) => {
+      const cpuId = `performance-server-cpu-${server.id}`;
+      const name = el("button", {
+        class: "performance-server-name", type: "button", "aria-label": server.display_name,
+        "aria-describedby": cpuId, title: server.display_name,
+        onclick: () => openServerOverview(S.servers.find((entry) => entry.id === server.id) || server),
+      }, serverCardIcon(server), el("span", { class: "performance-server-copy" },
+        el("strong", {}, server.display_name),
+        el("span", { id: cpuId, class: "performance-server-cpu mono" })));
+      return el("div", { class: "card performance-server-row" }, name,
+        el("div", { class: "operation-progress-row performance-server-memory" },
+          el("div", { class: "progress", role: "meter", "aria-label": `${server.display_name} memory`, "aria-valuemin": 0, "aria-valuemax": 100 }, el("div")),
+          el("span", { class: "performance-server-memory-label mono" })));
+    }) : [el("p", { class: "muted" }, "No servers running.")]));
+  }
+  servers.forEach((server, index) => {
+    const row = list.children[index];
+    const memory = row.querySelector(".progress");
+    const hostTotal = snapshot.host.host_mem_total;
+    const measured = Number.isFinite(server.rss_bytes) && hostTotal > 0;
+    const percent = measured ? 100 * server.rss_bytes / hostTotal : 0;
+    const fill = Math.min(100, percent);
+    const label = measured ? `${fmtBytes(server.rss_bytes)} · ${percent.toFixed(1)}% of host RAM`
+      : `${capitalizeFirst(server.state || "Running")} · Memory unavailable`;
+    memory.firstElementChild.style.width = fill + "%";
+    memory.setAttribute("aria-valuenow", fill.toFixed(1));
+    memory.setAttribute("aria-valuetext", label);
+    row.querySelector(".performance-server-memory-label").textContent = label;
+    row.querySelector(".performance-server-cpu").textContent = Number.isFinite(server.cpu_percent)
+      ? `CPU ${server.cpu_percent.toFixed(1)}%` : "CPU —";
+  });
+}
+
 function renderPerformanceCharts() {
   const samples = S.perf;
-  const configuredXmx = Number(latestPerformanceSample()?.jvm_xmx_bytes) || 0;
   const charts = [
     ["#performance-chart-host-cpu", samples, {
       label: "Whole-machine CPU usage over the last hour", min: 0, fixedMax: 100, axisFormat: (v) => v.toFixed(0) + "%",
@@ -7836,13 +7893,6 @@ function renderPerformanceCharts() {
     ["#performance-chart-host-memory", samples, {
       label: "Machine physical memory usage over the last hour", min: 0, axisFormat: fmtBytes,
       series: [{ label: "Machine used", tone: "accent", area: true, value: (s) => Number(s.host_mem_total) - Number(s.host_mem_avail), format: fmtBytes }],
-    }],
-    ["#performance-chart-rss", samples, {
-      label: nativeServer() ? "Server resident memory over the last hour" : "Java resident memory and configured maximum over the last hour", min: 0, axisFormat: fmtBytes,
-      series: [
-        { label: nativeServer() ? "Server RSS" : "Java RSS", tone: "info", area: true, value: (s) => Number(s.rss_bytes), format: fmtBytes },
-        ...(nativeServer() ? [] : [{ label: "Max heap (-Xmx)", tone: "warning", value: (s) => Number(s.jvm_xmx_bytes) || configuredXmx, format: fmtBytes }]),
-      ],
     }],
   ];
   charts.forEach(([selector, chartData, options]) => {
@@ -8478,13 +8528,11 @@ function updatePerformanceFreshness() {
   state.className = "performance-feed-state " + (connected && fresh ? "is-live" : connected ? "is-waiting" : "is-offline");
   label.textContent = DEMO_MODE ? "Demo live" : !connected ? "Reconnecting" : fresh ? "Live" : "Waiting for sample";
   if (detail) {
-    const pid = latest?.process_pid || latest?.java_pid;
-    const process = pid ? `PID ${pid} · uptime ${fmtDur(currentUptimeSeconds() ?? latest.uptime_seconds)}` : "Server process stopped";
     detail.textContent = latest
-      ? `Last sample ${relativeSampleAge(age)} · ${fmtTime(latest.collected_at || latest.at)} · ${process}`
+      ? `Last sample ${relativeSampleAge(age)} · ${fmtTime(latest.collected_at || latest.at)}`
       : "No sample received yet";
   }
-  if (windowNode) windowNode.textContent = `${S.perf.length} samples · 1 hour`;
+  if (windowNode) windowNode.textContent = `${S.perf.length} sample${S.perf.length === 1 ? "" : "s"} · 1 hour`;
 }
 
 function relativeSampleAge(milliseconds) {
@@ -8517,6 +8565,16 @@ function demoMetricSample(seconds) {
   };
 }
 
+function demoHostPerformance() {
+  const host = demoMetricSample(S.perfIntervalSeconds);
+  const servers = DEMO_SERVERS.filter(serverIsOnline).map((server, index) => ({
+    ...server, state: demoServerState[server.id],
+    cpu_percent: host.cpu_percent / (index + 1),
+    rss_bytes: Math.round(host.rss_bytes / (index + 1)),
+  }));
+  return { host, servers, history: DEMO_METRICS };
+}
+
 function syncDemoPerformanceStream() {
   if (demoOverviewTimer) clearInterval(demoOverviewTimer);
   if (demoPerformanceTimer) clearInterval(demoPerformanceTimer);
@@ -8533,10 +8591,7 @@ function syncDemoPerformanceStream() {
   }, OVERVIEW_INTERVAL_SECONDS * 1000);
   if (S.page !== "performance") return;
   demoPerformanceTimer = setInterval(() => {
-    const sample = demoMetricSample(S.perfIntervalSeconds);
-    appendPerformanceSample(sample);
-    setUptimeBaseline(sample);
-    updateLiveStats(sample);
+    applyHostPerformance(demoHostPerformance());
   }, S.perfIntervalSeconds * 1000);
 }
 
@@ -11156,7 +11211,8 @@ async function pageActivity(main) {
   main.innerHTML = "";
   const activityRow = (event) => el("tr", {},
     el("td", {}, fmtTime(event.at)), el("td", {}, event.username), el("td", {}, event.action.replace(/_/g, " ")),
-    el("td", { class: "mono" }, event.target || ""), el("td", { class: "muted" }, event.detail || ""));
+    el("td", { class: "mono" }, event.target || ""), el("td", { class: "muted" }, event.detail || "",
+      S.me.role === "owner" && event.remote_addr ? el("div", { class: "mono" }, `IP ${event.remote_addr}`) : null));
   const tbody = el("tbody");
   let filterMode = "newest";
   const byNewest = (a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0);
@@ -11405,7 +11461,11 @@ async function manageRolePermissions() {
 }
 
 async function pageUsers(main) {
-  const users = await api("/users");
+  const canManageUsers = can("users.manage");
+  const users = canManageUsers ? await api("/users") : [];
+  if (!main.isConnected || S.page !== "users") return;
+  const invitations = el("div", { class: "card account-management-list" });
+  const refreshInvitations = () => renderPendingInvitations(invitations);
   main.innerHTML = "";
   const userRow = (u) => el("tr", {},
     el("td", {}, el("div", { class: "user-identity" },
@@ -11454,29 +11514,80 @@ async function pageUsers(main) {
   ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
   main.append(
     pageHeader("Users", "Accounts, roles, invitations, sessions, and final-Owner protection.", [
-      el("div", { class: "page-search-filter-controls" }, search, filter),
+      canManageUsers ? el("div", { class: "page-search-filter-controls" }, search, filter) : null,
       can("roles.manage") ? el("button", { class: "btn ghost", onclick: manageRolePermissions }, solarIcon("shield-keyhole-linear"), "Role permissions") : null,
-      can("users.manage") ? el("button", { class: "btn primary", onclick: inviteUser }, "Invite user") : null,
+      canManageUsers ? el("button", { class: "btn primary", onclick: () => inviteUser(refreshInvitations) }, "Invite user") : null,
     ], null, "users-header-actions"),
-    el("div", { class: "table-wrap users-table" },
+    canManageUsers ? el("div", { class: "table-wrap users-table" },
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Username"), el("th", {}, "Role"), el("th", {}, "Status"), el("th", {}, ""))),
-        tbody)));
+        tbody)) : null,
+    canManageUsers ? el("section", { class: "flow-section", "aria-labelledby": "pending-invitations-title" },
+      el("h2", { id: "pending-invitations-title" }, "Pending invitations"), invitations) : null);
   draw();
+  if (canManageUsers) void refreshInvitations();
+}
+
+async function renderPendingInvitations(container) {
+  try {
+    const items = await api("/invitations/pending");
+    if (!container.isConnected) return;
+    container.replaceChildren(...(items.length ? items.map((item) =>
+      el("div", { class: "account-management-row" },
+        el("div", {}, el("strong", {}, capitalizeFirst(item.role)),
+          el("div", { class: "muted" }, `Created by ${item.creator} · Expires ${fmtTime(item.expires_at)}`)),
+        el("button", { class: "btn ghost small", type: "button", onclick: () =>
+          confirmModal("Revoke invitation", `Revoke this ${capitalizeFirst(item.role)} invitation?`, "Revoke", async () => {
+            await api(`/invitations/pending/${item.id}`, { method: "DELETE" });
+            await renderPendingInvitations(container);
+            toast("Invitation revoked", "ok");
+          }) }, "Revoke")))
+      : [el("p", { class: "muted" }, "No pending invitations.")]));
+  } catch (error) {
+    if (container.isConnected) container.replaceChildren(el("p", { class: "muted" }, error.message));
+  }
+}
+
+function showAccountSessions(path, title, own = false) {
+  closeActionMenus();
+  const list = el("div", { class: "account-management-list" }, el("p", { class: "muted", role: "status" }, "Loading sessions…"));
+  const revokeAll = el("button", { class: "btn ghost small", type: "button", disabled: "", onclick: () =>
+    confirmModal("Sign out sessions", own ? "Sign out all other devices?" : "Sign out all active devices for this account?", "Sign out", async () => {
+      await api(path, { method: "DELETE" });
+      await refresh();
+    }) }, own ? "Sign out other devices" : "Sign out all devices");
+  async function refresh() {
+    try {
+      const sessions = await api(path);
+      if (!list.isConnected) return;
+      revokeAll.disabled = !sessions.some((session) => !session.current);
+      list.replaceChildren(...(sessions.length ? sessions.map((session) => el("div", { class: "account-management-row" },
+        el("div", {}, el("strong", {}, session.current ? "This session" : "Signed-in device"),
+          session.user_agent ? el("p", { class: "muted account-session-agent" }, session.user_agent) : null,
+          el("div", { class: "muted" }, `Last active ${fmtTime(session.last_seen_at)}${session.remote_addr ? " · " + session.remote_addr : ""}`)),
+        session.current ? null : el("button", { class: "btn ghost small", type: "button", onclick: () =>
+          confirmModal("Sign out device", "End this session?", "Sign out", async () => {
+            await api(`${path}/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+            await refresh();
+          }) }, "Sign out")))
+        : [el("p", { class: "muted" }, "No active sessions.")]));
+    } catch (error) {
+      if (list.isConnected) list.replaceChildren(el("p", { class: "muted" }, error.message));
+    }
+  }
+  modal(title, [revokeAll, list], [["Done", "primary", (close) => close()]]);
+  void refresh();
 }
 
 function userActions(user) {
-  if (user.ID === S.me.id) return el("span", { class: "muted" }, "you");
+  if (user.ID === S.me.id) return el("button", { class: "btn ghost small", type: "button",
+    onclick: () => showAccountSessions("/account/sessions", "Your sessions", true) }, "Sessions");
   if (!can("users.manage")) return el("span", { class: "muted" }, "View only");
   if (S.me.role !== "owner" && ROLE_RANK[S.me.role] <= ROLE_RANK[user.Role]) {
     return el("span", { class: "muted" }, "Protected");
   }
   const toggleDisabled = async () => {
     try { await api(`/users/${user.ID}/disable`, { method: "POST", json: { disabled: !user.Disabled } }); renderPage(); }
-    catch (error) { toast(error.message, "err"); }
-  };
-  const revokeSessions = async () => {
-    try { await api(`/users/${user.ID}/revoke-sessions`, { method: "POST", json: {} }); toast("Sessions revoked", "ok"); }
     catch (error) { toast(error.message, "err"); }
   };
   const deleteUser = () => confirmModal("Delete user", `Delete account "${user.Username}"?`, "Delete", async () => {
@@ -11486,7 +11597,7 @@ function userActions(user) {
   const actions = [
     { label: "Role", icon: "key-linear", run: () => changeRole(user) },
     { label: user.Disabled ? "Enable" : "Disable", icon: user.Disabled ? "check-circle-linear" : "close-circle-linear", run: toggleDisabled },
-    { label: "Revoke sessions", icon: "logout-2-linear", run: revokeSessions },
+    { label: "Sessions", icon: "logout-2-linear", run: () => showAccountSessions(`/users/${user.ID}/sessions`, `Sessions for ${user.Username}`) },
     { label: "Delete", icon: "trash-bin-trash-linear", danger: true, run: deleteUser },
   ];
   const desktop = el("div", { class: "desktop-row-actions user-action-grid" },
@@ -11498,7 +11609,7 @@ function userActions(user) {
   return el("div", { class: "responsive-row-actions" }, desktop, mobile);
 }
 
-function inviteUser() {
+function inviteUser(onCreated) {
   const availableRoles = [["admin", "Admin"], ["member", "Member"], ["viewer", "Viewer"]]
     .filter(([value]) => S.me.role === "owner" || ROLE_RANK[value] < ROLE_RANK[S.me.role]);
   const role = el("select", {},
@@ -11512,6 +11623,7 @@ function inviteUser() {
       try {
         const d = await api("/users/invite", { method: "POST", json: { role: role.value } });
         c();
+        void onCreated?.();
         const link = location.origin + d.activation_path;
         modal("Invitation created", [
           el("p", {}, "Share this one-time link with the new user:"),
@@ -11995,6 +12107,8 @@ async function pageSecurity(main) {
     ...passkeyCard(passkeys || [], hasLocalPasskey),
     securitySectionHead("Recovery codes", "One-time fallback codes. Their plaintext is shown only when generated and cannot be viewed again."),
     recoveryCodeCard(recoveryCodes || [], hasLocalPasskey),
+    securitySectionHead("Active sessions", null, el("button", { class: "btn ghost small", type: "button",
+      onclick: () => showAccountSessions("/account/sessions", "Your sessions", true) }, "Manage sessions")),
     el("div", { class: "security-yapping-toggle-row" }, protectionToggle),
     protectionSection);
 }

@@ -671,11 +671,6 @@ func (s *Store) ActivateInvitation(token, username, password, totpSecret, totpCo
 	})
 }
 
-func (s *Store) RevokeInvitation(id int64) error {
-	_, err := s.DB.Exec(`UPDATE invitations SET revoked=1 WHERE id=?`, id)
-	return err
-}
-
 // ----- audit -----------------------------------------------------------------
 
 func (s *Store) Audit(userID int64, username, action, target, detail, remoteAddr string) {

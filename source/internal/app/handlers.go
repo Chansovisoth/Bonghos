@@ -60,8 +60,17 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/account/recovery-codes", a.requireAuth(a.handleRecoveryCodeList))
 	mux.HandleFunc("POST /api/account/recovery-codes/regenerate", a.requireAuth(a.handleRecoveryCodeRegenerate))
 
+	mux.HandleFunc("GET /api/account/sessions", a.requireAuth(a.handleAccountSessions))
+	mux.HandleFunc("DELETE /api/account/sessions", a.requireAuth(a.handleAccountSessions))
+	mux.HandleFunc("DELETE /api/account/sessions/{sessionID}", a.requireAuth(a.handleAccountSessions))
+
 	// --- users --------------------------------------------------------------
 	mux.HandleFunc("GET /api/users", a.requirePerm(authorization.PermUsersManage, a.handleUserList))
+	mux.HandleFunc("GET /api/invitations/pending", a.requirePerm(authorization.PermUsersManage, a.handlePendingInvitations))
+	mux.HandleFunc("DELETE /api/invitations/pending/{id}", a.requirePerm(authorization.PermUsersManage, a.handleInvitationRevoke))
+	mux.HandleFunc("GET /api/users/{id}/sessions", a.requirePerm(authorization.PermUsersManage, a.handleAccountSessions))
+	mux.HandleFunc("DELETE /api/users/{id}/sessions", a.requirePerm(authorization.PermUsersManage, a.handleAccountSessions))
+	mux.HandleFunc("DELETE /api/users/{id}/sessions/{sessionID}", a.requirePerm(authorization.PermUsersManage, a.handleAccountSessions))
 	mux.HandleFunc("POST /api/users/invite", a.requirePerm(authorization.PermUsersManage, a.handleUserInvite))
 	mux.HandleFunc("POST /api/users/{id}/role", a.requirePerm(authorization.PermUsersManage, a.handleUserRole))
 	mux.HandleFunc("POST /api/users/{id}/disable", a.requirePerm(authorization.PermUsersManage, a.handleUserDisable))
@@ -169,6 +178,7 @@ func (a *App) routes() http.Handler {
 
 	// --- monitoring ---------------------------------------------------------
 	a.serverRoute(mux, "GET", "/api/metrics", "metrics", authorization.PermPerformanceView, a.handleMetrics)
+	mux.HandleFunc("GET /api/metrics/host", a.requirePerm(authorization.PermPerformanceView, a.handleHostPerformance))
 	mux.HandleFunc("GET /api/metrics/storage", a.requirePerm(authorization.PermPerformanceView, a.handlePerformanceStorage))
 	mux.HandleFunc("GET /api/metrics/internet", a.requirePerm(authorization.PermPerformanceView, a.handlePerformanceInternet))
 	mux.HandleFunc("POST /api/metrics/internet/refresh", a.requirePerm(authorization.PermPerformanceView, a.handlePerformanceInternet))
@@ -1309,11 +1319,19 @@ func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 		if !canAdmin {
 			target = viewerAuditTarget(action, target)
 		}
-		out = append(out, map[string]any{
+		item := map[string]any{
 			"id": id, "username": username, "action": action,
 			"target": target, "detail": detail, "at": at,
-		})
+		}
+		if role == authorization.RoleOwner && remote != "" {
+			switch action {
+			case "login_success", "login_failed", "login_passkey", "login_passkey_failed":
+				item["remote_addr"] = remote
+			}
+		}
+		out = append(out, item)
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, out)
 }
 
@@ -1335,7 +1353,7 @@ func (a *App) websocketTopicAllowed(role authorization.Role, topic string) bool 
 		return a.hasPermission(role, authorization.PermSchedulesManage)
 	case "operations":
 		return a.hasPermission(role, authorization.PermImportManage)
-	case "performance", "overview_performance":
+	case "performance", "overview_performance", "host_performance":
 		return a.hasPermission(role, authorization.PermPerformanceView)
 	case "servers", "overview":
 		return a.hasPermission(role, authorization.PermServerView)

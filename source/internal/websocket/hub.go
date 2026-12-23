@@ -86,6 +86,24 @@ func (h *Hub) ServerSubscriberCount(serverID int64, topic string) int {
 	return n
 }
 
+func isPerformanceTopic(topic string) bool {
+	return topic == "performance" || topic == "overview_performance" || topic == "host_performance"
+}
+
+func (h *Hub) HasSubscribers(topic string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for c := range h.clients {
+		c.mu.Lock()
+		subscribed := c.topics[topic]
+		c.mu.Unlock()
+		if subscribed {
+			return true
+		}
+	}
+	return false
+}
+
 // ServerIDsWithSubscribers returns the server IDs currently watching a topic.
 func (h *Hub) ServerIDsWithSubscribers(topics ...string) []int64 {
 	h.mu.RLock()
@@ -127,7 +145,7 @@ func (h *Hub) BroadcastServer(serverID int64, topic, typ string, data any) {
 		if subscribed && serverID > 0 && c.serverID != serverID {
 			subscribed = false
 		}
-		if subscribed && (topic == "performance" || topic == "overview_performance") {
+		if subscribed && isPerformanceTopic(topic) {
 			now := time.Now()
 			if now.Sub(c.lastSent[topic]) < c.intervals[topic] {
 				subscribed = false
@@ -240,7 +258,7 @@ func (c *client) readLoop(onCommand func(string)) {
 			if c.canUse == nil || c.canUse(msg.Topic) {
 				c.mu.Lock()
 				c.topics[msg.Topic] = true
-				if msg.Topic == "performance" || msg.Topic == "overview_performance" {
+				if isPerformanceTopic(msg.Topic) {
 					seconds := msg.IntervalSeconds
 					if seconds < 1 {
 						seconds = 2

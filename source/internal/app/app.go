@@ -53,21 +53,22 @@ type App struct {
 
 	lanListening atomic.Bool
 
-	SecretKey           []byte
-	Auth                *auth.Store
-	Instances           *instance.Store
-	Operations          *operations.Store
-	OpLock              *operations.Lock
-	Backups             *backup.Manager
-	Sched               *scheduler.Scheduler
-	Hub                 *websocket.Hub
-	runnersMu           sync.Mutex
-	runners             map[int64]*Runner
-	Collector           *monitoring.Collector
-	performance         performanceState
-	hytaleAvatars       hytaleAvatarCache
-	hytaleDownloadCodes sync.Map
-	backupProgress      sync.Map // server ID to the current backup progress
+	SecretKey                []byte
+	Auth                     *auth.Store
+	Instances                *instance.Store
+	Operations               *operations.Store
+	OpLock                   *operations.Lock
+	Backups                  *backup.Manager
+	Sched                    *scheduler.Scheduler
+	Hub                      *websocket.Hub
+	runnersMu                sync.Mutex
+	runners                  map[int64]*Runner
+	Collector                *monitoring.Collector
+	hostPerformanceCollector *monitoring.Collector
+	performance              performanceState
+	hytaleAvatars            hytaleAvatarCache
+	hytaleDownloadCodes      sync.Map
+	backupProgress           sync.Map // server ID to the current backup progress
 
 	Turnstile               *turnstile.Service
 	Bots                    *bot.Store
@@ -168,6 +169,7 @@ func New(home string, webFS fs.FS) (*App, error) {
 	a.Hub = websocket.NewHub()
 	a.runners = make(map[int64]*Runner)
 	a.Collector = monitoring.NewCollector()
+	a.hostPerformanceCollector = monitoring.NewCollector()
 	a.Collector.HostCPU()
 	a.Sched = &scheduler.Scheduler{DB: db, Exec: &executor{app: a}, Log: a.Logf, Authorize: a.authorizeSchedule}
 
@@ -433,6 +435,7 @@ func (a *App) metricsLoop(ctx context.Context) {
 		case <-pruneT.C:
 			monitoring.Prune(a.DB, time.Duration(a.Cfg.MetricsRetentionDays)*24*time.Hour)
 		case <-slow.C:
+			monitoring.StoreSample(a.DB, 0, a.collectHostSample(a.Collector))
 			instances, err := a.Instances.List()
 			if err != nil {
 				continue
@@ -461,6 +464,11 @@ func (a *App) liveMetricsLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if a.Hub.HasSubscribers("host_performance") {
+				if snapshot, err := a.hostPerformance(); err == nil {
+					a.Hub.Broadcast("host_performance", "sample", snapshot)
+				}
+			}
 			for _, id := range a.Hub.ServerIDsWithSubscribers("performance", "overview_performance") {
 				sample := a.collectSampleWithCollector(id, collector)
 				a.broadcastServer(id, "performance", "sample", sample)
@@ -471,13 +479,10 @@ func (a *App) liveMetricsLoop(ctx context.Context) {
 }
 
 func (a *App) collectSampleWithCollector(id int64, collector *monitoring.Collector) *monitoring.Sample {
-	s := &monitoring.Sample{CollectedAt: time.Now().UTC().Format(time.RFC3339)}
+	s := a.collectHostSample(collector)
 	state, ps := a.RunnerFor(id).State()
 	if ps != nil && (state == "running" || state == "starting" || state == "stopping") {
-		pid := ps.JavaPID
-		if pid == 0 {
-			pid = ps.ScriptPID
-		}
+		pid := processPID(ps)
 		s.JavaPID = ps.JavaPID
 		s.ProcessPID = pid
 		s.CPUPercent = collector.ProcessCPU(pid)
@@ -486,14 +491,9 @@ func (a *App) collectSampleWithCollector(id int64, collector *monitoring.Collect
 			s.UptimeSeconds = int64(time.Since(t).Seconds())
 		}
 	}
-	s.HostCPUPercent = collector.HostCPU()
-	s.CPUCores, s.CPUTempCelsius = collector.CPUDetails()
 	if s.JavaPID > 0 {
 		s.JVMXmsBytes, s.JVMXmxBytes = monitoring.JVMHeapLimits(s.JavaPID)
 	}
-	s.HostMemTotal, s.HostMemAvail = monitoring.HostMemory()
-	s.Load1 = monitoring.LoadAvg()
-	s.DiskTotal, s.DiskFree = monitoring.DiskUsage(a.Home)
 	var online int
 	if id != 0 {
 		_ = a.DB.QueryRow(`SELECT COUNT(*) FROM players WHERE instance_id=? AND is_online=1`, id).Scan(&online)

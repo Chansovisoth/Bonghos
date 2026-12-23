@@ -1932,6 +1932,7 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .server-selection-bar[hidden]{ display: none}
 .server-selection-bar strong{ margin-right: auto}
 @media (max-width: 820px){
+  .server-page-actions{ justify-content: flex-end}
   .server-page-actions > .btn{ flex: 1 1 auto !important; width: auto !important}
   .server-page-menu{ flex: 0 0 38px}
 }
@@ -1991,3 +1992,21 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .hytale-mod-row > :first-child{ flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0}
 .hytale-mod-list + p{ margin-top: var(--space-2)}
 .hytale-mod-list > .hytale-mod-row{ padding-block: var(--space-2); border-bottom: 1px solid var(--border)}
+
+.performance-server-list{ display:grid; gap:var(--space-2)}
+.performance-server-row{ display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.25fr); gap:var(--space-3); align-items:center}
+.performance-server-name{ display:flex; align-items:center; gap:var(--space-2); min-width:0; border:0; background:transparent; color:inherit; font:inherit; text-align:left; padding:0; cursor:pointer}
+.performance-server-copy{ display:grid; min-width:0}
+.performance-server-name strong{ min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.performance-server-name:hover strong{ text-decoration:underline}
+.performance-server-name .server-card-icon{ width:40px; height:40px; flex:none; object-fit:cover}
+.performance-server-memory{ grid-column:auto}
+.performance-server-memory-label,.performance-server-cpu{ color:var(--muted); font-size:.85rem}
+.account-management-list{ display:grid; gap:var(--space-2); margin-block-start:var(--space-2)}
+.account-management-row{ display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:center; gap:var(--space-2)}
+.account-management-row + .account-management-row{ border-top:1px solid var(--border); padding-top:var(--space-2)}
+.account-session-agent{ overflow-wrap:anywhere; margin:.15em 0}
+@media(max-width:600px){
+  .performance-server-row{ grid-template-columns:minmax(0, 1fr)}
+  .performance-server-memory{ grid-column:1 / -1; grid-row:2}
+}

@@ -194,3 +194,33 @@ func History(db *sql.DB, instanceID int64, since time.Time, limit int) ([]Sample
 	}
 	return out, rows.Err()
 }
+
+// HostHistory uses independent host samples and fills the earlier part of the
+// window with one whole-host observation per timestamp from the old series.
+func HostHistory(db *sql.DB, since time.Time, limit int) ([]Sample, error) {
+	rows, err := db.Query(`WITH first_host AS (
+		SELECT MIN(collected_at) AS at FROM metrics WHERE instance_id=0
+	), samples AS (
+		SELECT MIN(id) AS id FROM metrics CROSS JOIN first_host
+		WHERE collected_at>=? AND (instance_id=0 OR first_host.at IS NULL OR collected_at<first_host.at)
+		GROUP BY collected_at ORDER BY collected_at LIMIT ?
+	)
+	SELECT m.collected_at,m.host_cpu_percent,m.cpu_temp_celsius,m.host_mem_total,
+		m.host_mem_avail,m.load1,m.disk_total,m.disk_free
+	FROM samples JOIN metrics m ON m.id=samples.id ORDER BY m.collected_at`,
+		since.UTC().Format(time.RFC3339), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var history []Sample
+	for rows.Next() {
+		var sample Sample
+		if err = rows.Scan(&sample.CollectedAt, &sample.HostCPUPercent, &sample.CPUTempCelsius,
+			&sample.HostMemTotal, &sample.HostMemAvail, &sample.Load1, &sample.DiskTotal, &sample.DiskFree); err != nil {
+			return nil, err
+		}
+		history = append(history, sample)
+	}
+	return history, rows.Err()
+}
