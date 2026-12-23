@@ -1,5 +1,5 @@
 BONGHOS   |   Operator guide
-Bonghos version: 0.3.0-rc.6
+Bonghos version: 0.3.0
 https://github.com/Chansovisoth/Bonghos
 
 Use this guide for Minecraft Java, Bedrock, Hytale and Terraria. Open

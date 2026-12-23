@@ -1,4 +1,4 @@
-# Technical reference · v0.3.0-rc.6
+# Technical reference · v0.3.0
 
 This checkout supports independent game servers on one host. [Setup and maintenance](../../docs/index.html) · [Offline instructions](../../Tutorial.txt)
 

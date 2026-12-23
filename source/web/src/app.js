@@ -1754,7 +1754,7 @@ async function demoApi(path, opts = {}) {
     case "/bots/options": return { servers: demoRouteServerOptions() };
     case "/playit": return demoPlayitConfig();
     case "/health": return {ok:true};
-    case "/version": return { version: "0.3.0-rc.6-demo" };
+    case "/version": return { version: "0.3.0-demo" };
     case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
       states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped",
         ...(id === 5 ? { hytale_update: demoHytaleUpdate } : {}),
@@ -1763,7 +1763,7 @@ async function demoApi(path, opts = {}) {
     case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
     case "/overview": return {
       state: demoServerState[demoOverviewServerId] || "stopped",
-      version: "0.3.0-rc.6-demo",
+      version: "0.3.0-demo",
       instance: [...DEMO_SERVERS, ...DEMO_RECENT_SERVERS].find((server) => server.id === demoOverviewServerId) || DEMO_SERVERS[0],
       motd: "A precise Bonghos local demo",
       playit_address: DEMO_PLAYIT.enabled ? demoPlayitConfig().connections.find((row) => row.server_id === demoOverviewServerId)?.public_address : "",
@@ -1788,7 +1788,7 @@ async function demoApi(path, opts = {}) {
       disk_total: 512 * 1024 * 1024 * 1024, disk_free: 186 * 1024 * 1024 * 1024,
       load1: 0.82, systemd: true, service_bonghos_name: "bonghos.service", service_bonghos_state: "active",
       running_servers: Object.values(demoServerState).filter((state) => state === "running").length,
-      version: "0.3.0-rc.6-demo",
+      version: "0.3.0-demo",
       note: "Demo data only. Local listening does not prove public accessibility.",
     };
     case "/events": return { events: [
@@ -11464,8 +11464,10 @@ async function pageUsers(main) {
   const canManageUsers = can("users.manage");
   const users = canManageUsers ? await api("/users") : [];
   if (!main.isConnected || S.page !== "users") return;
-  const invitations = el("div", { class: "card account-management-list" });
-  const refreshInvitations = () => renderPendingInvitations(invitations);
+  const invitationList = el("div", { class: "card account-management-list" });
+  const invitations = el("section", { class: "flow-section", hidden: "", "aria-labelledby": "pending-invitations-title" },
+    el("h2", { id: "pending-invitations-title" }, "Pending invitations"), invitationList);
+  const refreshInvitations = () => renderPendingInvitations(invitations, invitationList);
   main.innerHTML = "";
   const userRow = (u) => el("tr", {},
     el("td", {}, el("div", { class: "user-identity" },
@@ -11522,29 +11524,31 @@ async function pageUsers(main) {
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Username"), el("th", {}, "Role"), el("th", {}, "Status"), el("th", {}, ""))),
         tbody)) : null,
-    canManageUsers ? el("section", { class: "flow-section", "aria-labelledby": "pending-invitations-title" },
-      el("h2", { id: "pending-invitations-title" }, "Pending invitations"), invitations) : null);
+    canManageUsers ? invitations : null);
   draw();
   if (canManageUsers) void refreshInvitations();
 }
 
-async function renderPendingInvitations(container) {
+async function renderPendingInvitations(section, list) {
   try {
     const items = await api("/invitations/pending");
-    if (!container.isConnected) return;
-    container.replaceChildren(...(items.length ? items.map((item) =>
+    if (!section.isConnected) return;
+    const rows = items.map((item) =>
       el("div", { class: "account-management-row" },
         el("div", {}, el("strong", {}, capitalizeFirst(item.role)),
           el("div", { class: "muted" }, `Created by ${item.creator} · Expires ${fmtTime(item.expires_at)}`)),
         el("button", { class: "btn ghost small", type: "button", onclick: () =>
           confirmModal("Revoke invitation", `Revoke this ${capitalizeFirst(item.role)} invitation?`, "Revoke", async () => {
             await api(`/invitations/pending/${item.id}`, { method: "DELETE" });
-            await renderPendingInvitations(container);
+            await renderPendingInvitations(section, list);
             toast("Invitation revoked", "ok");
-          }) }, "Revoke")))
-      : [el("p", { class: "muted" }, "No pending invitations.")]));
+          }) }, "Revoke")));
+    list.replaceChildren(...rows);
+    section.hidden = items.length === 0;
   } catch (error) {
-    if (container.isConnected) container.replaceChildren(el("p", { class: "muted" }, error.message));
+    if (!section.isConnected) return;
+    list.replaceChildren(el("p", { class: "muted" }, error.message));
+    section.hidden = false;
   }
 }
 

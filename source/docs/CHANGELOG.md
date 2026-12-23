@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0)
+
+- Manage Minecraft Java, Bedrock, Hytale, and Terraria servers from the same Linux panel.
+- Open Schedules and Backups without selecting a server. System → Performance shows host metrics and resource usage for each running server.
+- Revoke pending invitations and manage active sessions. The Users page shows the Pending invitations section only when there are pending invitations.
+- Back up your Bonghos home and external game folders before upgrading. Windows builds remain available as a preview.
+
 ## [0.3.0-rc.6](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.6)
 
 - Published the next 0.3.0 release candidate for Linux and the native Windows preview. See RC5 below for the feature and upgrade notes.
