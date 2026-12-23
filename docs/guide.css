@@ -443,6 +443,9 @@ tbody th { width: 28%; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 49rem) {
+  .start-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .start-links a { justify-content: center; text-align: center; }
+  .start-links a:last-child { grid-column: 1 / -1; }
   .layout { display: block; }
   .sidebar { border: 0; }
   .sidebar::before { display: none; }
