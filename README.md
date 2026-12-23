@@ -7,9 +7,7 @@
 <p align="center">A self-hosted control panel for game servers on Linux and Windows.</p>
 <p align="center">
   <a href="https://chansovisoth.github.io/Bonghos/#install-linux"><img src="docs/readme-linux-v2.png" width="150" height="42" alt="Install on Linux"></a>
-  <a href="https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.0-rc.6/Bonghos-v0.3.0-rc.6-windows-amd64-preview.zip"><img src="docs/readme-windows-v2.png" width="150" height="42" alt="Install on Windows"></a>
-</p>
-<p align="center">
+  <a href="https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.0-rc.6/Bonghos-v0.3.0-rc.6-windows-amd64-preview.zip"><img src="docs/readme-windows-v2.png" width="150" height="42" alt="Install on Windows"></a><br>
   <a href="https://chansovisoth.github.io/Bonghos/"><img src="docs/readme-docs-v2.png" width="304" height="42" alt="Docs"></a>
 </p>
 
