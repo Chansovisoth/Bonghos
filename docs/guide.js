@@ -123,7 +123,10 @@ nav.addEventListener("click", (event) => {
   if (event.target.closest("a") && !event.target.closest(".nav-group > a")) showContents(false);
 });
 
-const pageLinks = [...nav.querySelectorAll(":scope > a, :scope > .nav-group > a")];
+const pageLinks = [...nav.querySelectorAll(":scope > a, :scope > .nav-group > a")].filter((link) => {
+  const page = document.getElementById(link.hash.slice(1));
+  return page?.id === "quickstart" || page?.tagName === "ARTICLE";
+});
 for (const [index, pageLink] of pageLinks.entries()) {
   const page = document.getElementById(pageLink.hash.slice(1));
   if (!page) continue;
@@ -149,7 +152,11 @@ for (const [index, pageLink] of pageLinks.entries()) {
     else link.append(document.createTextNode(label), arrow);
     pagination.append(link);
   }
-  page.append(pagination);
+  const topPagination = pagination.cloneNode(true);
+  topPagination.setAttribute("aria-label", "Page navigation at start");
+  page.prepend(topPagination);
+  if (page.id === "quickstart") document.getElementById("troubleshooting").append(pagination);
+  else page.append(pagination);
 }
 
 let scrollFrame = null;
