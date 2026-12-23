@@ -6,8 +6,8 @@
 </p>
 <p align="center">A self-hosted control panel for game servers on Linux, with a Windows preview.</p>
 <p align="center">
-  <a href="https://chansovisoth.github.io/Bonghos/#install-linux"><img src="docs/readme-linux-v2.png" width="150" height="42" alt="Install on Linux"></a>
-  <a href="https://chansovisoth.github.io/Bonghos/#install-windows"><img src="docs/readme-windows-v2.png" width="150" height="42" alt="Install the Windows preview"></a><br>
+  <a href="https://github.com/Chansovisoth/Bonghos#linux"><img src="docs/readme-linux-v2.png" width="150" height="42" alt="Install on Linux"></a>
+  <a href="https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.0-rc.6/bonghos.exe"><img src="docs/readme-windows-v2.png" width="150" height="42" alt="Install the Windows preview"></a><br>
   <a href="https://chansovisoth.github.io/Bonghos/"><img src="docs/readme-docs-v3.png" width="304" height="42" alt="Docs"></a>
 </p>
 
@@ -32,7 +32,7 @@ Choose a data folder and create the Owner account. If you accepted the systemd u
 
 ### Windows
 
-On Windows 11 x64 or Windows Server 2025 x64, download the [Windows x64 preview ZIP](https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.0-rc.6/Bonghos-v0.3.0-rc.6-windows-amd64-preview.zip), extract it into a writable folder and open `bonghos.exe`. [Windows setup and updates](https://chansovisoth.github.io/Bonghos/#install-windows)
+On Windows 11 x64 or Windows Server 2025 x64, download [bonghos.exe](https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.0-rc.6/bonghos.exe), move it into a private, writable folder and open it to start the setup wizard. [Windows setup and updates](https://chansovisoth.github.io/Bonghos/#install-windows)
 
 ## Open the panel
 
