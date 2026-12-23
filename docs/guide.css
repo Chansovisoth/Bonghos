@@ -261,10 +261,8 @@ kbd { margin-inline-start: .5rem; padding: .06rem .28rem; border: 1px solid var(
 .nav-group > a[aria-expanded="true"]::after { transform: rotate(45deg); }
 .subtabs {
   margin: .1rem 0 .5rem .85rem;
-  border-inline-start: 2px solid var(--line);
 }
 #guide-nav .subtabs a {
-  margin-inline-start: -2px;
   padding: .32rem 0 .32rem .8rem;
   font-size: 1.2rem;
 }
