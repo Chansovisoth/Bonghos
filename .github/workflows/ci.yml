@@ -158,11 +158,7 @@ jobs:
 
       - name: No Docker or container files
         run: |
-          # Excludes source/third_party/, which holds upstream vendored
-          # dependencies. golang.org/x/sys ships its own Dockerfile for
-          # regenerating syscall tables; that is upstream's file, not a
-          # Bonghos deployment path.
-          found=$(find . -path ./.git -prune -o -path ./source/third_party -prune -o \
+          found=$(find . -path ./.git -prune -o \
                     \( -iname 'Dockerfile*' -o -iname 'docker-compose*' \
                        -o -iname 'Containerfile*' -o -iname '*.k8s.yaml' \) -print || true)
           if [ -n "$found" ]; then
