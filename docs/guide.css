@@ -479,3 +479,5 @@ tbody th { width: 28%; }
 @media (max-width: 24rem) {
   .topbar-inner { gap: .37rem; }
 }
+
+.page-heading-icon { display: inline-block; width: .85em; height: .85em; margin-inline-end: .35em; vertical-align: -.08em; color: var(--accent); }
