@@ -4,12 +4,15 @@ The complete guide includes search, section navigation and copyable commands. Fo
 
 Expand **Quickstart** in the sidebar for requirements, installation, sign-in and your first game server. [Linux](https://chansovisoth.github.io/Bonghos/#install-linux) · [Windows](https://chansovisoth.github.io/Bonghos/#install-windows)
 
+[Stable Linux release v0.3.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0) · [Windows preview](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.6)
+
 ## Panel guide
 
-- Choose a server and check its status, console, resource usage and players. [Manage a game](https://chansovisoth.github.io/Bonghos/#panel-guide)
-- Edit files, change startup settings, create backups and schedule tasks. [Configuration](https://chansovisoth.github.io/Bonghos/#configuration) · [Backups](https://chansovisoth.github.io/Bonghos/#backups) · [Schedules](https://chansovisoth.github.io/Bonghos/#schedules)
-- Invite people, review permissions and configure Playit.gg or notification bots. [Users](https://chansovisoth.github.io/Bonghos/#users) · [Settings](https://chansovisoth.github.io/Bonghos/#settings)
-- Set up mandatory TOTP, add a passkey or FIDO2 security key, and recover a locked account. [Security](https://chansovisoth.github.io/Bonghos/#security)
+- Choose a server and check its status, console and players. [Manage a game](https://chansovisoth.github.io/Bonghos/#panel-guide)
+- Open **System → Performance** for host metrics and per-game resource usage. [Performance](https://chansovisoth.github.io/Bonghos/#performance)
+- Edit files or change startup settings. Browse backups and schedules without selecting a server. [Configuration](https://chansovisoth.github.io/Bonghos/#configuration) · [Backups](https://chansovisoth.github.io/Bonghos/#backups) · [Schedules](https://chansovisoth.github.io/Bonghos/#schedules)
+- Invite people, revoke pending invitations, review permissions and configure Playit.gg or notification bots. [Users](https://chansovisoth.github.io/Bonghos/#users) · [Settings](https://chansovisoth.github.io/Bonghos/#settings)
+- Set up mandatory TOTP, add a passkey or FIDO2 security key, manage active sessions and recover a locked account. [Security](https://chansovisoth.github.io/Bonghos/#security)
 
 ## Linux
 
@@ -35,6 +38,6 @@ Keep the tunnel open and visit <http://127.0.0.1:18080>. [HTTPS and proxy settin
 
 ## Games, backups and recovery
 
-- [Game requirements and first server](../source/docs/RC4.md#add-a-game)
+- [Game requirements and first server](https://chansovisoth.github.io/Bonghos/#create-a-server)
 - [Data folders, backups and recovery](../source/docs/TECHNICAL.md#storage-and-recovery)
-- [Troubleshooting](../source/docs/RC4.md#troubleshooting)
+- [Troubleshooting](https://chansovisoth.github.io/Bonghos/#troubleshooting)

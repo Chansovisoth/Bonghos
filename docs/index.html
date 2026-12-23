@@ -67,7 +67,6 @@
         <a href="#servers">Servers</a>
         <a href="#overview">Overview</a>
         <a href="#console">Console</a>
-        <a href="#performance">Performance</a>
         <a href="#players">Players</a>
         <a href="#files">Files</a>
         <a href="#configuration">Configuration</a>
@@ -80,6 +79,7 @@
         </div>
         <a href="#schedules">Schedules</a>
         <p>System</p>
+        <a href="#performance">Performance</a>
         <a href="#activity">Activity</a>
         <a href="#users">Users</a>
         <div class="nav-group">
@@ -101,6 +101,7 @@
             <a href="#security-recovery">Recovery codes</a>
             <a href="#security-change">Change credentials</a>
             <a href="#security-locked-out">Locked out</a>
+            <a href="#security-sessions">Active sessions</a>
             <a href="#security-protection">Account protection</a>
           </div>
         </div>
@@ -121,7 +122,7 @@
 
       <section id="before-you-start" aria-labelledby="requirements-title">
         <h2 id="requirements-title">Before you start</h2>
-        <p>This guide covers the <strong>0.3.0 release candidates</strong>. Check the target release notes before upgrading from an older series. <a href="https://github.com/Chansovisoth/Bonghos/releases">Bonghos releases</a></p>
+        <p>This guide covers the <strong>v0.3.0 stable release</strong> for Linux x86-64 and ARM64. Read the release notes before upgrading. <a href="https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0">Release notes and downloads</a></p>
         <dl class="requirements">
           <div><dt>Linux</dt><dd>x86-64 or ARM64, a regular user account, Git, internet access, and space for games and backups. The guided installer builds from source using GCC, Go with automatic toolchains, tar and gzip. On APT systems, setup can offer to install missing tools.</dd></div>
           <div><dt>Windows preview</dt><dd>Windows 11 x64 or Windows Server 2025 x64 and a private, writable NTFS folder. The native executable includes the panel and database.</dd></div>
@@ -134,13 +135,13 @@
         <ol class="steps">
           <li>
             <h3>Clone and run the installer</h3>
-            <p>Run these commands on the host as the user who will manage the servers.</p>
-            <div class="code-block"><pre><code>git clone --depth 1 https://github.com/Chansovisoth/Bonghos.git ~/bonghos/installer
+            <p>Install the stable release on the host as the user who will manage the servers. To track <code>main</code> for <code>bonghos update</code>, omit <code>--branch v0.3.0</code>.</p>
+            <div class="code-block"><pre><code>git clone --depth 1 --branch v0.3.0 https://github.com/Chansovisoth/Bonghos.git ~/bonghos/installer
 ~/bonghos/installer/setup.sh</code></pre></div>
             <details>
               <summary><span>Use a drive such as <code>/mnt/HDD1</code></span></summary>
               <p>Use a mounted, writable drive. The installer, settings, games and backups can all share one Bonghos folder.</p>
-              <div class="code-block"><pre><code>git clone --depth 1 https://github.com/Chansovisoth/Bonghos.git /mnt/HDD1/bonghos/installer
+              <div class="code-block"><pre><code>git clone --depth 1 --branch v0.3.0 https://github.com/Chansovisoth/Bonghos.git /mnt/HDD1/bonghos/installer
 /mnt/HDD1/bonghos/installer/setup.sh --home /mnt/HDD1/bonghos</code></pre></div>
             </details>
             <details>
@@ -173,7 +174,7 @@
       <section id="install-windows" aria-labelledby="windows-title">
         <h2 id="windows-title" class="platform-heading"><svg class="platform-icon" aria-hidden="true"><use href="#icon-windows"></use></svg>Install on Windows</h2>
         <ol class="steps">
-          <li><h3>Download and extract the preview</h3><p>From GitHub Releases, choose the Windows x64 preview ZIP. Extract it into a folder such as <code>D:\Bonghos</code>. <a href="https://github.com/Chansovisoth/Bonghos/releases">Get Bonghos</a></p></li>
+          <li><h3>Download and extract the preview</h3><p>Download the Windows x64 preview ZIP from the v0.3.0-rc.6 release and extract it into a folder such as <code>D:\Bonghos</code>. <a href="https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.6">Get the Windows preview</a></p></li>
           <li><h3>Open the setup wizard</h3>
             <p>Double-click <code>bonghos.exe</code>. The wizard opens in your browser on the same computer. Choose your data folder, create the Owner, enroll your authenticator and save your recovery codes.</p>
             <div class="screenshot-frame" aria-hidden="true"><!-- Windows setup wizard, cropped to the data location step --></div>
@@ -229,7 +230,7 @@
 
       <section id="panel-guide" aria-labelledby="guide-title">
         <h2 id="guide-title">Panel guide</h2>
-        <p>Start in <a href="#servers">Servers</a> and open a server card to unlock the <strong>Manage</strong> pages. Each browser tab has its own selection. Check the server name before sending a command or editing files.</p>
+        <p>Start in <a href="#servers">Servers</a> and open a server card for server-specific pages such as Console and Files. Each browser tab has its own selection. You can open <a href="#backups">Backups</a>, <a href="#schedules">Schedules</a> and <a href="#performance">System → Performance</a> before selecting a server.</p>
         <dl class="requirements">
           <div><dt>Run a game</dt><dd>Check <a href="#overview">Overview</a>, follow startup in <a href="#console">Console</a>, investigate lag in <a href="#performance">Performance</a> or manage <a href="#players">Players</a>.</dd></div>
           <div><dt>Make changes</dt><dd>Edit <a href="#files">Files</a> or <a href="#configuration">Configuration</a>, protect saves with <a href="#backups">Backups</a> and automate tasks with <a href="#schedules">Schedules</a>.</dd></div>
@@ -349,7 +350,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
 
       <article id="performance">
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M3 22h18"/><path d="M3 11c0-.943 0-1.414.293-1.707S4.057 9 5 9s1.414 0 1.707.293S7 10.057 7 11v6c0 .943 0 1.414-.293 1.707S5.943 19 5 19s-1.414 0-1.707-.293S3 17.943 3 17zm7-4c0-.943 0-1.414.293-1.707S11.057 5 12 5s1.414 0 1.707.293S14 6.057 14 7v10c0 .943 0 1.414-.293 1.707S12.943 19 12 19s-1.414 0-1.707-.293S10 17.943 10 17zm7-3c0-.943 0-1.414.293-1.707S18.057 2 19 2s1.414 0 1.707.293S21 3.057 21 4v13c0 .943 0 1.414-.293 1.707S19.943 19 19 19s-1.414 0-1.707-.293S17 17.943 17 17z"/></g></svg>Performance</h1>
-        <p>Compare the selected server with the machine running it. Charts show the last hour of available samples. Use <strong>Update interval</strong> to change how often live readings refresh. When players report lag, compare CPU and memory around the same time.</p>
+        <p>Open <strong>System → Performance</strong> to see host metrics for the last hour. <strong>Running servers</strong> shows each active game’s thumbnail, name, CPU usage and memory. The memory bar shows the process’s share of host RAM. Use <strong>Update interval</strong> to change how often live readings refresh.</p>
         <h2>Read the graphs</h2>
         <div class="screenshot-frame" aria-hidden="true"><!-- Performance CPU and memory charts --></div>
         <dl class="requirements">
@@ -412,7 +413,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
 
       <article id="backups">
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 12c0-.466 0-.699.076-.883a1 1 0 0 1 .541-.54c.184-.077.417-.077.883-.077h3c.466 0 .699 0 .883.076a1 1 0 0 1 .54.541c.077.184.077.417.077.883s0 .699-.076.883a1 1 0 0 1-.541.54c-.184.077-.417.077-.883.077h-3c-.466 0-.699 0-.883-.076a1 1 0 0 1-.54-.541C9 12.699 9 12.466 9 12Z"/><path stroke-linecap="round" d="M20.5 7v6c0 3.771 0 5.657-1.172 6.828S16.271 21 12.5 21h-1c-3.771 0-5.657 0-6.828-1.172S3.5 16.771 3.5 13V7"/><path d="M2 5c0-.943 0-1.414.293-1.707S3.057 3 4 3h16c.943 0 1.414 0 1.707.293S22 4.057 22 5s0 1.414-.293 1.707S20.943 7 20 7H4c-.943 0-1.414 0-1.707-.293S2 5.943 2 5Z"/></g></svg>Backups</h1>
-        <p>Save a game before changing its software, settings or world. Open <strong>Backup</strong> from a server card for that project alone, or find its name in the grouped Backups list.</p>
+        <p>Open <strong>Backups</strong> in the sidebar to see archives grouped by server, even before you select a game. For one project, open <strong>Backup</strong> from its server card. Save a game before changing its software, settings or world.</p>
         <div class="topic">
           <h2 id="backups-create-and-check-an-archive">Create and check an archive</h2>
           <ol>
@@ -432,7 +433,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
 
       <article id="schedules">
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none"><path stroke="currentColor" stroke-width="1.5" d="M2 12c0-3.771 0-5.657 1.172-6.828S6.229 4 10 4h4c3.771 0 5.657 0 6.828 1.172S22 8.229 22 12v2c0 3.771 0 5.657-1.172 6.828S17.771 22 14 22h-4c-3.771 0-5.657 0-6.828-1.172S2 17.771 2 14z"/><path stroke="currentColor" stroke-linecap="round" stroke-width="1.5" d="M7 4V2.5M17 4V2.5M2.5 9h19"/><path fill="currentColor" d="M18 17a1 1 0 1 1-2 0a1 1 0 0 1 2 0m0-4a1 1 0 1 1-2 0a1 1 0 0 1 2 0m-5 4a1 1 0 1 1-2 0a1 1 0 0 1 2 0m0-4a1 1 0 1 1-2 0a1 1 0 0 1 2 0m-5 4a1 1 0 1 1-2 0a1 1 0 0 1 2 0m0-4a1 1 0 1 1-2 0a1 1 0 0 1 2 0"/></g></svg>Schedules</h1>
-        <p>Run a server task once or on a repeating schedule. Available actions include starting, stopping or restarting a game, sending a command or broadcast, saving a world and creating a backup.</p>
+        <p>Open <strong>Schedules</strong> in the sidebar to see tasks grouped by server, even before you select a game. Run a task once or on a repeating schedule. Available actions include starting, stopping or restarting a game, sending a command or broadcast, saving a world and creating a backup.</p>
         <h2>Schedule a daily backup</h2>
         <ol>
           <li>Find the server and select <strong>Schedule</strong>. Give the task a name, choose <strong>Daily</strong> and set the time and timezone.</li>
@@ -463,12 +464,14 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
           <li>Find the new account by username. Check its role and status. Use <strong>Role</strong> to change one person’s access.</li>
         </ol>
         <div class="screenshot-frame screenshot-frame--compact" aria-hidden="true"><!-- Invite user dialog before generating a link --></div>
+        <h2>Revoke a pending invitation</h2>
+        <p>While an invitation is pending, it appears under <strong>Pending invitations</strong>. Select <strong>Revoke</strong> beside the invitation and confirm to cancel the link. The section disappears when the list is empty.</p>
         <h2>Review role permissions</h2>
         <p>With the default permissions, a <strong>Viewer</strong> can monitor servers, see players and read the console. A <strong>Member</strong> can see players and start, stop or restart games. An <strong>Admin</strong> can also manage players and create backups. An <strong>Owner</strong> has full control.</p>
         <p>Open <strong>Role permissions</strong> to check your installation’s actual grants. Review the prerequisites, then choose <strong>Save permissions</strong> for the selected role. Changes apply to everyone with that role. For example, <strong>Use console</strong> allows unrestricted game commands, while <strong>View console</strong> allows reading output.</p>
         <div class="screenshot-frame" aria-hidden="true"><!-- Role permissions editor --></div>
         <h2>End access</h2>
-        <p><strong>Revoke sessions</strong> signs the user out. <strong>Disable</strong> also prevents sign-in until you enable the account again. Delegated managers can act on lower roles. Bonghos protects the last active Owner against removal, disabling or demotion.</p>
+        <p>Choose <strong>Sessions</strong> beside a user to sign out a device or all devices for that account. <strong>Disable</strong> prevents the user from signing in again until you enable the account. Delegated managers can act on lower roles. Bonghos protects the last active Owner against removal, disabling or demotion.</p>
       </article>
 
       <article id="settings">
@@ -510,7 +513,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="6" r="4"/><path stroke-linecap="round" d="M15 9a3 3 0 1 0 0-6"/><ellipse cx="9" cy="17" rx="7" ry="4"/><path stroke-linecap="round" d="M18 14c1.754.385 3 1.359 3 2.5c0 1.03-1.014 1.923-2.5 2.37"/></g></svg>Account</h1>
         <p>If you see <strong>No primary workspace assigned</strong>, your role currently has no server or system pages. You can still open <a href="#security">Account security</a> and <a href="#appearance">Appearance</a>.</p>
         <div class="screenshot-frame" aria-hidden="true"><!-- No primary workspace assigned screen and Account navigation --></div>
-        <p>To request access, tell an Owner which task you need to perform. They can check your role under <a href="#users">Users</a>. If you already see <a href="#servers">Servers</a> but the Manage pages are disabled, select a game server first.</p>
+        <p>To request access, tell an Owner which task you need to perform. They can check your role under <a href="#users">Users</a>. Select a game server to open server-specific pages such as <a href="#console">Console</a> and <a href="#files">Files</a>.</p>
       </article>
 
       <article id="security">
@@ -559,6 +562,10 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
           <p>If all sign-in methods are lost, use a full credential reset. Confirm the username, set a new password, enroll the new authenticator and save the new recovery codes.</p>
           <aside class="note"><strong>Full reset</strong><p>This removes all passkeys, replaces the previous credentials, ends the account’s sessions and cancels outstanding invitations it issued.</p></aside>
           <div class="code-block"><pre><code>bonghos user reset-credentials USERNAME</code></pre></div>
+        </div>
+        <div class="topic">
+          <h2 id="security-sessions">Review active sessions</h2>
+          <p>Under <strong>Active sessions</strong>, select <strong>Manage sessions</strong> to review devices. Choose <strong>Sign out</strong> beside a device, or <strong>Sign out other devices</strong> to keep only your current session.</p>
         </div>
         <div class="topic">
           <h2 id="security-protection">Review account protection</h2>
