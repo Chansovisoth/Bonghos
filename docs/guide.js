@@ -138,6 +138,7 @@ for (const [index, pageLink] of pageLinks.entries()) {
     if (!destination) continue;
     const link = document.createElement("a");
     link.href = destination.hash;
+    link.className = offset < 0 ? "page-prev" : "page-next";
     link.setAttribute("aria-label", label + ": " + destination.textContent.trim());
     const arrow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     arrow.setAttribute("viewBox", "0 0 24 24");
