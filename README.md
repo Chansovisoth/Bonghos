@@ -13,7 +13,7 @@
 
 Run **Minecraft Java, modded Java, Bedrock, Hytale and Terraria** side by side. Manage the live console, players, scheduled tasks and backups from your browser.
 
-**[Stable release v0.3.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0)**
+**Status: v0.3.0** · [Stable release](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0)
 
 ## Install
 
