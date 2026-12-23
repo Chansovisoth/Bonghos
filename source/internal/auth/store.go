@@ -291,6 +291,24 @@ func (s *Store) DeleteUser(targetID int64) error {
 	if err := guardLastOwner(tx, targetID); err != nil {
 		return err
 	}
+	// Retire invitations involving this user and keep records for completed
+	// work, with the creator references cleared.
+	for _, query := range []string{
+		`DELETE FROM invitations WHERE created_by=?`,
+		`UPDATE invitations SET used_by=NULL, revoked=1 WHERE used_by=?`,
+		`UPDATE operations SET created_by=NULL WHERE created_by=?`,
+		`UPDATE backups SET triggered_by=NULL WHERE triggered_by=?`,
+	} {
+		if _, err := tx.Exec(query, targetID); err != nil {
+			return err
+		}
+	}
+	// A schedule cannot run under a deleted creator's permissions. A user
+	// with schedule permissions can take ownership by editing it.
+	if _, err := tx.Exec(`UPDATE schedules SET created_by=NULL, enabled=0, next_run_at=NULL, updated_at=?
+		WHERE created_by=?`, now(), targetID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM users WHERE id=?`, targetID); err != nil {
 		return err
 	}
