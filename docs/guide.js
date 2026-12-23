@@ -281,6 +281,23 @@ function appendMatches(element, text, terms) {
   element.append(document.createTextNode(text.slice(position)));
 }
 
+let selectedResult = -1;
+
+function selectSearchResult(index, scroll = false) {
+  const links = [...results.querySelectorAll("a")];
+  selectedResult = links.length ? (index + links.length) % links.length : -1;
+  for (const [i, link] of links.entries()) {
+    link.setAttribute("aria-selected", String(i === selectedResult));
+  }
+  if (selectedResult < 0) {
+    search.removeAttribute("aria-activedescendant");
+    return;
+  }
+  const active = links[selectedResult];
+  search.setAttribute("aria-activedescendant", active.id);
+  if (scroll) active.scrollIntoView({ block: "nearest" });
+}
+
 function updateSearch() {
   const query = search.value.trim().toLowerCase();
   const terms = query.split(/\s+/).filter(Boolean);
@@ -294,6 +311,9 @@ function updateSearch() {
     const li = document.createElement("li");
     const link = document.createElement("a");
     link.href = "#" + page.id;
+    link.id = "search-result-" + page.id;
+    link.setAttribute("role", "option");
+    link.setAttribute("tabindex", "-1");
     appendMatches(link, page.title, terms);
     if (query) {
       const excerpt = page.excerpts.find((line) => line.toLowerCase().includes(query))
@@ -307,6 +327,7 @@ function updateSearch() {
     li.append(link);
     results.append(li);
   }
+  selectSearchResult(matches.length ? 0 : -1);
 }
 
 if (typeof dialog.showModal === "function") {
@@ -324,11 +345,19 @@ if (typeof dialog.showModal === "function") {
   searchToggle.addEventListener("click", openSearch);
   search.addEventListener("input", updateSearch);
   search.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.isComposing) {
-      const firstResult = results.querySelector("a");
-      if (firstResult) {
+    if (event.isComposing) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (results.querySelector("a")) {
         event.preventDefault();
-        firstResult.click();
+        selectSearchResult(selectedResult + (event.key === "ArrowDown" ? 1 : -1), true);
+      }
+      return;
+    }
+    if (event.key === "Enter" && !event.isComposing) {
+      const activeResult = results.querySelector('a[aria-selected="true"]');
+      if (activeResult) {
+        event.preventDefault();
+        activeResult.click();
       }
     }
   });
@@ -338,6 +367,15 @@ if (typeof dialog.showModal === "function") {
     dialog.style.removeProperty("margin-block");
   });
   dialog.querySelector(".search-close").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (event) => {
+    if (event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+  });
+  results.addEventListener("pointermove", (event) => {
+    const link = event.target.closest("a");
+    if (link) selectSearchResult([...results.querySelectorAll("a")].indexOf(link));
+  });
   dialog.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.preventDefault();

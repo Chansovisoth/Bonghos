@@ -597,11 +597,11 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
   <dialog class="search-dialog" aria-label="Search docs">
     <div class="search-header">
       <label class="sr-only" for="search-query">Search terms</label>
-      <input id="search-query" type="search" autocomplete="off" placeholder="Search">
+      <input id="search-query" type="search" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="search-results" autocomplete="off" placeholder="Search">
       <button type="button" class="search-close" aria-label="Close search" title="Close"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3l10 10M13 3 3 13"></path></svg></button>
     </div>
     <p class="search-status" role="status"></p>
-    <ul class="search-results"></ul>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
   </dialog>
 </body>
 </html>
