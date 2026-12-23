@@ -461,7 +461,7 @@ tbody th { width: 28%; }
     border-bottom: 1px solid var(--line);
   }
   .enhanced .nav-toggle { display: inline-block; }
-  .enhanced .nav-toggle { order: -1; }
+  .enhanced .nav-toggle { order: -1; margin-inline-end: .45rem; }
   .nav-toggle, .search-toggle { width: 2.3rem; height: 2.3rem; padding: 0; place-items: center; }
   .enhanced .nav-toggle, .search-toggle:not([hidden]) { display: inline-grid; }
   .search-label { display: none; }
