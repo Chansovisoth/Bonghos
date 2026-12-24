@@ -971,7 +971,7 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .settings-section-head h2{ margin: 0 0 var(--space-1); font-family: "Projekt Blackbird", var(--font-display); font-size: 2rem; font-weight: 400; line-height: 1; text-transform: uppercase}
 .settings-section-head p{ margin-bottom: 0}
 .about-panel{ min-width: 0; container-type: inline-size; background: var(--surface); border: 1px solid var(--border)}
-.about-intro{ display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3) var(--space-5); padding: var(--space-5) var(--space-4)}
+.about-intro{ display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-5); padding: var(--space-4)}
 .about-identity{ display: grid; gap: var(--space-1); min-width: 0}
 .about-identity .brand{ font-size: 1.4rem}
 .about-identity p{ margin: 0}
@@ -984,15 +984,15 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .about-status:is(.is-starting,.is-stopping) .about-status-dot{ background: var(--warn)}
 .about-status.is-crashed .about-status-dot{ background: var(--danger)}
 .about-columns{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--border)}
-.about-group{ min-width: 0; padding: var(--space-4)}
+.about-group{ min-width: 0; padding: var(--space-3) var(--space-4)}
 .about-columns > .about-group:nth-child(odd){ border-inline-end: 1px solid var(--border)}
 .about-columns > .about-group:nth-child(n+3){ border-top: 1px solid var(--border)}
 .about-columns > .about-group:last-child:nth-child(odd){ grid-column: 1 / -1; border-inline-end: 0}
 .about-group h3{ margin: 0 0 var(--space-2); color: var(--muted); font-size: 0.72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase}
 .about-facts{ display: grid; gap: 2px; margin: 0}
-.about-fact{ position: relative; display: grid; grid-template-columns: 9rem minmax(0, 1fr); align-items: center; column-gap: var(--space-3); min-width: 0; min-height: 34px; padding-block: var(--space-1); font-size: 0.84rem}
+.about-fact{ position: relative; display: grid; grid-template-columns: minmax(7rem, 42%) minmax(0, 1fr); align-items: center; column-gap: var(--space-3); min-width: 0; min-height: 32px; padding-block: 2px; font-size: 0.84rem}
 .about-fact dt{ color: var(--muted)}
-.about-fact dd{ margin: 0; min-width: 0; overflow-wrap: anywhere}
+.about-fact dd{ margin: 0; min-width: 0; overflow-wrap: anywhere; text-align: end; justify-self: end}
 .about-fact:has(.about-copy){ padding-inline-end: var(--space-7)}
 .about-fact .about-copy{ position: absolute; inset-inline-end: 0; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; padding: 0; border: 0}
 .about-fact .about-copy:is(:hover, :focus-visible){ --button-icon-color: var(--accent); background: var(--surface-2)}
@@ -1008,7 +1008,7 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .settings-footer-author{ display: inline-flex; align-items: center}
 .settings-footer-author .fa-github{ margin-inline-end: var(--space-1); width: 1em; height: 1em; flex: 0 0 auto; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 .7a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2.02c-3.22.7-3.9-1.37-3.9-1.37-.52-1.34-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.57-.29-5.27-1.28-5.27-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.16 1.18A11 11 0 0 1 12 6.34c.98 0 1.95.13 2.87.39 2.19-1.49 3.15-1.18 3.15-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.71 5.38-5.29 5.67.42.36.79 1.06.79 2.14v3.05c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 .7a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2.02c-3.22.7-3.9-1.37-3.9-1.37-.52-1.34-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.57-.29-5.27-1.28-5.27-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.16 1.18A11 11 0 0 1 12 6.34c.98 0 1.95.13 2.87.39 2.19-1.49 3.15-1.18 3.15-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.71 5.38-5.29 5.67.42.36.79 1.06.79 2.14v3.05c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z'/%3E%3C/svg%3E") center / contain no-repeat}
 
-@container (max-width: 65rem){
+@container (max-width: 51rem){
   .about-columns{ grid-template-columns: minmax(0, 1fr)}
   .about-columns > .about-group:nth-child(odd){ border-inline-end: 0}
   .about-columns > .about-group + .about-group{ border-top: 1px solid var(--border)}
@@ -1016,8 +1016,7 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 
 @media (max-width: 820px){
   .about-intro, .about-group, .settings-footer{ padding-inline: var(--space-3)}
-  .about-version{ justify-items: start; text-align: start}
-  .about-fact{ grid-template-columns: minmax(0, 1fr); align-content: center; min-height: 44px}
+  .about-fact{ grid-template-columns: minmax(6.5rem, 38%) minmax(0, 1fr); align-content: center; min-height: 44px}
   .about-fact:has(.about-copy){ padding-inline-end: var(--space-8)}
   .about-fact .about-copy{ width: 44px; height: 44px}
   .settings-footer a{ padding-inline: 2px}

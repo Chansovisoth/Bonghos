@@ -13627,8 +13627,8 @@ function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = n
     && (bind === "localhost" || bind === "::1" || bind?.startsWith("127."));
   const gameCount = Number.isInteger(host?.running_servers) && host.running_servers >= 0 ? host.running_servers : null;
   const services = {
-    active: ["Active", "running"], activating: ["Starting", "starting"],
-    deactivating: ["Stopping", "stopping"], inactive: ["Inactive", "stopped"], failed: ["Failed", "crashed"],
+    active: ["Running", "running"], activating: ["Starting", "starting"],
+    deactivating: ["Stopping", "stopping"], inactive: ["Stopped", "stopped"], failed: ["Failed", "crashed"],
   };
   const [serviceLabel, serviceTone] = host?.systemd === false && !host.windows_service ? ["Unmanaged"]
     : services[host?.service_bonghos_state] || ["Unavailable"];
@@ -13663,7 +13663,9 @@ function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = n
           el("span", { class: "about-version-label" }, "Version"),
           el("span", { class: "mono" }, release)) : null),
       el("div", { class: "about-columns" },
-        group("Installation", technicalFact("Build version", version),
+        group("Installation",
+          // Header already shows the release; only repeat it when build metadata adds detail.
+          version && version !== release ? technicalFact("Build version", version) : null,
           host ? technicalFact("Data directory", host.home) : null),
         host ? group("Network", technicalFact("Listen address", listenAddress),
           technicalFact("Direct LAN address", host.direct_lan_address, loopbackOnly ? "Loopback only" : "Unavailable")) : null,
@@ -13671,7 +13673,7 @@ function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = n
           fact("Panel service", host.systemd === false && !host.windows_service ? el("span", { class: "muted" }, "None")
             : configurationValue(host.service_bonghos_name) ? el("span", { class: "mono" }, host.service_bonghos_name) : null),
           fact("Service status", serviceStatus()),
-          fact("Active game servers", gameCount === null ? null : el("span", { class: "mono" }, gameCount))) : null,
+          fact("Running game servers", gameCount === null ? null : el("span", { class: "mono" }, gameCount))) : null,
         updateInfo ? updateSettingsGroup(updateInfo) : null),
       !host && canViewHost ? el("p", { class: "muted about-unavailable" }, "Host details couldn’t be loaded.") : null,
       el("footer", { class: "settings-footer" },
