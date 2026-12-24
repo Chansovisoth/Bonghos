@@ -964,8 +964,8 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .turnstile-editor{ display: grid; gap: var(--space-3)}
 .turnstile-editor > p, .turnstile-editor-notice{ margin: 0}
 .turnstile-settings-status{ margin: 0}
-.lifecycle-actions{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--space-2)}
-.lifecycle-actions > .btn{ justify-content: center; min-height: 44px}
+.lifecycle-actions{ display: flex; flex-wrap: wrap; gap: var(--space-2)}
+.lifecycle-actions > .btn{ justify-content: center; height: 34px; min-height: 34px}
 .settings-page-section + .settings-page-section{ margin-top: var(--space-7)}
 .settings-section-head{ display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-3)}
 .settings-section-head h2{ margin: 0 0 var(--space-1); font-family: "Projekt Blackbird", var(--font-display); font-size: 2rem; font-weight: 400; line-height: 1; text-transform: uppercase}
@@ -1070,7 +1070,7 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .passkey-kind{ color: var(--muted)}
 .passkey-row-details{ min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3); font-size: 0.75rem}
 .passkey-row-origin{ min-width: 0; overflow-wrap: anywhere}
-.passkey-other-origin{ color: var(--warn)}
+.passkey-other-origin{ color: var(--warn); white-space: nowrap}
 .passkey-row-details > span:not(.passkey-row-origin):not(.tag){ white-space: nowrap}
 .passkey-row-actions .row-actions{ flex-wrap: nowrap}
 .passkey-remove.btn{ width: 34px; height: 34px; min-height: 34px; padding: 0}

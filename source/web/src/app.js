@@ -12033,11 +12033,11 @@ function passkeyCard(passkeys, hasLocalPasskey) {
         el("div", { class: "passkey-row-copy" },
           el("div", { class: "passkey-row-title" },
             el("strong", {}, passkey.name || "Passkey"),
-            el("span", { class: "tag passkey-kind" }, kind)),
+            el("span", { class: "tag passkey-kind" }, kind),
+            !isCurrentRP ? el("span", { class: "tag passkey-other-origin" }, "Different address") : null),
           el("div", { class: "passkey-row-details muted" },
             el("span", { class: "passkey-row-origin" },
               isCurrentRP ? "This panel address" : `Added on ${passkey.rp_id || "another address"}`),
-            !isCurrentRP ? el("span", { class: "tag passkey-other-origin" }, "Different address") : null,
             el("span", {}, `Added ${fmtTime(passkey.created_at)}`),
             el("span", {}, passkey.last_used_at ? `Last used ${fmtTime(passkey.last_used_at)}` : "Not used yet"))),
         passkeyRowActions(passkey, hasLocalPasskey));
@@ -12058,11 +12058,13 @@ function passkeyCard(passkeys, hasLocalPasskey) {
 }
 
 async function pageSecurity(main) {
-  const [host, passkeys, recoveryCodes] = await Promise.all([
+  const [host, passkeys, recoveryCodes, sessions] = await Promise.all([
     can("host.view") ? api("/host").catch(() => null) : Promise.resolve(null),
     api("/passkeys").catch(() => []),
     api("/account/recovery-codes").catch(() => []),
+    api("/account/sessions").catch(() => null),
   ]);
+  const runningSessions = Array.isArray(sessions) ? sessions.length : null;
   const hasLocalPasskey = accountHasLocalPasskey(passkeys || []);
   const secureConnection = location.protocol === "https:";
   const sessionHours = Number(host?.session_hours);
@@ -12111,8 +12113,19 @@ async function pageSecurity(main) {
     ...passkeyCard(passkeys || [], hasLocalPasskey),
     securitySectionHead("Recovery codes", "One-time fallback codes. Their plaintext is shown only when generated and cannot be viewed again."),
     recoveryCodeCard(recoveryCodes || [], hasLocalPasskey),
-    securitySectionHead("Active sessions", null, el("button", { class: "btn ghost small", type: "button",
-      onclick: () => showAccountSessions("/account/sessions", "Your sessions", true) }, "Manage sessions")),
+    securitySectionHead("Sessions", "Browsers and devices currently signed in to your account."),
+    el("div", { class: "card recovery-code-card" },
+      el("span", { class: "account-security-icon recovery-code-icon", "aria-hidden": "true" },
+        solarIcon("history-linear")),
+      el("div", { class: "recovery-code-summary" },
+        el("strong", {}, runningSessions === null ? "Sessions unavailable"
+          : `${runningSessions} running`),
+        el("span", { class: "muted" }, runningSessions === null
+          ? "Could not load your sessions."
+          : runningSessions === 1 ? "This device is signed in."
+          : "Includes this device. Sign out anything you do not recognise.")),
+      el("button", { class: "btn ghost small", type: "button",
+        onclick: () => showAccountSessions("/account/sessions", "Your sessions", true) }, "Manage sessions")),
     el("div", { class: "security-yapping-toggle-row" }, protectionToggle),
     protectionSection);
 }
@@ -13727,7 +13740,7 @@ function lifecycleSection() {
     settingsSectionHeading("lifecycle-title", "Panel controls", "Restart the Web UI to keep games online. Restart and Shutdown also stop running games."),
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "lifecycle-actions" }, ...actions.map(([action, label, icon]) =>
-        el("button", { class: action === "shutdown" ? "btn danger" : "btn",
+        el("button", { class: action === "shutdown" ? "btn danger small" : "btn ghost small",
           onclick: () => request(action, label).catch((error) => toast(error.message, "err")) },
           solarIcon(icon), label)))));
 }
