@@ -51,6 +51,7 @@ type Runner struct {
 	hytaleAuth         string
 	hytaleAuthRun      string
 	hytaleAuthProbeRun string
+	hytaleAuthProbeAt  time.Time
 }
 
 var ErrBusy = errors.New("another lifecycle operation is in progress")
