@@ -30,9 +30,21 @@ For automatic startup, stop the games and panel, then run `.\bonghos.exe service
 | --- | --- |
 | Minecraft Java | Install the JDK required by your release, then download the server and review the EULA. |
 | Modded Java | Choose a trusted Windows server pack with a `.bat` or `.cmd` launcher. Linux-only scripts need a Windows equivalent. |
-| Minecraft Bedrock | Download the Windows build or import a package with `bedrock_server.exe`. |
+| Minecraft Bedrock | Download the Windows build or import a package with `bedrock_server.exe`. Needs the Visual C++ Redistributable (x64): https://aka.ms/vs/17/release/vc_redist.x64.exe |
 | Hytale | Use Java 25, `Server\HytaleServer.jar` and `Assets.zip`. Complete Hytale authorization when prompted. |
-| Terraria | Use the Windows package with `TerrariaServer.exe`. Keep worlds and settings inside the server folder. |
+| Terraria | Use the Windows package with `TerrariaServer.exe`. Keep worlds and settings inside the server folder. The staged server is 32-bit and needs the runtimes below on a clean Windows install. |
+
+### Terraria runtime prerequisites (clean Windows)
+
+Verified 2026-12-24 on a clean Windows Server 2025 guest with Terraria 1.4.6.2. Without these, the server fails with missing `msvcr100.dll`, `msvcp100.dll`, `d3dx9_41.dll`, `X3DAudio1_7.dll`, then a missing `Microsoft.Xna.Framework` 4.0.0.0 assembly, and may sit behind a native error dialog while Bonghos reports it as already running. Install, in order:
+
+1. Visual C++ 2010 SP1 Redistributable MFC Security Update, **x86** — https://www.microsoft.com/en-us/download/details.aspx?id=26999
+2. DirectX End-User Runtimes (June 2010 offline package) — https://www.microsoft.com/en-us/download/details.aspx?id=8109
+3. Microsoft XNA Framework Redistributable 4.0 Refresh — https://www.microsoft.com/en-us/download/details.aspx?id=27598
+
+If a failed Terraria launch is stuck behind an error dialog, close that process before starting the server again.
+
+`bonghos doctor` checks these runtimes and the home folder ACL; `bonghos doctor --repair` tightens a home that other local accounts can read. Importing a Linux Terraria or Bedrock package on Windows is rejected with the package to use instead.
 
 ## Move or update
 
