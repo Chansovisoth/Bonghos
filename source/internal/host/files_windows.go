@@ -197,6 +197,18 @@ func BroadAccess(path string) ([]string, error) {
 	return BroadPrincipals(sd.String()), nil
 }
 
+// WindowsPrerequisites reports missing game runtimes on this machine.
+func WindowsPrerequisites(profileID string) []Prerequisite {
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	return EvaluatePrerequisites(profileID, root, func(p string) bool {
+		_, err := os.Stat(p)
+		return err == nil
+	})
+}
+
 func TryShared(f *os.File) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
 }

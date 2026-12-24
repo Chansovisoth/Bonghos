@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
@@ -304,6 +305,13 @@ func ConsoleCommand(raw string) (string, error) {
 }
 
 func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
+	if missing := host.WindowsPrerequisites(p.ID); len(missing) > 0 {
+		parts := make([]string, len(missing))
+		for i, m := range missing {
+			parts[i] = m.Name + " (" + m.Hint + ")"
+		}
+		return Launch{}, fmt.Errorf("missing Windows runtime prerequisites: %s", strings.Join(parts, "; "))
+	}
 	var hytaleBinary, hytaleAssets string
 	if p.ID == Hytale {
 		var err error

@@ -219,7 +219,21 @@ func Doctor(home string, repair bool) (*Report, error) {
 		doctorSystemd(home, repair, r)
 	}
 
-	// 10. Server projects.
+	// 10. Windows game runtimes.
+	if runtime.GOOS == "windows" {
+		for _, profile := range []string{"terraria-vanilla", "minecraft-bedrock-vanilla"} {
+			missing := host.WindowsPrerequisites(profile)
+			if len(missing) == 0 {
+				r.add("prereq:"+profile, StatusOK, "")
+				continue
+			}
+			for _, m := range missing {
+				r.add("prereq:"+profile, StatusWarning, "missing "+m.Name+" — "+m.Hint)
+			}
+		}
+	}
+
+	// 11. Server projects.
 	doctorProjects(home, r)
 
 	return r, nil
