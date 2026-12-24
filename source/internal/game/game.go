@@ -527,6 +527,12 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 // Prepare checks installed artifacts and enables execution of known native
 // binaries. The game runs later under the supervisor.
 func (p Profile) Prepare(dir string) error {
+	// Name a wrong-platform package explicitly. hasFiles folds this into
+	// a plain "missing" result, which sent copy/move imports hunting for
+	// files that were present but built for the other OS.
+	if err := checkPlatformFiles(p.ID, dir, runtime.GOOS); err != nil {
+		return err
+	}
 	if p.ID == Hytale {
 		if err := ValidateHytaleInstall(dir); err != nil {
 			return err

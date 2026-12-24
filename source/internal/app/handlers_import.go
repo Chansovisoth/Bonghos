@@ -548,6 +548,16 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Reject a wrong-platform (or incomplete) package before creating a
+	// project or copying anything, with the same explicit message a
+	// linked import gives. Copy/move used to stage the whole folder and
+	// then fail with a generic missing-files error.
+	if profile, err := game.Lookup(req.ServerType); err == nil {
+		if err := profile.CheckLinkedFiles(resolved); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+	}
 
 	// A live server writing into this directory while it is copied, moved or
 	// adopted would produce a corrupt world. Refuse rather than adopting or
@@ -1133,6 +1143,11 @@ func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir, se
 	defer unlockSource()
 	if serverType == game.Hytale {
 		if err := game.ValidateHytaleInstall(resolved); err != nil {
+			return nil, err
+		}
+	}
+	if profile, err := game.Lookup(serverType); err == nil {
+		if err := profile.CheckLinkedFiles(resolved); err != nil {
 			return nil, err
 		}
 	}
