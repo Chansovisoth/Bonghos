@@ -1145,16 +1145,6 @@ func (a *App) handlePlayitNamedTunnel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid tunnel name"))
 		return
 	}
-	if r.Method != http.MethodDelete {
-		if status := a.waitForPlayitReady(r.Context(), 15*time.Second); !status.Running {
-			message := status.Error
-			if message == "" {
-				message = "The Playit agent is offline; wait for it to come online in Bonghos, then create the tunnel"
-			}
-			writeErr(w, http.StatusConflict, errors.New(message))
-			return
-		}
-	}
 	tunnel, err := a.Playit.AddNamedTunnel(config.AgentID, req.Name, req.TunnelType)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -1163,6 +1153,13 @@ func (a *App) handlePlayitNamedTunnel(w http.ResponseWriter, r *http.Request) {
 	remoteID, err := a.PlayitAPI.ReserveGameTunnel(r.Context(), secret, config.AgentID, tunnel.Name, tunnel.TunnelType)
 	if err != nil {
 		_ = a.Playit.DeletePendingNamedTunnel(config.AgentID, tunnel.ID)
+		// Playit reports an offline agent as a version problem; name the
+		// real cause when Bonghos can see the agent is not running.
+		if (playit.IsProviderError(err, "AgentVersionTooOld") || playit.IsProviderError(err, "AgentVersionUnknown")) &&
+			!a.PlayitStatus(r.Context()).Running {
+			writeErr(w, http.StatusConflict, errors.New("The Playit agent is offline; wait for it to come online in Bonghos, then create the tunnel"))
+			return
+		}
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
