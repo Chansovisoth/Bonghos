@@ -75,8 +75,14 @@ type versionProbe struct {
 	args       []string
 }
 
-func versionProbes(home string) []versionProbe {
-	cliCandidates := []string{
+func versionProbeCandidates(home, goos string) []string {
+	if goos == "windows" {
+		return []string{
+			filepath.Join(home, "system", "bin", "playit-cli.exe"),
+			filepath.Join(home, "system", "bin", "playit.exe"),
+		}
+	}
+	return []string{
 		filepath.Join(home, "system", "bin", "playit-cli"),
 		filepath.Join(home, "system", "bin", "playit"),
 		"/opt/playit/agent",
@@ -87,6 +93,10 @@ func versionProbes(home string) []versionProbe {
 		"/usr/bin/playit-cli",
 		"/usr/bin/playit",
 	}
+}
+
+func versionProbes(home string) []versionProbe {
+	cliCandidates := versionProbeCandidates(home, runtime.GOOS)
 
 	probes := make([]versionProbe, 0, len(cliCandidates)*3+2)
 	seen := map[string]bool{}

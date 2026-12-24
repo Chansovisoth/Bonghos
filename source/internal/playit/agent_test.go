@@ -39,3 +39,14 @@ func TestVersionProbesPreferPackagedCLISubcommand(t *testing.T) {
 		t.Fatalf("first probe = %#v, want %q version", probes[0], cli)
 	}
 }
+
+func TestVersionProbeCandidatesWindowsUseExeNames(t *testing.T) {
+	home := t.TempDir()
+	want := []string{
+		filepath.Join(home, "system", "bin", "playit-cli.exe"),
+		filepath.Join(home, "system", "bin", "playit.exe"),
+	}
+	if got := versionProbeCandidates(home, "windows"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("windows candidates = %#v, want %#v", got, want)
+	}
+}
