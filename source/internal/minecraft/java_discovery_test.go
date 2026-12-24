@@ -82,6 +82,58 @@ func TestJavaDiscoveryWindowsCommonLocations(t *testing.T) {
 	}
 }
 
+// Retest layout: the JDK zip was extracted into the managed java folder
+// with the OS "extract all", which adds a wrapper folder named after the
+// archive (java/<archive>/jdk-25/bin/java.exe), and another copy sat next
+// to the executable while the home lived elsewhere. /api/java returned
+// null for both. Discovery must find these, and an empty result must be
+// an empty list, never null.
+func TestJavaDiscoveryManagedWrapperAndExeFolder(t *testing.T) {
+	root := t.TempDir()
+	env := map[string]string{
+		"PATH": "", "JAVA_HOME": "",
+		"BONGHOS_HOME":    filepath.Join(root, "BonghosTest", "data"),
+		"BONGHOS_EXE_DIR": filepath.Join(root, "BonghosTest"),
+	}
+	writeJDK := func(home string) string {
+		t.Helper()
+		java := filepath.Join(home, "bin", "java.exe")
+		if err := os.MkdirAll(filepath.Dir(java), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(java, []byte("unexecuted Java fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "release"), []byte("JAVA_VERSION=\"25.0.1\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := filepath.EvalSymlinks(java)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resolved
+	}
+	want := map[string]bool{
+		writeJDK(filepath.Join(env["BONGHOS_HOME"], "java",
+			"OpenJDK25U-jdk_x64_windows_hotspot_25.0.1_8", "jdk-25.0.1+8")): true,
+		writeJDK(filepath.Join(env["BONGHOS_EXE_DIR"], "java", "jdk-25")): true,
+	}
+	got := discoverJava("windows", func(key string) string { return env[key] }, nil)
+	found := map[string]string{}
+	for _, java := range got {
+		found[java.Path] = java.Version
+	}
+	for path := range want {
+		if found[path] != "25" {
+			t.Errorf("discovery missed %s (version %q); found %v", path, found[path], got)
+		}
+	}
+	empty := discoverJava("windows", func(string) string { return "" }, nil)
+	if empty == nil || len(empty) != 0 {
+		t.Errorf("empty discovery = %#v, want a non-nil empty list (JSON [] not null)", empty)
+	}
+}
+
 func TestJavaVersionFromFolderName(t *testing.T) {
 	for _, tc := range []struct{ bin, want string }{
 		{filepath.Join("C:", "BonghosTest", "java", "jdk-25.0.5.1+2-jre", "bin", "java.exe"), "25"},

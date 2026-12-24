@@ -538,6 +538,10 @@ func (p Profile) Prepare(dir string) error {
 			return err
 		}
 	} else if !p.hasFiles(dir) {
+		if root := p.Root(dir); root != dir {
+			return fmt.Errorf("%s server files are in the %q subfolder; import that folder instead",
+				p.Name, filepath.Base(root))
+		}
 		return fmt.Errorf("%s server files are missing from the import", p.Name)
 	}
 	var executable string

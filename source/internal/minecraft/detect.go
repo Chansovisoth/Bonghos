@@ -541,12 +541,25 @@ type JavaInstall struct {
 // discovery has to look where installers actually put JDKs. Server folders
 // are never searched: project files must not authorize executables.
 func DiscoverJava() []JavaInstall {
-	return discoverJava(runtime.GOOS, os.Getenv, registryJavaHomes())
+	getenv := func(key string) string {
+		if value := os.Getenv(key); value != "" {
+			return value
+		}
+		// The managed java folder may sit next to the executable while
+		// the home lives elsewhere (wizard-chosen home, bonghos.home).
+		if key == "BONGHOS_EXE_DIR" {
+			if exe, err := os.Executable(); err == nil {
+				return filepath.Dir(exe)
+			}
+		}
+		return ""
+	}
+	return discoverJava(runtime.GOOS, getenv, registryJavaHomes())
 }
 
 func discoverJava(goos string, getenv func(string) string, registryHomes []string) []JavaInstall {
 	seen := map[string]bool{}
-	var out []JavaInstall
+	out := []JavaInstall{}
 	add := func(p string) {
 		java, ok := javaInstallAt(p, goos)
 		if !ok || seen[java.Path] {
@@ -599,11 +612,20 @@ func javaSearchPatterns(goos string, getenv func(string) string) []string {
 		}
 	}
 	// The managed folder: extract a JDK into java (or system/java) inside
-	// the Bonghos home and it is discovered without PATH or JAVA_HOME.
-	if home := getenv("BONGHOS_HOME"); home != "" {
+	// the Bonghos home, or next to the executable when the home lives
+	// elsewhere, and it is discovered without PATH or JAVA_HOME. The
+	// extra levels cover an OS "extract all", which wraps the JDK folder
+	// in another folder named after the archive:
+	// java/OpenJDK25U-.../jdk-25/bin/java.exe.
+	for _, root := range []string{getenv("BONGHOS_HOME"), getenv("BONGHOS_EXE_DIR")} {
+		if root == "" {
+			continue
+		}
 		for _, managed := range []string{"java", filepath.Join("system", "java")} {
-			add(home, managed, "*", "bin", name)
-			add(home, managed, "bin", name)
+			add(root, managed, "bin", name)
+			add(root, managed, "*", "bin", name)
+			add(root, managed, "*", "*", "bin", name)
+			add(root, managed, "*", "*", "*", "bin", name)
 		}
 	}
 	if goos == "windows" {
