@@ -43,6 +43,7 @@ type Config struct {
 	ClaimAccountMode string     `json:"claim_account_mode,omitempty"`
 	ClaimPending     bool       `json:"claim_pending"`
 	ClaimURL         string     `json:"claim_url,omitempty"`
+	ClaimExpiresAt   string     `json:"claim_expires_at,omitempty"`
 	UpdatedAt        string     `json:"updated_at,omitempty"`
 }
 
@@ -100,6 +101,7 @@ func (s *Store) load(decryptSecret bool) (storedConfig, error) {
 		out.ClaimPending = err == nil && time.Since(started) < 20*time.Minute
 		if out.ClaimPending {
 			out.ClaimURL = "https://playit.gg/claim/" + out.claimCode
+			out.ClaimExpiresAt = started.Add(20 * time.Minute).UTC().Format(time.RFC3339)
 		}
 	}
 	return out, nil
@@ -173,6 +175,9 @@ func (s *Store) Claim() (code, accountMode string, serverID int64, err error) {
 		return "", "", 0, err
 	}
 	if !stored.ClaimPending || stored.claimCode == "" {
+		if stored.claimCode != "" {
+			return "", "", 0, errors.New("the Playit claim expired after 20 minutes; start setup again and approve the new link promptly")
+		}
 		return "", "", 0, errors.New("no active Playit claim")
 	}
 	return stored.claimCode, stored.ClaimAccountMode, stored.ClaimServerID, nil

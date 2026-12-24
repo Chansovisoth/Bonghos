@@ -12822,11 +12822,11 @@ function playitSettingsSection(initialConfig) {
     const pendingTunnel = config.connections?.some((route) => route.tunnel_id && !route.public_address
       && (!route.status || route.pending || ["Forwarding mismatch", "paused", "configured"].includes(route.status)));
     const pendingAllocation = config.named_tunnels?.some((tunnel) => tunnel.reserved && !tunnel.public_address);
-    if ((editorRoot?.isConnected && (config.claim_pending || (pendingAllocation && Date.now() < pollUntil)))
+    if ((config.claim_pending || (editorRoot?.isConnected && pendingAllocation && Date.now() < pollUntil))
       || (Date.now() < pollUntil && config.enabled && config.secret_configured
       && config.management_mode === "bonghos" && ((!config.agent_online && !config.agent_error) || pendingTunnel))) {
       pollTimer = setTimeout(() => {
-        if (!section.isConnected || requestPending || (config.claim_pending && !editorRoot?.isConnected)) return;
+        if (!section.isConnected || requestPending) return;
         pollRequest = poll().finally(() => { pollRequest = null; syncPolling(); });
       }, 2000);
     }
@@ -12914,7 +12914,8 @@ function playitSettingsSection(initialConfig) {
     let content;
     if (config.claim_pending) {
       content = el("div", { class: "playit-account-state" },
-        el("p", { class: "muted" }, DEMO_MODE ? "The demo approves setup automatically." : "Approve this agent on Playit.gg to let Bonghos manage its tunnels."),
+        el("p", { class: "muted" }, DEMO_MODE ? "The demo approves setup automatically." : "Approve this agent on Playit.gg to let Bonghos manage its tunnels." +
+          (config.claim_expires_at ? ` This link expires at ${new Date(config.claim_expires_at).toLocaleTimeString()} — approve it promptly; Bonghos keeps checking even if you leave this page.` : "")),
         el("div", { class: "playit-actions" },
           DEMO_MODE ? null : openPlayitLink(config.claim_url, "primary"),
           button("Cancel setup", "ghost", (control) => run(async () => {

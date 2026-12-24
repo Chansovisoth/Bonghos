@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Chansovisoth/Bonghos/internal/auth"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
@@ -677,95 +678,107 @@ func (a *App) handlePlayitClaimStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(actor.ID, actor.Username, "playit_claim_started", "networking", req.AccountMode, remoteIP(r))
+	go a.autoPollPlayitClaim(actor)
 	writeJSON(w, http.StatusOK, config)
 }
 
-func (a *App) handlePlayitClaimPoll(w http.ResponseWriter, r *http.Request) {
-	actor := currentUser(r)
-	a.playitMu.Lock()
-	defer a.playitMu.Unlock()
+// pollPlayitClaim advances a pending claim once. Callers hold playitMu.
+func (a *App) pollPlayitClaim(ctx context.Context, actor *auth.User, remote string) (map[string]any, int, error) {
 	code, accountMode, serverID, err := a.Playit.Claim()
 	if err != nil {
-		writeErr(w, http.StatusConflict, err)
-		return
+		return nil, http.StatusConflict, err
 	}
-	r = r.WithContext(context.WithValue(r.Context(), playitServerKey{}, serverID))
+	ctx = context.WithValue(ctx, playitServerKey{}, serverID)
 	store := a.Playit.ForServer(serverID)
 	if err := a.preparePlayitClaim(); err != nil {
-		writeErr(w, http.StatusConflict, err)
-		return
+		return nil, http.StatusConflict, err
 	}
-	state, err := a.PlayitAPI.ClaimSetup(r.Context(), code)
+	state, err := a.PlayitAPI.ClaimSetup(ctx, code)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
+		return nil, http.StatusBadGateway, err
 	}
 	switch state {
 	case "WaitingForUserVisit", "WaitingForUser":
-		writeJSON(w, http.StatusOK, map[string]any{"state": "waiting", "claim_url": "https://playit.gg/claim/" + code})
-		return
+		return map[string]any{"state": "waiting", "claim_url": "https://playit.gg/claim/" + code}, http.StatusOK, nil
 	case "UserRejected":
 		_ = a.Playit.CancelClaim()
-		writeJSON(w, http.StatusOK, map[string]any{"state": "rejected"})
-		return
+		return map[string]any{"state": "rejected"}, http.StatusOK, nil
 	case "UserAccepted":
 		// continue below
 	default:
-		writeErr(w, http.StatusBadGateway, errors.New("Playit returned an unknown claim state"))
-		return
+		return nil, http.StatusBadGateway, errors.New("Playit returned an unknown claim state")
 	}
-	secret, err := a.PlayitAPI.ClaimExchange(r.Context(), code)
+	secret, err := a.PlayitAPI.ClaimExchange(ctx, code)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
+		return nil, http.StatusBadGateway, err
 	}
 	var accountStatus, agentID string
 	if serverID == 0 {
-		data, err := a.PlayitAPI.RunData(r.Context(), secret)
+		data, err := a.PlayitAPI.RunData(ctx, secret)
 		if err != nil || data.AgentID == "" || data.Permissions.AccountStatus == "" {
 			_ = a.Playit.CancelClaim()
-			writeErr(w, http.StatusBadGateway, errors.New("Playit could not verify the new agent. Start setup again"))
-			return
+			return nil, http.StatusBadGateway, errors.New("Playit could not verify the new agent. Start setup again")
 		}
 		accountStatus = strings.ToLower(data.Permissions.AccountStatus)
 		agentID = data.AgentID
 		if (accountStatus == "guest") != (accountMode == playit.AccountModeGuest) {
 			_ = a.Playit.CancelClaim()
-			writeErr(w, http.StatusConflict, errors.New("the Playit account used in the browser does not match the setup tab"))
-			return
+			return nil, http.StatusConflict, errors.New("the Playit account used in the browser does not match the setup tab")
 		}
 	}
 	oldConfig, err := store.Config()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, errors.New("could not load the Playit account"))
-		return
+		return nil, http.StatusInternalServerError, errors.New("could not load the Playit account")
 	}
 	if notice := a.stopPlayitForAccountChange(oldConfig); notice != "" {
 		_ = a.Playit.CancelClaim()
-		writeErr(w, http.StatusConflict, errors.New(notice))
-		return
+		return nil, http.StatusConflict, errors.New(notice)
 	}
 	config, err := store.CompleteVerifiedClaim(secret, agentID, actor.ID)
 	if err != nil {
 		a.runPlayitServiceReconcile(oldConfig)
-		writeErr(w, http.StatusInternalServerError, errors.New("could not save the Playit agent"))
-		return
+		return nil, http.StatusInternalServerError, errors.New("could not save the Playit agent")
 	}
 	notice := a.runPlayitServiceReconcile(config)
-	a.audit(actor.ID, actor.Username, "playit_claim_completed", "networking", config.AccountMode, remoteIP(r))
-	payload, payloadErr := a.playitPayload(r.Context(), false)
+	a.audit(actor.ID, actor.Username, "playit_claim_completed", "networking", config.AccountMode, remote)
+	payload, payloadErr := a.playitPayload(ctx, false)
 	if payloadErr == nil {
 		payload.Notice = notice
 		payload.AccountStatus = accountStatus
-		writeJSON(w, http.StatusOK, map[string]any{"state": "complete", "config": payload})
 		if serverID > 0 {
 			a.schedulePlayitServerSync(serverID, true)
 		}
-		return
+		return map[string]any{"state": "complete", "config": payload}, http.StatusOK, nil
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"state": "complete", "config": config})
 	if serverID > 0 {
 		a.schedulePlayitServerSync(serverID, true)
+	}
+	return map[string]any{"state": "complete", "config": config}, http.StatusOK, nil
+}
+
+func (a *App) handlePlayitClaimPoll(w http.ResponseWriter, r *http.Request) {
+	a.playitMu.Lock()
+	defer a.playitMu.Unlock()
+	result, status, err := a.pollPlayitClaim(r.Context(), currentUser(r), remoteIP(r))
+	if err != nil {
+		writeErr(w, status, err)
+		return
+	}
+	writeJSON(w, status, result)
+}
+
+// autoPollPlayitClaim completes an approved claim even if the user closes
+// the settings page; claims expire after 20 minutes.
+func (a *App) autoPollPlayitClaim(actor *auth.User) {
+	deadline := time.Now().Add(20 * time.Minute)
+	for time.Now().Before(deadline) {
+		time.Sleep(3 * time.Second)
+		a.playitMu.Lock()
+		result, _, err := a.pollPlayitClaim(context.Background(), actor, "")
+		a.playitMu.Unlock()
+		if err != nil || result["state"] != "waiting" {
+			return
+		}
 	}
 }
 
@@ -1131,6 +1144,16 @@ func (a *App) handlePlayitNamedTunnel(w http.ResponseWriter, r *http.Request) {
 	if err := readJSON(r, &req, 1<<12); err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid tunnel name"))
 		return
+	}
+	if r.Method != http.MethodDelete {
+		if status := a.waitForPlayitReady(r.Context(), 15*time.Second); !status.Running {
+			message := status.Error
+			if message == "" {
+				message = "The Playit agent is offline; wait for it to come online in Bonghos, then create the tunnel"
+			}
+			writeErr(w, http.StatusConflict, errors.New(message))
+			return
+		}
 	}
 	tunnel, err := a.Playit.AddNamedTunnel(config.AgentID, req.Name, req.TunnelType)
 	if err != nil {

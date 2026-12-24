@@ -77,7 +77,7 @@ func (e *ProviderError) Error() string {
 	case "AgentVersionUnknown", "TunnelTypeNotSupported", "ConfigNotCompatibleWithAgent":
 		return "Playit does not recognize this agent's tunnel support; relink the agent once in Bonghos, then try again"
 	case "AgentVersionTooOld":
-		return "The installed Playit agent is too old; update playitd, then relink the agent"
+		return "Playit rejected this agent version; check the agent is online in Bonghos, update playitd if it is, then relink the agent"
 	case "TunnelNotFound":
 		return "The Playit tunnel no longer exists"
 	case "InvalidName":
