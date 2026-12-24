@@ -137,7 +137,9 @@ func parseDaemonVersion(output string) string {
 func CleanupRuntime(home string) {
 	runtimeDir := filepath.Join(home, "system", "runtime", "playit")
 	_ = os.Remove(filepath.Join(runtimeDir, "playit.toml"))
-	_ = os.Remove(filepath.Join(runtimeDir, "playitd.sock"))
+	if runtime.GOOS != "windows" {
+		_ = os.Remove(filepath.Join(runtimeDir, "playitd.sock"))
+	}
 }
 
 // RunManagedAgent runs the official daemon using a private runtime credential
@@ -160,7 +162,7 @@ func RunManagedAgent(ctx context.Context, home string, store *Store) error {
 		return err
 	}
 	secretPath := filepath.Join(runtimeDir, "playit.toml")
-	socketPath := filepath.Join(runtimeDir, "playitd.sock")
+	socketPath := AgentSocketPath(home)
 	logPath := filepath.Join(home, "system", "logs", "playit.log")
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return err
@@ -175,7 +177,9 @@ func RunManagedAgent(ctx context.Context, home string, store *Store) error {
 	}
 	defer func() {
 		_ = os.Remove(secretPath)
-		_ = os.Remove(socketPath)
+		if runtime.GOOS != "windows" {
+			_ = os.Remove(socketPath)
+		}
 	}()
 
 	cmd := exec.CommandContext(ctx, daemon,

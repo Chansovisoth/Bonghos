@@ -81,3 +81,20 @@ func TestIPCRejectsUnknownOrMismatchedVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentSocketPathWindowsNamedPipe(t *testing.T) {
+	home := `C:\BonghosPlayitTest\home`
+	path := agentSocketPath(home, "windows")
+	if len(path) < len(`\\.\pipe\bonghos-playit-`) || path[:len(`\\.\pipe\bonghos-playit-`)] != `\\.\pipe\bonghos-playit-` {
+		t.Fatalf("windows socket path = %q, want named pipe", path)
+	}
+	if again := agentSocketPath(home, "windows"); again != path {
+		t.Fatalf("windows socket path not stable: %q vs %q", path, again)
+	}
+	if other := agentSocketPath(`C:\Other\home`, "windows"); other == path {
+		t.Fatalf("different homes share pipe %q", path)
+	}
+	if unix := agentSocketPath("/srv/bonghos", "linux"); unix != "/srv/bonghos/system/runtime/playit/playitd.sock" {
+		t.Fatalf("unix socket path = %q", unix)
+	}
+}

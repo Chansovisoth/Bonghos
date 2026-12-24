@@ -2,11 +2,13 @@ package playit
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -24,6 +26,22 @@ type AgentStatus struct {
 }
 
 func AgentSocketPath(home string) string {
+	return agentSocketPath(home, runtime.GOOS)
+}
+
+func agentSocketPath(home, goos string) string {
+	if goos == "windows" {
+		// playitd on Windows only accepts a named-pipe IPC path; a
+		// filesystem .sock path makes it exit immediately. Derive the
+		// pipe name from the home directory so multiple Bonghos homes
+		// on one machine do not collide.
+		abs, err := filepath.Abs(home)
+		if err != nil {
+			abs = home
+		}
+		sum := sha256.Sum256([]byte(strings.ToLower(abs)))
+		return `\\.\pipe\bonghos-playit-` + hex.EncodeToString(sum[:8])
+	}
 	return filepath.Join(home, "system", "runtime", "playit", "playitd.sock")
 }
 
@@ -33,12 +51,23 @@ func AgentSocketPath(home string) string {
 func ManagedAgentStatus(ctx context.Context, home string) AgentStatus {
 	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(queryCtx, "unix", AgentSocketPath(home))
+	conn, err := dialAgent(queryCtx, AgentSocketPath(home))
 	if err != nil {
 		return AgentStatus{Phase: "stopped"}
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	// Named pipes do not support deadlines; closing on context expiry
+	// bounds the query there too.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-queryCtx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
 	status, err := queryAgentStatus(conn)
 	if err != nil {
 		if errors.Is(err, errUnsupportedIPC) {
