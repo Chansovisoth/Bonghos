@@ -4,7 +4,7 @@ The complete guide includes search, section navigation and copyable commands. Fo
 
 Expand **Quickstart** in the sidebar for requirements, installation, sign-in and your first game server. [Linux](https://chansovisoth.github.io/Bonghos/#install-linux) · [Windows](https://chansovisoth.github.io/Bonghos/#install-windows)
 
-[Stable Linux release v0.3.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0) · [Windows preview](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.6)
+[Stable Linux release v0.3.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0) · [Windows 0.3.1-rc.1](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.1)
 
 ## Panel guide
 

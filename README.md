@@ -7,13 +7,13 @@
 <p align="center">A self-hosted control panel for game servers on Linux, with a Windows preview.</p>
 <p align="center">
   <a href="https://github.com/Chansovisoth/Bonghos#linux"><img src="docs/readme-linux-v2.png" width="150" height="42" alt="Install on Linux"></a>
-  <a href="https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.0-rc.6/bonghos.exe"><img src="docs/readme-windows-v2.png" width="150" height="42" alt="Install the Windows preview"></a><br>
+  <a href="https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.1-rc.1/Bonghos-v0.3.1-rc.1-windows-amd64.zip"><img src="docs/readme-windows-v2.png" width="150" height="42" alt="Install the Windows preview"></a><br>
   <a href="https://chansovisoth.github.io/Bonghos/"><img src="docs/readme-docs-v3.png" width="304" height="42" alt="Docs"></a>
 </p>
 
 Run **Minecraft Java, modded Java, Bedrock, Hytale and Terraria** side by side. Manage the live console, players, scheduled tasks and backups from your browser.
 
-**Status: v0.3.0** · [Stable Linux downloads](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0) · [Windows preview](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0-rc.6)
+**Status: v0.3.0** · [Stable Linux downloads](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0) · [Windows 0.3.1-rc.1](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.1)
 
 Open Schedules and Backups without selecting a server. See CPU and memory usage for running games under **System → Performance**, and manage pending invites and active sessions under **Users**.
 
@@ -32,7 +32,7 @@ Choose a data folder and create the Owner account. If you accepted the systemd u
 
 ### Windows
 
-On Windows 11 x64 or Windows Server 2025 x64, download [bonghos.exe](https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.0-rc.6/bonghos.exe), move it into a private, writable folder and open it to start the setup wizard. [Windows setup and updates](https://chansovisoth.github.io/Bonghos/#install-windows)
+On Windows 11 x64 or Windows Server 2025 x64, download the [Windows ZIP](https://github.com/Chansovisoth/Bonghos/releases/download/v0.3.1-rc.1/Bonghos-v0.3.1-rc.1-windows-amd64.zip), extract `bonghos.exe` into a private, writable folder and open it to start the setup wizard. [Windows setup and updates](https://chansovisoth.github.io/Bonghos/#install-windows)
 
 ## Open the panel
 

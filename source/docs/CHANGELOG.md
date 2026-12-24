@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1-rc.1](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.1)
+
+- Windows: keep the tray running when no browser is available, tighten the home ACL, detect missing game runtimes before launch, and reject wrong-platform Terraria/Bedrock imports.
+- Playit on Windows: find the official CLI, use a named pipe for the agent, poll claims in the background, and name offline agents instead of blaming their version.
+- Fix Bedrock downloads stalled by the default user agent, discover Java in Windows install locations, and refresh Hytale auth status after token rejection.
+- Back up your Bonghos home and external game folders before upgrading.
+
 ## [0.3.0](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0)
 
 - Manage Minecraft Java, Bedrock, Hytale, and Terraria servers from the same Linux panel.
