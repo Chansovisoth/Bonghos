@@ -242,6 +242,8 @@ func (a *App) routes() http.Handler {
 	a.serverRoute(mux, "GET", "/api/events", "events", authorization.PermServerView, a.handleEvents)
 	mux.HandleFunc("GET /api/system/lifecycle", a.requireAuth(a.handleLifecycle))
 	mux.HandleFunc("POST /api/system/lifecycle", a.requireAuth(a.handleLifecycle))
+	mux.HandleFunc("GET /api/system/update", a.requireAuth(a.handleUpdateCheck))
+	mux.HandleFunc("POST /api/system/update/check", a.requireAuth(a.handleUpdateCheck))
 	mux.HandleFunc("GET /api/host", a.requirePerm(authorization.PermHostView, a.handleHost))
 	mux.HandleFunc("GET /api/version", a.requireAuth(a.handleVersion))
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {

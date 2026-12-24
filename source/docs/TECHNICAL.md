@@ -108,13 +108,11 @@ Keep the public Host header intact and enforce HTTPS at the edge. The public hos
 
 An idle timeout of zero preserves the default session lifetime. Authenticated HTTP requests, including automatic refreshes, count as activity. Receiving console output alone does not extend a session. Use a fresh authenticator code for each sign-in or sensitive action. Previously issued recovery codes still work until used or replaced.
 
-## Planned: check for updates in the WebUI
+## Check for updates in the WebUI
 
-TODO (not implemented): add an Owner-only "Check for updates" control in
-Settings that reuses the CLI channel logic — show current version, stored
-`update_channel`, available target and prerelease warning, allow switching
-channel, and require explicit confirmation before applying. Applying from the
-WebUI must keep the signed-manifest verification, running-games confirmation,
-audit event and rollback behaviour of the CLI/tray updater, and must stay
-disabled in monitoring mode. Until then, use `bonghos update --check` or the
-Windows tray.
+Settings → About has an Owner-only update check with Release/Prerelease
+channel buttons. It persists the sticky `update_channel`, shows the current
+and available versions with release notes and a prerelease warning, and asks
+for confirmation before showing the host command. Applying stays with
+`bonghos update` on the host (or the Windows tray), where the signed release
+is verified before anything is replaced.

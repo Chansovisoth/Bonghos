@@ -13555,7 +13555,67 @@ function pageAppearance(main) {
           makeThemeButton("light", "Light")))));
 }
 
-function aboutSettingsSection(versionResponse, host, canViewHost) {
+function updateSettingsGroup(initial) {
+  let channel = initial?.channel === "prerelease" ? "prerelease" : "stable";
+  const status = el("p", { class: "muted update-status", role: "status" },
+    initial?.current ? `Current version ${initial.current}.` : "Check for a newer Bonghos release.");
+  const warning = el("p", { class: "muted update-warning" },
+    "Prerelease builds may be less tested. Future updates will include prereleases until you switch back to Release.");
+  const result = el("div", { class: "update-result" });
+  const check = el("button", { class: "btn primary", type: "button" }, "Check for updates");
+  const buttons = {};
+  const render = () => {
+    for (const [value, button] of Object.entries(buttons)) {
+      button.classList.toggle("active", channel === value);
+      button.setAttribute("aria-pressed", String(channel === value));
+    }
+    warning.classList.toggle("hidden", channel !== "prerelease");
+  };
+  for (const [value, label] of [["stable", "Release"], ["prerelease", "Prerelease"]]) {
+    buttons[value] = el("button", {
+      class: "btn ghost", type: "button", "aria-pressed": "false",
+      onclick: () => { channel = value; result.replaceChildren(); render(); },
+    }, label);
+  }
+  check.onclick = async () => {
+    check.disabled = true;
+    status.textContent = "Checking…";
+    result.replaceChildren();
+    try {
+      const data = await api("/system/update/check", { method: "POST", json: { channel } });
+      if (!data.update_available) {
+        status.textContent = `Bonghos ${data.current} is up to date on the ${channel === "prerelease" ? "Prerelease" : "Release"} channel.`;
+        return;
+      }
+      status.textContent = `${data.available}${data.prerelease ? " (prerelease)" : ""} is available. Current version ${data.current}.`;
+      const update = el("button", { class: "btn primary", type: "button" }, "Update…");
+      update.onclick = () => confirmModal(
+        `Update to ${data.available}?`,
+        `Bonghos will restart during the update and running games may stop. ` +
+        `Run “${data.update_command || "bonghos update"}” on the host to download, verify the signed release, and apply it.`,
+        "Show command",
+        async () => { await copyText(data.update_command || "bonghos update", "Update command copied"); },
+        false);
+      result.replaceChildren(
+        ...(data.notes ? [el("pre", { class: "update-notes" }, data.notes)] : []),
+        el("div", { class: "update-actions" }, update,
+          data.release_url ? el("a", { class: "btn ghost", href: data.release_url, target: "_blank", rel: "noopener noreferrer" }, "Release notes") : null));
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      check.disabled = false;
+    }
+  };
+  render();
+  return el("section", { class: "about-group update-group" },
+    el("h3", {}, "Updates"),
+    el("div", { class: "segmented-choice update-choice", role: "group", "aria-label": "Update channel" },
+      buttons.stable, buttons.prerelease),
+    warning, status,
+    el("div", { class: "update-actions" }, check), result);
+}
+
+function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = null) {
   const repository = "https://github.com/Chansovisoth/Bonghos";
   const version = configurationValue(versionResponse?.version) || configurationValue(host?.version);
   const release = version?.split("+", 1)[0];
@@ -13609,6 +13669,7 @@ function aboutSettingsSection(versionResponse, host, canViewHost) {
           host ? technicalFact("Data directory", host.home) : null),
         host ? group("Network", technicalFact("Listen address", listenAddress),
           technicalFact("Direct LAN address", host.direct_lan_address, loopbackOnly ? "Loopback only" : "Unavailable")) : null),
+      updateInfo ? updateSettingsGroup(updateInfo) : null,
       host ? group("Runtime",
         fact("Panel service", host.systemd === false && !host.windows_service ? el("span", { class: "muted" }, "None")
           : configurationValue(host.service_bonghos_name) ? el("span", { class: "mono" }, host.service_bonghos_name) : null),
@@ -13671,12 +13732,14 @@ function lifecycleSection() {
 
 async function pageSettings(main) {
   const canViewHost = can("host.view");
-  const [version, rawPlayit, rawBots, host, turnstile] = await Promise.all([
+  const [version, rawPlayit, rawBots, host, turnstile, updateInfo] = await Promise.all([
     api("/version").catch(() => null),
     can("playit.manage") ? api(playitHostPath()).catch(() => null) : Promise.resolve(null),
     can("bots.manage") ? api("/bots") : Promise.resolve([]),
     canViewHost ? api("/host?check_lan=1").catch(() => null) : Promise.resolve(null),
     can("security.manage") ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
+    S.me?.role === "owner" && can("host.manage") && !DEMO_MODE
+      ? api("/system/update").catch(() => null) : Promise.resolve(null),
   ]);
   if (!main.isConnected || S.page !== "settings") return;
   const bots = Array.isArray(rawBots) ? rawBots : [];
@@ -13686,7 +13749,7 @@ async function pageSettings(main) {
     ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
     ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
     ...(S.me?.role === "owner" && can("host.manage") && !DEMO_MODE ? [lifecycleSection()] : []),
-    aboutSettingsSection(version, host, canViewHost));
+    aboutSettingsSection(version, host, canViewHost, updateInfo));
 }
 
 function authBrandLogo() {
