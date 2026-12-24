@@ -13624,8 +13624,8 @@ function updateSettingsGroup(initial) {
     el("h3", {}, "Updates"),
     el("div", { class: "segmented-choice update-choice", role: "group", "aria-label": "Update channel" },
       buttons.stable, buttons.prerelease),
-    warning, status,
-    el("div", { class: "update-actions" }, check), result);
+    warning,
+    el("div", { class: "update-check-row" }, status, check), result);
 }
 
 function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = null) {
