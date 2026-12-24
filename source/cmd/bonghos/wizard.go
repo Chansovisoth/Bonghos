@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -222,7 +223,28 @@ func (w *wizard) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	_ = wizardTemplate.Execute(out, w)
 }
 
-func setupBrowser(home string, open func(string) error) (string, error) {
+// browserFallbackMessage is shown when no browser can be opened (for
+// example a stripped Windows install with no browser registered for
+// http links). The server keeps running; the user opens the address
+// manually in any browser they install or already have elsewhere.
+func browserFallbackMessage(subject, url string) string {
+	return "Couldn't detect a browser on your device. " + subject + " is running at " + url + " — open that address in any browser."
+}
+
+// openBrowser opens url in the default browser. Failure is non-fatal:
+// it is logged and reported via notify with the address to open
+// manually, so callers (tray, first-run setup) keep running.
+func openBrowser(open func(string) error, subject, url string, notify func(string)) {
+	if err := open(url); err != nil {
+		// Do not log url: the setup address carries a secret token.
+		log.Printf("could not open browser: %v", err)
+		if notify != nil {
+			notify(browserFallbackMessage(subject, url))
+		}
+	}
+}
+
+func setupBrowser(home string, open func(string) error, notify func(string)) (string, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return "", err
@@ -237,9 +259,9 @@ func setupBrowser(home string, open func(string) error) (string, error) {
 	failures := make(chan error, 1)
 	go func() { failures <- server.Serve(listener) }()
 	defer server.Close()
-	if err = open("http://" + w.address + "/" + token); err != nil {
-		return "", err
-	}
+	// No browser is not fatal: show the setup address and keep waiting
+	// for the user to open it manually.
+	openBrowser(open, "Setup", "http://"+w.address+"/"+token, notify)
 	select {
 	case result := <-w.done:
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

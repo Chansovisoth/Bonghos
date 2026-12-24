@@ -139,7 +139,7 @@ func desktop(home string) error {
 			return err
 		}
 		if count == 0 {
-			home, err = setupBrowser(home, openDesktop)
+			home, err = setupBrowser(home, openDesktop, notify)
 			if err != nil {
 				return err
 			}
@@ -153,11 +153,10 @@ func desktop(home string) error {
 			return err
 		}
 	}
-	if err := openDesktop(panelURL(home)); err != nil {
-		return err
-	}
 	release, err := operations.RuntimeLock(home, 0, ".tray.lock")
 	if errors.Is(err, operations.ErrLockBusy) {
+		// Another tray instance owns the icon; just open the panel.
+		openBrowser(openDesktop, "Panel", panelURL(home), notify)
 		return nil
 	}
 	if err != nil {
@@ -165,6 +164,10 @@ func desktop(home string) error {
 	}
 	defer release()
 	systray.Run(func() {
+		// Open the panel only once the tray is registered, and never
+		// let a missing browser abort the tray: openBrowser shows the
+		// panel address instead. In a goroutine because notify blocks.
+		go openBrowser(openDesktop, "Panel", panelURL(home), notify)
 		systray.SetIcon(trayIcon)
 		systray.SetTooltip("Bonghos")
 		add := func(label string, action func() error) {
@@ -176,7 +179,10 @@ func desktop(home string) error {
 				}()
 			})
 		}
-		add("Open Panel", func() error { return openDesktop(panelURL(home)) })
+		add("Open Panel", func() error {
+			openBrowser(openDesktop, "Panel", panelURL(home), notify)
+			return nil
+		})
 		add("Check for Updates…", func() error { return checkUpdate(home, true) })
 		add("Open Data Folder", func() error { return openDesktop(home) })
 		systray.AddSeparator()

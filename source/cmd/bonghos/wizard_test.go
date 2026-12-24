@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -93,4 +94,22 @@ func TestWizardAssetScopeAndInvalidSteps(t *testing.T) {
 	if request("POST", "/fixture", "step=enrol&name="+strings.Repeat("a", 9000)).Code != 400 {
 		t.Fatal("oversized form")
 	}
+}
+
+func TestOpenBrowserFallback(t *testing.T) {
+	var message string
+	openBrowser(func(string) error { return errors.New("no application is associated") },
+		"Panel", "http://127.0.0.1:8080", func(m string) { message = m })
+	want := "Couldn't detect a browser on your device. Panel is running at http://127.0.0.1:8080 — open that address in any browser."
+	if message != want {
+		t.Fatalf("fallback message = %q, want %q", message, want)
+	}
+	message = ""
+	openBrowser(func(string) error { return nil },
+		"Panel", "http://127.0.0.1:8080", func(m string) { message = m })
+	if message != "" {
+		t.Fatalf("notified on success: %q", message)
+	}
+	// A nil notify must not panic on failure.
+	openBrowser(func(string) error { return errors.New("no browser") }, "Setup", "http://127.0.0.1:1/token", nil)
 }
