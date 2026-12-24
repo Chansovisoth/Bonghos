@@ -4,7 +4,7 @@ This checkout supports independent game servers on one host. [Setup and maintena
 
 ## Panel controls
 
-The Owner can use **System → Settings → Bonghos controls** on Linux and Windows. Monitoring mode disables these controls. Each request checks the current game list, rejects overlapping updates and records an audit event.
+The Owner can use **System → Settings → Panel controls** on Linux and Windows. Monitoring mode disables these controls. Each request checks the current game list, rejects overlapping updates and records an audit event.
 
 | Action | Effect |
 | --- | --- |

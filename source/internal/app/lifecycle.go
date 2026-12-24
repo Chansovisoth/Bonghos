@@ -39,7 +39,7 @@ func (a *App) RunningGames() ([]RunningGame, error) {
 func (a *App) handleLifecycle(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	if user.Role != authorization.RoleOwner || !a.hasPermission(user.Role, authorization.PermHostManage) {
-		writeErr(w, 403, errors.New("Bonghos controls require an Owner outside monitoring mode"))
+		writeErr(w, 403, errors.New("Panel controls require an Owner outside monitoring mode"))
 		return
 	}
 	if r.Method == http.MethodGet {

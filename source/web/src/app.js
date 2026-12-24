@@ -13632,10 +13632,8 @@ function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = n
   };
   const [serviceLabel, serviceTone] = host?.systemd === false && !host.windows_service ? ["Unmanaged"]
     : services[host?.service_bonghos_state] || ["Unavailable"];
-  const serviceStatus = (summary = false) => {
-    const label = summary ? `Panel ${serviceLabel.toLowerCase()}` : serviceLabel;
-    return serviceTone ? serverStatusBadge(serviceTone, { label }) : el("span", { class: "muted" }, label);
-  };
+  const serviceStatus = () => el("span", { class: "about-status" + (serviceTone ? " is-" + serviceTone : "") },
+    el("span", { class: "about-status-dot", "aria-hidden": "true" }), serviceLabel);
 
   const fact = (label, value, action = null) => el("div", { class: "about-fact" },
     el("dt", {}, label), el("dd", {}, value ?? el("span", { class: "muted" }, "Unavailable"), action));
@@ -13661,10 +13659,9 @@ function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = n
       el("header", { class: "about-intro" },
         el("div", { class: "about-identity" }, authBrandLogo(),
           el("p", { class: "muted" }, "Self-hosted game server panel")),
-        el("div", { class: "about-summary" },
-          release ? el("span", { class: "mono" }, release) : null,
-          host ? serviceStatus(true) : null,
-          host && gameCount !== null ? el("span", {}, `${gameCount} server${gameCount === 1 ? "" : "s"} running`) : null)),
+        release ? el("div", { class: "about-version" },
+          el("span", { class: "about-version-label" }, "Version"),
+          el("span", { class: "mono" }, release)) : null),
       el("div", { class: "about-columns" },
         group("Installation", technicalFact("Build version", version),
           host ? technicalFact("Data directory", host.home) : null),
@@ -13723,12 +13720,14 @@ function lifecycleSection() {
       toast("Panel is still offline. Check the host logs.", "err");
     }, action !== "restart-web");
   }
-  const actions = [["restart-web", "Restart Web UI"], ["restart", "Restart"], ["shutdown", "Shutdown"]];
+  const actions = [["restart-web", "Restart Web UI", "refresh-linear"], ["restart", "Restart", "restart-linear"], ["shutdown", "Shutdown", "power-linear"]];
   return el("section", { class: "settings-page-section", "aria-labelledby": "lifecycle-title" },
-    settingsSectionHeading("lifecycle-title", "Bonghos controls", "Restart the Web UI to keep games online. Restart and Shutdown also stop running games."),
-    el("div", { class: "lifecycle-actions" }, ...actions.map(([action, label]) =>
-      el("button", { class: action === "shutdown" ? "btn danger" : "btn",
-        onclick: () => request(action, label).catch((error) => toast(error.message, "err")) }, label))));
+    settingsSectionHeading("lifecycle-title", "Panel controls", "Restart the Web UI to keep games online. Restart and Shutdown also stop running games."),
+    el("div", { class: "card connection-settings-card" },
+      el("div", { class: "lifecycle-actions" }, ...actions.map(([action, label, icon]) =>
+        el("button", { class: action === "shutdown" ? "btn danger" : "btn",
+          onclick: () => request(action, label).catch((error) => toast(error.message, "err")) },
+          solarIcon(icon), label)))));
 }
 
 async function pageSettings(main) {

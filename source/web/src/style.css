@@ -964,31 +964,36 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .turnstile-editor{ display: grid; gap: var(--space-3)}
 .turnstile-editor > p, .turnstile-editor-notice{ margin: 0}
 .turnstile-settings-status{ margin: 0}
-.lifecycle-actions{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--space-2); max-width: 39rem}
+.lifecycle-actions{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--space-2)}
 .lifecycle-actions > .btn{ justify-content: center; min-height: 44px}
 .settings-page-section + .settings-page-section{ margin-top: var(--space-7)}
 .settings-section-head{ display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-3)}
 .settings-section-head h2{ margin: 0 0 var(--space-1); font-family: "Projekt Blackbird", var(--font-display); font-size: 2rem; font-weight: 400; line-height: 1; text-transform: uppercase}
 .settings-section-head p{ margin-bottom: 0}
 .about-panel{ min-width: 0; container-type: inline-size; background: var(--surface); border: 1px solid var(--border)}
-.about-intro{ display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3) var(--space-5); padding: var(--space-4); background: var(--surface-2)}
+.about-intro{ display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3) var(--space-5); padding: var(--space-5) var(--space-4)}
 .about-identity{ display: grid; gap: var(--space-1); min-width: 0}
 .about-identity .brand{ font-size: 1.4rem}
 .about-identity p{ margin: 0}
-.about-summary{ display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1) var(--space-3); color: var(--muted); font-size: 0.82rem; font-variant-numeric: tabular-nums; text-align: end}
-.about-summary .server-status-badge{ min-height: 0; padding: 0; border: 0; background: transparent; font-size: inherit}
+.about-version{ display: grid; justify-items: end; gap: 2px; text-align: end}
+.about-version-label{ color: var(--muted); font-size: 0.72rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase}
+.about-version .mono{ font-size: 1rem; font-variant-numeric: tabular-nums}
+.about-status{ display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text)}
+.about-status-dot{ width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto}
+.about-status.is-running .about-status-dot{ background: var(--success)}
+.about-status:is(.is-starting,.is-stopping) .about-status-dot{ background: var(--warn)}
+.about-status.is-crashed .about-status-dot{ background: var(--danger)}
 .about-columns{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--border)}
 .about-group{ min-width: 0; padding: var(--space-4)}
 .about-columns > .about-group:nth-child(odd){ border-inline-end: 1px solid var(--border)}
 .about-columns > .about-group:nth-child(n+3){ border-top: 1px solid var(--border)}
 .about-columns > .about-group:last-child:nth-child(odd){ grid-column: 1 / -1; border-inline-end: 0}
-.about-group h3{ margin: 0 0 var(--space-3); color: var(--text); font-size: 0.9rem; font-weight: 700}
+.about-group h3{ margin: 0 0 var(--space-2); color: var(--muted); font-size: 0.72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase}
 .about-facts{ display: grid; margin: 0}
 .about-fact{ position: relative; display: grid; grid-template-columns: 9rem minmax(0, 1fr); align-items: center; column-gap: var(--space-3); min-width: 0; min-height: 34px; padding-block: var(--space-1); font-size: 0.84rem}
-.about-fact + .about-fact{ border-top: 1px solid var(--border)}
+.about-fact + .about-fact{ border-top: 1px solid color-mix(in oklch, var(--border) 55%, transparent)}
 .about-fact dt{ color: var(--muted)}
 .about-fact dd{ margin: 0; min-width: 0; overflow-wrap: anywhere}
-.about-fact dd > .server-status-badge{ vertical-align: middle}
 .about-fact:has(.about-copy){ padding-inline-end: var(--space-7)}
 .about-fact .about-copy{ position: absolute; inset-inline-end: 0; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; padding: 0; border: 0}
 .about-fact .about-copy:is(:hover, :focus-visible){ --button-icon-color: var(--accent); background: var(--surface-2)}
@@ -1012,7 +1017,7 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 
 @media (max-width: 820px){
   .about-intro, .about-group, .settings-footer{ padding-inline: var(--space-3)}
-  .about-summary{ justify-content: flex-start; text-align: start}
+  .about-version{ justify-items: start; text-align: start}
   .about-fact{ grid-template-columns: minmax(0, 1fr); align-content: center; min-height: 44px}
   .about-fact:has(.about-copy){ padding-inline-end: var(--space-8)}
   .about-fact .about-copy{ width: 44px; height: 44px}
