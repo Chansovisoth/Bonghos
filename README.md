@@ -13,7 +13,7 @@
 
 Run **Minecraft Java, modded Java, Bedrock, Hytale and Terraria** side by side. Manage the live console, players, scheduled tasks and backups from your browser.
 
-**Status: v0.3.0** · [Stable Linux downloads](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0) · [Windows 0.3.1-rc.1](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.1)
+**Status: v0.3.1-rc.1** · [Stable Linux downloads](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0) · [Windows 0.3.1-rc.1](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.1)
 
 Open Schedules and Backups without selecting a server. See CPU and memory usage for running games under **System → Performance**, and manage pending invites and active sessions under **Users**.
 
