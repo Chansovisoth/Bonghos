@@ -47,6 +47,9 @@ func TestOfficialBedrockInstallConfiguresVersionAndWorld(t *testing.T) {
 	previous := mojangHTTP
 	defer func() { mojangHTTP = previous }()
 	mojangHTTP = &http.Client{Transport: officialTestTransport(func(r *http.Request) (*http.Response, error) {
+		if !strings.HasPrefix(r.UserAgent(), "Mozilla/5.0") {
+			t.Errorf("Mojang request user agent = %q, want browser user agent", r.UserAgent())
+		}
 		var body []byte
 		status := http.StatusOK
 		switch r.URL.String() {

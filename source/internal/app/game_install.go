@@ -70,6 +70,9 @@ func fetchMojang(ctx context.Context, raw string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	// minecraft.net (Akamai) stalls or resets requests with Go's default
+	// user agent; a browser user agent downloads normally.
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
 	res, err := mojangHTTP.Do(req)
 	if err != nil {
 		return nil, err
