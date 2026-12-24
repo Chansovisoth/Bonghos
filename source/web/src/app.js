@@ -13659,24 +13659,25 @@ function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = n
     settingsSectionHeading("about-settings-title", "About"),
     el("div", { class: "about-panel" },
       el("header", { class: "about-intro" },
-        el("div", { class: "about-brand" }, authBrandLogo(),
-          release ? el("span", { class: "mono muted" }, release) : null),
-        el("p", { class: "muted" }, "Self-hosted game server panel"),
-        host ? el("div", { class: "about-summary" }, serviceStatus(true),
-          gameCount !== null ? el("span", {}, `${gameCount} server${gameCount === 1 ? "" : "s"} running`) : null) : null),
+        el("div", { class: "about-identity" }, authBrandLogo(),
+          el("p", { class: "muted" }, "Self-hosted game server panel")),
+        el("div", { class: "about-summary" },
+          release ? el("span", { class: "mono" }, release) : null,
+          host ? serviceStatus(true) : null,
+          host && gameCount !== null ? el("span", {}, `${gameCount} server${gameCount === 1 ? "" : "s"} running`) : null)),
       el("div", { class: "about-columns" },
         group("Installation", technicalFact("Build version", version),
           host ? technicalFact("Data directory", host.home) : null),
         host ? group("Network", technicalFact("Listen address", listenAddress),
-          technicalFact("Direct LAN address", host.direct_lan_address, loopbackOnly ? "Loopback only" : "Unavailable")) : null),
-      updateInfo ? updateSettingsGroup(updateInfo) : null,
-      host ? group("Runtime",
-        fact("Panel service", host.systemd === false && !host.windows_service ? el("span", { class: "muted" }, "None")
-          : configurationValue(host.service_bonghos_name) ? el("span", { class: "mono" }, host.service_bonghos_name) : null),
-        fact("Service status", serviceStatus()),
-        fact("Active game servers", gameCount === null ? null : el("span", { class: "mono" }, gameCount)))
-        : canViewHost ? el("p", { class: "muted about-unavailable" }, "Host details couldn’t be loaded.") : null),
-    el("footer", { class: "settings-footer" },
+          technicalFact("Direct LAN address", host.direct_lan_address, loopbackOnly ? "Loopback only" : "Unavailable")) : null,
+        host ? group("Runtime",
+          fact("Panel service", host.systemd === false && !host.windows_service ? el("span", { class: "muted" }, "None")
+            : configurationValue(host.service_bonghos_name) ? el("span", { class: "mono" }, host.service_bonghos_name) : null),
+          fact("Service status", serviceStatus()),
+          fact("Active game servers", gameCount === null ? null : el("span", { class: "mono" }, gameCount))) : null,
+        updateInfo ? updateSettingsGroup(updateInfo) : null),
+      !host && canViewHost ? el("p", { class: "muted about-unavailable" }, "Host details couldn’t be loaded.") : null,
+      el("footer", { class: "settings-footer" },
       el("div", { class: "settings-footer-line" },
         external("Release notes", repository + "/releases"), " · ",
         external("Source", repository), " · ",
@@ -13685,7 +13686,7 @@ function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = n
       el("div", { class: "settings-footer-line settings-footer-author" },
         el("i", { class: "fa fa-github", "aria-hidden": "true" }), "Made by ",
         external("Chansovisoth", "https://github.com/Chansovisoth")),
-      el("div", { class: "settings-footer-line" }, `Bonghos © ${new Date().getFullYear()} · GNU AGPL v3`)));
+        el("div", { class: "settings-footer-line" }, `Bonghos © ${new Date().getFullYear()} · GNU AGPL v3`))));
 }
 
 // Path hints follow the server OS, even when the browser runs elsewhere.
