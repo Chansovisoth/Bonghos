@@ -226,10 +226,10 @@ func (p Profile) hasFiles(dir string) bool {
 		return err == nil
 	case Bedrock:
 		_, err := regular(dir, BedrockBinary())
-		return err == nil
+		return err == nil && checkPlatformFiles(p.ID, dir, runtime.GOOS) == nil
 	case Terraria:
 		_, err := terrariaExecutable(dir)
-		return err == nil
+		return err == nil && checkPlatformFiles(p.ID, dir, runtime.GOOS) == nil
 	case Hytale:
 		return ValidateHytaleInstall(dir) == nil
 	}
@@ -311,6 +311,9 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 			parts[i] = m.Name + " (" + m.Hint + ")"
 		}
 		return Launch{}, fmt.Errorf("missing Windows runtime prerequisites: %s", strings.Join(parts, "; "))
+	}
+	if err := checkPlatformFiles(p.ID, dir, runtime.GOOS); err != nil {
+		return Launch{}, err
 	}
 	var hytaleBinary, hytaleAssets string
 	if p.ID == Hytale {

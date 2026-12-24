@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Chansovisoth/Bonghos/internal/security"
@@ -39,8 +40,57 @@ func DetectServerType(dir string) string {
 // CheckLinkedFiles checks whether a selected profile can use this folder.
 // Modded Java allows a custom launcher to be selected later in Configuration.
 func (p Profile) CheckLinkedFiles(dir string) error {
+	if err := checkPlatformFiles(p.ID, dir, runtime.GOOS); err != nil {
+		return err
+	}
 	if p.ID != ModdedJava && !p.hasFiles(dir) {
 		return fmt.Errorf("%s server files are missing from this folder", p.Name)
+	}
+	return nil
+}
+
+// checkPlatformFiles rejects a package built for the other OS, which
+// otherwise imports cleanly and only fails at launch. The Linux Terraria
+// package ships a mono TerrariaServer.exe, so its Linux folder is the tell.
+func checkPlatformFiles(profileID, dir, goos string) error {
+	magic := func(name string) string {
+		f, err := security.OpenRegular(dir, name)
+		if err != nil {
+			return ""
+		}
+		defer f.Close()
+		var head [4]byte
+		n, _ := f.Read(head[:])
+		switch {
+		case n >= 4 && head[0] == 0x7f && string(head[1:4]) == "ELF":
+			return "elf"
+		case n >= 2 && string(head[:2]) == "MZ":
+			return "pe"
+		}
+		return ""
+	}
+	exists := func(name string) bool {
+		_, err := regular(dir, name)
+		return err == nil
+	}
+	switch profileID {
+	case Terraria:
+		if goos == "windows" && exists("Linux/TerrariaServer.bin.x86_64") && !exists("Windows/TerrariaServer.exe") {
+			return fmt.Errorf("this is the Linux Terraria package; import the Windows package with Windows/TerrariaServer.exe")
+		}
+		if goos != "windows" && exists("Windows/TerrariaServer.exe") && !exists("Linux/TerrariaServer.bin.x86_64") {
+			return fmt.Errorf("this is the Windows Terraria package; import the Linux package with Linux/TerrariaServer.bin.x86_64")
+		}
+		if goos == "windows" && magic("TerrariaServer.exe") == "elf" && !exists("Windows/TerrariaServer.exe") {
+			return fmt.Errorf("TerrariaServer.exe is a Linux binary; import the Windows Terraria package")
+		}
+	case Bedrock:
+		if goos == "windows" && magic("bedrock_server.exe") == "elf" {
+			return fmt.Errorf("bedrock_server.exe is a Linux binary; import the Windows Bedrock package")
+		}
+		if goos != "windows" && magic("bedrock_server") == "pe" {
+			return fmt.Errorf("bedrock_server is a Windows binary; import the Linux Bedrock package")
+		}
 	}
 	return nil
 }
