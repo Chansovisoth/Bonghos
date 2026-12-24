@@ -366,6 +366,9 @@ func PrepareSupervisorLaunch(ctx context.Context, home string, db *sql.DB, origi
 	if err != nil {
 		return game.Launch{}, nil, err
 	}
+	if err := profile.CheckPrerequisites(); err != nil {
+		return game.Launch{}, nil, err
+	}
 	if profile.ID == game.Hytale {
 		// Use a private directory per server, outside the live tree being archived.
 		dir := config.ServerRuntimePath(home, inst.ID, ".hytale-backups")

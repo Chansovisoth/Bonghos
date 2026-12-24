@@ -304,14 +304,23 @@ func ConsoleCommand(raw string) (string, error) {
 	return cmd, nil
 }
 
-func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
-	if missing := host.WindowsPrerequisites(p.ID); len(missing) > 0 {
-		parts := make([]string, len(missing))
-		for i, m := range missing {
-			parts[i] = m.Name + " (" + m.Hint + ")"
-		}
-		return Launch{}, fmt.Errorf("missing Windows runtime prerequisites: %s", strings.Join(parts, "; "))
+// CheckPrerequisites reports Windows runtimes the server needs at launch.
+// It is separate from Launch, which only builds and validates the command:
+// constructing a launch (imports, updates, tests) must not require runtimes
+// that only matter when the server actually starts.
+func (p Profile) CheckPrerequisites() error {
+	missing := host.WindowsPrerequisites(p.ID)
+	if len(missing) == 0 {
+		return nil
 	}
+	parts := make([]string, len(missing))
+	for i, m := range missing {
+		parts[i] = m.Name + " (" + m.Hint + ")"
+	}
+	return fmt.Errorf("missing Windows runtime prerequisites: %s", strings.Join(parts, "; "))
+}
+
+func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 	if err := checkPlatformFiles(p.ID, dir, runtime.GOOS); err != nil {
 		return Launch{}, err
 	}

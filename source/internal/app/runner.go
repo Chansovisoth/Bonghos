@@ -172,6 +172,9 @@ func (r *Runner) validateStartable(ctx context.Context, inst *instance.Instance,
 	if _, err := profile.Launch(dir, inst.StartupScript, inst.JavaSelection, inst.JVMXms, inst.JVMXmx); err != nil {
 		return err
 	}
+	if err := profile.CheckPrerequisites(); err != nil {
+		return err
+	}
 	if profile.MinecraftJava && !r.app.eulaAccepted(inst) {
 		return errors.New("the Minecraft EULA has not been accepted (eula.txt must contain eula=true)")
 	}
