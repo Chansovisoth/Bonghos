@@ -176,7 +176,8 @@ func usage() {
 	fmt.Print(`Bonghos — Game Server Management Panel
 
 Usage: bonghos [--home DIR | --portable] [command]
-  update [--source DIR]     Update this installation
+  update [--prerelease|--stable] [--check] [--yes] [--source DIR]
+                            Update this installation (see: bonghos update --help)
 
 Web panel:
   web start                 Start the panel in the background [default]

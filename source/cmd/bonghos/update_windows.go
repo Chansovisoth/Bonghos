@@ -4,12 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -25,26 +22,11 @@ import (
 const releasesURL = "https://github.com/Chansovisoth/Bonghos/releases"
 
 func cmdUpdate(home string, args []string) error {
-	if len(args) != 0 {
-		return errors.New("usage: bonghos.exe update")
+	opts, err := parseUpdateArgs(args, false)
+	if err != nil || opts.help {
+		return err
 	}
-	return checkUpdate(home, false)
-}
-func fetchRelease(url string, limit int64) ([]byte, error) {
-	client := &http.Client{Timeout: 3 * time.Minute}
-	res, err := client.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return nil, fmt.Errorf("release download failed: %s", res.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if int64(len(data)) > limit {
-		return nil, errors.New("release download is too large")
-	}
-	return data, err
+	return checkUpdate(home, false, opts)
 }
 
 type updatePlan struct {
@@ -54,37 +36,28 @@ type updatePlan struct {
 	Tag     string
 }
 
-func checkUpdate(home string, desktop bool) error {
-	data, err := fetchRelease("https://api.github.com/repos/Chansovisoth/Bonghos/releases", 4<<20)
+func checkUpdate(home string, desktop bool, opts updateOptions) error {
+	channel, err := resolveUpdateChannel(home, opts)
 	if err != nil {
 		return err
 	}
-	var list []struct {
-		Tag               string `json:"tag_name"`
-		Body              string
-		Draft, Prerelease bool
-		Assets            []struct{ Name string }
-	}
-	if err = json.Unmarshal(data, &list); err != nil {
+	list, err := fetchReleases()
+	if err != nil {
 		return err
 	}
 	current := "v" + strings.TrimPrefix(version, "v")
-	tag, notes := current, ""
-	for _, release := range list {
-		if release.Draft || !semver.IsValid(release.Tag) || release.Prerelease && semver.Prerelease(current) == "" {
-			continue
+	release, found := selectUpdateRelease(list, current, channel, func(tag string) string {
+		return "Bonghos-" + tag + "-windows-amd64.zip"
+	})
+	switching := opts.channel != ""
+	if !found {
+		message := fmt.Sprintf("No newer Windows package is available for Bonghos %s on the %s channel.", current, channel)
+		if switching && !opts.check {
+			if err := persistUpdateChannel(home, channel); err != nil {
+				return err
+			}
+			message += fmt.Sprintf(" Switched to the %s channel; updates never downgrade.", channel)
 		}
-		if !slices.ContainsFunc(release.Assets, func(asset struct{ Name string }) bool {
-			return asset.Name == "Bonghos-"+release.Tag+"-windows-amd64.zip"
-		}) {
-			continue
-		}
-		if semver.Compare(release.Tag, tag) > 0 {
-			tag, notes = release.Tag, release.Body
-		}
-	}
-	if tag == current {
-		message := "No newer Windows package is available for Bonghos " + current + "."
 		if desktop {
 			notify(message)
 		} else {
@@ -92,15 +65,35 @@ func checkUpdate(home string, desktop bool) error {
 		}
 		return nil
 	}
+	tag, notes := release.Tag, release.Body
 	manual := releasesURL + "/tag/" + tag
-	message := fmt.Sprintf("Installed %s · Available %s\n\n%s\n\nManual download: %s", current, tag, notes, manual)
+	summary := updateSummary(current, release, channel, switching)
+	message := fmt.Sprintf("%s\n\n%s\n\nManual download: %s", summary, notes, manual)
+	if opts.check {
+		fmt.Println(message)
+		return nil
+	}
 	if releaseKey == "" {
 		if desktop {
 			if confirm(message + "\n\nThis preview requires a manual update. Open the release page?") {
+				if switching {
+					if err := persistUpdateChannel(home, channel); err != nil {
+						return err
+					}
+				}
 				return openDesktop(manual)
 			}
 		} else {
-			fmt.Println(message)
+			ok, err := confirmUpdate(os.Stdout, input, stdinInteractive(), opts.yes, current, release, channel, switching)
+			if err != nil || !ok {
+				return err
+			}
+			if switching {
+				if err := persistUpdateChannel(home, channel); err != nil {
+					return err
+				}
+			}
+			fmt.Println("This preview requires a manual update:", manual)
 		}
 		return nil
 	}
@@ -112,10 +105,15 @@ func checkUpdate(home string, desktop bool) error {
 			return nil
 		}
 	} else {
-		fmt.Println(message)
-		fmt.Print("Install update? [y/N] ")
-		if !strings.EqualFold(readLine(), "y") {
-			return nil
+		ok, err := confirmUpdate(os.Stdout, input, stdinInteractive(), opts.yes, current, release, channel, switching)
+		if err != nil || !ok {
+			return err
+		}
+		fmt.Println(notes)
+	}
+	if switching {
+		if err := persistUpdateChannel(home, channel); err != nil {
+			return err
 		}
 	}
 	exe, err := os.Executable()
@@ -155,7 +153,7 @@ func checkUpdate(home string, desktop bool) error {
 			if !confirmGames("Update", games) {
 				return nil
 			}
-		} else {
+		} else if !opts.yes {
 			for _, g := range games {
 				fmt.Println("Stopping", g.Name)
 			}

@@ -52,7 +52,8 @@ If a failed Terraria launch is stuck behind an error dialog, close that process 
 
 - Back up `system`, `servers`, `backups` and any linked folders together. Protect `system\config\secret.key` and `system\data\bonghos.db`.
 - Shut down Bonghos before moving the folder. If you chose separate storage, `bonghos.home` beside the executable points to that folder. Update the path if it changes. Review external paths and JDKs, then run `service repair` if registered.
-- Run `.\bonghos.exe update` with the panel running, or use the tray. The updater verifies the signed checksum manifest and ZIP before stopping games. It keeps a recovery snapshot in `system\temp`. Development builds without a pinned key require manual updates.
+- Run `.\bonghos.exe update` with the panel running, or use the tray. It shows the current version, target and channel and asks before installing (`--yes` skips the prompt and is required in non-interactive sessions; `--check` only reports). The updater verifies the signed checksum manifest and ZIP before stopping games. It keeps a recovery snapshot in `system\temp`. Development builds without a pinned key require manual updates.
+- Updates follow a sticky channel stored as `update_channel` in `bonghos.toml`: `stable` (default) or `prerelease`. `bonghos update --prerelease` switches to release candidates; plain `bonghos update` then keeps offering prereleases and the matching stable release. Switch back with `bonghos update --stable` — updates never downgrade, so the switch takes effect once stable catches up. See `bonghos update --help`.
 - To update manually, shut down Bonghos, verify the new package and replace only `bonghos.exe`. Keep a copy of the old executable and data until you have tested the new version.
 
 ## Maintainer checks

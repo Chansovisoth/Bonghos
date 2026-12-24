@@ -183,7 +183,7 @@ func desktop(home string) error {
 			openBrowser(openDesktop, "Panel", panelURL(home), notify)
 			return nil
 		})
-		add("Check for Updates…", func() error { return checkUpdate(home, true) })
+		add("Check for Updates…", func() error { return checkUpdate(home, true, updateOptions{}) })
 		add("Open Data Folder", func() error { return openDesktop(home) })
 		systray.AddSeparator()
 		for _, item := range []struct{ label, action string }{{"Restart Web UI", "restart-web"}, {"Restart", "restart"}, {"Shutdown", "shutdown"}} {

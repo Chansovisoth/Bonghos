@@ -179,6 +179,7 @@ type Config struct {
 	SessionIdleMinutes   int
 	FreeSpaceReserveMB   int64
 	LogLevel             string
+	UpdateChannel        string
 }
 
 func Default() *Config {
@@ -289,6 +290,11 @@ func Load(home string) (*Config, error) {
 			}
 		case "log_level":
 			c.LogLevel = v
+		case "update_channel":
+			if v != "stable" && v != "prerelease" {
+				return nil, errors.New("update_channel must be \"stable\" or \"prerelease\"")
+			}
+			c.UpdateChannel = v
 		}
 	}
 	lanIP, _ := netip.ParseAddr(c.LANBindAddress)
@@ -348,6 +354,9 @@ func Save(home string, c *Config) error {
 	b.WriteString("[monitoring]\n")
 	fmt.Fprintf(&b, "metrics_interval_seconds = %d\n", c.MetricsIntervalSec)
 	fmt.Fprintf(&b, "metrics_retention_days = %d\n\n", c.MetricsRetentionDays)
+	if c.UpdateChannel != "" {
+		fmt.Fprintf(&b, "[updates]\nupdate_channel = %q\n\n", c.UpdateChannel)
+	}
 	b.WriteString("[logging]\n")
 	fmt.Fprintf(&b, "log_level = %q\n", c.LogLevel)
 	return AtomicWrite(filepath.Join(home, FileConfig), []byte(b.String()), 0o600)

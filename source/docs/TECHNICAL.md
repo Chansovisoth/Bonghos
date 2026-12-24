@@ -36,6 +36,8 @@ This section applies to builds from this checkout. The installer adds `~/.local/
 | --- | --- |
 | Update from the installation’s Git checkout | `bonghos update` |
 | Use another clean tracking checkout | `bonghos update --source /path/to/installer` |
+| Check the release channel without updating | `bonghos update --check` |
+| Switch update channel (sticky) | `bonghos update --prerelease` / `bonghos update --stable` |
 | Use the folder containing a standalone binary | `./bonghos --portable serve` |
 | Start the installed user service | `bonghos` or `bonghos web start` |
 | Run in a terminal without systemd | `bonghos serve` |
@@ -105,3 +107,14 @@ Set these optional values under [web] in system/config/bonghos.toml and restart 
 Keep the public Host header intact and enforce HTTPS at the edge. The public hostname receives Secure cookies and supplies the expected Turnstile hostname. Direct access on a different local hostname still works. Trust only exact, comma-separated proxy peer addresses. Trusting loopback also trusts other local processes. Leave both proxy fields empty unless your proxy replaces the client header or appends the actual peer to X-Forwarded-For. For the latter, set client_ip_header to "X-Forwarded-For".
 
 An idle timeout of zero preserves the default session lifetime. Authenticated HTTP requests, including automatic refreshes, count as activity. Receiving console output alone does not extend a session. Use a fresh authenticator code for each sign-in or sensitive action. Previously issued recovery codes still work until used or replaced.
+
+## Planned: check for updates in the WebUI
+
+TODO (not implemented): add an Owner-only "Check for updates" control in
+Settings that reuses the CLI channel logic — show current version, stored
+`update_channel`, available target and prerelease warning, allow switching
+channel, and require explicit confirmation before applying. Applying from the
+WebUI must keep the signed-manifest verification, running-games confirmation,
+audit event and rollback behaviour of the CLI/tray updater, and must stay
+disabled in monitoring mode. Until then, use `bonghos update --check` or the
+Windows tray.

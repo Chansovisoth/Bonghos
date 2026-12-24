@@ -2,11 +2,11 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Chansovisoth/Bonghos/internal/app"
@@ -15,18 +15,32 @@ import (
 func defaultHome() string                                           { return "" }
 func platformCommand(home, cmd string, args []string) (bool, error) { return false, nil }
 func cmdUpdate(home string, args []string) error {
-	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	source := fs.String("source", "", "Source checkout")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	opts, err := parseUpdateArgs(args, true)
+	if err != nil || opts.help {
 		return err
 	}
-	if fs.NArg() != 0 {
-		return errors.New("usage: bonghos update [--source DIR]")
+	channel, err := resolveUpdateChannel(home, opts)
+	if err != nil {
+		return err
 	}
-	checkout := *source
+	current := "v" + strings.TrimPrefix(version, "v")
+	if opts.check {
+		list, err := fetchReleases()
+		if err != nil {
+			return err
+		}
+		release, found := selectUpdateRelease(list, current, channel, func(string) string {
+			return "bonghos-linux-" + runtime.GOARCH
+		})
+		if !found {
+			fmt.Printf("No newer release is available for Bonghos %s on the %s channel.\n", current, channel)
+			return nil
+		}
+		fmt.Println(updateSummary(current, release, channel, opts.channel != ""))
+		fmt.Println("Run bonghos update to update from your source checkout.")
+		return nil
+	}
+	checkout := opts.source
 	if checkout == "" {
 		data, err := os.ReadFile(filepath.Join(home, "system", "config", "installer.path"))
 		if err != nil {
@@ -40,7 +54,7 @@ func cmdUpdate(home string, args []string) error {
 			checkout = filepath.Join(home, checkout)
 		}
 	}
-	checkout, err := filepath.Abs(checkout)
+	checkout, err = filepath.Abs(checkout)
 	if err != nil {
 		return err
 	}
@@ -57,7 +71,26 @@ func cmdUpdate(home string, args []string) error {
 	if err != nil || len(output) > 0 {
 		return errors.New("update requires a clean Git checkout")
 	}
-	cmd := exec.Command("bash", script, "--update", "--pull", "--home", home)
+	fmt.Printf("Current: %s\nChannel: %s\nSource: %s (Linux updates follow this checkout, not release assets)\n", current, channel, checkout)
+	if opts.channel == "prerelease" {
+		fmt.Println("This switches you to the prerelease channel. Switch back with: bonghos update --stable")
+	}
+	if !opts.yes {
+		if !stdinInteractive() {
+			return errors.New("update needs confirmation; rerun with --yes in a non-interactive session")
+		}
+		fmt.Print("Update? [y/N] ")
+		if !strings.EqualFold(readLine(), "y") {
+			fmt.Println("Update cancelled; nothing was changed.")
+			return nil
+		}
+	}
+	if opts.channel != "" {
+		if err := persistUpdateChannel(home, channel); err != nil {
+			return err
+		}
+	}
+	cmd := exec.Command("bash", script, "--update", "--pull", "--yes", "--home", home)
 	cmd.Dir = checkout
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
