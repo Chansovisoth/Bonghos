@@ -989,9 +989,8 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .about-columns > .about-group:nth-child(n+3){ border-top: 1px solid var(--border)}
 .about-columns > .about-group:last-child:nth-child(odd){ grid-column: 1 / -1; border-inline-end: 0}
 .about-group h3{ margin: 0 0 var(--space-2); color: var(--muted); font-size: 0.72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase}
-.about-facts{ display: grid; margin: 0}
+.about-facts{ display: grid; gap: 2px; margin: 0}
 .about-fact{ position: relative; display: grid; grid-template-columns: 9rem minmax(0, 1fr); align-items: center; column-gap: var(--space-3); min-width: 0; min-height: 34px; padding-block: var(--space-1); font-size: 0.84rem}
-.about-fact + .about-fact{ border-top: 1px solid color-mix(in oklch, var(--border) 55%, transparent)}
 .about-fact dt{ color: var(--muted)}
 .about-fact dd{ margin: 0; min-width: 0; overflow-wrap: anywhere}
 .about-fact:has(.about-copy){ padding-inline-end: var(--space-7)}
