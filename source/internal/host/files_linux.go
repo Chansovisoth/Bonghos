@@ -64,8 +64,9 @@ func Listen(path string) (net.Listener, error) { return net.Listen("unix", path)
 func Dial(path string, timeout time.Duration) (net.Conn, error) {
 	return net.DialTimeout("unix", path, timeout)
 }
-func ServiceAccess(home string) string         { return "" }
-func PrivateDir(path, serviceSID string) error { return os.Chmod(path, 0700) }
+func ServiceAccess(home string) string          { return "" }
+func PrivateDir(path, serviceSID string) error  { return os.Chmod(path, 0700) }
+func BroadAccess(path string) ([]string, error) { return nil, nil }
 
 func TryShared(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) }
 

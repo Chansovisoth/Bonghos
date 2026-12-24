@@ -124,6 +124,16 @@ func InitHome(home string) error {
 	private := []string{DirConfig, DirData, DirRuntime}
 	if runtime.GOOS == "windows" {
 		private = []string{DirSystem, DirServers, DirConfig, DirData, DirRuntime, DirTemp}
+		// Tighten the home root too, unless the user pointed Bonghos at
+		// their profile or a drive root, where rewriting the ACL would
+		// affect far more than Bonghos.
+		if userHome, err := os.UserHomeDir(); err != nil ||
+			(!strings.EqualFold(filepath.Clean(home), filepath.Clean(userHome)) &&
+				filepath.Clean(home) != filepath.VolumeName(home)+`\`) {
+			if err := host.PrivateDir(home, serviceSID); err != nil {
+				return err
+			}
+		}
 	}
 	for _, d := range private {
 		if err := host.PrivateDir(filepath.Join(home, d), serviceSID); err != nil {

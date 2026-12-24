@@ -99,9 +99,22 @@ func Doctor(home string, repair bool) (*Report, error) {
 			r.add("dir:"+d, StatusOK, "")
 		}
 	}
+	broadBefore, _ := host.BroadAccess(home)
 	if repair {
 		if err := config.InitHome(home); err != nil {
 			r.add("init", StatusError, err.Error())
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if broad, err := host.BroadAccess(home); err != nil {
+			r.add("acl:home", StatusWarning, "could not read home ACL: "+err.Error())
+		} else if len(broad) > 0 {
+			r.add("acl:home", StatusWarning, "home grants access to "+strings.Join(broad, ", ")+
+				"; other local accounts may read server files and secrets — run: bonghos doctor --repair")
+		} else if repair && len(broadBefore) > 0 {
+			r.add("acl:home", StatusFixed, "removed access for "+strings.Join(broadBefore, ", "))
+		} else {
+			r.add("acl:home", StatusOK, "")
 		}
 	}
 
