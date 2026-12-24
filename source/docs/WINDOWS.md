@@ -34,6 +34,8 @@ For automatic startup, stop the games and panel, then run `.\bonghos.exe service
 | Hytale | Use Java 25, `Server\HytaleServer.jar` and `Assets.zip`. Complete Hytale authorization when prompted. |
 | Terraria | Use the Windows package with `TerrariaServer.exe`. Keep worlds and settings inside the server folder. The staged server is 32-bit and needs the runtimes below on a clean Windows install. |
 
+Bonghos finds JDKs on `PATH`, in `JAVA_HOME`, in the registry entries JDK installers write, and in the usual install folders (Program Files and per-user program folders for Adoptium, Microsoft, Oracle, Zulu, Corretto and others, plus IDE-managed `.jdks`, Scoop, and the Minecraft launcher runtime). If none of those apply, extract a JDK into a `java` folder inside the Bonghos data folder, for example `D:\Bonghos\java\jdk-25\bin\java.exe`; it is discovered from there without changing `PATH` or `JAVA_HOME`. For the Windows service, grant `NT SERVICE\Bonghos` read and execute access to that folder as well.
+
 ### Terraria runtime prerequisites (clean Windows)
 
 Verified 2026-12-24 on a clean Windows Server 2025 guest with Terraria 1.4.6.2. Without these, the server fails with missing `msvcr100.dll`, `msvcp100.dll`, `d3dx9_41.dll`, `X3DAudio1_7.dll`, then a missing `Microsoft.Xna.Framework` 4.0.0.0 assembly, and may sit behind a native error dialog while Bonghos reports it as already running. Install, in order:

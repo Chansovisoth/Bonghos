@@ -533,42 +533,121 @@ type JavaInstall struct {
 	Version string `json:"version"` // e.g. "21"
 }
 
-// DiscoverJava finds installed Java executables from PATH and common
-// locations, deduplicated by resolved path.
+// DiscoverJava finds installed Java executables from PATH, JAVA_HOME, the
+// Windows registry, common install locations and Bonghos' managed java
+// folder, deduplicated by resolved path. A fresh Windows install often has
+// a JDK in none of PATH or JAVA_HOME (per-user installer, IDE-managed,
+// Minecraft launcher runtime), and Hytale needs Java 25 specifically, so
+// discovery has to look where installers actually put JDKs. Server folders
+// are never searched: project files must not authorize executables.
 func DiscoverJava() []JavaInstall {
+	return discoverJava(runtime.GOOS, os.Getenv, registryJavaHomes())
+}
+
+func discoverJava(goos string, getenv func(string) string, registryHomes []string) []JavaInstall {
 	seen := map[string]bool{}
 	var out []JavaInstall
 	add := func(p string) {
-		java, ok := javaInstallAt(p)
+		java, ok := javaInstallAt(p, goos)
 		if !ok || seen[java.Path] {
 			return
 		}
 		seen[java.Path] = true
 		out = append(out, java)
 	}
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+	name := javaNameFor(goos)
+	separator := ":"
+	if goos == "windows" {
+		separator = ";"
+	}
+	for _, dir := range strings.Split(getenv("PATH"), separator) {
 		if filepath.IsAbs(dir) {
-			add(filepath.Join(dir, javaName()))
+			add(filepath.Join(dir, name))
 		}
 	}
-	patterns := []string{"/usr/lib/jvm/*/bin/java", "/opt/java/*/bin/java", "/opt/jdk*/bin/java"}
-	if runtime.GOOS == "windows" {
-		patterns = nil
-		if home := os.Getenv("JAVA_HOME"); filepath.IsAbs(home) {
-			add(filepath.Join(home, "bin", "java.exe"))
-		}
-		for _, vendor := range []string{"Eclipse Adoptium", "Microsoft", "Java", "Zulu", "Amazon Corretto"} {
-			patterns = append(patterns, filepath.Join(os.Getenv("ProgramFiles"), vendor, "*", "bin", "java.exe"))
+	// JAVA_HOME and registry entries name a JDK home, occasionally its bin.
+	for _, home := range append([]string{getenv("JAVA_HOME")}, registryHomes...) {
+		if filepath.IsAbs(home) {
+			add(filepath.Join(home, "bin", name))
+			add(filepath.Join(home, name))
 		}
 	}
-	for _, glob := range patterns {
+	for _, glob := range javaSearchPatterns(goos, getenv) {
 		matches, _ := filepath.Glob(glob)
+		sort.Strings(matches)
 		for _, m := range matches {
 			add(m)
 		}
 	}
 	return out
 }
+
+// javaVendors are the folder names JDK installers create under Program
+// Files and per-user program folders.
+var javaVendors = []string{
+	"Eclipse Adoptium", "Eclipse Foundation", "Microsoft", "Java", "Oracle",
+	"Zulu", "Azul", "Amazon Corretto", "BellSoft", "Liberica", "Temurin",
+	"OpenJDK", "SapMachine", "Dragonwell", "GraalVM",
+}
+
+func javaSearchPatterns(goos string, getenv func(string) string) []string {
+	name := javaNameFor(goos)
+	var patterns []string
+	add := func(parts ...string) {
+		if filepath.IsAbs(parts[0]) {
+			patterns = append(patterns, filepath.Join(parts...))
+		}
+	}
+	// The managed folder: extract a JDK into java (or system/java) inside
+	// the Bonghos home and it is discovered without PATH or JAVA_HOME.
+	if home := getenv("BONGHOS_HOME"); home != "" {
+		for _, managed := range []string{"java", filepath.Join("system", "java")} {
+			add(home, managed, "*", "bin", name)
+			add(home, managed, "bin", name)
+		}
+	}
+	if goos == "windows" {
+		roots := []string{
+			getenv("ProgramFiles"), getenv("ProgramFiles(x86)"),
+			filepath.Join(getenv("LOCALAPPDATA"), "Programs"),
+			getenv("LOCALAPPDATA"), getenv("ProgramData"),
+		}
+		for _, root := range roots {
+			for _, vendor := range javaVendors {
+				add(root, vendor, "*", "bin", name)
+			}
+		}
+		if profile := getenv("USERPROFILE"); profile != "" {
+			// IntelliJ IDEA and other JetBrains IDEs, Scoop, SDKMAN, jabba.
+			add(profile, ".jdks", "*", "bin", name)
+			add(profile, "scoop", "apps", "*", "current", "bin", name)
+			add(profile, ".sdkman", "candidates", "java", "*", "bin", name)
+			add(profile, ".jabba", "jdk", "*", "bin", name)
+		}
+		if appData := getenv("APPDATA"); appData != "" {
+			// The Minecraft launcher's bundled runtime.
+			add(appData, ".minecraft", "runtime", "*", "*", "*", "bin", name)
+			add(appData, ".minecraft", "runtime", "*", "*", "bin", name)
+		}
+		if local := getenv("LOCALAPPDATA"); local != "" {
+			// The Microsoft Store Minecraft launcher keeps its runtime here.
+			add(local, "Packages", "*", "LocalCache", "Local", "runtime", "*", "*", "*", "bin", name)
+		}
+		return patterns
+	}
+	patterns = append(patterns,
+		"/usr/lib/jvm/*/bin/java", "/opt/java/*/bin/java", "/opt/jdk*/bin/java")
+	if home := getenv("HOME"); home != "" {
+		add(home, ".jdks", "*", "bin", name)
+		add(home, ".sdkman", "candidates", "java", "*", "bin", name)
+		add(home, ".jabba", "jdk", "*", "bin", name)
+	}
+	return patterns
+}
+
+var reJavaFolderVersion = regexp.MustCompile(
+	`(?i)(?:jdk|jre|java|openjdk|temurin|zulu|corretto|liberica|sapmachine|dragonwell|graalvm)[-_ ]?(\d+)(?:\.(\d+))?`)
+var reJavaVersionFolder = regexp.MustCompile(`^(\d+)(?:\.\d+)*$`)
 
 func javaVersionOf(bin string) string {
 	// Read version from the release file next to bin/java (fast, no exec).
@@ -592,12 +671,34 @@ func javaVersionOf(bin string) string {
 			}
 		}
 	}
+	// JRE images and some installers ship no release file. The folder
+	// name (jdk-25.0.5.1+2-jre, temurin-25-jdk, zulu-21) still names the
+	// major version; without it a Java 25 runtime looks unusable to
+	// version-specific selection such as Hytale's.
+	dir := filepath.Dir(filepath.Dir(bin))
+	for range 3 {
+		base := filepath.Base(dir)
+		if m := reJavaFolderVersion.FindStringSubmatch(base); m != nil {
+			if m[1] == "1" && m[2] != "" { // jdk1.8 style
+				return m[2]
+			}
+			return m[1]
+		}
+		if m := reJavaVersionFolder.FindStringSubmatch(base); m != nil {
+			return m[1]
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
 	return "unknown"
 }
 
 // javaInstallAt reads a host-discovered JDK's version without running it.
-func javaInstallAt(path string) (JavaInstall, bool) {
-	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Base(path), javaName()) {
+func javaInstallAt(path, goos string) (JavaInstall, bool) {
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Base(path), javaNameFor(goos)) {
 		return JavaInstall{}, false
 	}
 	resolved, err := filepath.EvalSymlinks(path)
@@ -605,11 +706,14 @@ func javaInstallAt(path string) (JavaInstall, bool) {
 		return JavaInstall{}, false
 	}
 	info, err := os.Stat(resolved)
-	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+	if err != nil || !info.Mode().IsRegular() || goos != "windows" && info.Mode()&0o111 == 0 {
 		return JavaInstall{}, false
 	}
 	return JavaInstall{Path: resolved, Version: javaVersionOf(resolved)}, true
 }
+
+const javaInstallHint = "install a JDK, put java on PATH, set JAVA_HOME, " +
+	"or extract a JDK into the java folder inside the Bonghos home"
 
 // ResolveJava accepts only host-discovered installations, even for a saved
 // absolute path. Project metadata must never expand the set of executables.
@@ -621,7 +725,7 @@ func ResolveJava(selection string) (string, error) {
 			return installs[0].Path, nil
 		}
 		if len(installs) == 0 {
-			return "", fmt.Errorf("no Java installation found; install a JDK (with java on PATH)")
+			return "", fmt.Errorf("no Java installation found; %s", javaInstallHint)
 		}
 		// prefer the newest version when unambiguous ordering exists
 		best := installs[0]
@@ -645,7 +749,15 @@ func ResolveJava(selection string) (string, error) {
 				return j.Path, nil
 			}
 		}
-		return "", fmt.Errorf("Java %s not found; installed: %v", want, installs)
+		installed := "none"
+		if len(installs) > 0 {
+			versions := make([]string, len(installs))
+			for i, j := range installs {
+				versions[i] = j.Version + " (" + j.Path + ")"
+			}
+			installed = strings.Join(versions, ", ")
+		}
+		return "", fmt.Errorf("Java %s not found (installed: %s); %s", want, installed, javaInstallHint)
 	default:
 		if filepath.IsAbs(selection) {
 			if resolved, err := filepath.EvalSymlinks(selection); err == nil {
@@ -669,8 +781,8 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-func javaName() string {
-	if runtime.GOOS == "windows" {
+func javaNameFor(goos string) string {
+	if goos == "windows" {
 		return "java.exe"
 	}
 	return "java"

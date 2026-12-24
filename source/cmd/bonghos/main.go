@@ -85,6 +85,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
+	// Publish the resolved home so Java discovery finds a JDK extracted
+	// into the managed java folder even when --home or --portable chose
+	// the home. Game processes get a scrubbed environment, so this does
+	// not leak to them.
+	_ = os.Setenv("BONGHOS_HOME", home)
 	cmd, args := commandAndArgs(flag.Args())
 	if handled, platformErr := platformCommand(home, cmd, args); handled {
 		if platformErr != nil {
