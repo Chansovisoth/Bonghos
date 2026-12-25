@@ -202,6 +202,7 @@ func (a *App) routes() http.Handler {
 	a.serverRoute(mux, "POST", "/api/files/upload", "files/upload", authorization.PermFilesManage, a.handleFileUpload)
 	a.serverRoute(mux, "GET", "/api/files/download", "files/download", authorization.PermFilesManage, a.handleFileDownload)
 	a.serverRoute(mux, "GET", "/api/files/preview", "files/preview", authorization.PermFilesManage, a.handleFilePreview)
+	a.serverRoute(mux, "GET", "/api/files/binary", "files/binary", authorization.PermFilesManage, a.handleFileBinary)
 
 	// --- configuration ------------------------------------------------------
 	a.serverRoute(mux, "GET", "/api/configuration", "configuration", authorization.PermConfigManage, a.handleConfigGet)

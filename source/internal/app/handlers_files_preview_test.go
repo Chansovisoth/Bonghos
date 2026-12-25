@@ -95,3 +95,66 @@ func TestFilePreviewServesImageInline(t *testing.T) {
 		t.Fatalf("text preview: %d", status)
 	}
 }
+
+// Binary files (.dll and friends) open as a bounded hex dump with metadata,
+// never as text; non-binary extensions are rejected.
+func TestFileBinaryServesHexMetadata(t *testing.T) {
+	env := newTestEnv(t)
+	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	c := env.newClient()
+	c.mustLogin("owner", "correct horse battery", secret)
+	inst := createScopedFixture(t, env.app, "terraria-world")
+	if err := env.app.Instances.SetActive(inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	dir := inst.AbsoluteDir(env.app.Home)
+	dll := append([]byte("MZ"), make([]byte, maxBinaryPreviewBytes+512)...)
+	if err := os.WriteFile(filepath.Join(dir, "plugin.dll"), dll, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{
+		"/api/files/binary?path=plugin.dll",
+		fmt.Sprintf("/api/servers/%d/files/binary?path=plugin.dll", inst.ID),
+	} {
+		status, body := c.do(http.MethodGet, url, nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("%s: %d %q", url, status, body)
+		}
+		for _, want := range []string{
+			`"format":"Windows PE executable/library"`,
+			fmt.Sprintf(`"size":%d`, len(dll)),
+			fmt.Sprintf(`"shown":%d`, maxBinaryPreviewBytes),
+			`"truncated":true`,
+			`"data":"TVo`, // base64 prefix of "MZ"
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s: body missing %q", url, want)
+			}
+		}
+	}
+	// Format detection by magic bytes, not just extension.
+	for name, head := range map[string][]byte{
+		"lib.so":       {0x7f, 'E', 'L', 'F', 2},
+		"mod.jar":      {'P', 'K', 0x03, 0x04},
+		"Main.class":   {0xca, 0xfe, 0xba, 0xbe},
+		"world.sqlite": []byte("SQLite format 3\x00"),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), head, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		status, body := c.do(http.MethodGet, "/api/files/binary?path="+name, nil, nil)
+		if status != http.StatusOK || !strings.Contains(body, `"truncated":false`) {
+			t.Fatalf("%s: %d %q", name, status, body)
+		}
+	}
+	// Text and media files are not hex-viewable.
+	for _, name := range []string{"same.txt", "screenshot.png", "song.mp3"} {
+		if status, _ := c.do(http.MethodGet, "/api/files/binary?path="+name, nil, nil); status != http.StatusBadRequest {
+			t.Fatalf("%s binary: %d", name, status)
+		}
+	}
+	// Path escapes stay jailed.
+	if status, _ := c.do(http.MethodGet, "/api/files/binary?path=../plugin.dll", nil, nil); status == http.StatusOK {
+		t.Fatalf("escape binary: %d", status)
+	}
+}

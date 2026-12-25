@@ -4798,11 +4798,15 @@ const FILE_ICON_GROUPS = [
   ["command-linear", new Set(["bat", "cmd", "mcfunction", "ps1", "sh", "zsh"])],
   ["settings-linear", new Set(["cfg", "conf", "config", "ini", "json", "properties", "toml", "yaml", "yml"])],
   ["code-file-linear", new Set(["c", "cc", "cpp", "cs", "css", "go", "h", "hpp", "htm", "html", "java", "js", "jsx", "kt", "kts", "less", "lua", "php", "py", "rb", "rs", "sass", "scss", "sql", "ts", "tsx", "xml"])],
+  ["code-file-linear", new Set(["a", "bin", "class", "dll", "dylib", "exe", "lib", "o", "obj", "pak", "pdb", "so", "wad", "zst"])],
 ];
 
 const FILE_IMAGE_PREVIEW_EXTENSIONS = new Set(["avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "webp"]);
 const FILE_AUDIO_PREVIEW_EXTENSIONS = new Set(["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav"]);
 const FILE_VIDEO_PREVIEW_EXTENSIONS = new Set(["m4v", "mov", "mp4", "ogv", "webm"]);
+// Binaries open as a bounded hex dump, never as text. Keep in sync with
+// binaryPreviewExtensions in source/internal/app/handlers_manage.go.
+const FILE_BINARY_PREVIEW_EXTENSIONS = new Set(["7z", "a", "bin", "bz2", "class", "dat", "db", "dll", "dylib", "ear", "exe", "gz", "jar", "lib", "mca", "mcr", "nbt", "o", "obj", "pak", "pdb", "rar", "so", "sqlite", "sqlite3", "tar", "tgz", "wad", "war", "xz", "zip", "zst"]);
 
 function fileExtension(path) {
   const name = String(path || "").toLowerCase().split("/").pop() || "";
@@ -4816,6 +4820,7 @@ function filePreviewKind(path) {
   if (FILE_IMAGE_PREVIEW_EXTENSIONS.has(extension)) return "image";
   if (FILE_AUDIO_PREVIEW_EXTENSIONS.has(extension)) return "audio";
   if (FILE_VIDEO_PREVIEW_EXTENSIONS.has(extension)) return "video";
+  if (FILE_BINARY_PREVIEW_EXTENSIONS.has(extension)) return "binary";
   return "";
 }
 
@@ -5390,6 +5395,7 @@ function fileActions(main, path, entry, writable = true) {
 
 function openFile(main, rel, returnTo = null) {
   const kind = filePreviewKind(rel);
+  if (kind === "binary") return openFileBinaryPreview(main, rel, returnTo);
   if (kind) {
     main.fileOpenRequest = null;
     main.fileDirectoryRequest = null;
@@ -5437,6 +5443,61 @@ function openFileMediaPreview(main, rel, returnTo = null, kind = "image") {
       el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("arrow-left-linear"), "Back"),
       el("a", { class: "btn", href: download, download: rel.split("/").pop() || "file" }, solarIcon("download-linear"), "Download")),
     el("div", { class: `file-image-viewer file-media-viewer-${kind}` }, media, error));
+}
+
+async function openFileBinaryPreview(main, rel, returnTo = null) {
+  const request = {};
+  main.fileOpenRequest = request;
+  const isCurrent = () => main.isConnected && main.fileOpenRequest === request;
+  const binaryRequest = filePathEndpoint("/files/binary", rel);
+  let data;
+  try { data = await api(binaryRequest.url); }
+  catch (e) {
+    if (isCurrent()) {
+      main.fileOpenRequest = null;
+      toast(e.message, "err");
+    }
+    return;
+  }
+  if (!isCurrent()) return;
+  main.fileOpenRequest = null;
+  main.fileDirectoryRequest = null;
+  const back = () => fileViewerBack(main, returnTo);
+  fileEscapeAction = back;
+  const bytes = Uint8Array.from(atob(data.data || ""), (ch) => ch.charCodeAt(0));
+  const rows = [];
+  for (let offset = 0; offset < bytes.length; offset += 16) {
+    const chunk = bytes.subarray(offset, offset + 16);
+    const hex = [...chunk].map((b) => b.toString(16).padStart(2, "0")).join(" ");
+    const ascii = [...chunk].map((b) => (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : "·")).join("");
+    rows.push(el("span", { class: "file-binary-row" },
+      el("span", { class: "file-binary-offset" }, offset.toString(16).padStart(8, "0")),
+      el("span", { class: "file-binary-hex" }, hex.padEnd(47, " ")),
+      el("span", { class: "file-binary-ascii" }, ascii)));
+  }
+  const fact = (label, value) => el("div", { class: "file-binary-fact" },
+    el("span", { class: "muted" }, label), el("strong", {}, value));
+  main.innerHTML = "";
+  main.append(
+    el("div", { class: "toolbar file-viewer-toolbar" },
+      el("h1", { class: "mono", style: "font-size:1rem" }, rel),
+      el("span", { class: "tag" }, "Binary"),
+      el("div", { class: "spacer" }),
+      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("arrow-left-linear"), "Back"),
+      el("a", { class: "btn", href: "/api" + filePathEndpoint("/files/download", rel).url, download: rel.split("/").pop() || "file" }, solarIcon("download-linear"), "Download")),
+    el("div", { class: "card file-binary-card" },
+      el("div", { class: "file-binary-facts" },
+        fact("Format", data.format || "Binary file"),
+        fact("Size", fmtBytes(data.size)),
+        fact("Modified", fmtTime(data.modified)),
+        fact("Showing", data.truncated
+          ? `First ${fmtBytes(data.shown)} of ${fmtBytes(data.size)}`
+          : `All ${fmtBytes(data.shown)}`)),
+      el("p", { class: "muted file-binary-note" },
+        "Read-only hex view. Binary files cannot be edited as text; download the file to work with the full contents."),
+      bytes.length
+        ? el("pre", { class: "file-binary-dump", "aria-label": `Hex dump of ${rel}`, tabindex: "0" }, rows)
+        : el("p", { class: "muted" }, "This file is empty.")));
 }
 
 async function openFileEditor(main, rel, returnTo = null) {
@@ -7107,14 +7168,8 @@ async function pageBackups(main) {
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Delete"),
         el("p", { class: "muted" }, "Permanently removes an unprotected backup.")));
-  const tipsToggle = el("button", {
-    class: "btn ghost small", type: "button", "aria-controls": "backup-action-tips", "aria-expanded": "false",
-    onclick: (event) => {
-      const showing = !backupTips.classList.toggle("hidden");
-      event.currentTarget.setAttribute("aria-expanded", String(showing));
-      event.currentTarget.textContent = showing ? "Hide tips" : "Show tips";
-    },
-  }, "Show tips");
+  const tipsToggle = dividerToggle("Show tips", "Hide tips", "backup-action-tips",
+    () => !backupTips.classList.toggle("hidden"));
   const progressHost = el("div", { id: "backup-progress", "aria-label": "Backups in progress" });
   main.append(
     pageHeader("Backups", scopedServer && !serverGameType(scopedServer).startsWith("minecraft-java-")
@@ -7132,6 +7187,26 @@ async function pageBackups(main) {
   draw();
   if (!DEMO_MODE) pollBackupProgress(progressHost);
 }
+
+
+// Divider toggle matching the Bots modal Show more/less pattern:
+// ---- Label ⌄ ---- full width, muted, chevron flips when open.
+function dividerToggle(showLabel, hideLabel, controls, onToggle) {
+  const label = el("span", {}, showLabel);
+  const button = el("button", {
+    class: "bot-more-toggle", type: "button",
+    "aria-controls": controls, "aria-expanded": "false",
+    onclick: () => {
+      const showing = onToggle();
+      button.setAttribute("aria-expanded", String(showing));
+      label.textContent = showing ? hideLabel : showLabel;
+      button.replaceChildren(label,
+        solarIcon(showing ? "alt-arrow-up-linear" : "alt-arrow-down-linear", "bot-more-icon"));
+    },
+  }, label, solarIcon("alt-arrow-down-linear", "bot-more-icon"));
+  return button;
+}
+
 
 function backupActionIcon(name) {
   if (name !== "file-magnifying-glass") return solarIcon(name);
@@ -12176,18 +12251,8 @@ async function pageSecurity(main) {
     securitySectionHead("Account protection", "Protections for your sign-in and current session."),
     el("div", { class: "card security-posture-card" },
       el("div", { class: "security-posture-list" }, protectionItems)));
-  const protectionToggle = el("button", {
-    class: "btn ghost small security-yapping-toggle",
-    type: "button",
-    "aria-controls": "account-protection-details",
-    "aria-expanded": "false",
-    onclick: (event) => {
-      const button = event.currentTarget;
-      const showing = protectionSection.classList.toggle("hidden") === false;
-      button.setAttribute("aria-expanded", String(showing));
-      button.textContent = showing ? "Hide yapping" : "Show yapping";
-    },
-  }, "Show yapping");
+  const protectionToggle = dividerToggle("Show yapping", "Hide yapping", "account-protection-details",
+    () => protectionSection.classList.toggle("hidden") === false);
   main.innerHTML = "";
   main.append(
     pageHeader("Security", "Manage your sign-in methods and review the protections around your account."),
