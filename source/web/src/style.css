@@ -711,6 +711,10 @@ tr:hover td{ background: var(--surface-2)}
 .file-location-bar{ min-height: 30px; display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3)}
 .breadcrumb{ min-width: 0; display: flex; flex: 1 1 auto; gap: var(--space-2); align-items: center; flex-wrap: wrap; font-size: 0.84rem}
 .breadcrumb span{ color: var(--accent); cursor: pointer; font-family: var(--font-mono)}
+.breadcrumb .breadcrumb-copy{ display: inline-flex; align-items: center; color: var(--muted); line-height: 0}
+.breadcrumb .breadcrumb-copy:hover, .breadcrumb .breadcrumb-copy:focus-visible{ color: var(--accent)}
+.breadcrumb .breadcrumb-copy:focus-visible{ outline: 2px solid var(--accent); outline-offset: 3px}
+.breadcrumb .breadcrumb-copy .icon{ width: 15px; height: 15px}
 .file-active-project-button{ flex: 0 0 auto}
 .file-select-create-group{ display: flex; align-self: stretch; gap: var(--space-2)}
 .file-create-menu{ display: flex; align-self: stretch}

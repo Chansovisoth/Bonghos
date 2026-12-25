@@ -4939,6 +4939,18 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     const p = acc;
     crumbs.append(" / ", el("span", { onclick: () => pageFiles(main, p, fileBrowseRoot) }, part));
   }
+  const breadcrumbPath = [fileBrowseRoot === "servers" ? "servers" : projectFolderName(currentFileProject()), path].filter(Boolean).join("/");
+  const copyBreadcrumb = () => copyText(breadcrumbPath, "Path copied");
+  crumbs.append(el("span", {
+    class: "breadcrumb-copy", role: "button", tabindex: "0",
+    title: "Copy path", "aria-label": `Copy path ${breadcrumbPath}`,
+    onclick: copyBreadcrumb,
+    onkeydown: (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      copyBreadcrumb();
+    },
+  }, solarIcon("copy-linear")));
   const locationBar = el("div", { class: "file-location-bar" },
     crumbs,
     activeProjectFilesButton(main, directoryRequest.scope));
