@@ -85,6 +85,35 @@ func (a *App) handleFileList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, entries)
 }
 
+// handleFilePath returns the actual filesystem path for a Files breadcrumb.
+// It sits behind the same files permission as every other file operation, so
+// host paths are never exposed to roles that cannot already browse files.
+func (a *App) handleFilePath(w http.ResponseWriter, r *http.Request) {
+	root := filepath.Join(a.Home, config.DirServers)
+	if r.URL.Query().Get("root") != "servers" {
+		fm, _, err := a.activeFiles(r)
+		if err != nil {
+			writeErr(w, 409, err)
+			return
+		}
+		root = fm.Root
+	}
+	rel := filepath.Clean(strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("path")), "/"))
+	if rel != "." && !filepath.IsLocal(rel) {
+		writeErr(w, 400, security.ErrPathEscape)
+		return
+	}
+	abs := root
+	if rel != "." {
+		abs = filepath.Join(root, rel)
+	}
+	if abs != root && !strings.HasPrefix(abs, root+string(filepath.Separator)) {
+		writeErr(w, 400, security.ErrPathEscape)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"path": abs})
+}
+
 func (a *App) handleFileRead(w http.ResponseWriter, r *http.Request) {
 	fm, _, err := a.activeFiles(r)
 	if err != nil {

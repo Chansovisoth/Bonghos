@@ -192,6 +192,7 @@ func (a *App) routes() http.Handler {
 
 	// --- files --------------------------------------------------------------
 	a.serverRoute(mux, "GET", "/api/files", "files", authorization.PermFilesManage, a.handleFileList)
+	a.serverRoute(mux, "GET", "/api/files/path", "files/path", authorization.PermFilesManage, a.handleFilePath)
 	a.serverRoute(mux, "GET", "/api/files/content", "files/content", authorization.PermFilesManage, a.handleFileRead)
 	a.serverRoute(mux, "POST", "/api/files/content", "files/content", authorization.PermFilesManage, a.handleFileWrite)
 	a.serverRoute(mux, "POST", "/api/files/mkdir", "files/mkdir", authorization.PermFilesManage, a.handleFileMkdir)

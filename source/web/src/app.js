@@ -4939,18 +4939,28 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     const p = acc;
     crumbs.append(" / ", el("span", { onclick: () => pageFiles(main, p, fileBrowseRoot) }, part));
   }
-  const breadcrumbPath = [fileBrowseRoot === "servers" ? "servers" : projectFolderName(currentFileProject()), path].filter(Boolean).join("/");
+  let breadcrumbPath = [fileBrowseRoot === "servers" ? "servers" : projectFolderName(currentFileProject()), path].filter(Boolean).join("/");
   const copyBreadcrumb = () => copyText(breadcrumbPath, "Path copied");
-  crumbs.append(el("span", {
+  const breadcrumbCopy = el("span", {
     class: "breadcrumb-copy", role: "button", tabindex: "0",
-    title: "Copy path", "aria-label": `Copy path ${breadcrumbPath}`,
+    title: breadcrumbPath, "aria-label": `Copy path ${breadcrumbPath}`,
     onclick: copyBreadcrumb,
     onkeydown: (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       copyBreadcrumb();
     },
-  }, solarIcon("copy-linear")));
+  }, solarIcon("copy-linear"));
+  crumbs.append(breadcrumbCopy);
+  // Replace the relative breadcrumb with the actual filesystem path for the
+  // tooltip and clipboard. The backend only serves this to files-permitted
+  // roles; on failure the relative path stays as the fallback.
+  api(filePathEndpoint("/files/path", path, scope).url).then((data) => {
+    if (!data?.path || !breadcrumbCopy.isConnected) return;
+    breadcrumbPath = data.path;
+    breadcrumbCopy.title = data.path;
+    breadcrumbCopy.setAttribute("aria-label", `Copy path ${data.path}`);
+  }).catch(() => {});
   const locationBar = el("div", { class: "file-location-bar" },
     crumbs,
     activeProjectFilesButton(main, directoryRequest.scope));
