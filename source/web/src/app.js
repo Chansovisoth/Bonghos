@@ -504,7 +504,7 @@ function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
   const restoreFocus = document.activeElement;
   const views = previous ? [] : [$("#app-view"), $("#login-view")].filter((view) => view && !view.inert);
   const close = () => modalStack.at(-1) === entry && closeActiveModal();
-  const confirmActions = actions.length === 2 && actions.some(([label]) => /^Cancel$/i.test(label));
+  const confirmActions = actions.length === 2 && actions.every(Array.isArray) && actions.some(([label]) => /^Cancel$/i.test(label));
   const orderedActions = confirmActions
     ? [...actions].sort(([a], [b]) => Number(!/^Cancel$/i.test(a)) - Number(!/^Cancel$/i.test(b)))
     : actions;
@@ -3632,7 +3632,10 @@ async function pageOverview(main) {
   eventsRequest.then((data) => {
     if (!isCurrent()) return;
     const events = data?.events || [];
-    if (events.length) activityContent.replaceWith(el("ul", { class: "timeline" }, ...events.map(eventRow)));
+    if (events.length) activityContent.replaceWith(el("div", { class: "table-wrap recent-activity-table", tabindex: "0", "aria-label": "Recent activity" },
+        el("table", {},
+          el("thead", {}, el("tr", {}, el("th", {}, "When"), el("th", {}, "Event"))),
+          el("tbody", {}, ...events.map(eventRow)))));
     else activityContent.textContent = data ? "Nothing recorded yet." : "Recent activity unavailable.";
   });
   playersRequest?.then((data) => {
@@ -3692,9 +3695,9 @@ function eventRow(e) {
   const message = e.detail && e.detail.diagnostic
     ? el("details", { class: "timeline-msg" }, el("summary", {}, e.message), diagnosticDetails(e))
     : el("span", { class: "timeline-msg" }, e.message || e.event);
-  return el("li", { class: "timeline-item sev-" + (e.severity || "info") },
-    el("span", { class: "timeline-time mono" }, fmtTime(e.occurred_at)),
-    message);
+  return el("tr", { class: "timeline-item sev-" + (e.severity || "info") },
+    el("td", { class: "timeline-time mono" }, fmtTime(e.occurred_at)),
+    el("td", {}, message));
 }
 
 function diagnosticDetails(e) {
@@ -11494,7 +11497,7 @@ async function pageUsers(main) {
   if (!main.isConnected || S.page !== "users") return;
   const invitationList = el("div", { class: "card account-management-list" });
   const invitations = el("section", { class: "flow-section", hidden: "", "aria-labelledby": "pending-invitations-title" },
-    el("h2", { id: "pending-invitations-title", class: "section-title" }, "Pending invitations"), invitationList);
+    el("h2", { id: "pending-invitations-title", class: "section-title" }, "Pending invites"), invitationList);
   const refreshInvitations = () => renderPendingInvitations(invitations, invitationList);
   main.innerHTML = "";
   const userRow = (u) => el("tr", {},
@@ -11543,7 +11546,7 @@ async function pageUsers(main) {
     ["role-viewer", "Viewer only"],
   ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
   main.append(
-    pageHeader("Users", "Accounts, roles, invitations, sessions, and final-Owner protection.", [
+    pageHeader("Users", "Accounts, roles, invites, sessions, and final-Owner protection.", [
       canManageUsers ? el("div", { class: "page-search-filter-controls" }, search, filter) : null,
       can("roles.manage") ? el("button", { class: "btn ghost", onclick: manageRolePermissions }, solarIcon("shield-keyhole-linear"), "Role permissions") : null,
       canManageUsers ? el("button", { class: "btn primary", onclick: () => inviteUser(refreshInvitations) }, "Invite user") : null,
@@ -11566,10 +11569,10 @@ async function renderPendingInvitations(section, list) {
         el("div", {}, el("strong", {}, capitalizeFirst(item.role)),
           el("div", { class: "muted" }, `Created by ${item.creator} · Expires ${fmtTime(item.expires_at)}`)),
         el("button", { class: "btn ghost small", type: "button", onclick: () =>
-          confirmModal("Revoke invitation", `Revoke this ${capitalizeFirst(item.role)} invitation?`, "Revoke", async () => {
+          confirmModal("Revoke invite", `Revoke this ${capitalizeFirst(item.role)} invite?`, "Revoke", async () => {
             await api(`/invitations/pending/${item.id}`, { method: "DELETE" });
             await renderPendingInvitations(section, list);
-            toast("Invitation revoked", "ok");
+            toast("Invite revoked", "ok");
           }) }, "Revoke")));
     list.replaceChildren(...rows);
     section.hidden = items.length === 0;
@@ -11656,7 +11659,7 @@ function inviteUser(onCreated) {
     ...availableRoles.map(([v, r]) => el("option", { value: v }, r)));
   modal("Invite user", [
     el("div", { class: "field-row" }, el("label", {}, "Role", role),
-      el("span", { class: "hint" }, "The invitation link is valid for 72 hours and works once. The new user sets their own password and authenticator during activation.")),
+      el("span", { class: "hint" }, "The invite link is valid for 72 hours and works once. The new user sets their own password and authenticator during activation.")),
   ], [
     ["Cancel", "ghost", (c) => c()],
     ["Create invite", "primary", async (c) => {
@@ -11665,7 +11668,7 @@ function inviteUser(onCreated) {
         c();
         void onCreated?.();
         const link = location.origin + d.activation_path;
-        modal("Invitation created", [
+        modal("Invite created", [
           el("p", {}, "Share this one-time link with the new user:"),
           el("input", { value: link, readonly: "", onclick: (e) => e.target.select() }),
           el("p", { class: "muted modal-control-note" }, "Expires " + fmtTime(d.expires_at) + "."),
@@ -13857,7 +13860,7 @@ async function invitationApi(path, opts = {}) {
   const response = await fetchWithCSRF("/api" + path, request);
   let data = null;
   try { data = await response.json(); } catch { /* empty response */ }
-  if (!response.ok) throw new Error(data?.error || response.statusText || "Invitation request failed.");
+  if (!response.ok) throw new Error(data?.error || response.statusText || "Invite request failed.");
   return data;
 }
 
@@ -14069,7 +14072,7 @@ async function activationFlow(token) {
       }
     } },
       authBrandLogo(),
-      el("p", { class: "muted activation-intro" }, `${DEMO_MODE ? "Demo invitation · " : ""}You are joining as ${info.role}.`),
+      el("p", { class: "muted activation-intro" }, `${DEMO_MODE ? "Demo invite · " : ""}You are joining as ${info.role}.`),
       accountStep,
       qrStep,
       verificationStep);
@@ -14107,8 +14110,8 @@ async function activationFlow(token) {
   } catch (e) {
     wrap.append(el("div", { class: "login-card" },
       authBrandLogo(),
-      el("h1", { class: "activation-title" }, "Invitation unavailable"),
-      el("p", { class: "error" }, e.message || "This invitation is invalid or expired.")));
+      el("h1", { class: "activation-title" }, "Invite unavailable"),
+      el("p", { class: "error" }, e.message || "This invite is invalid or expired.")));
   }
 }
 

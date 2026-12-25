@@ -1512,11 +1512,14 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .dropzone p{ margin: 0 0 var(--space-2)}
 .dropzone:hover, .dropzone.dragover{ border-color: var(--accent); color: var(--accent); background: color-mix(in oklch, var(--accent) 7%, transparent)}
 
-.timeline{ list-style: none; margin: 0; padding: 0; max-height: 360px; overflow-y: auto}
-.timeline-item{ display: grid; grid-template-columns: 155px minmax(0, 1fr); gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--border); align-items: baseline}
-.timeline-item:last-child{ border-bottom: none}
+.recent-activity-table{ max-height: 360px; overflow: auto}
+.recent-activity-table table{ min-width: 640px}
+.recent-activity-table th, .recent-activity-table td{ white-space: nowrap; vertical-align: baseline}
+.recent-activity-table th:first-child, .recent-activity-table td:first-child{ width: 155px}
+.recent-activity-table td{ padding-block: var(--space-2)}
+.recent-activity-table .diagnostic-detail{ white-space: normal; max-width: 560px}
 .timeline-time{ color: var(--muted); white-space: nowrap; font-size: 0.76rem}
-.timeline-msg{ min-width: 0; overflow-wrap: anywhere}
+.timeline-msg{ min-width: 0}
 .timeline-item.sev-warning .timeline-msg{ color: var(--warn)}
 .timeline-item.sev-error .timeline-msg{ color: var(--danger)}
 
@@ -1701,7 +1704,6 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   #toast-host{ right: var(--space-4); left: var(--space-4); width: auto}
   .console{ height: 360px; max-height: 48vh}
   .console-input{ flex-direction: column}
-  .timeline-item{ grid-template-columns: 1fr; gap: var(--space-1)}
   .performance-interval-control{ width: 100%}
   .performance-meter-grid{ grid-template-columns: 1fr}
   .performance-meter{ border-right: 0; border-bottom: 1px solid var(--border)}
