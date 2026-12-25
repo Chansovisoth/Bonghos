@@ -51,6 +51,9 @@ const INLINE_SOLAR_ICONS = {
   "filter-linear": {
     body: '<path fill="none" stroke="currentColor" stroke-width="1.5" d="M19 3H5c-1.414 0-2.121 0-2.56.412S2 4.488 2 5.815v.69c0 1.037 0 1.556.26 1.986s.733.698 1.682 1.232l2.913 1.64c.636.358.955.537 1.183.735c.474.411.766.895.898 1.49c.064.284.064.618.064 1.285v2.67c0 .909 0 1.364.252 1.718c.252.355.7.53 1.594.88c1.879.734 2.818 1.101 3.486.683S15 19.452 15 17.542v-2.67c0-.666 0-1 .064-1.285a2.68 2.68 0 0 1 .899-1.49c.227-.197.546-.376 1.182-.735l2.913-1.64c.948-.533 1.423-.8 1.682-1.23c.26-.43.26-.95.26-1.988v-.69c0-1.326 0-1.99-.44-2.402C21.122 3 20.415 3 19 3Z"/>',
   },
+  "laptop-linear": {
+    body: '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><rect x="5" y="4" width="14" height="11" rx="1.5"/><path d="M3 19h18l-1.2-3H4.2L3 19Z"/><path d="M10.5 17.2h3"/></g>',
+  },
   "plain-2-linear": {
     body: '<g fill="none" stroke="currentColor" stroke-width="1.5"><path d="m17.498 18.485l3.13-9.391c1.248-3.745 1.873-5.618.884-6.606c-.988-.989-2.86-.364-6.606.884l-9.331 3.11c-2.082.694-3.123 1.041-3.439 1.804q-.112.271-.133.564c-.059.824.717 1.6 2.269 3.151l.283.283c.254.254.382.382.478.523c.19.28.297.607.31.945c.008.171-.019.35-.072.705c-.196 1.304-.294 1.956-.179 2.458c.23 1 1.004 1.785 2 2.028c.5.123 1.154.034 2.46-.143l.072-.01c.368-.05.552-.075.729-.064c.32.019.63.124.898.303c.147.098.279.23.541.492l.252.252c1.51 1.51 2.265 2.265 3.066 2.226c.22-.011.438-.062.64-.152c.734-.323 1.072-1.336 1.747-3.362Z"/><path stroke-linecap="round" d="M6 18L21 3"/></g>',
   },
@@ -104,6 +107,8 @@ const BUTTON_ICONS = {
   "Save changes": "diskette-linear",
   "Servers": "server-square-linear",
   "Sign out": "logout-2-linear",
+  "Sessions": "laptop-linear",
+  "Manage sessions": "laptop-linear",
   "Sign in with a passkey": "key-linear",
   "Start": "power-linear",
   "Stop": "stop-linear",
@@ -511,7 +516,9 @@ function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
           solarIcon("close-linear"))),
       ...bodyNodes,
       el("div", { class: "actions" + (confirmActions ? " modal-confirm-actions" : "") },
-        ...orderedActions.map(([label, cls, fn, icon]) => {
+        ...orderedActions.map((action) => {
+          if (action instanceof HTMLElement) return action;
+          const [label, cls, fn, icon] = action;
           const bottomAction = /^(Cancel|Discard)$/i.test(label);
           return el("button", {
             class: "btn " + cls + (bottomAction ? " modal-bottom-action" : ""),
@@ -2302,7 +2309,6 @@ function connectWS() {
       api(`/servers/${serverId}/status`).then((status) =>
         completeHytaleDeviceFlow(serverId, status.hytale_auth)).catch(() => {});
     }
-    updatePerformanceFreshness();
     if (S.page === "servers") refreshServerCardStates();
   };
   ws.onmessage = (ev) => {
@@ -2311,7 +2317,6 @@ function connectWS() {
     handleEvent(m);
   };
   ws.onclose = () => {
-    updatePerformanceFreshness();
     if (!S.me || S.ws !== ws) return;
     setTimeout(() => { if (S.me && S.ws === ws) connectWS(); }, wsRetry);
     wsRetry = Math.min(wsRetry * 2, 15000);
@@ -7579,12 +7584,6 @@ async function pagePerformance(main) {
           }, solarIcon("storage-refresh")))),
     ], overviewBackButton()),
 
-    el("div", { class: "performance-feedbar", "aria-live": "polite" },
-      el("span", { class: "performance-feed-state", id: "performance-feed-state" },
-        el("span", { class: "status-square", "aria-hidden": "true" }),
-        el("span", { id: "performance-feed-label" }, "Connecting")),
-      el("span", { class: "performance-feed-detail", id: "performance-feed-detail" }),
-      el("span", { class: "performance-feed-window mono", id: "performance-feed-window" })),
 
     el("section", { class: "performance-domain", id: "performance-servers-section", hidden: true, "aria-labelledby": "performance-servers-title" },
       el("div", { class: "performance-section-heading" },
@@ -7610,8 +7609,8 @@ async function pagePerformance(main) {
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-memory-title" },
       el("div", { class: "performance-section-heading" },
         performanceSectionTitle("performance-memory-title", "Memory", "Physical memory used by the host.", "server-2-linear")),
-      el("div", { class: "grid cols-2 performance-domain-charts performance-memory-layout" },
-        el("div", { class: "performance-meter-grid performance-memory-meter-grid" }, performanceMeter("Machine memory", "host-memory")),
+      el("div", { class: "card performance-memory-card" },
+        performanceMeter("Machine memory", "host-memory"),
         performanceChartPanel("Memory history", "Physical memory used by the host over the last hour", "performance-chart-host-memory"))),
 
     el("section", { class: "performance-domain flow-section", "aria-labelledby": "performance-storage-title" },
@@ -7669,7 +7668,6 @@ function setPerformanceInterval(seconds) {
   localStorage.setItem(PERFORMANCE_INTERVAL_KEY, String(S.perfIntervalSeconds));
   wsSend(performanceSubscription());
   syncDemoPerformanceStream();
-  updatePerformanceFreshness();
   if (S.page === "performance") startPerformanceInternetPolling();
 }
 
@@ -7830,7 +7828,6 @@ function updateLiveStats(sample) {
 
 function updatePerformanceView(sample = latestPerformanceSample()) {
   if (S.page !== "performance" || !sample) {
-    updatePerformanceFreshness();
     return;
   }
   const hostCPU = sample.host_cpu_percent;
@@ -7846,7 +7843,6 @@ function updatePerformanceView(sample = latestPerformanceSample()) {
 
   renderCPUCoreGrid(sample);
   renderPerformanceCharts();
-  updatePerformanceFreshness();
 }
 
 function applyHostPerformance(snapshot) {
@@ -8530,35 +8526,6 @@ function timeSeriesChart(inputSamples, options) {
   return frame;
 }
 
-function updatePerformanceFreshness() {
-  if (S.page !== "performance") return;
-  const label = $("#performance-feed-label");
-  const state = $("#performance-feed-state");
-  const detail = $("#performance-feed-detail");
-  const windowNode = $("#performance-feed-window");
-  if (!label || !state) return;
-  const interval = S.perfIntervalSeconds;
-  const latest = latestPerformanceSample();
-  const age = latest ? Math.max(0, Date.now() - sampleTimestamp(latest)) : Infinity;
-  const connected = DEMO_MODE || (S.ws && S.ws.readyState === WebSocket.OPEN);
-  const fresh = age <= Math.max(interval * 2500, 15000);
-  state.className = "performance-feed-state " + (connected && fresh ? "is-live" : connected ? "is-waiting" : "is-offline");
-  label.textContent = DEMO_MODE ? "Demo live" : !connected ? "Reconnecting" : fresh ? "Live" : "Waiting for sample";
-  if (detail) {
-    detail.textContent = latest
-      ? `Last sample ${relativeSampleAge(age)} · ${fmtTime(latest.collected_at || latest.at)}`
-      : "No sample received yet";
-  }
-  if (windowNode) windowNode.textContent = `${S.perf.length} sample${S.perf.length === 1 ? "" : "s"} · 1 hour`;
-}
-
-function relativeSampleAge(milliseconds) {
-  if (!Number.isFinite(milliseconds)) return "never";
-  const seconds = Math.floor(milliseconds / 1000);
-  if (seconds < 2) return "just now";
-  if (seconds < 60) return `${seconds}s ago`;
-  return `${Math.floor(seconds / 60)}m ago`;
-}
 
 function demoMetricSample(seconds) {
   const previous = latestPerformanceSample() || DEMO_METRICS[DEMO_METRICS.length - 1];
@@ -8612,7 +8579,6 @@ function syncDemoPerformanceStream() {
   }, S.perfIntervalSeconds * 1000);
 }
 
-setInterval(updatePerformanceFreshness, 1000);
 
 
 
@@ -11572,7 +11538,7 @@ async function renderPendingInvitations(section, list) {
 function showAccountSessions(path, title, own = false) {
   closeActionMenus();
   const list = el("div", { class: "account-management-list" }, el("p", { class: "muted", role: "status" }, "Loading sessions…"));
-  const revokeAll = el("button", { class: "btn ghost small", type: "button", disabled: "", onclick: () =>
+  const revokeAll = el("button", { class: "btn danger", type: "button", disabled: "", onclick: () =>
     confirmModal("Sign out sessions", own ? "Sign out all other devices?" : "Sign out all active devices for this account?", "Sign out", async () => {
       await api(path, { method: "DELETE" });
       await refresh();
@@ -11596,12 +11562,12 @@ function showAccountSessions(path, title, own = false) {
       if (list.isConnected) list.replaceChildren(el("p", { class: "muted" }, error.message));
     }
   }
-  modal(title, [revokeAll, list], [["Done", "primary", (close) => close()]]);
+  modal(title, [list], [revokeAll, ["Done", "primary", (close) => close()]], null, "sessions-modal");
   void refresh();
 }
 
 function userActions(user) {
-  if (user.ID === S.me.id) return el("button", { class: "btn ghost small", type: "button",
+  if (user.ID === S.me.id) return el("button", { class: "btn ghost", type: "button",
     onclick: () => showAccountSessions("/account/sessions", "Your sessions", true) }, "Sessions");
   if (!can("users.manage")) return el("span", { class: "muted" }, "View only");
   if (S.me.role !== "owner" && ROLE_RANK[S.me.role] <= ROLE_RANK[user.Role]) {
@@ -11618,7 +11584,7 @@ function userActions(user) {
   const actions = [
     { label: "Role", icon: "key-linear", run: () => changeRole(user) },
     { label: user.Disabled ? "Enable" : "Disable", icon: user.Disabled ? "check-circle-linear" : "close-circle-linear", run: toggleDisabled },
-    { label: "Sessions", icon: "logout-2-linear", run: () => showAccountSessions(`/users/${user.ID}/sessions`, `Sessions for ${user.Username}`) },
+    { label: "Sessions", icon: "laptop-linear", run: () => showAccountSessions(`/users/${user.ID}/sessions`, `Sessions for ${user.Username}`) },
     { label: "Delete", icon: "trash-bin-trash-linear", danger: true, run: deleteUser },
   ];
   const desktop = el("div", { class: "desktop-row-actions user-action-grid" },
@@ -12098,6 +12064,12 @@ async function pageSecurity(main) {
       Number.isFinite(sessionHours)
         ? `Sessions expire after ${sessionHours} hours. HttpOnly, SameSite cookies and CSRF verification protect panel actions.`
         : "HttpOnly, SameSite cookies and CSRF verification protect panel actions."),
+    postureItem("key-linear", "Passkeys",
+      (passkeys || []).length ? `${(passkeys || []).length} added` : "None added",
+      hasLocalPasskey ? "A passkey is available for sign-in at this address."
+        : (passkeys || []).length ? "No passkey is available at this address yet."
+        : "Add a passkey to sign in without your password and TOTP code.",
+      !(passkeys || []).length),
     postureItem(secureConnection ? "lock-keyhole-linear" : "danger-triangle-linear", "Current connection",
       secureConnection ? "HTTPS" : "HTTP",
       secureConnection ? "Traffic between this browser and the panel is encrypted." : "Traffic is not encrypted. Use HTTPS before exposing the panel.",
@@ -12133,7 +12105,7 @@ async function pageSecurity(main) {
     securitySectionHead("Sessions", "Browsers and devices currently signed in to your account."),
     el("div", { class: "card recovery-code-card" },
       el("span", { class: "account-security-icon recovery-code-icon", "aria-hidden": "true" },
-        solarIcon("history-linear")),
+        solarIcon("laptop-linear")),
       el("div", { class: "recovery-code-summary" },
         el("strong", {}, runningSessions === null ? "Sessions unavailable"
           : `${runningSessions} running`),
