@@ -158,7 +158,9 @@ func (a *App) requireOwnerUpdate(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // handleUpdateCheck serves GET (current version + stored channel) and
-// POST (persist the chosen channel, then check GitHub releases).
+// POST (check GitHub releases on the selected channel). Checking never
+// persists the channel; only a confirmed update (confirm: true, sent
+// after the Update modal) switches the stored channel.
 // Applying an update stays with `bonghos update` on the host, where the
 // signed package is verified; the panel never replaces its own binary.
 func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
@@ -179,6 +181,7 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Channel string `json:"channel"`
+		Confirm bool   `json:"confirm"`
 	}
 	if err := readJSON(r, &req, 4096); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
@@ -193,7 +196,9 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, errors.New("could not check for updates: "+err.Error()))
 		return
 	}
-	if cfg.UpdateChannel != req.Channel {
+	savedChannel := effectiveUpdateChannel(cfg.UpdateChannel)
+	switching := req.Channel != savedChannel
+	if req.Confirm && cfg.UpdateChannel != req.Channel {
 		cfg.UpdateChannel = req.Channel
 		if err := os.MkdirAll(filepath.Join(a.Home, config.DirConfig), 0o700); err != nil {
 			writeErr(w, 500, err)
@@ -209,9 +214,20 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		user := currentUser(r)
 		a.audit(user.ID, user.Username, "update_channel", "panel", req.Channel, remoteIP(r))
 	}
+	if req.Confirm {
+		savedChannel = req.Channel
+	}
+	command := "bonghos update"
+	if switching {
+		if req.Channel == "prerelease" {
+			command += " --prerelease"
+		} else {
+			command += " --stable"
+		}
+	}
 	out := map[string]any{
-		"current": current, "channel": req.Channel, "update_available": false,
-		"update_command": "bonghos update",
+		"current": current, "channel": req.Channel, "saved_channel": savedChannel,
+		"update_available": false, "update_command": command,
 	}
 	if best, ok := selectWebUpdate(releases, current, req.Channel); ok {
 		notes := strings.TrimSpace(best.Body)

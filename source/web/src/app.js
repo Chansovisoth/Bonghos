@@ -13597,19 +13597,33 @@ function updateSettingsGroup(initial) {
     result.replaceChildren();
     try {
       const data = await api("/system/update/check", { method: "POST", json: { channel } });
-      savedChannel = channel;
+      if (data.saved_channel) savedChannel = data.saved_channel;
       if (!data.update_available) {
         status.textContent = `Bonghos ${data.current} is up to date on the ${channel === "prerelease" ? "Prerelease" : "Release"} channel.`;
         return;
       }
       status.textContent = `${data.available}${data.prerelease ? " (prerelease)" : ""} is available. Current version ${data.current}.`;
       const update = el("button", { class: "btn primary", type: "button" }, "Update…");
+      const switching = channel !== savedChannel;
       update.onclick = () => confirmModal(
-        `Update to ${data.available}?`,
+        switching
+          ? `Switch to ${channel === "prerelease" ? "Prerelease" : "Release"} and update to ${data.available}?`
+          : `Update to ${data.available}?`,
+        (switching
+          ? (channel === "prerelease"
+            ? "Future updates will include prereleases until you switch back to Release. "
+            : "Future updates will only include stable releases. Updates never downgrade. ")
+          : "") +
         `Bonghos will restart during the update and running games may stop. ` +
         `Run “${data.update_command || "bonghos update"}” on the host to download, verify the signed release, and apply it.`,
         "Show command",
-        async () => { await copyText(data.update_command || "bonghos update", "Update command copied"); },
+        async () => {
+          const confirmed = await api("/system/update/check",
+            { method: "POST", json: { channel, confirm: true } });
+          savedChannel = channel;
+          await copyText(confirmed.update_command || data.update_command || "bonghos update",
+            "Update command copied");
+        },
         false);
       result.replaceChildren(
         ...(data.notes ? [el("pre", { class: "update-notes" }, data.notes)] : []),
@@ -13621,15 +13635,9 @@ function updateSettingsGroup(initial) {
       check.disabled = false;
     }
   };
-  check.onclick = () => {
-    if (channel === savedChannel) { runCheck(); return; }
-    confirmModal(
-      channel === "prerelease" ? "Switch to Prerelease?" : "Switch to Release?",
-      channel === "prerelease"
-        ? "Future updates will include prereleases until you switch back to Release."
-        : "Future updates will only include stable releases. Updates never downgrade.",
-      "Switch and check", runCheck, false);
-  };
+  // Checking needs no confirmation and never switches the stored
+  // channel; only confirming an update does.
+  check.onclick = runCheck;
   render();
   return el("section", { class: "about-group update-group" },
     el("h3", {}, "Updates"),

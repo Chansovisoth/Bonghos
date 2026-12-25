@@ -53,9 +53,24 @@ func TestUpdateCheckOwnerOnlyAndChannelPersists(t *testing.T) {
 		!out.UpdateAvailable || out.Available != "v0.3.1-rc.1" || !out.Prerelease || out.Notes != "rc notes" {
 		t.Fatalf("prerelease check = %d %+v %s", status, out, body)
 	}
+	// Checking alone never persists the selected channel.
 	cfg, err := config.Load(env.app.Home)
+	if err != nil || cfg.UpdateChannel == "prerelease" {
+		t.Fatalf("check persisted channel: %+v %v", cfg, err)
+	}
+	// Only a confirmed update switches the stored channel.
+	var confirmed struct {
+		UpdateCommand string `json:"update_command"`
+		SavedChannel  string `json:"saved_channel"`
+	}
+	if status, body := owner.do("POST", "/api/system/update/check",
+		map[string]any{"channel": "prerelease", "confirm": true}, &confirmed); status != 200 ||
+		confirmed.UpdateCommand != "bonghos update --prerelease" || confirmed.SavedChannel != "prerelease" {
+		t.Fatalf("confirm = %d %+v %s", status, confirmed, body)
+	}
+	cfg, err = config.Load(env.app.Home)
 	if err != nil || cfg.UpdateChannel != "prerelease" {
-		t.Fatalf("channel not persisted: %+v %v", cfg, err)
+		t.Fatalf("channel not persisted on confirm: %+v %v", cfg, err)
 	}
 	if status, _ := owner.do("POST", "/api/system/update/check", map[string]string{"channel": "nightly"}, nil); status != 400 {
 		t.Fatalf("bad channel = %d, want 400", status)
