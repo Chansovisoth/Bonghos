@@ -11494,7 +11494,7 @@ async function pageUsers(main) {
   if (!main.isConnected || S.page !== "users") return;
   const invitationList = el("div", { class: "card account-management-list" });
   const invitations = el("section", { class: "flow-section", hidden: "", "aria-labelledby": "pending-invitations-title" },
-    el("h2", { id: "pending-invitations-title" }, "Pending invitations"), invitationList);
+    el("h2", { id: "pending-invitations-title", class: "section-title" }, "Pending invitations"), invitationList);
   const refreshInvitations = () => renderPendingInvitations(invitations, invitationList);
   main.innerHTML = "";
   const userRow = (u) => el("tr", {},
@@ -11612,8 +11612,16 @@ function showAccountSessions(path, title, own = false) {
 }
 
 function userActions(user) {
-  if (user.ID === S.me.id) return el("button", { class: "btn ghost", type: "button",
-    onclick: () => showAccountSessions("/account/sessions", "Your sessions", true) }, "Sessions");
+  if (user.ID === S.me.id) {
+    const openSessions = () => showAccountSessions("/account/sessions", "Your sessions", true);
+    return el("div", { class: "responsive-row-actions" },
+      el("div", { class: "desktop-row-actions" },
+        el("button", { class: "btn ghost", type: "button", onclick: openSessions }, "Sessions")),
+      overflowActionsMenu(`Actions for ${user.Username}`, [
+        el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: openSessions },
+          solarIcon("laptop-linear"), "Sessions"),
+      ], "mobile-row-actions"));
+  }
   if (!can("users.manage")) return el("span", { class: "muted" }, "View only");
   if (S.me.role !== "owner" && ROLE_RANK[S.me.role] <= ROLE_RANK[user.Role]) {
     return el("span", { class: "muted" }, "Protected");
