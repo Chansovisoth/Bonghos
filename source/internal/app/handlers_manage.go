@@ -304,6 +304,45 @@ func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }
 
+// handleFilePreview serves an image inline for the Files image viewer. The
+// frontend has always requested /files/preview, but only /files/download
+// existed, so previews 404ed for every game (Minecraft server icons still
+// showed via the separate /servers/{id}/icon route).
+func (a *App) handleFilePreview(w http.ResponseWriter, r *http.Request) {
+	fm, _, err := a.activeFiles(r)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	path := r.URL.Query().Get("path")
+	contentTypes := map[string]string{
+		".avif": "image/avif",
+		".bmp":  "image/bmp",
+		".gif":  "image/gif",
+		".ico":  "image/x-icon",
+		".jpeg": "image/jpeg",
+		".jpg":  "image/jpeg",
+		".png":  "image/png",
+		".webp": "image/webp",
+	}
+	contentType, ok := contentTypes[strings.ToLower(filepath.Ext(path))]
+	if !ok {
+		writeErr(w, 400, errors.New("only image files can be previewed"))
+		return
+	}
+	f, st, err := fm.Open(path)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition",
+		fmt.Sprintf("inline; filename=%q", filepath.Base(st.Name())))
+	w.Header().Set("Cache-Control", "private, no-cache")
+	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
+}
+
 // ---------------------------------------------------------------------------
 // configuration
 // ---------------------------------------------------------------------------

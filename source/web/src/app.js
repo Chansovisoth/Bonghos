@@ -60,7 +60,7 @@ const INLINE_SOLAR_ICONS = {
 };
 const BUTTON_ICONS = {
   "Activate": "check-circle-linear",
-  "Back": "undo-left-linear",
+  "Back": "arrow-left-linear",
   "Ban": "sledgehammer-bold",
   "Cancel": "close-circle-linear",
   "Choose Archive": "folder-open-linear",
@@ -3392,18 +3392,18 @@ function overviewBackButton() {
     class: "btn ghost page-back-button", type: "button",
     "aria-label": "Back to Servers", title: "Back to Servers",
     onclick: () => navigate("servers", { serverTargetId: S.selectedServerId }),
-  }, solarIcon("alt-arrow-left-linear"));
+  }, solarIcon("arrow-left-linear"));
   if (S.consoleReturn) return el("button", {
     class: "btn ghost page-back-button", type: "button",
     "aria-label": "Back to Console", title: "Back to Console",
     onclick: () => navigate("console"),
-  }, solarIcon("alt-arrow-left-linear"));
+  }, solarIcon("arrow-left-linear"));
   if (!S.overviewReturn) return null;
   return el("button", {
     class: "btn ghost page-back-button", type: "button",
     "aria-label": "Back to Overview", title: "Back to Overview",
     onclick: () => navigate("overview"),
-  }, solarIcon("alt-arrow-left-linear"));
+  }, solarIcon("arrow-left-linear"));
 }
 
 function managedPageBackButton() {
@@ -3412,7 +3412,7 @@ function managedPageBackButton() {
     class: "btn ghost page-back-button", type: "button",
     "aria-label": "Back to Servers", title: "Back to Servers",
     onclick: () => navigate("servers", { serverTargetId: S.managedServerId }),
-  }, solarIcon("alt-arrow-left-linear"));
+  }, solarIcon("arrow-left-linear"));
 }
 
 function pageHeader(title, subtitle, actions = [], leading = null, actionClassName = "") {
@@ -5418,7 +5418,7 @@ function openFileImagePreview(main, rel, returnTo = null) {
     el("div", { class: "toolbar file-viewer-toolbar" },
       el("h1", { class: "mono", style: "font-size:1rem" }, rel),
       el("div", { class: "spacer" }),
-      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("folder-open-linear"), "Back"),
+      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("arrow-left-linear"), "Back"),
       el("a", { class: "btn", href: download, download: rel.split("/").pop() || "image" }, solarIcon("download-linear"), "Download")),
     el("div", { class: "file-image-viewer" }, image, error));
 }
@@ -7107,7 +7107,7 @@ async function pageBackups(main) {
     ], scopedServer ? el("button", {
       class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",
       onclick: () => navigate("servers", { serverTargetId: scopedServer.id }),
-    }, solarIcon("alt-arrow-left-linear")) : null, "mobile-header-action-row"),
+    }, solarIcon("arrow-left-linear")) : null, "mobile-header-action-row"),
     ...(scopedServer ? [] : [typeStrip]),
     progressHost,
     groupsHost,
@@ -7370,7 +7370,7 @@ async function pageSchedules(main) {
   const back = scope ? el("button", {
     class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",
     onclick: () => navigate("servers", { serverTargetId: scope.id }),
-  }, solarIcon("alt-arrow-left-linear")) : null;
+  }, solarIcon("arrow-left-linear")) : null;
   main.append(pageHeader("Schedules", "Automate server tasks and review their next run and last result.", [
     el("div", { class: "page-search-filter-controls" }, search, filter),
   ], back, "mobile-header-action-row"), ...typeStrip, groups);
