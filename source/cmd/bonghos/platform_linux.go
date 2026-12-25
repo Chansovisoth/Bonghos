@@ -36,8 +36,8 @@ func cmdUpdate(home string, args []string) error {
 			fmt.Printf("No newer release is available for Bonghos %s on the %s channel.\n", current, channel)
 			return nil
 		}
-		fmt.Println(updateSummary(current, release, channel, opts.channel != ""))
-		fmt.Println("Run bonghos update to update from your source checkout.")
+		fmt.Println(updateSummaryMode(current, release, channel, opts.channel != "", true))
+		fmt.Println("On Linux the channel only affects this check; run bonghos update to update from your source checkout.")
 		return nil
 	}
 	checkout := opts.source
@@ -73,7 +73,7 @@ func cmdUpdate(home string, args []string) error {
 	}
 	fmt.Printf("Current: %s\nChannel: %s\nSource: %s (Linux updates follow this checkout, not release assets)\n", current, channel, checkout)
 	if opts.channel == "prerelease" {
-		fmt.Println("This switches you to the prerelease channel. Switch back with: bonghos update --stable")
+		fmt.Println("This records the prerelease channel for update checks; Linux still updates from this checkout. Switch back with: bonghos update --stable")
 	}
 	if !opts.yes {
 		if !stdinInteractive() {

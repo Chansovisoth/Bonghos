@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,6 +104,9 @@ func resolveUpdateChannel(home string, opts updateOptions) (string, error) {
 		return "", err
 	}
 	if cfg.UpdateChannel != "" {
+		if cfg.UpdateChannel != "stable" && cfg.UpdateChannel != "prerelease" {
+			return "", fmt.Errorf("update_channel must be \"stable\" or \"prerelease\", not %q", cfg.UpdateChannel)
+		}
 		return cfg.UpdateChannel, nil
 	}
 	if semver.Prerelease("v"+strings.TrimPrefix(version, "v")) != "" {
@@ -152,11 +156,22 @@ func fetchReleases() ([]githubRelease, error) {
 
 func fetchRelease(url string, limit int64) ([]byte, error) {
 	client := &http.Client{Timeout: 3 * time.Minute}
-	res, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Bonghos/"+version)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests {
+		if reset, err := strconv.ParseInt(res.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && reset > 0 {
+			return nil, fmt.Errorf("GitHub rate limit reached; try again after %s", time.Unix(reset, 0).Local().Format("15:04"))
+		}
+		return nil, errors.New("GitHub rate limit reached; try again later")
+	}
 	if res.StatusCode != 200 {
 		return nil, fmt.Errorf("release download failed: %s", res.Status)
 	}
@@ -181,7 +196,7 @@ func selectUpdateRelease(list []githubRelease, current, channel string, assetNam
 		if release.Draft || !semver.IsValid(release.Tag) {
 			continue
 		}
-		if channel != "prerelease" && release.Prerelease {
+		if channel != "prerelease" && (release.Prerelease || semver.Prerelease(release.Tag) != "") {
 			continue
 		}
 		if semver.Compare(release.Tag, current) <= 0 {
@@ -200,6 +215,10 @@ func selectUpdateRelease(list []githubRelease, current, channel string, assetNam
 }
 
 func updateSummary(current string, target githubRelease, channel string, switching bool) string {
+	return updateSummaryMode(current, target, channel, switching, false)
+}
+
+func updateSummaryMode(current string, target githubRelease, channel string, switching, checkOnly bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Current: %s\nAvailable: %s", current, target.Tag)
 	if target.Prerelease {
@@ -211,10 +230,11 @@ func updateSummary(current string, target githubRelease, channel string, switchi
 	if target.Prerelease {
 		b.WriteString("\nPrerelease builds may be less tested.")
 	}
-	if switching && channel == "prerelease" {
+	if switching && checkOnly {
+		fmt.Fprintf(&b, "\nCheck only: your channel is unchanged. Run bonghos update --%s to switch.", channel)
+	} else if switching && channel == "prerelease" {
 		b.WriteString("\nThis switches you to the prerelease channel.\nFuture updates will include prereleases until you run:\n  bonghos update --stable")
-	}
-	if switching && channel == "stable" {
+	} else if switching && channel == "stable" {
 		b.WriteString("\nThis switches you back to the stable channel.")
 	}
 	return b.String()

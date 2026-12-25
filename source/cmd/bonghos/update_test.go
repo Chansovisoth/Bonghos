@@ -84,3 +84,14 @@ func TestUpdateChannelPersists(t *testing.T) {
 		t.Fatal("invalid channel accepted")
 	}
 }
+
+func TestUpdateCheckWordingAndStableSemver(t *testing.T) {
+	out := updateSummaryMode("v0.3.0", githubRelease{Tag: "v0.3.1-rc.1", Prerelease: true}, "prerelease", true, true)
+	if !strings.Contains(out, "Check only: your channel is unchanged") || strings.Contains(out, "This switches you") {
+		t.Fatalf("check wording: %q", out)
+	}
+	releases := []githubRelease{{Tag: "v0.3.2-rc.1", Assets: []githubAsset{{Name: "x"}}}}
+	if got, ok := selectUpdateRelease(releases, "v0.3.0", "stable", func(string) string { return "x" }); ok {
+		t.Fatalf("stable selected semver prerelease %s", got.Tag)
+	}
+}

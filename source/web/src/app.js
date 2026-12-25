@@ -13570,6 +13570,7 @@ function pageAppearance(main) {
 
 function updateSettingsGroup(initial) {
   let channel = initial?.channel === "prerelease" ? "prerelease" : "stable";
+  let savedChannel = channel;
   const status = el("p", { class: "muted update-status", role: "status" },
     initial?.current ? `Current version ${initial.current}.` : "Check for a newer Bonghos release.");
   const warning = el("p", { class: "muted update-warning" },
@@ -13590,12 +13591,13 @@ function updateSettingsGroup(initial) {
       onclick: () => { channel = value; result.replaceChildren(); render(); },
     }, label);
   }
-  check.onclick = async () => {
+  const runCheck = async () => {
     check.disabled = true;
     status.textContent = "Checking…";
     result.replaceChildren();
     try {
       const data = await api("/system/update/check", { method: "POST", json: { channel } });
+      savedChannel = channel;
       if (!data.update_available) {
         status.textContent = `Bonghos ${data.current} is up to date on the ${channel === "prerelease" ? "Prerelease" : "Release"} channel.`;
         return;
@@ -13618,6 +13620,15 @@ function updateSettingsGroup(initial) {
     } finally {
       check.disabled = false;
     }
+  };
+  check.onclick = () => {
+    if (channel === savedChannel) { runCheck(); return; }
+    confirmModal(
+      channel === "prerelease" ? "Switch to Prerelease?" : "Switch to Release?",
+      channel === "prerelease"
+        ? "Future updates will include prereleases until you switch back to Release."
+        : "Future updates will only include stable releases. Updates never downgrade.",
+      "Switch and check", runCheck, false);
   };
   render();
   return el("section", { class: "about-group update-group" },

@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/mod/semver"
 
@@ -17,7 +21,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/config"
 )
 
-const releasesAPI = "https://api.github.com/repos/Chansovisoth/Bonghos/releases?per_page=30"
+var releasesAPI = "https://api.github.com/repos/Chansovisoth/Bonghos/releases?per_page=30"
 
 type updateRelease struct {
 	Tag        string `json:"tag_name"`
@@ -27,35 +31,91 @@ type updateRelease struct {
 	HTMLURL    string `json:"html_url"`
 }
 
+// Release list cache: GitHub allows 60 unauthenticated requests/hour/IP,
+// so repeat checks reuse a fresh copy, revalidate with ETag (304s do not
+// count against the limit), and fall back to the stale copy on 403/429.
+var updateCache struct {
+	sync.Mutex
+	etag      string
+	releases  []updateRelease
+	fetchedAt time.Time
+}
+
+const updateCacheFresh = 10 * time.Minute
+
+func rateLimitError(res *http.Response) error {
+	if secs, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && secs > 0 {
+		return fmt.Errorf("GitHub rate limit reached; try again after %s", time.Now().Add(time.Duration(secs)*time.Second).Format("15:04"))
+	}
+	if reset, err := strconv.ParseInt(res.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && reset > 0 {
+		return fmt.Errorf("GitHub rate limit reached; try again after %s", time.Unix(reset, 0).Local().Format("15:04"))
+	}
+	return errors.New("GitHub rate limit reached; try again later")
+}
+
 // fetchUpdateReleases is replaceable in tests.
 var fetchUpdateReleases = func(ctx context.Context) ([]updateRelease, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releasesAPI, nil)
-	if err != nil {
-		return nil, err
+	updateCache.Lock()
+	defer updateCache.Unlock()
+	if updateCache.releases != nil && time.Since(updateCache.fetchedAt) < updateCacheFresh {
+		return updateCache.releases, nil
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "Bonghos/"+Version)
 	client := &http.Client{Timeout: 30 * time.Second}
-	res, err := client.Do(req)
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, releasesAPI, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "Bonghos/"+Version)
+		if updateCache.etag != "" {
+			req.Header.Set("If-None-Match", updateCache.etag)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if res.StatusCode != http.StatusOK {
+			res.Body.Close()
+		}
+		switch {
+		case res.StatusCode == http.StatusNotModified && updateCache.releases != nil:
+			updateCache.fetchedAt = time.Now()
+			return updateCache.releases, nil
+		case res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests:
+			if updateCache.releases != nil {
+				return updateCache.releases, nil
+			}
+			return nil, rateLimitError(res)
+		case res.StatusCode >= 500:
+			lastErr = errors.New("release check failed: " + res.Status)
+			continue
+		case res.StatusCode != http.StatusOK:
+			return nil, errors.New("release check failed: " + res.Status)
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
+		res.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > 4<<20 {
+			return nil, errors.New("release check response is too large")
+		}
+		var list []updateRelease
+		if err := json.Unmarshal(data, &list); err != nil {
+			return nil, err
+		}
+		updateCache.etag = res.Header.Get("ETag")
+		updateCache.releases = list
+		updateCache.fetchedAt = time.Now()
+		return list, nil
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, errors.New("release check failed: " + res.Status)
+	if updateCache.releases != nil {
+		return updateCache.releases, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > 4<<20 {
-		return nil, errors.New("release check response is too large")
-	}
-	var list []updateRelease
-	if err := json.Unmarshal(data, &list); err != nil {
-		return nil, err
-	}
-	return list, nil
+	return nil, lastErr
 }
 
 func effectiveUpdateChannel(stored string) string {
@@ -75,7 +135,7 @@ func selectWebUpdate(list []updateRelease, current, channel string) (updateRelea
 		if release.Draft || !semver.IsValid(release.Tag) {
 			continue
 		}
-		if channel != "prerelease" && release.Prerelease {
+		if channel != "prerelease" && (release.Prerelease || semver.Prerelease(release.Tag) != "") {
 			continue
 		}
 		if semver.Compare(release.Tag, current) <= 0 {
@@ -128,6 +188,11 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New(`channel must be "stable" or "prerelease"`))
 		return
 	}
+	releases, err := fetchUpdateReleases(r.Context())
+	if err != nil {
+		writeErr(w, 502, errors.New("could not check for updates: "+err.Error()))
+		return
+	}
 	if cfg.UpdateChannel != req.Channel {
 		cfg.UpdateChannel = req.Channel
 		if err := os.MkdirAll(filepath.Join(a.Home, config.DirConfig), 0o700); err != nil {
@@ -144,11 +209,6 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		user := currentUser(r)
 		a.audit(user.ID, user.Username, "update_channel", "panel", req.Channel, remoteIP(r))
 	}
-	releases, err := fetchUpdateReleases(r.Context())
-	if err != nil {
-		writeErr(w, 502, errors.New("could not check for updates: "+err.Error()))
-		return
-	}
 	out := map[string]any{
 		"current": current, "channel": req.Channel, "update_available": false,
 		"update_command": "bonghos update",
@@ -156,7 +216,11 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	if best, ok := selectWebUpdate(releases, current, req.Channel); ok {
 		notes := strings.TrimSpace(best.Body)
 		if len(notes) > 4000 {
-			notes = notes[:4000] + "…"
+			notes = notes[:4000]
+			for !utf8.ValidString(notes) {
+				notes = notes[:len(notes)-1]
+			}
+			notes += "…"
 		}
 		out["update_available"] = true
 		out["available"] = best.Tag

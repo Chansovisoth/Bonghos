@@ -67,7 +67,7 @@ func checkUpdate(home string, desktop bool, opts updateOptions) error {
 	}
 	tag, notes := release.Tag, release.Body
 	manual := releasesURL + "/tag/" + tag
-	summary := updateSummary(current, release, channel, switching)
+	summary := updateSummaryMode(current, release, channel, switching, opts.check)
 	message := fmt.Sprintf("%s\n\n%s\n\nManual download: %s", summary, notes, manual)
 	if opts.check {
 		fmt.Println(message)
