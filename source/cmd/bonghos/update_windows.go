@@ -46,9 +46,12 @@ func checkUpdate(home string, desktop bool, opts updateOptions) error {
 		return err
 	}
 	current := "v" + strings.TrimPrefix(version, "v")
-	release, found := selectUpdateRelease(list, current, channel, func(tag string) string {
+	release, found, err := selectUpdateWithAsset(list, current, channel, func(tag string) string {
 		return "Bonghos-" + tag + "-windows-amd64.zip"
 	})
+	if err != nil {
+		return err
+	}
 	switching := opts.channel != ""
 	if !found {
 		message := fmt.Sprintf("No newer Windows package is available for Bonghos %s on the %s channel.", current, channel)

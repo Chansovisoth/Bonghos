@@ -2,120 +2,31 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
-	"time"
 	"unicode/utf8"
 
 	"golang.org/x/mod/semver"
 
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/updatecheck"
 )
 
-var releasesAPI = "https://api.github.com/repos/Chansovisoth/Bonghos/releases?per_page=30"
+type updateRelease = updatecheck.Release
 
-type updateRelease struct {
-	Tag        string `json:"tag_name"`
-	Body       string `json:"body"`
-	Draft      bool   `json:"draft"`
-	Prerelease bool   `json:"prerelease"`
-	HTMLURL    string `json:"html_url"`
-}
-
-// Release list cache: GitHub allows 60 unauthenticated requests/hour/IP,
-// so repeat checks reuse a fresh copy, revalidate with ETag (304s do not
-// count against the limit), and fall back to the stale copy on 403/429.
-var updateCache struct {
-	sync.Mutex
-	etag      string
-	releases  []updateRelease
-	fetchedAt time.Time
-}
-
-const updateCacheFresh = 10 * time.Minute
-
-func rateLimitError(res *http.Response) error {
-	if secs, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && secs > 0 {
-		return fmt.Errorf("GitHub rate limit reached; try again after %s", time.Now().Add(time.Duration(secs)*time.Second).Format("15:04"))
-	}
-	if reset, err := strconv.ParseInt(res.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && reset > 0 {
-		return fmt.Errorf("GitHub rate limit reached; try again after %s", time.Unix(reset, 0).Local().Format("15:04"))
-	}
-	return errors.New("GitHub rate limit reached; try again later")
-}
-
-// fetchUpdateReleases is replaceable in tests.
+// fetchUpdateReleases is replaceable in tests. It reads the public
+// releases Atom feed, not the GitHub API, so checks never burn the
+// 60/hour unauthenticated API quota.
 var fetchUpdateReleases = func(ctx context.Context) ([]updateRelease, error) {
-	updateCache.Lock()
-	defer updateCache.Unlock()
-	if updateCache.releases != nil && time.Since(updateCache.fetchedAt) < updateCacheFresh {
-		return updateCache.releases, nil
-	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, releasesAPI, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "Bonghos/"+Version)
-		if updateCache.etag != "" {
-			req.Header.Set("If-None-Match", updateCache.etag)
-		}
-		res, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if res.StatusCode != http.StatusOK {
-			res.Body.Close()
-		}
-		switch {
-		case res.StatusCode == http.StatusNotModified && updateCache.releases != nil:
-			updateCache.fetchedAt = time.Now()
-			return updateCache.releases, nil
-		case res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests:
-			if updateCache.releases != nil {
-				return updateCache.releases, nil
-			}
-			return nil, rateLimitError(res)
-		case res.StatusCode >= 500:
-			lastErr = errors.New("release check failed: " + res.Status)
-			continue
-		case res.StatusCode != http.StatusOK:
-			return nil, errors.New("release check failed: " + res.Status)
-		}
-		data, err := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
-		res.Body.Close()
-		if err != nil {
-			return nil, err
-		}
-		if len(data) > 4<<20 {
-			return nil, errors.New("release check response is too large")
-		}
-		var list []updateRelease
-		if err := json.Unmarshal(data, &list); err != nil {
-			return nil, err
-		}
-		updateCache.etag = res.Header.Get("ETag")
-		updateCache.releases = list
-		updateCache.fetchedAt = time.Now()
-		return list, nil
-	}
-	if updateCache.releases != nil {
-		return updateCache.releases, nil
-	}
-	return nil, lastErr
+	return updatecheck.Fetch(ctx, Version)
+}
+
+func selectWebUpdate(list []updateRelease, current, channel string) (updateRelease, bool) {
+	return updatecheck.Select(list, current, channel)
 }
 
 func effectiveUpdateChannel(stored string) string {
@@ -126,26 +37,6 @@ func effectiveUpdateChannel(stored string) string {
 		return "prerelease"
 	}
 	return "stable"
-}
-
-func selectWebUpdate(list []updateRelease, current, channel string) (updateRelease, bool) {
-	var best updateRelease
-	found := false
-	for _, release := range list {
-		if release.Draft || !semver.IsValid(release.Tag) {
-			continue
-		}
-		if channel != "prerelease" && (release.Prerelease || semver.Prerelease(release.Tag) != "") {
-			continue
-		}
-		if semver.Compare(release.Tag, current) <= 0 {
-			continue
-		}
-		if !found || semver.Compare(release.Tag, best.Tag) > 0 {
-			best, found = release, true
-		}
-	}
-	return best, found
 }
 
 func (a *App) requireOwnerUpdate(w http.ResponseWriter, r *http.Request) bool {

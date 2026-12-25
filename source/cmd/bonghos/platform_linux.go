@@ -29,9 +29,12 @@ func cmdUpdate(home string, args []string) error {
 		if err != nil {
 			return err
 		}
-		release, found := selectUpdateRelease(list, current, channel, func(string) string {
+		release, found, err := selectUpdateWithAsset(list, current, channel, func(string) string {
 			return "bonghos-linux-" + runtime.GOARCH
 		})
+		if err != nil {
+			return err
+		}
 		if !found {
 			fmt.Printf("No newer release is available for Bonghos %s on the %s channel.\n", current, channel)
 			return nil

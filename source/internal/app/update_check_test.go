@@ -2,11 +2,7 @@ package app
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/config"
@@ -89,59 +85,5 @@ func TestSelectWebUpdateStableExcludesSemverPrerelease(t *testing.T) {
 	got, ok := selectWebUpdate(list, "v0.3.0", "stable")
 	if !ok || got.Tag != "v0.3.1" {
 		t.Fatalf("stable = %+v %v", got, ok)
-	}
-}
-
-func TestFetchUpdateReleasesCacheETagAndRateLimit(t *testing.T) {
-	calls := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if r.Header.Get("If-None-Match") == `"abc"` {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		w.Header().Set("ETag", `"abc"`)
-		w.Write([]byte(`[{"tag_name":"v0.3.1"}]`))
-	}))
-	defer srv.Close()
-	oldAPI := releasesAPI
-	defer func() { releasesAPI = oldAPI }()
-	releasesAPI = srv.URL
-	updateCache.Lock()
-	updateCache.etag, updateCache.releases, updateCache.fetchedAt = "", nil, time.Time{}
-	updateCache.Unlock()
-	for i := 0; i < 2; i++ {
-		list, err := fetchUpdateReleases(context.Background())
-		if err != nil || len(list) != 1 {
-			t.Fatalf("fetch %d: %v %v", i, list, err)
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("fresh cache made %d calls, want 1", calls)
-	}
-	updateCache.Lock()
-	updateCache.fetchedAt = time.Now().Add(-time.Hour)
-	updateCache.Unlock()
-	if _, err := fetchUpdateReleases(context.Background()); err != nil || calls != 2 {
-		t.Fatalf("etag revalidate calls=%d err=%v", calls, err)
-	}
-	// Rate limited with stale cache serves stale; without cache names reset.
-	limited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-RateLimit-Reset", "1798200000")
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer limited.Close()
-	releasesAPI = limited.URL
-	updateCache.Lock()
-	updateCache.fetchedAt = time.Now().Add(-time.Hour)
-	updateCache.Unlock()
-	if list, err := fetchUpdateReleases(context.Background()); err != nil || len(list) != 1 {
-		t.Fatalf("stale on 403: %v %v", list, err)
-	}
-	updateCache.Lock()
-	updateCache.releases, updateCache.etag = nil, ""
-	updateCache.Unlock()
-	if _, err := fetchUpdateReleases(context.Background()); err == nil || !strings.Contains(err.Error(), "rate limit") {
-		t.Fatalf("403 error = %v", err)
 	}
 }

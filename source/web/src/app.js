@@ -7572,7 +7572,7 @@ async function pagePerformance(main) {
       el("span", { class: "performance-feed-detail", id: "performance-feed-detail" }),
       el("span", { class: "performance-feed-window mono", id: "performance-feed-window" })),
 
-    el("section", { class: "performance-domain", "aria-labelledby": "performance-servers-title" },
+    el("section", { class: "performance-domain", id: "performance-servers-section", hidden: true, "aria-labelledby": "performance-servers-title" },
       el("div", { class: "performance-section-heading" },
         performanceSectionTitle("performance-servers-title", "Running servers", "Memory bars show each process’s share of host RAM. 100% CPU is one core.", "server-square-linear")),
       el("div", { id: "performance-server-list", class: "performance-server-list" })),
@@ -7843,6 +7843,8 @@ function applyHostPerformance(snapshot) {
   appendPerformanceSample(snapshot.host);
   updatePerformanceView(snapshot.host);
   const servers = snapshot.servers || [];
+  const section = $("#performance-servers-section");
+  if (section) section.hidden = servers.length === 0;
   const identity = JSON.stringify(servers.map((server) => [server.id, server.display_name, server.icon_revision, server.server_type]));
   if (list.dataset.identity !== identity) {
     list.dataset.identity = identity;
@@ -7859,7 +7861,7 @@ function applyHostPerformance(snapshot) {
         el("div", { class: "operation-progress-row performance-server-memory" },
           el("div", { class: "progress", role: "meter", "aria-label": `${server.display_name} memory`, "aria-valuemin": 0, "aria-valuemax": 100 }, el("div")),
           el("span", { class: "performance-server-memory-label mono" })));
-    }) : [el("p", { class: "muted" }, "No servers running.")]));
+    }) : []));
   }
   servers.forEach((server, index) => {
     const row = list.children[index];

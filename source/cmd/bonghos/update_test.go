@@ -10,9 +10,8 @@ import (
 
 func TestSelectUpdateReleaseChannels(t *testing.T) {
 	releases := []githubRelease{
-		{Tag: "v0.3.1-rc.1", Prerelease: true, Assets: []githubAsset{{Name: "Bonghos-v0.3.1-rc.1-windows-amd64.zip"}}},
-		{Tag: "v0.3.0", Assets: []githubAsset{{Name: "Bonghos-v0.3.0-windows-amd64.zip"}}},
-		{Tag: "v0.3.2-rc.1", Prerelease: true, Draft: true, Assets: []githubAsset{{Name: "Bonghos-v0.3.2-rc.1-windows-amd64.zip"}}},
+		{Tag: "v0.3.1-rc.1", Prerelease: true, Assets: []string{"Bonghos-v0.3.1-rc.1-windows-amd64.zip"}},
+		{Tag: "v0.3.0", Assets: []string{"Bonghos-v0.3.0-windows-amd64.zip"}},
 	}
 	asset := func(tag string) string { return "Bonghos-" + tag + "-windows-amd64.zip" }
 	if got, ok := selectUpdateRelease(releases, "v0.3.0", "stable", asset); ok {
@@ -23,12 +22,12 @@ func TestSelectUpdateReleaseChannels(t *testing.T) {
 		t.Fatalf("prerelease = %+v %v", got, ok)
 	}
 	// rc -> stable of same version is an upgrade, never a downgrade.
-	releases = append(releases, githubRelease{Tag: "v0.3.1", Assets: []githubAsset{{Name: "Bonghos-v0.3.1-windows-amd64.zip"}}})
+	releases = append(releases, githubRelease{Tag: "v0.3.1", Assets: []string{"Bonghos-v0.3.1-windows-amd64.zip"}})
 	got, ok = selectUpdateRelease(releases, "v0.3.1-rc.1", "stable", asset)
 	if !ok || got.Tag != "v0.3.1" {
 		t.Fatalf("rc to stable = %+v %v", got, ok)
 	}
-	if got, ok := selectUpdateRelease(releases, "v0.3.2-rc.1", "stable", asset); ok {
+	if got, ok := selectUpdateRelease(releases, "v0.3.1", "stable", asset); ok {
 		t.Fatalf("downgrade selected %s", got.Tag)
 	}
 }
@@ -90,7 +89,7 @@ func TestUpdateCheckWordingAndStableSemver(t *testing.T) {
 	if !strings.Contains(out, "Check only: your channel is unchanged") || strings.Contains(out, "This switches you") {
 		t.Fatalf("check wording: %q", out)
 	}
-	releases := []githubRelease{{Tag: "v0.3.2-rc.1", Assets: []githubAsset{{Name: "x"}}}}
+	releases := []githubRelease{{Tag: "v0.3.2-rc.1", Assets: []string{"x"}}}
 	if got, ok := selectUpdateRelease(releases, "v0.3.0", "stable", func(string) string { return "x" }); ok {
 		t.Fatalf("stable selected semver prerelease %s", got.Tag)
 	}

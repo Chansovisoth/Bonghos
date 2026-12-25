@@ -2,7 +2,7 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,9 +18,8 @@ import (
 	"golang.org/x/term"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/updatecheck"
 )
-
-const releasesAPI = "https://api.github.com/repos/Chansovisoth/Bonghos/releases"
 
 type updateOptions struct {
 	channel string // explicit "stable"/"prerelease", "" = stored channel
@@ -133,27 +131,40 @@ func persistUpdateChannel(home, channel string) error {
 	return config.Save(home, cfg)
 }
 
-type githubAsset struct{ Name string }
+type githubRelease = updatecheck.Release
 
-type githubRelease struct {
-	Tag               string `json:"tag_name"`
-	Body              string
-	Draft, Prerelease bool
-	Assets            []githubAsset
-}
-
+// fetchReleases reads the public releases Atom feed, not the GitHub API,
+// so update checks never burn the 60/hour unauthenticated API quota.
 func fetchReleases() ([]githubRelease, error) {
-	data, err := fetchRelease(releasesAPI, 4<<20)
-	if err != nil {
-		return nil, err
-	}
-	var list []githubRelease
-	if err := json.Unmarshal(data, &list); err != nil {
-		return nil, err
-	}
-	return list, nil
+	return updatecheck.Fetch(context.Background(), version)
 }
 
+// selectUpdateWithAsset picks the newest channel upgrade that actually
+// publishes the platform asset, verified via the expanded-assets page.
+func selectUpdateWithAsset(list []githubRelease, current, channel string, assetName func(tag string) string) (githubRelease, bool, error) {
+	for {
+		release, found := selectUpdateRelease(list, current, channel, nil)
+		if !found {
+			return release, false, nil
+		}
+		ok, err := updatecheck.HasAsset(context.Background(), version, release.Tag, assetName(release.Tag))
+		if err != nil {
+			return release, false, err
+		}
+		if ok {
+			return release, true, nil
+		}
+		next := list[:0]
+		for _, r := range list {
+			if r.Tag != release.Tag {
+				next = append(next, r)
+			}
+		}
+		list = next
+	}
+}
+
+// fetchRelease downloads a release asset (signed ZIP, checksums).
 func fetchRelease(url string, limit int64) ([]byte, error) {
 	client := &http.Client{Timeout: 3 * time.Minute}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
@@ -166,12 +177,6 @@ func fetchRelease(url string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests {
-		if reset, err := strconv.ParseInt(res.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && reset > 0 {
-			return nil, fmt.Errorf("GitHub rate limit reached; try again after %s", time.Unix(reset, 0).Local().Format("15:04"))
-		}
-		return nil, errors.New("GitHub rate limit reached; try again later")
-	}
 	if res.StatusCode != 200 {
 		return nil, fmt.Errorf("release download failed: %s", res.Status)
 	}
@@ -193,7 +198,7 @@ func selectUpdateRelease(list []githubRelease, current, channel string, assetNam
 	var best githubRelease
 	found := false
 	for _, release := range list {
-		if release.Draft || !semver.IsValid(release.Tag) {
+		if !semver.IsValid(release.Tag) {
 			continue
 		}
 		if channel != "prerelease" && (release.Prerelease || semver.Prerelease(release.Tag) != "") {
@@ -202,9 +207,7 @@ func selectUpdateRelease(list []githubRelease, current, channel string, assetNam
 		if semver.Compare(release.Tag, current) <= 0 {
 			continue
 		}
-		if assetName != nil && !slices.ContainsFunc(release.Assets, func(asset githubAsset) bool {
-			return asset.Name == assetName(release.Tag)
-		}) {
+		if assetName != nil && !slices.Contains(release.Assets, assetName(release.Tag)) {
 			continue
 		}
 		if !found || semver.Compare(release.Tag, best.Tag) > 0 {
