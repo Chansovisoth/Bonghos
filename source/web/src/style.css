@@ -2013,3 +2013,12 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .performance-memory-card > .performance-meter{ border-right: 0}
 .performance-memory-card > .performance-meter .performance-meter-detail{ min-height: 0}
 .performance-memory-card > .performance-chart-panel{ border: 0; border-top: 1px solid var(--border)}
+.performance-memory-card > .performance-chart-panel{ min-height: 0}
+.performance-memory-card .performance-chart-frame{ min-height: 210px; grid-template-rows: auto minmax(140px, 1fr) auto}
+.performance-memory-card .performance-chart-frame svg{ min-height: 140px}
+.performance-memory-card .performance-chart-empty{ min-height: 190px}
+@media (max-width: 820px){
+  .performance-memory-card .performance-chart-frame{ min-height: 190px; grid-template-rows: auto minmax(120px, 1fr) auto}
+  .performance-memory-card .performance-chart-frame svg{ min-height: 120px}
+  .performance-memory-card .performance-chart-empty{ min-height: 170px}
+}
