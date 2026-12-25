@@ -13631,7 +13631,7 @@ function updateSettingsGroup(initial) {
   const status = el("p", { class: "muted update-status", role: "status" },
     initial?.current ? `Current version ${initial.current}.` : "Check for a newer Bonghos release.");
   const warning = el("p", { class: "muted update-warning" },
-    "Prerelease builds may be less tested. Future updates will include prereleases until you switch back to Release.");
+    "Prerelease builds may be less tested.");
   const result = el("div", { class: "update-result" });
   const check = el("button", { class: "btn primary", type: "button" }, "Check for updates");
   const buttons = {};
@@ -13666,10 +13666,8 @@ function updateSettingsGroup(initial) {
         switching
           ? `Switch to ${channel === "prerelease" ? "Prerelease" : "Release"} and update to ${data.available}?`
           : `Update to ${data.available}?`,
-        (switching
-          ? (channel === "prerelease"
-            ? "Future updates will include prereleases until you switch back to Release. "
-            : "Future updates will only include stable releases. Updates never downgrade. ")
+        (switching && channel !== "prerelease"
+          ? "Future updates will only include stable releases. Updates never downgrade. "
           : "") +
         `Bonghos will restart during the update and running games may stop. ` +
         `Run “${data.update_command || "bonghos update"}” on the host to download, verify the signed release, and apply it.`,
