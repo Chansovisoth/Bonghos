@@ -4777,7 +4777,7 @@ function activeProjectFilesButton(main, scope) {
   return el("button", {
     class: "btn ghost small file-active-project-button",
     type: "button",
-    title: `Back to selected server: ${activeProject.display_name}`,
+    title: `Back to current server: ${activeProject.display_name}`,
     onclick: () => {
       S.managedServerId = activeProject.id;
       filePath = "";
@@ -4786,7 +4786,7 @@ function activeProjectFilesButton(main, scope) {
       S.pendingFileOpen = null;
       pageFiles(main, "", "project");
     },
-  }, solarIcon("arrow-left-linear"), "Selected server");
+  }, solarIcon("arrow-left-linear"), "Current server");
 }
 
 const FILE_ICON_GROUPS = [
