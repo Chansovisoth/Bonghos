@@ -4803,9 +4803,9 @@ const FILE_ICON_GROUPS = [
 const FILE_IMAGE_PREVIEW_EXTENSIONS = new Set(["avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "webp"]);
 const FILE_AUDIO_PREVIEW_EXTENSIONS = new Set(["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav"]);
 const FILE_VIDEO_PREVIEW_EXTENSIONS = new Set(["m4v", "mov", "mp4", "ogv", "webm"]);
-// Binaries open as a bounded hex dump, never as text. Keep in sync with
-// binaryPreviewExtensions in source/internal/app/handlers_manage.go.
-const FILE_BINARY_PREVIEW_EXTENSIONS = new Set(["7z", "a", "bin", "bz2", "class", "dat", "db", "dll", "dylib", "ear", "exe", "gz", "jar", "lib", "mca", "mcr", "nbt", "o", "obj", "pak", "pdb", "rar", "so", "sqlite", "sqlite3", "tar", "tgz", "wad", "war", "xz", "zip", "zst"]);
+// Binaries and archives are download-only: opening one shows a
+// not-supported view instead of attempting text editing.
+const FILE_UNSUPPORTED_EXTENSIONS = new Set(["7z", "a", "bin", "bz2", "class", "dat", "db", "dll", "dylib", "ear", "exe", "gz", "jar", "lib", "mca", "mcr", "nbt", "o", "obj", "pak", "pdb", "rar", "so", "sqlite", "sqlite3", "tar", "tgz", "wad", "war", "xz", "zip", "zst"]);
 
 function fileExtension(path) {
   const name = String(path || "").toLowerCase().split("/").pop() || "";
@@ -4819,7 +4819,7 @@ function filePreviewKind(path) {
   if (FILE_IMAGE_PREVIEW_EXTENSIONS.has(extension)) return "image";
   if (FILE_AUDIO_PREVIEW_EXTENSIONS.has(extension)) return "audio";
   if (FILE_VIDEO_PREVIEW_EXTENSIONS.has(extension)) return "video";
-  if (FILE_BINARY_PREVIEW_EXTENSIONS.has(extension)) return "binary";
+  if (FILE_UNSUPPORTED_EXTENSIONS.has(extension)) return "unsupported";
   return "";
 }
 
@@ -5394,7 +5394,7 @@ function fileActions(main, path, entry, writable = true) {
 
 function openFile(main, rel, returnTo = null) {
   const kind = filePreviewKind(rel);
-  if (kind === "binary") return openFileBinaryPreview(main, rel, returnTo);
+  if (kind === "unsupported") return openFileUnsupported(main, rel, returnTo);
   if (kind) {
     main.fileOpenRequest = null;
     main.fileDirectoryRequest = null;
@@ -5444,59 +5444,20 @@ function openFileMediaPreview(main, rel, returnTo = null, kind = "image") {
     el("div", { class: `file-image-viewer file-media-viewer-${kind}` }, media, error));
 }
 
-async function openFileBinaryPreview(main, rel, returnTo = null) {
-  const request = {};
-  main.fileOpenRequest = request;
-  const isCurrent = () => main.isConnected && main.fileOpenRequest === request;
-  const binaryRequest = filePathEndpoint("/files/binary", rel);
-  let data;
-  try { data = await api(binaryRequest.url); }
-  catch (e) {
-    if (isCurrent()) {
-      main.fileOpenRequest = null;
-      toast(e.message, "err");
-    }
-    return;
-  }
-  if (!isCurrent()) return;
+function openFileUnsupported(main, rel, returnTo = null) {
   main.fileOpenRequest = null;
   main.fileDirectoryRequest = null;
   const back = () => fileViewerBack(main, returnTo);
   fileEscapeAction = back;
-  const bytes = Uint8Array.from(atob(data.data || ""), (ch) => ch.charCodeAt(0));
-  const rows = [];
-  for (let offset = 0; offset < bytes.length; offset += 16) {
-    const chunk = bytes.subarray(offset, offset + 16);
-    const hex = [...chunk].map((b) => b.toString(16).padStart(2, "0")).join(" ");
-    const ascii = [...chunk].map((b) => (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : "·")).join("");
-    rows.push(el("span", { class: "file-binary-row" },
-      el("span", { class: "file-binary-offset" }, offset.toString(16).padStart(8, "0")),
-      el("span", { class: "file-binary-hex" }, hex.padEnd(47, " ")),
-      el("span", { class: "file-binary-ascii" }, ascii)));
-  }
-  const fact = (label, value) => el("div", { class: "file-binary-fact" },
-    el("span", { class: "muted" }, label), el("strong", {}, value));
   main.innerHTML = "";
   main.append(
     el("div", { class: "toolbar file-viewer-toolbar" },
       el("h1", { class: "mono", style: "font-size:1rem" }, rel),
-      el("span", { class: "tag" }, "Binary"),
       el("div", { class: "spacer" }),
       el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("arrow-left-linear"), "Back"),
       el("a", { class: "btn", href: "/api" + filePathEndpoint("/files/download", rel).url, download: rel.split("/").pop() || "file" }, solarIcon("download-linear"), "Download")),
-    el("div", { class: "card file-binary-card" },
-      el("div", { class: "file-binary-facts" },
-        fact("Format", data.format || "Binary file"),
-        fact("Size", fmtBytes(data.size)),
-        fact("Modified", fmtTime(data.modified)),
-        fact("Showing", data.truncated
-          ? `First ${fmtBytes(data.shown)} of ${fmtBytes(data.size)}`
-          : `All ${fmtBytes(data.shown)}`)),
-      el("p", { class: "muted file-binary-note" },
-        "Read-only hex view. Binary files cannot be edited as text; download the file to work with the full contents."),
-      bytes.length
-        ? el("pre", { class: "file-binary-dump", "aria-label": `Hex dump of ${rel}`, tabindex: "0" }, rows)
-        : el("p", { class: "muted" }, "This file is empty.")));
+    el("div", { class: "file-image-viewer" },
+      el("p", { class: "muted" }, "Preview not supported for this file type. Download it to open it on your device.")));
 }
 
 async function openFileEditor(main, rel, returnTo = null) {

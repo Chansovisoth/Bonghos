@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -369,103 +368,6 @@ func (a *App) handleFilePreview(w http.ResponseWriter, r *http.Request) {
 			"default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
 	}
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
-}
-
-// binaryPreviewExtensions are formats the Files viewer shows as a bounded
-// hex dump instead of attempting text editing. Keep in sync with
-// FILE_BINARY_PREVIEW_EXTENSIONS in source/web/src/app.js.
-var binaryPreviewExtensions = map[string]bool{
-	".7z": true, ".a": true, ".bin": true, ".bz2": true, ".class": true,
-	".dat": true, ".db": true, ".dll": true, ".dylib": true, ".ear": true,
-	".exe": true, ".gz": true, ".jar": true, ".lib": true, ".mca": true,
-	".mcr": true, ".nbt": true, ".o": true, ".obj": true, ".pak": true,
-	".pdb": true, ".rar": true, ".so": true, ".sqlite": true,
-	".sqlite3": true, ".tar": true, ".tgz": true, ".wad": true,
-	".war": true, ".xz": true, ".zip": true, ".zst": true,
-}
-
-// maxBinaryPreviewBytes caps the hex dump so opening a multi-gigabyte
-// archive or world file stays cheap; the rest is download-only.
-const maxBinaryPreviewBytes = 16 << 10
-
-func binaryFormatLabel(ext string, head []byte) string {
-	has := func(prefix ...byte) bool {
-		if len(head) < len(prefix) {
-			return false
-		}
-		for i, b := range prefix {
-			if head[i] != b {
-				return false
-			}
-		}
-		return true
-	}
-	switch {
-	case has('M', 'Z'):
-		return "Windows PE executable/library"
-	case has(0x7f, 'E', 'L', 'F'):
-		return "ELF executable/library"
-	case has(0xfe, 0xed, 0xfa, 0xce), has(0xfe, 0xed, 0xfa, 0xcf),
-		has(0xce, 0xfa, 0xed, 0xfe), has(0xcf, 0xfa, 0xed, 0xfe):
-		return "Mach-O executable/library"
-	case has(0xca, 0xfe, 0xba, 0xbe) && ext == ".class":
-		return "Java class file"
-	case has(0xca, 0xfe, 0xba, 0xbe):
-		return "Mach-O universal binary"
-	case has('P', 'K', 0x03, 0x04), has('P', 'K', 0x05, 0x06), has('P', 'K', 0x07, 0x08):
-		return "ZIP archive"
-	case has([]byte("SQLite format 3\x00")...):
-		return "SQLite database"
-	case has(0x1f, 0x8b):
-		return "gzip archive"
-	case has(0xfd, '7', 'z', 'X', 'Z', 0x00):
-		return "xz archive"
-	case has('7', 'z', 0xbc, 0xaf, 0x27, 0x1c):
-		return "7-Zip archive"
-	case has('R', 'a', 'r', '!', 0x1a, 0x07):
-		return "RAR archive"
-	case has(0x28, 0xb5, 0x2f, 0xfd):
-		return "Zstandard archive"
-	default:
-		return strings.ToUpper(strings.TrimPrefix(ext, ".")) + " binary file"
-	}
-}
-
-// handleFileBinary returns metadata plus a capped prefix of a binary file
-// (base64) for the Files hex viewer. It never decodes the file as text and
-// sits behind the same files permission and path jail as download.
-func (a *App) handleFileBinary(w http.ResponseWriter, r *http.Request) {
-	fm, _, err := a.activeFiles(r)
-	if err != nil {
-		writeErr(w, 409, err)
-		return
-	}
-	path := r.URL.Query().Get("path")
-	ext := strings.ToLower(filepath.Ext(path))
-	if !binaryPreviewExtensions[ext] {
-		writeErr(w, 400, errors.New("only binary files can be shown as hex"))
-		return
-	}
-	f, st, err := fm.Open(path)
-	if err != nil {
-		writeErr(w, 400, err)
-		return
-	}
-	defer f.Close()
-	head, err := io.ReadAll(io.LimitReader(f, maxBinaryPreviewBytes))
-	if err != nil {
-		writeErr(w, 400, err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{
-		"name":      st.Name(),
-		"size":      st.Size(),
-		"modified":  st.ModTime().UTC().Format(time.RFC3339),
-		"format":    binaryFormatLabel(ext, head),
-		"shown":     len(head),
-		"truncated": st.Size() > int64(len(head)),
-		"data":      base64.StdEncoding.EncodeToString(head),
-	})
 }
 
 // ---------------------------------------------------------------------------

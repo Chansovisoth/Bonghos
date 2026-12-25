@@ -214,12 +214,6 @@ export default function createDemo() {
     };
     if (path === "/files") return fileListing(info, query.get("path") || "");
     if (path === "/files/content") return { content: fileContent(info, query.get("path")) };
-    if (path === "/files/binary") return {
-      name: (query.get("path") || "demo.dll").split("/").pop(), size: 4096,
-      modified: at(60), format: "Windows PE executable/library",
-      shown: 64, truncated: true,
-      data: btoa("MZ" + "\x90".repeat(62)),
-    };
     if (path === "/backups") return info.backups;
     if (path === "/backups/retention") return info.retention;
     if (path === "/schedules") return info.schedules;

@@ -817,18 +817,6 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .file-image-viewer video{ display: block; max-width: 100%; max-height: 72vh; background: #000}
 .file-image-viewer audio{ width: min(560px, 100%)}
 .file-media-viewer-audio{ min-height: 240px}
-.file-binary-card{ display: grid; gap: var(--space-4)}
-.file-binary-facts{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3)}
-.file-binary-fact{ min-width: 0; display: grid; gap: 2px; padding: var(--space-3); border: 1px solid var(--border); background: var(--inset)}
-.file-binary-fact span{ font-size: 0.75rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em}
-.file-binary-fact strong{ font-size: 0.88rem; overflow-wrap: anywhere}
-.file-binary-note{ margin: 0}
-.file-binary-dump{ margin: 0; padding: var(--space-4); overflow: auto; max-height: 72vh; border: 1px solid var(--border); background: var(--inset); font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.6; white-space: pre}
-.file-binary-row{ display: block}
-.file-binary-offset{ color: var(--muted); margin-right: var(--space-4)}
-.file-binary-hex{ color: var(--text); margin-right: var(--space-4)}
-.file-binary-ascii{ color: var(--accent)}
-@media (max-width: 760px){ .file-binary-facts{ grid-template-columns: repeat(2, minmax(0, 1fr))} }
 .file-image-viewer > .muted{ margin: auto; text-align: center}
 
 .progress{ height: 10px; background: var(--inset); overflow: hidden; border: 1px solid var(--border)}
