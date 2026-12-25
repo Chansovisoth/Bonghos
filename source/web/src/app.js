@@ -3310,12 +3310,11 @@ function renderServerPicker() {
   const ticker = active ? el("div", { class: "server-name", title: name, "aria-label": name },
     can("server.view") ? el("a", {
       class: "server-name-link",
-      href: "#servers",
-      "aria-label": `Switch server. Selected: ${name}`,
+      href: "#overview",
+      "aria-label": `Open overview for ${name}`,
       onclick: (event) => {
         event.preventDefault();
-        S.serverType = "all";
-        navigate("servers");
+        navigate("overview");
       },
     }, track) : track) : el("div", { class: "server-name server-name-empty", "aria-hidden": "true" });
   header?.prepend(icon);
