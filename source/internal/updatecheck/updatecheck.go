@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -63,11 +64,13 @@ func get(ctx context.Context, version, target, etag string) (*http.Response, err
 }
 
 // Fetch returns recent releases, newest first, from the Atom feed.
+// Callers get a copy: the cached slice is shared by later checks in the
+// same process, so filtering or mutating a result must not corrupt it.
 func Fetch(ctx context.Context, version string) ([]Release, error) {
 	cache.Lock()
 	defer cache.Unlock()
 	if cache.releases != nil && time.Since(cache.fetchedAt) < cacheFresh {
-		return cache.releases, nil
+		return slices.Clone(cache.releases), nil
 	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -79,7 +82,7 @@ func Fetch(ctx context.Context, version string) ([]Release, error) {
 		if res.StatusCode == http.StatusNotModified && cache.releases != nil {
 			res.Body.Close()
 			cache.fetchedAt = time.Now()
-			return cache.releases, nil
+			return slices.Clone(cache.releases), nil
 		}
 		if res.StatusCode != http.StatusOK {
 			res.Body.Close()
@@ -88,7 +91,7 @@ func Fetch(ctx context.Context, version string) ([]Release, error) {
 				continue
 			}
 			if cache.releases != nil {
-				return cache.releases, nil
+				return slices.Clone(cache.releases), nil
 			}
 			return nil, errors.New("release check failed: " + res.Status)
 		}
@@ -107,10 +110,10 @@ func Fetch(ctx context.Context, version string) ([]Release, error) {
 		cache.etag = res.Header.Get("ETag")
 		cache.releases = list
 		cache.fetchedAt = time.Now()
-		return list, nil
+		return slices.Clone(list), nil
 	}
 	if cache.releases != nil {
-		return cache.releases, nil
+		return slices.Clone(cache.releases), nil
 	}
 	return nil, lastErr
 }

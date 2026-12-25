@@ -154,7 +154,7 @@ func selectUpdateWithAsset(list []githubRelease, current, channel string, assetN
 		if ok {
 			return release, true, nil
 		}
-		next := list[:0]
+		next := make([]githubRelease, 0, len(list)-1)
 		for _, r := range list {
 			if r.Tag != release.Tag {
 				next = append(next, r)

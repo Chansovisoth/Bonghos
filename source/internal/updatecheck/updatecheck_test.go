@@ -52,10 +52,24 @@ func TestFetchCachesAndHasAsset(t *testing.T) {
 	AssetsURL = func(tag string) string { return server.URL + "/releases/expanded_assets/" + tag }
 	cache.releases, cache.etag = nil, ""
 
-	for i := 0; i < 2; i++ {
-		if _, err := Fetch(context.Background(), "0.3.0"); err != nil {
-			t.Fatal(err)
+	first, err := Fetch(context.Background(), "0.3.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Callers filter results in place; that must not corrupt the cache
+	// shared by later checks in the same process.
+	filtered := first[:0]
+	for _, r := range first {
+		if r.Tag != "v0.3.1-rc.1" {
+			filtered = append(filtered, r)
 		}
+	}
+	second, err := Fetch(context.Background(), "0.3.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second) != 2 || second[0].Tag != "v0.3.1-rc.1" {
+		t.Fatalf("cached releases corrupted by caller mutation: %+v", second)
 	}
 	if hits != 1 {
 		t.Fatalf("feed hits = %d, want 1 (cached)", hits)
