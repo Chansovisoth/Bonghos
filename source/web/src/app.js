@@ -2178,12 +2178,14 @@ setInterval(updateUptimeDisplay, 1000);
 
 let wsRetry = 1000;
 
-const BASE_TOPICS = ["overview", "overview_performance", "servers", "backups"];
-const OVERVIEW_INTERVAL_SECONDS = 4;
+const BASE_TOPICS = ["overview", "servers", "backups"];
+const OVERVIEW_INTERVAL_SECONDS = 5;
+const PERFORMANCE_STORAGE_INTERVAL_SECONDS = 15;
 
 
 
 const PAGE_TOPICS = {
+  overview: "overview_performance",
   console: "console",
   performance: "host_performance",
   players: "players",
@@ -2200,6 +2202,7 @@ let performanceStorageRequest = 0;
 let performanceStorageShowPercentage = false;
 let performanceInternetRequest = 0;
 let performanceInternetTimer = null;
+let performanceStorageTimer = null;
 let performanceInternetAbort = null;
 let performanceSpeedAbort = null;
 let navigationJumpStartTimer = null;
@@ -2221,9 +2224,15 @@ function performanceSubscription() {
 }
 
 function baseTopicSubscription(topic) {
-  return topic === "overview_performance"
-    ? { action: "subscribe", topic, interval_seconds: OVERVIEW_INTERVAL_SECONDS }
-    : { action: "subscribe", topic };
+  return { action: "subscribe", topic };
+}
+
+function pageTopicSubscription(topic) {
+  if (topic === "host_performance") return performanceSubscription();
+  if (topic === "overview_performance") {
+    return { action: "subscribe", topic, interval_seconds: OVERVIEW_INTERVAL_SECONDS };
+  }
+  return { action: "subscribe", topic };
 }
 
 function baseTopicAllowed(topic) {
@@ -2251,12 +2260,13 @@ function syncConsoleAuthSubscription(page = S.page) {
 function syncPageSubscription(page) {
   if (page !== "performance") {
     stopPerformanceInternetPolling();
+    stopPerformanceStoragePolling();
     cancelPerformanceSpeedTest();
   }
-  const next = PAGE_TOPICS[page] || null;
+  const next = document.hidden ? null : (PAGE_TOPICS[page] || null);
   syncConsoleAuthSubscription(page);
   if (next === currentPageTopic) {
-    if (next === "host_performance") wsSend(performanceSubscription());
+    if (next) wsSend(pageTopicSubscription(next));
     syncDemoPerformanceStream();
     return;
   }
@@ -2264,9 +2274,28 @@ function syncPageSubscription(page) {
     wsSend({ action: "unsubscribe", topic: currentPageTopic });
   }
   currentPageTopic = next;
-  if (next) wsSend(next === "host_performance" ? performanceSubscription() : { action: "subscribe", topic: next });
+  if (next) wsSend(pageTopicSubscription(next));
   syncDemoPerformanceStream();
 }
+
+// Live samples only flow while their page is open and the tab is visible.
+// Server-side history sampling is independent and keeps recording either
+// way, so graphs still have history when the page is reopened. Returning
+// re-subscribes, which clears the server throttle for an immediate sample.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stopPerformanceInternetPolling();
+    stopPerformanceStoragePolling();
+    syncPageSubscription(S.page);
+    return;
+  }
+  syncPageSubscription(S.page);
+  if (S.page === "performance") {
+    refreshPerformanceStorage();
+    startPerformanceStoragePolling();
+    startPerformanceInternetPolling();
+  }
+});
 
 function connectWS() {
   if (DEMO_MODE) return;
@@ -7656,6 +7685,7 @@ async function pagePerformance(main) {
   renderInternetVisual();
   activatePendingPerformanceTarget();
   refreshPerformanceStorage();
+  startPerformanceStoragePolling();
   startPerformanceInternetPolling();
 }
 
@@ -7936,6 +7966,20 @@ function renderCPUCoreGrid(sample) {
   }));
 }
 
+function startPerformanceStoragePolling() {
+  stopPerformanceStoragePolling();
+  if (S.page !== "performance" || document.hidden) return;
+  performanceStorageTimer = setInterval(
+    refreshPerformanceStorage,
+    PERFORMANCE_STORAGE_INTERVAL_SECONDS * 1000,
+  );
+}
+
+function stopPerformanceStoragePolling() {
+  if (performanceStorageTimer) clearInterval(performanceStorageTimer);
+  performanceStorageTimer = null;
+}
+
 async function refreshPerformanceStorage() {
   if (S.page !== "performance") return;
   const request = ++performanceStorageRequest;
@@ -8135,7 +8179,7 @@ function formatDurationMilliseconds(value) {
 
 function startPerformanceInternetPolling() {
   stopPerformanceInternetPolling();
-  if (S.page !== "performance") return;
+  if (S.page !== "performance" || document.hidden) return;
   refreshInternetConnectivity();
   performanceInternetTimer = setInterval(
     refreshInternetConnectivity,
@@ -8564,8 +8608,9 @@ function syncDemoPerformanceStream() {
   if (demoPerformanceTimer) clearInterval(demoPerformanceTimer);
   demoOverviewTimer = null;
   demoPerformanceTimer = null;
-  if (!DEMO_MODE) return;
-  demoOverviewTimer = setInterval(() => {
+  if (!DEMO_MODE || document.hidden) return;
+  if (S.page !== "overview" && S.page !== "performance") return;
+  if (S.page === "overview") demoOverviewTimer = setInterval(() => {
     const sample = demoMetricSample(OVERVIEW_INTERVAL_SECONDS);
     updateSidebarLiveStats(sample);
     if (S.page !== "overview") return;
