@@ -304,10 +304,14 @@ func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }
 
-// handleFilePreview serves an image inline for the Files image viewer. The
-// frontend has always requested /files/preview, but only /files/download
-// existed, so previews 404ed for every game (Minecraft server icons still
-// showed via the separate /servers/{id}/icon route).
+// handleFilePreview serves viewable media inline for the Files viewer:
+// images (including SVG), browser-playable audio, and browser-playable
+// video. The frontend has always requested /files/preview, but only
+// /files/download existed, so previews 404ed for every game (Minecraft
+// server icons still showed via the separate /servers/{id}/icon route).
+// Formats browsers cannot reliably play inline (mkv, avi, wmv, ...) stay
+// download-only. ServeContent provides range requests, so audio/video can
+// seek without downloading the whole file first.
 func (a *App) handleFilePreview(w http.ResponseWriter, r *http.Request) {
 	fm, _, err := a.activeFiles(r)
 	if err != nil {
@@ -323,11 +327,25 @@ func (a *App) handleFilePreview(w http.ResponseWriter, r *http.Request) {
 		".jpeg": "image/jpeg",
 		".jpg":  "image/jpeg",
 		".png":  "image/png",
+		".svg":  "image/svg+xml",
 		".webp": "image/webp",
+		".aac":  "audio/aac",
+		".flac": "audio/flac",
+		".m4a":  "audio/mp4",
+		".mp3":  "audio/mpeg",
+		".oga":  "audio/ogg",
+		".ogg":  "audio/ogg",
+		".opus": "audio/opus",
+		".wav":  "audio/wav",
+		".m4v":  "video/mp4",
+		".mov":  "video/quicktime",
+		".mp4":  "video/mp4",
+		".ogv":  "video/ogg",
+		".webm": "video/webm",
 	}
 	contentType, ok := contentTypes[strings.ToLower(filepath.Ext(path))]
 	if !ok {
-		writeErr(w, 400, errors.New("only image files can be previewed"))
+		writeErr(w, 400, errors.New("only image, audio, and video files can be previewed"))
 		return
 	}
 	f, st, err := fm.Open(path)
@@ -340,6 +358,15 @@ func (a *App) handleFilePreview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition",
 		fmt.Sprintf("inline; filename=%q", filepath.Base(st.Name())))
 	w.Header().Set("Cache-Control", "private, no-cache")
+	if contentType == "image/svg+xml" {
+		// SVG is active content: rendered through an <img> it cannot run
+		// script, but navigating straight to this URL would load it as a
+		// same-origin document. A sandboxed CSP with no script source makes
+		// that inert while inline styles and embedded data: images still
+		// render. Global nosniff keeps the declared type authoritative.
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+	}
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }
 

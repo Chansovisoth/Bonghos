@@ -4800,15 +4800,23 @@ const FILE_ICON_GROUPS = [
   ["code-file-linear", new Set(["c", "cc", "cpp", "cs", "css", "go", "h", "hpp", "htm", "html", "java", "js", "jsx", "kt", "kts", "less", "lua", "php", "py", "rb", "rs", "sass", "scss", "sql", "ts", "tsx", "xml"])],
 ];
 
-const FILE_IMAGE_PREVIEW_EXTENSIONS = new Set(["avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "webp"]);
+const FILE_IMAGE_PREVIEW_EXTENSIONS = new Set(["avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "webp"]);
+const FILE_AUDIO_PREVIEW_EXTENSIONS = new Set(["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav"]);
+const FILE_VIDEO_PREVIEW_EXTENSIONS = new Set(["m4v", "mov", "mp4", "ogv", "webm"]);
 
 function fileExtension(path) {
   const name = String(path || "").toLowerCase().split("/").pop() || "";
   return name.includes(".") ? name.split(".").pop() : "";
 }
 
-function isPreviewableImage(path) {
-  return FILE_IMAGE_PREVIEW_EXTENSIONS.has(fileExtension(path));
+// Browser-playable media only; mkv/avi/wmv and friends stay download-only
+// because browser support for them is unreliable.
+function filePreviewKind(path) {
+  const extension = fileExtension(path);
+  if (FILE_IMAGE_PREVIEW_EXTENSIONS.has(extension)) return "image";
+  if (FILE_AUDIO_PREVIEW_EXTENSIONS.has(extension)) return "audio";
+  if (FILE_VIDEO_PREVIEW_EXTENSIONS.has(extension)) return "video";
+  return "";
 }
 
 function fileIconName(entry) {
@@ -5381,10 +5389,11 @@ function fileActions(main, path, entry, writable = true) {
 }
 
 function openFile(main, rel, returnTo = null) {
-  if (isPreviewableImage(rel)) {
+  const kind = filePreviewKind(rel);
+  if (kind) {
     main.fileOpenRequest = null;
     main.fileDirectoryRequest = null;
-    return openFileImagePreview(main, rel, returnTo);
+    return openFileMediaPreview(main, rel, returnTo, kind);
   }
   return openFileEditor(main, rel, returnTo);
 }
@@ -5398,7 +5407,7 @@ function fileViewerBack(main, returnTo) {
   pageFiles(main);
 }
 
-function openFileImagePreview(main, rel, returnTo = null) {
+function openFileMediaPreview(main, rel, returnTo = null, kind = "image") {
   const previewRequest = filePathEndpoint("/files/preview", rel);
   const downloadRequest = filePathEndpoint("/files/download", rel);
   const preview = DEMO_MODE && rel.toLowerCase().endsWith("server-icon.png")
@@ -5406,10 +5415,17 @@ function openFileImagePreview(main, rel, returnTo = null) {
     : "/api" + previewRequest.url;
   const download = DEMO_MODE ? preview : "/api" + downloadRequest.url;
   const back = () => fileViewerBack(main, returnTo);
-  const image = el("img", { src: preview, alt: `Preview of ${rel}`, decoding: "async" });
-  const error = el("p", { class: "muted hidden" }, "This image could not be previewed. You can still download it.");
-  image.addEventListener("error", () => {
-    image.classList.add("hidden");
+  const media = kind === "audio"
+    ? el("audio", { src: preview, controls: true, preload: "metadata" })
+    : kind === "video"
+      ? el("video", { src: preview, controls: true, preload: "metadata", playsinline: true })
+      : el("img", { src: preview, alt: `Preview of ${rel}`, decoding: "async" });
+  const error = el("p", { class: "muted hidden" },
+    kind === "image"
+      ? "This image could not be previewed. You can still download it."
+      : "This file could not be played in your browser. You can still download it.");
+  media.addEventListener("error", () => {
+    media.classList.add("hidden");
     error.classList.remove("hidden");
   }, { once: true });
   fileEscapeAction = back;
@@ -5419,8 +5435,8 @@ function openFileImagePreview(main, rel, returnTo = null) {
       el("h1", { class: "mono", style: "font-size:1rem" }, rel),
       el("div", { class: "spacer" }),
       el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("arrow-left-linear"), "Back"),
-      el("a", { class: "btn", href: download, download: rel.split("/").pop() || "image" }, solarIcon("download-linear"), "Download")),
-    el("div", { class: "file-image-viewer" }, image, error));
+      el("a", { class: "btn", href: download, download: rel.split("/").pop() || "file" }, solarIcon("download-linear"), "Download")),
+    el("div", { class: `file-image-viewer file-media-viewer-${kind}` }, media, error));
 }
 
 async function openFileEditor(main, rel, returnTo = null) {

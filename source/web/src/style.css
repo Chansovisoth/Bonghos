@@ -814,6 +814,9 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .file-editor-wrap-desktop-label{ color: var(--muted); font-size: 0.76rem; font-weight: 800; white-space: nowrap}
 .file-image-viewer{ min-height: 520px; display: grid; place-items: center; overflow: auto; padding: var(--space-5); border: 1px solid var(--border); background: var(--inset)}
 .file-image-viewer img{ display: block; max-width: 100%; max-height: 72vh; object-fit: contain}
+.file-image-viewer video{ display: block; max-width: 100%; max-height: 72vh; background: #000}
+.file-image-viewer audio{ width: min(560px, 100%)}
+.file-media-viewer-audio{ min-height: 240px}
 .file-image-viewer > .muted{ margin: auto; text-align: center}
 
 .progress{ height: 10px; background: var(--inset); overflow: hidden; border: 1px solid var(--border)}
