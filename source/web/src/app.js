@@ -5218,6 +5218,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
         selectionMode ? checkbox : null,
         fileIdentity(entry, fmtTime(entry.mod_time || entry.modified)))),
       el("td", { class: "file-size-column" }, entry.is_dir ? "—" : fmtBytes(entry.size)),
+      el("td", { class: "mobile-hide" }, entry.created ? fmtTime(entry.created) : "—"),
       el("td", { class: "mobile-hide" }, fmtTime(entry.mod_time || entry.modified)),
       el("td", { class: "table-actions file-actions-cell" },
         fileActions(main, path, entry, directoryRequest.scope.writable)));
@@ -5226,7 +5227,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
   };
   const parentRow = () => el("tr", { class: "file-parent-row" },
     el("td", {
-      class: "mono", colspan: "4",
+      class: "mono", colspan: "5",
       style: selectionMode ? "cursor:default" : "cursor:pointer",
       title: selectionMode ? "Parent directory cannot be selected" : "Parent directory",
       onclick: () => {
@@ -5290,6 +5291,8 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
       if (filterMode === "name-desc") return -byName(a, b);
       if (filterMode === "modified-newest") return (Date.parse(b.mod_time || b.modified) || 0) - (Date.parse(a.mod_time || a.modified) || 0) || byName(a, b);
       if (filterMode === "modified-oldest") return (Date.parse(a.mod_time || a.modified) || 0) - (Date.parse(b.mod_time || b.modified) || 0) || byName(a, b);
+      if (filterMode === "created-newest") return (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0) || byName(a, b);
+      if (filterMode === "created-oldest") return (Date.parse(a.created) || 0) - (Date.parse(b.created) || 0) || byName(a, b);
       if (filterMode === "size-largest") return Number(b.size || 0) - Number(a.size || 0) || byName(a, b);
       if (filterMode === "size-smallest") return Number(a.size || 0) - Number(b.size || 0) || byName(a, b);
       return byName(a, b);
@@ -5298,7 +5301,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     renderedFileRows.clear();
     const rows = visible.length
       ? visible.map((entry, index) => fileRow(entry, index))
-      : [el("tr", { class: "file-empty-row" }, el("td", { colspan: "4", class: "muted file-empty-cell" }, (entries || []).length ? "No matching files." : "Empty directory"))];
+      : [el("tr", { class: "file-empty-row" }, el("td", { colspan: "5", class: "muted file-empty-cell" }, (entries || []).length ? "No matching files." : "Empty directory"))];
     if (parentLocation) rows.unshift(parentRow());
     clearScreenCaption(tbody);
     tbody.replaceChildren(...rows);
@@ -5311,6 +5314,8 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     ["name-desc", "Name: Z-A"],
     ["modified-newest", "Modified: Newest"],
     ["modified-oldest", "Modified: Oldest"],
+    ["created-newest", "Created: Newest"],
+    ["created-oldest", "Created: Oldest"],
     ["size-largest", "Size: Largest"],
     ["size-smallest", "Size: Smallest"],
     ["folders-only", "Folders only"],
@@ -5348,7 +5353,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
   ];
   fileList = el("div", { class: "file-list" },
     el("table", {},
-      el("thead", {}, el("tr", {}, nameHeader, el("th", { class: "file-size-column" }, "Size"), el("th", { class: "mobile-hide" }, "Modified"), el("th", {}, ""))),
+      el("thead", {}, el("tr", {}, nameHeader, el("th", { class: "file-size-column" }, "Size"), el("th", { class: "mobile-hide" }, "Created"), el("th", { class: "mobile-hide" }, "Modified"), el("th", {}, ""))),
       tbody));
   surface.append(
     dropHint,
@@ -5366,9 +5371,9 @@ function fileActions(main, path, entry, writable = true) {
   const download = !entry.is_dir ? "/api" + filePathEndpoint("/files/download", rel).url : "";
   const editItems = () => writable ? [
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => renameEntry(main, path, entry.name) }, solarIcon("pen-new-square-linear"), "Rename"),
-    ...(!entry.is_dir ? [el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+    el("button", { class: "action-menu-item", type: "button", role: "menuitem",
       onclick: () => fileDestinationPicker(main, path, [rel], "copy", entry),
-    }, solarIcon("copy-linear"), "Copy")] : []),
+    }, solarIcon("copy-linear"), "Copy"),
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => fileDestinationPicker(main, path, [rel], "move", entry) }, solarIcon("folder-open-linear"), "Move"),
     el("button", { class: "action-menu-item danger", type: "button", role: "menuitem", onclick: () => deleteEntry(main, path, entry.name) }, solarIcon("trash-bin-trash-linear"), "Delete"),
   ] : [];
@@ -8918,6 +8923,8 @@ function serverVersionSummary(server, playerCount = null) {
   const gameVersion = String(server.game_version || server.minecraft_version || "").trim();
   if (gameVersion) items.push(el("span", { class: "server-game-version" }, gameVersionIcon(), gameVersion));
   if (playerCount) items.push(playerCount);
+  if (server.folder_size_bytes != null) items.push(el("span", { class: "server-game-version", title: "Server folder size" },
+    solarIcon("folder-linear"), fmtBytes(server.folder_size_bytes)));
   if (server.created_at) items.push(el("span", { class: "server-game-version" },
     solarIcon("history-linear"), "Created " + fmtTimeToMinute(server.created_at)));
   const children = [];

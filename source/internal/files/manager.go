@@ -30,6 +30,7 @@ type Entry struct {
 	IsDir    bool   `json:"is_dir"`
 	Size     int64  `json:"size"`
 	Modified string `json:"modified"`
+	Created  string `json:"created,omitempty"`
 }
 
 // Clean names lexically. The rooted operations below enforce containment at
@@ -59,13 +60,17 @@ func (m *Manager) List(rel string) ([]Entry, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, Entry{
+		entry := Entry{
 			Name:     e.Name(),
 			Path:     filepath.ToSlash(filepath.Join(rel, e.Name())),
 			IsDir:    e.IsDir(),
 			Size:     info.Size(),
 			Modified: info.ModTime().UTC().Format("2006-01-02T15:04:05Z"),
-		})
+		}
+		if created := creationTime(filepath.Join(m.Root, filepath.FromSlash(entry.Path)), info); !created.IsZero() {
+			entry.Created = created.UTC().Format("2006-01-02T15:04:05Z")
+		}
+		out = append(out, entry)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IsDir != out[j].IsDir {
@@ -147,6 +152,108 @@ func (m *Manager) Rename(fromRel, toRel string) error {
 		return err
 	}
 	return root.Rename(from, to)
+}
+
+// Copy copies one file or folder inside this project without overwriting.
+func (m *Manager) Copy(fromRel, toRel string) error {
+	from, err := localName(fromRel)
+	if err != nil {
+		return err
+	}
+	to, err := localName(toRel)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(m.Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Lstat(from)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return m.CopyFile(fromRel, toRel)
+	}
+	if to == from || strings.HasPrefix(to, from+string(filepath.Separator)) {
+		return errors.New("cannot copy a folder into itself")
+	}
+	if _, err := root.Lstat(to); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("destination already exists")
+	}
+	var total int64
+	err = fs.WalkDir(root.FS(), filepath.ToSlash(from), func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return errors.New("folder contains a non-regular file that cannot be copied")
+		}
+		entryInfo, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		total += entryInfo.Size()
+		if m.MaxCopyBytes > 0 && total > m.MaxCopyBytes {
+			return ErrTooLarge
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	parent := filepath.Dir(to)
+	if err := root.MkdirAll(parent, 0755); err != nil {
+		return err
+	}
+	if err := CheckSpace(filepath.Join(m.Root, parent), total, m.FreeSpaceReserve); err != nil {
+		return err
+	}
+	token, err := security.RandomToken(16)
+	if err != nil {
+		return err
+	}
+	staging := filepath.Join(parent, ".bonghos-copy-"+token)
+	defer root.RemoveAll(staging)
+	err = fs.WalkDir(root.FS(), filepath.ToSlash(from), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, filepath.FromSlash(path))
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(staging, rel)
+		entryInfo, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return root.MkdirAll(target, entryInfo.Mode().Perm())
+		}
+		in, _, err := m.Open(filepath.ToSlash(filepath.Join(from, rel)))
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, entryInfo.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(ReserveWriter(out, m.FreeSpaceReserve), in)
+		return errors.Join(copyErr, out.Close())
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := root.Lstat(to); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("destination already exists")
+	}
+	return root.Rename(staging, to)
 }
 
 // CopyFile copies one regular file inside this project without overwriting.

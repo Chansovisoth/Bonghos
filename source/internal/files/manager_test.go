@@ -36,6 +36,45 @@ func TestCopyFileKeepsSourceAndRefusesOverwrite(t *testing.T) {
 	}
 }
 
+func TestCopyFolderKeepsSourceAndRefusesOverwrite(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "world", "region"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "dest"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "world", "level.dat"), []byte("level"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "world", "region", "r.0.0.mca"), []byte("region"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{Root: root}
+	if err := m.Copy("world", "dest/world"); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"world/level.dat":             "level",
+		"dest/world/level.dat":        "level",
+		"dest/world/region/r.0.0.mca": "region",
+	} {
+		got, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v, want %q", path, got, err, want)
+		}
+	}
+	if err := m.Copy("world", "dest/world"); err == nil {
+		t.Fatal("folder copy overwrote an existing destination")
+	}
+	if err := m.Copy("world", "world/nested"); err == nil {
+		t.Fatal("folder copy into itself was allowed")
+	}
+	if err := m.Copy("world", "../outside"); err == nil {
+		t.Fatal("folder copy escaped the project root")
+	}
+}
+
 func TestCopyTreeReportsProgressWithinLargeFile(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	const size = 2 << 20

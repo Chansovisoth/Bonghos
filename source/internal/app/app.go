@@ -69,6 +69,7 @@ type App struct {
 	hytaleAvatars            hytaleAvatarCache
 	hytaleDownloadCodes      sync.Map
 	backupProgress           sync.Map // server ID to the current backup progress
+	folderSizes              sync.Map // server ID to folderSizeEntry
 
 	Turnstile               *turnstile.Service
 	Bots                    *bot.Store

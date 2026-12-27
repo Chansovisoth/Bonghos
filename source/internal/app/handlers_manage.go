@@ -209,7 +209,7 @@ func (a *App) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if err := fm.CopyFile(req.From, req.To); err != nil {
+	if err := fm.Copy(req.From, req.To); err != nil {
 		writeErr(w, 400, err)
 		return
 	}

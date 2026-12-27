@@ -17,6 +17,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/auth"
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
@@ -585,6 +586,7 @@ func (a *App) handleServerList(w http.ResponseWriter, r *http.Request) {
 			viewerStatus(states[inst.ID])
 		}
 		inst.DirectoryMissing = inst.ExternalDirectory && errors.Is(a.checkStorage(inst), errStorageUnavailable)
+		inst.FolderSizeBytes = a.cachedFolderSize(inst)
 		a.fillServerVersions(inst)
 		if canConfigure {
 			servers = append(servers, inst)
@@ -593,6 +595,36 @@ func (a *App) handleServerList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{"servers": servers, "active_id": activeID, "states": states, "directories": directories})
+}
+
+type folderSizeEntry struct {
+	bytes     *int64
+	checkedAt time.Time
+	computing bool
+}
+
+// cachedFolderSize returns the last computed folder size without blocking
+// the server list on walking huge folders; a stale or missing value kicks
+// off a background recompute and the next list picks it up.
+func (a *App) cachedFolderSize(inst *instance.Instance) *int64 {
+	now := time.Now()
+	if raw, ok := a.folderSizes.Load(inst.ID); ok {
+		entry := raw.(folderSizeEntry)
+		if now.Sub(entry.checkedAt) < 5*time.Minute || entry.computing {
+			return entry.bytes
+		}
+	}
+	entry := folderSizeEntry{checkedAt: now, computing: true}
+	if raw, ok := a.folderSizes.Load(inst.ID); ok {
+		entry.bytes = raw.(folderSizeEntry).bytes
+	}
+	a.folderSizes.Store(inst.ID, entry)
+	dir := inst.AbsoluteDir(a.Home)
+	go func() {
+		size := files.DirSize(dir)
+		a.folderSizes.Store(inst.ID, folderSizeEntry{bytes: &size, checkedAt: time.Now()})
+	}()
+	return entry.bytes
 }
 
 func (a *App) fillServerVersions(inst *instance.Instance) {

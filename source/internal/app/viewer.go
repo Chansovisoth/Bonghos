@@ -41,7 +41,7 @@ func viewerInstance(inst *instance.Instance) map[string]any {
 		"minecraft_version": inst.MinecraftVersion, "modloader": inst.Modloader,
 		"modloader_version": inst.ModloaderVersion, "game_version": inst.GameVersion,
 		"external_directory": inst.ExternalDirectory, "server_directory_id": inst.ServerDirectoryID,
-		"directory_missing": inst.DirectoryMissing, "icon_revision": inst.IconRevision,
+		"directory_missing": inst.DirectoryMissing, "folder_size_bytes": inst.FolderSizeBytes, "icon_revision": inst.IconRevision,
 		"autostart_enabled": inst.AutostartEnabled, "restart_policy": inst.RestartPolicy,
 		"created_at": inst.CreatedAt, "updated_at": inst.UpdatedAt,
 		"last_started_at": inst.LastStartedAt, "last_stopped_at": inst.LastStoppedAt,

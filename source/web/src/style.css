@@ -715,6 +715,7 @@ tr:hover td{ background: var(--surface-2)}
 .breadcrumb .breadcrumb-copy:hover, .breadcrumb .breadcrumb-copy:focus-visible{ color: var(--accent)}
 .breadcrumb .breadcrumb-copy:focus-visible{ outline: 2px solid var(--accent); outline-offset: 3px}
 .breadcrumb .breadcrumb-copy .icon{ width: 15px; height: 15px}
+@media (max-width: 820px){ .file-location-bar{ flex-wrap: nowrap} .file-location-bar .breadcrumb{ flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none} .file-location-bar .breadcrumb::-webkit-scrollbar{ display: none} .file-location-bar .breadcrumb > *{ flex: 0 0 auto} }
 .file-active-project-button{ flex: 0 0 auto}
 .file-select-create-group{ display: flex; align-self: stretch; gap: var(--space-2)}
 .file-create-menu{ display: flex; align-self: stretch}

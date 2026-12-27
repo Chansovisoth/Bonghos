@@ -35,6 +35,7 @@ type Instance struct {
 	ExternalDirectory           bool   `json:"external_directory"`
 	ServerDirectoryID           int64  `json:"server_directory_id,omitempty"`
 	DirectoryMissing            bool   `json:"directory_missing,omitempty"`
+	FolderSizeBytes             *int64 `json:"folder_size_bytes,omitempty"`
 	StartupScript               string `json:"startup_script"`
 	JavaSelection               string `json:"java_selection"`
 	JVMConfigurationSource      string `json:"jvm_configuration_source"`
