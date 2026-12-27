@@ -52,7 +52,7 @@ func (a *App) handleRetention(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid retention limits"))
 		return
 	}
-	release, err := operations.ServerLock(a.Home, id)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, id)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -151,7 +151,7 @@ func (a *App) lockBackup(backupID string, id int64) (*backup.Record, func(), err
 	if err != nil || (id > 0 && rec.InstanceID != id) {
 		return nil, nil, errors.New("backup not found for this server")
 	}
-	release, err := operations.ServerLock(a.Home, rec.InstanceID)
+	release, err := operations.WaitServerLock(context.Background(), a.Home, rec.InstanceID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -213,7 +213,7 @@ func (a *App) handleRestoreAsNew(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	user := currentUser(r)
-	release, err := operations.ServerLock(a.Home, target.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, target.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -273,7 +273,7 @@ func inheritLaunch(dst, src *instance.Instance) {
 // RestoreBackup restores an archive to its owning server with the same lock
 // and emergency backup policy used by web restores.
 func (a *App) RestoreBackup(ctx context.Context, inst *instance.Instance, rec *backup.Record, scope string) (*backup.RestoreResult, error) {
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
 		return nil, err
 	}

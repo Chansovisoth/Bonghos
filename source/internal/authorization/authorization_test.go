@@ -67,3 +67,16 @@ func TestCanManageUser(t *testing.T) {
 		t.Error("Owner should manage another Owner")
 	}
 }
+
+func TestPermissionGroupsMatchPages(t *testing.T) {
+	pages := map[string]bool{
+		"Servers": true, "Console": true, "Players": true, "Files": true,
+		"Configuration": true, "Backups": true, "Schedules": true,
+		"Performance": true, "Activity": true, "Users": true, "Settings": true,
+	}
+	for _, definition := range PermissionCatalog() {
+		if !pages[definition.Group] {
+			t.Errorf("%s group %q is not a Bonghos page", definition.ID, definition.Group)
+		}
+	}
+}

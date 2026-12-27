@@ -279,6 +279,7 @@ type officialSetup struct {
 	World       string `json:"world_name"`
 	WorldSize   string `json:"world_size"`
 	Seed        string `json:"seed"`
+	WorldEvil   string `json:"world_evil"`
 	Password    string `json:"password"`
 	Message     string `json:"server_message"`
 	Mode        string `json:"game_mode"`
@@ -292,7 +293,7 @@ type officialSetup struct {
 }
 
 func (setup officialSetup) terrariaSettings() map[string]string {
-	return map[string]string{"world": "Worlds/" + setup.World + ".wld", "worldname": setup.World, "autocreate": setup.WorldSize, "difficulty": setup.Difficulty, "seed": setup.Seed, "motd": setup.Message, "maxplayers": strconv.Itoa(setup.MaxPlayers), "password": setup.Password, "port": strconv.Itoa(setup.Port)}
+	return map[string]string{"world": "Worlds/" + setup.World + ".wld", "worldname": setup.World, "autocreate": setup.WorldSize, "difficulty": setup.Difficulty, "seed": game.ComposeTerrariaSeed(setup.WorldSize, setup.Difficulty, setup.WorldEvil, setup.Seed), "motd": setup.Message, "maxplayers": strconv.Itoa(setup.MaxPlayers), "password": setup.Password, "port": strconv.Itoa(setup.Port)}
 }
 
 func (setup *officialSetup) defaults() error {
@@ -516,9 +517,9 @@ func (a *App) queueOfficialInstall(w http.ResponseWriter, r *http.Request, legac
 	}
 	var unlockPath func()
 	if setup.ServerPath != "" {
-		unlockPath, err = operations.RuntimeLock(a.Home, 0, ".custom-server-path.lock")
+		unlockPath, err = operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".custom-server-path.lock")
 		if err != nil {
-			writeErr(w, 409, errors.New("another server is being created in a custom folder"))
+			writeErr(w, 409, err)
 			return
 		}
 		customDir, err = a.validateCustomServerDirectory(setup.ServerPath)
@@ -549,7 +550,7 @@ func (a *App) queueOfficialInstall(w http.ResponseWriter, r *http.Request, legac
 	if unlockPath != nil {
 		unlockPath()
 	}
-	unlock, err := operations.ServerLock(a.Home, inst.ID)
+	unlock, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		_ = a.Instances.Delete(inst.ID)
 		writeErr(w, 409, err)

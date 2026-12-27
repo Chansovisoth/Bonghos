@@ -593,7 +593,7 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	a.audit(u.ID, u.Username, "server_import_directory", inst.Slug, mode, remoteIP(r))
 
 	go func() {
-		release, err := operations.ServerLock(a.Home, inst.ID)
+		release, err := operations.WaitServerLock(context.Background(), a.Home, inst.ID)
 		if err != nil {
 			a.Operations.Finish(op.ID, "failed", err.Error())
 			return
@@ -610,7 +610,7 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 		dest := inst.AbsoluteDir(a.Home)
 		switch mode {
 		case "link":
-			unlock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+			unlock, err := operations.WaitRuntimeLock(context.Background(), a.Home, 0, ".link.lock")
 			if err != nil {
 				a.Operations.Finish(op.ID, "failed", err.Error())
 				return
@@ -686,7 +686,7 @@ func (a *App) finishArchiveError(ctx context.Context, id string, err error) {
 
 // installArchive validates, extracts and installs an archive into the project.
 func (a *App) installArchive(ctx context.Context, opID string, inst *instance.Instance, archivePath string, settings importSettings) {
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
 		a.Operations.Finish(opID, "failed", err.Error())
 		return
@@ -1054,7 +1054,7 @@ func (a *App) handleIconUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -1106,7 +1106,7 @@ func (a *App) handleIconDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -1164,7 +1164,7 @@ func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir, se
 	}
 	a.opLog(op.ID, "existing directory source: %s (mode copy, via CLI)", resolved)
 
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
 		a.Operations.Finish(op.ID, "failed", err.Error())
 		return nil, err

@@ -257,7 +257,7 @@ func (a *App) serverRoute(mux *http.ServeMux, method, legacy, endpoint string,
 		}
 		if inst != nil && method != http.MethodGet &&
 			(strings.HasPrefix(endpoint, "files/") || strings.HasPrefix(endpoint, "configuration/")) {
-			release, err := operations.ServerLock(a.Home, inst.ID)
+			release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 			if err != nil {
 				writeErr(w, 409, err)
 				return

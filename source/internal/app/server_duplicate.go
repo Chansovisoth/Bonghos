@@ -20,7 +20,7 @@ import (
 
 func (a *App) handleServerDuplicate(w http.ResponseWriter, r *http.Request) {
 	// Serialize reservation with directory moves, links, and discovery.
-	releaseDirectory, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+	releaseDirectory, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".link.lock")
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -46,7 +46,7 @@ func (a *App) handleServerDuplicate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("display name must be 120 characters or fewer"))
 		return
 	}
-	sourceLock, err := operations.ServerLock(a.Home, source.ID)
+	sourceLock, err := operations.WaitServerLock(r.Context(), a.Home, source.ID)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return

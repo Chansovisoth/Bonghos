@@ -470,7 +470,7 @@ func ServerLock(home string, id int64) (func(), error) {
 	return release, nil
 }
 
-var ErrLockBusy = errors.New("another operation is in progress")
+var ErrLockBusy = errors.New("another operation is already running on this server; wait for it to finish, then try again")
 
 func RuntimeLock(home string, id int64, suffix string) (func(), error) {
 	return runtimeLock(home, id, suffix, host.TryLock)
@@ -505,6 +505,28 @@ func WaitRuntimeLock(ctx context.Context, home string, id int64, suffix string) 
 			return nil, err
 		}
 		release, err := RuntimeLock(home, id, suffix)
+		if !errors.Is(err, ErrLockBusy) {
+			return release, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// WaitServerLock queues behind the current holder instead of rejecting.
+// Same-server operations serialize; different servers run in parallel and
+// disk-heavy work is separately bounded to two by the app work slot.
+func WaitServerLock(ctx context.Context, home string, id int64) (func(), error) {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		release, err := ServerLock(home, id)
 		if !errors.Is(err, ErrLockBusy) {
 			return release, err
 		}

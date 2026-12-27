@@ -92,6 +92,15 @@ func (r *Runner) acquire() (func(), error) {
 	return release, nil
 }
 
+// acquireWait queues behind the operation currently holding this server
+// instead of rejecting. Different servers never block each other.
+func (r *Runner) acquireWait(ctx context.Context) (func(), error) {
+	if _, err := r.server(); err != nil {
+		return nil, err
+	}
+	return operations.WaitServerLock(ctx, r.app.Home, r.id)
+}
+
 // State reads the persisted supervisor state, verifying process liveness.
 func (r *Runner) State() (string, *supervisor.PersistedState) {
 	ps, err := supervisor.LoadServerState(r.app.Home, r.id)
@@ -125,7 +134,7 @@ func runtimeOnline(state string) bool {
 
 // Start launches the supervisor for this server.
 func (r *Runner) Start(ctx context.Context) error {
-	release, err := r.acquire()
+	release, err := r.acquireWait(ctx)
 	if err != nil {
 		return err
 	}
@@ -230,7 +239,7 @@ func (r *Runner) spawnDetachedSupervisor() error {
 
 // Stop performs a graceful stop through the supervisor.
 func (r *Runner) Stop(ctx context.Context) error {
-	release, err := r.acquire()
+	release, err := r.acquireWait(ctx)
 	if err != nil {
 		return err
 	}
@@ -285,7 +294,7 @@ func (r *Runner) Restart(ctx context.Context) error {
 }
 
 func (r *Runner) restart(ctx context.Context, allowStart bool) error {
-	release, err := r.acquire()
+	release, err := r.acquireWait(ctx)
 	if err != nil {
 		return err
 	}
@@ -400,11 +409,11 @@ func (r *Runner) waitForStart(ctx context.Context, previousStart string) error {
 
 // ForceStop kills the process group after confirmation upstream.
 func (r *Runner) ForceStop() error {
-	release, err := r.acquire()
-	if err != nil {
+	// Force stop bypasses the operation lock on purpose: it must work
+	// anytime, even while a backup or lifecycle operation holds the server.
+	if _, err := r.server(); err != nil {
 		return err
 	}
-	defer release()
 
 	if !r.Online() {
 		return errors.New("server is not running")
@@ -451,7 +460,9 @@ func (r *Runner) SendCommand(raw string) error {
 	if err != nil {
 		return err
 	}
-	release, err := r.acquire()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	release, err := r.acquireWait(ctx)
 	if err != nil {
 		return err
 	}

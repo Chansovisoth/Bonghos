@@ -35,7 +35,7 @@ func (a *App) hytaleMaintenance(w http.ResponseWriter, r *http.Request, inst *in
 		writeErr(w, 400, errors.New("confirm the Hytale installation change"))
 		return
 	}
-	unlock, err := operations.ServerLock(a.Home, inst.ID)
+	unlock, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return

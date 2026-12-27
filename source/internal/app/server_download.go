@@ -43,7 +43,7 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, preview)
 		return
 	}
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return

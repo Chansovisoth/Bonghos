@@ -459,6 +459,12 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	} else if p.ID == game.Terraria {
 		worlds := game.TerrariaWorlds(dir)
 		response["world_files"] = worlds
+		if props != nil {
+			props["worldevil"] = game.TerrariaSeedEvil(props["seed"])
+			if info, err := os.Stat(filepath.Join(dir, props["world"])); err == nil && info.Mode().IsRegular() {
+				response["terraria_world_exists"] = true
+			}
+		}
 		// Match first-start behavior for linked directories without a config.
 		if errors.Is(settingsErr, os.ErrNotExist) {
 			if len(worlds) > 0 {
@@ -718,7 +724,7 @@ func (a *App) handleBackupPreview(w http.ResponseWriter, r *http.Request) {
 
 // runBackup executes the online/offline backup workflow.
 func (a *App) runBackup(ctx context.Context, inst *instance.Instance, t backup.Type, mode, trigger string, by int64) (*backup.Record, error) {
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -946,7 +952,7 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -1421,7 +1427,7 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instance, action, username, reason string) error {
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
 		return err
 	}

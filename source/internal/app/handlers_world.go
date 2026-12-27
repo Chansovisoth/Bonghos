@@ -58,7 +58,7 @@ func (a *App) handleWorldReset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("world reset requires explicit confirmation"))
 		return
 	}
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -160,7 +160,7 @@ func (a *App) worldDownloadDirectory(inst *instance.Instance) (string, error) {
 }
 
 func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File, error) {
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		return nil, err
 	}

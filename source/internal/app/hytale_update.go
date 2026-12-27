@@ -347,7 +347,7 @@ func (a *App) handleHytaleUpdate(w http.ResponseWriter, req *http.Request) {
 		writeErr(w, 409, errors.New("a Hytale update is already staged"))
 		return
 	}
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(req.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -384,7 +384,7 @@ func (a *App) handleHytaleUpdate(w http.ResponseWriter, req *http.Request) {
 }
 
 func (a *App) cancelHytaleUpdate(w http.ResponseWriter, req *http.Request, runner *Runner, dir, slug string) {
-	release, err := operations.ServerLock(a.Home, runner.id)
+	release, err := operations.WaitServerLock(req.Context(), a.Home, runner.id)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return

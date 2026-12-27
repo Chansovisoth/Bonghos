@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/security"
@@ -170,6 +171,10 @@ func ValidateTerrariaValue(key, value string) error {
 			return errors.New("use a world name up to 64 characters without path separators")
 		}
 	case "seed", "motd", "password":
+	case "worldevil":
+		if value != "" && value != "0" && value != "1" && value != "2" {
+			return errors.New("world evil must be Random, Corruption or Crimson")
+		}
 	default:
 		return fmt.Errorf("unsupported Terraria setting %q", key)
 	}
@@ -206,6 +211,43 @@ func validateTerrariaPaths(dir string, props map[string]string) (string, error) 
 	return path, nil
 }
 
+// TerrariaSeedEvil extracts the evil biome (1 Corruption, 2 Crimson) from a
+// formatted world seed "size.difficulty.evil.special.identifier".
+func TerrariaSeedEvil(seed string) string {
+	parts := strings.SplitN(seed, ".", 5)
+	if len(parts) == 5 && (parts[2] == "1" || parts[2] == "2") {
+		return parts[2]
+	}
+	return "0"
+}
+
+// ComposeTerrariaSeed encodes size/difficulty/evil into the seed, the only
+// server-side way to choose Corruption vs Crimson (serverconfig.txt has no
+// evil option). Difficulty here is the serverconfig value 0-3; the seed
+// format uses 1-4. A blank identifier gets a random one.
+func ComposeTerrariaSeed(size, difficulty, evil, seed string) string {
+	if evil != "1" && evil != "2" {
+		return seed
+	}
+	if TerrariaSeedEvil(seed) != "0" {
+		parts := strings.SplitN(seed, ".", 5)
+		parts[2] = evil
+		return strings.Join(parts, ".")
+	}
+	diff, _ := strconv.Atoi(difficulty)
+	if diff < 0 || diff > 3 {
+		diff = 0
+	}
+	if size != "1" && size != "2" && size != "3" {
+		size = "1"
+	}
+	identifier := seed
+	if identifier == "" {
+		identifier = strconv.Itoa(int(time.Now().UnixNano() % 2147483647))
+	}
+	return fmt.Sprintf("%s.%d.%s.0.%s", size, diff+1, evil, identifier)
+}
+
 // Merge a single form submission atomically, retaining comments and settings
 // from newer releases. Clear optional values by removing their directives.
 func WriteTerrariaSettings(dir string, changes map[string]string) error {
@@ -228,6 +270,27 @@ func WriteTerrariaSettings(dir string, changes map[string]string) error {
 		}
 		lines = append(lines, strings.TrimSuffix(line, "\r"))
 	}
+	evil, hasEvil := changes["worldevil"]
+	delete(changes, "worldevil")
+	// World-creation settings are baked into the .wld file: once it exists
+	// the server ignores them, so refuse changes instead of silently
+	// pretending they applied. Equal values (form resubmits) are fine.
+	worldName := props["world"]
+	if changed, ok := changes["world"]; ok {
+		worldName = changed
+	}
+	if worldPath, err := terrariaPath(dir, worldName); err == nil {
+		if info, statErr := os.Stat(worldPath); statErr == nil && info.Mode().IsRegular() {
+			for _, key := range []string{"autocreate", "difficulty", "worldname", "seed"} {
+				if value, changed := changes[key]; changed && value != props[key] {
+					return fmt.Errorf("%s is fixed when the world is created; create a new world to change it", key)
+				}
+			}
+			if hasEvil && evil != "0" && evil != "" && evil != TerrariaSeedEvil(props["seed"]) {
+				return errors.New("world evil is fixed when the world is created; create a new world to change it")
+			}
+		}
+	}
 	for k, v := range changes {
 		if err := ValidateTerrariaValue(k, v); err != nil {
 			return err
@@ -237,10 +300,35 @@ func WriteTerrariaSettings(dir string, changes map[string]string) error {
 			keys = append(keys, k)
 		}
 	}
+	if hasEvil {
+		if err := ValidateTerrariaValue("worldevil", evil); err != nil {
+			return err
+		}
+		if evil == "1" || evil == "2" {
+			seed := ComposeTerrariaSeed(props["autocreate"], props["difficulty"], evil, props["seed"])
+			if seed != props["seed"] {
+				props["seed"] = seed
+				if _, already := changes["seed"]; !already {
+					keys = append(keys, "seed")
+				}
+				changes["seed"] = seed
+			}
+		}
+	}
 	if _, err := validateTerrariaPaths(dir, props); err != nil {
 		return err
 	}
 	sort.Strings(keys)
+	if _, composed := changes["seed"]; composed {
+		kept := lines[:0]
+		for _, line := range lines {
+			if key, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.ToLower(strings.TrimSpace(key)) == "seed" {
+				continue
+			}
+			kept = append(kept, line)
+		}
+		lines = kept
+	}
 	for _, k := range keys {
 		lines = append(lines, k+"="+changes[k])
 	}

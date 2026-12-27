@@ -719,7 +719,7 @@ func (a *App) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -794,13 +794,8 @@ func (a *App) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	// Serialize removal with folder discovery and moves. Both take the
 	// directory lock before any per-server locks.
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	unlockDirectories, err := operations.WaitRuntimeLock(ctx, a.Home, 0, ".link.lock")
+	unlockDirectories, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".link.lock")
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			err = errors.New("server folders are being scanned or changed; try again in a moment")
-		}
 		writeErr(w, 409, err)
 		return
 	}
@@ -810,7 +805,7 @@ func (a *App) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	release, err := operations.ServerLock(a.Home, inst.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -1328,14 +1323,20 @@ func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 	role := currentUser(r).Role
 	canAdmin := a.hasPermission(role, authorization.PermSecurityManage)
 	canConsole := a.hasPermission(role, authorization.PermConsoleUse)
-	limit := 100
+	limit, offset := 200, 0
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 {
+		limit = min(n, 500)
+	}
+	if n, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && n > 0 {
+		offset = n
+	}
 	query := `SELECT id, user_id, username, action, target, detail, remote_addr, occurred_at FROM audit_log`
 	var args []any
 	if r.PathValue("serverID") != "" {
 		query += " WHERE instance_id=?"
 		args = append(args, a.requestServerID(r))
 	}
-	rows, err := a.DB.Query(query+" ORDER BY id DESC LIMIT ?", append(args, limit)...)
+	rows, err := a.DB.Query(query+" ORDER BY id DESC LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if err != nil {
 		writeErr(w, 500, err)
 		return

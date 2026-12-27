@@ -277,7 +277,7 @@ func (a *App) handlePrepareServerUpdate(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 409, err)
 		return
 	}
-	release, err := operations.RuntimeLock(a.Home, inst.ID, ".update-review.lock")
+	release, err := operations.WaitRuntimeLock(r.Context(), a.Home, inst.ID, ".update-review.lock")
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -565,7 +565,7 @@ func (a *App) handleDiscardServerUpdate(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 404, err)
 		return
 	}
-	lock, err := operations.RuntimeLock(a.Home, inst.ID, ".update-review.lock")
+	lock, err := operations.WaitRuntimeLock(r.Context(), a.Home, inst.ID, ".update-review.lock")
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -614,13 +614,13 @@ func (a *App) queueServerUpdate(w http.ResponseWriter, r *http.Request, rollback
 		writeErr(w, 403, errors.New("backup restore permission is required"))
 		return
 	}
-	planLock, err := operations.RuntimeLock(a.Home, inst.ID, ".update-review.lock")
+	planLock, err := operations.WaitRuntimeLock(r.Context(), a.Home, inst.ID, ".update-review.lock")
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	defer planLock()
-	unlock, err := operations.ServerLock(a.Home, inst.ID)
+	unlock, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return

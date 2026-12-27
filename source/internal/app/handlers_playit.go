@@ -579,7 +579,7 @@ func (a *App) handlePlayitUpdate(w http.ResponseWriter, r *http.Request) {
 		err    error
 	)
 	if req.Enabled && req.ManagementMode == playit.ManagementBonghos {
-		unlock, err := operations.RuntimeLock(a.Home, 0, ".start.lock")
+		unlock, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".start.lock")
 		if err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return

@@ -185,7 +185,7 @@ func (a *App) lockImportSource(dir, mode string) (func(), error) {
 			release()
 			return nil, fmt.Errorf("directory overlaps an existing server (ID %d)", server.ID)
 		}
-		unlock, err := operations.ServerLock(a.Home, server.ID)
+		unlock, err := operations.WaitServerLock(context.Background(), a.Home, server.ID)
 		if err != nil {
 			release()
 			return nil, err

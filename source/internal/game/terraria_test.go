@@ -33,7 +33,7 @@ func TestTerrariaNativeLaunch(t *testing.T) {
 	if props["world"] != "My world.wld" || props["autocreate"] != "" {
 		t.Fatalf("import ignored existing world %v", props)
 	}
-	must(WriteTerrariaSettings(dir, map[string]string{"ip": "127.0.0.1", "port": "4567", "difficulty": "3", "journeypermission_godmode": "1", "password": "secret"}))
+	must(WriteTerrariaSettings(dir, map[string]string{"ip": "127.0.0.1", "port": "4567", "journeypermission_godmode": "1", "password": "secret"}))
 	launch, err := profile.Launch(dir, "", "", "", "")
 	must(err)
 	if len(launch.Endpoints) != 1 || launch.Endpoints[0] != (Endpoint{Protocol: "tcp", Address: "127.0.0.1", Port: 4567}) {
@@ -79,5 +79,33 @@ func TestTerrariaLogEvents(t *testing.T) {
 	}
 	if strings.Contains(p.RedactConsoleLine(": Password: secret"), "secret") {
 		t.Fatal("password leak")
+	}
+}
+
+func TestComposeTerrariaSeedEvil(t *testing.T) {
+	if got := ComposeTerrariaSeed("2", "1", "2", "abc"); got != "2.2.2.0.abc" {
+		t.Fatalf("composed seed = %q", got)
+	}
+	if got := ComposeTerrariaSeed("3", "3", "1", ""); TerrariaSeedEvil(got) != "1" || got[:6] != "3.4.1." {
+		t.Fatalf("journey corruption seed = %q", got)
+	}
+	if got := ComposeTerrariaSeed("1", "0", "0", "plain"); got != "plain" {
+		t.Fatalf("random evil changed seed: %q", got)
+	}
+}
+
+func TestWriteTerrariaSettingsLocksCreationOptions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "Worlds"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Worlds", "world.wld"), []byte("world"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteTerrariaSettings(dir, map[string]string{"difficulty": "2"}); err == nil {
+		t.Fatal("difficulty change accepted for existing world")
+	}
+	if err := WriteTerrariaSettings(dir, map[string]string{"motd": "hello"}); err != nil {
+		t.Fatalf("motd change rejected: %v", err)
 	}
 }

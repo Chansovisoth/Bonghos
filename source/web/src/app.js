@@ -621,32 +621,32 @@ const DEMO_INITIAL_ROLE = DEMO_ROLES.includes(requestedDemoRole) ? requestedDemo
 const DEMO_VIEW_ASSIGNABLE_ROLES = ["admin", "member", "viewer"];
 const DEMO_ACTION_ASSIGNABLE_ROLES = ["admin", "member"];
 const DEMO_PERMISSION_CATALOG = [
-  ["server.view", "Access", "View server", "See Overview, Servers, and live status.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
-  ["server.performance.view", "Access", "View performance", "Open machine and Java performance telemetry.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
-  ["server.performance.test", "Access", "Test internet speed", "Run a manual bandwidth test that can temporarily affect connected players.", ["server.performance.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.start", "Lifecycle", "Start server", "Start the selected game server.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.stop", "Lifecycle", "Stop server", "Request a clean server shutdown.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.restart", "Lifecycle", "Restart server", "Stop and start the active server.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.force_stop", "Lifecycle", "Force stop server", "Immediately terminate a stuck server process.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.console.view", "Console and players", "View console", "Read server console output.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
-  ["server.console.use", "Console and players", "Use console", "Send unrestricted game commands, including commands added by plugins. Grant only to trusted operators.", ["server.console.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.players.view", "Console and players", "View players", "See online and known players.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
-  ["server.players.manage", "Console and players", "Manage players", "Kick, ban, whitelist, or grant operator access to players.", ["server.players.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.files.manage", "Server files and configuration", "Manage files", "Change project files, including software that runs as the service account.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.configuration.manage", "Server files and configuration", "Manage configuration", "Change server properties and select which project startup script runs.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.icon.manage", "Server files and configuration", "Manage server icons", "Upload or remove project icons.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.import.manage", "Server files and configuration", "Manage projects", "Install software that runs as the service account, or duplicate, reset and delete projects.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.backups.view", "Backups and automation", "View backups", "See backups and their storage location.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
-  ["server.backups.create", "Backups and automation", "Manage backups", "Create, verify, protect, and delete backups.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.backups.restore", "Backups and automation", "Restore backups", "Replace project data and executable software from a backup.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["server.schedules.manage", "Backups and automation", "Manage schedules", "Create and run lifecycle, console, and backup automation.", ["server.view", "server.start", "server.stop", "server.restart", "server.console.use", "server.backups.create"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["activity.view", "People and integrations", "View activity", "Review account and server administration history.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
-  ["users.manage", "People and integrations", "Manage users", "Invite users and manage lower-role accounts and sessions.", [], ["admin", "member"]],
-  ["roles.manage", "People and integrations", "Manage role permissions", "Configure permissions for lower roles.", [], ["admin"]],
-  ["playit.manage", "People and integrations", "Manage Playit.gg", "Manage public game server tunnels and the Playit agent.", ["server.view"], ["admin"]],
-  ["bots.manage", "People and integrations", "Manage notification bots", "Configure Discord and Telegram bots.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
-  ["security.manage", "System", "Manage security", "Manage host-wide login protection.", [], []],
-  ["host.view", "System", "View host", "See Bonghos installation, listener, and service details.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
+  ["server.view", "Servers", "View server", "See Overview, Servers, and live status.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
+  ["server.start", "Servers", "Start server", "Start the selected game server.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.stop", "Servers", "Stop server", "Request a clean server shutdown.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.restart", "Servers", "Restart server", "Stop and start the active server.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.force_stop", "Servers", "Force stop server", "Immediately terminate a stuck server process.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.icon.manage", "Servers", "Manage server icons", "Upload or remove project icons.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.import.manage", "Servers", "Manage projects", "Install software that runs as the service account, or duplicate, reset and delete projects.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.console.view", "Console", "View console", "Read server console output.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
+  ["server.console.use", "Console", "Use console", "Send unrestricted game commands, including commands added by plugins. Grant only to trusted operators.", ["server.console.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.players.view", "Players", "View players", "See online and known players.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
+  ["server.players.manage", "Players", "Manage players", "Kick, ban, whitelist, or grant operator access to players.", ["server.players.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.files.manage", "Files", "Manage files", "Change project files, including software that runs as the service account.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.configuration.manage", "Configuration", "Manage configuration", "Change server properties and select which project startup script runs.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.backups.view", "Backups", "View backups", "See backups and their storage location.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
+  ["server.backups.create", "Backups", "Manage backups", "Create, verify, protect, and delete backups.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.backups.restore", "Backups", "Restore backups", "Replace project data and executable software from a backup.", ["server.backups.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.schedules.manage", "Schedules", "Manage schedules", "Create and run lifecycle, console, and backup automation.", ["server.view", "Servers", "server.stop", "server.restart", "server.console.use", "server.backups.create"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["server.performance.view", "Performance", "View performance", "Open machine and Java performance telemetry.", ["server.view"], DEMO_VIEW_ASSIGNABLE_ROLES],
+  ["server.performance.test", "Performance", "Test internet speed", "Run a manual bandwidth test that can temporarily affect connected players.", ["server.performance.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["activity.view", "Activity", "View activity", "Review account and server administration history.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
+  ["users.manage", "Users", "Manage users", "Invite users and manage lower-role accounts and sessions.", [], ["admin", "member"]],
+  ["roles.manage", "Users", "Manage role permissions", "Configure permissions for lower roles.", [], ["admin"]],
+  ["playit.manage", "Settings", "Manage Playit.gg", "Manage public game server tunnels and the Playit agent.", ["server.view"], ["admin"]],
+  ["bots.manage", "Settings", "Manage notification bots", "Configure Discord and Telegram bots.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
+  ["security.manage", "Settings", "Manage security", "Manage host-wide login protection.", [], []],
+  ["host.view", "Settings", "View host", "See Bonghos installation, listener, and service details.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
 ].map(([id, group, label, description, requires, assignable_roles]) => ({ id, group, label, description, requires, assignable_roles }));
 const DEMO_PERMS = DEMO_PERMISSION_CATALOG.map(({ id }) => id);
 const DEMO_ROLE_DEFAULTS = {
@@ -656,8 +656,8 @@ const DEMO_ROLE_DEFAULTS = {
     "server.files.manage", "server.configuration.manage", "server.import.manage",
     "server.backups.restore", "server.schedules.manage",
   ].includes(permission)),
-  member: ["server.view", "server.start", "server.stop", "server.restart", "server.players.view"],
-  viewer: ["server.view", "server.players.view", "server.console.view"],
+  member: ["server.view", "Servers", "server.stop", "server.restart", "server.players.view"],
+  viewer: ["server.view", "Servers", "server.console.view"],
 };
 const DEMO_ROLE_PERMISSIONS = Object.fromEntries(
   Object.entries(DEMO_ROLE_DEFAULTS).map(([role, permissions]) => [role, [...permissions]]));
@@ -2839,8 +2839,8 @@ const PAGES = [
   { section: "Manage", id: "schedules", allServers: true, label: "Schedules", icon: "calendar-linear", perm: "server.schedules.manage" },
   { section: "System", id: "performance", label: "Performance", icon: "chart-2-linear", perm: "server.performance.view" },
   { section: "System", id: "activity", label: "Activity", icon: "history-linear", perm: "activity.view" },
-  { section: "System", id: "users", label: "Users", icon: "users-group-two-rounded-linear", anyPerm: ["users.manage", "roles.manage"] },
-  { section: "System", id: "settings", label: "Settings", icon: "settings-linear", anyPerm: ["host.view", "playit.manage", "bots.manage", "security.manage"] },
+  { section: "System", id: "users", label: "Users", icon: "users-group-two-rounded-linear", anyPerm: ["users.manage", "Users"] },
+  { section: "System", id: "settings", label: "Settings", icon: "settings-linear", anyPerm: ["host.view", "Settings", "bots.manage", "security.manage"] },
   { section: "Account", id: "account", label: "Account", icon: "users-group-rounded-linear", fallbackOnly: true, accountPage: true },
   { section: "Account", id: "security", label: "Security", icon: "shield-keyhole-linear", accountPage: true },
   { section: "Account", id: "appearance", label: "Appearance", icon: "sun-2-linear", accountPage: true },
@@ -5320,7 +5320,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     ["size-smallest", "Size: Smallest"],
     ["folders-only", "Folders only"],
     ["files-only", "Files only"],
-  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
   selectButton = el("button", {
     class: "btn",
     type: "button",
@@ -6296,22 +6296,23 @@ function manageHytaleMods(server, directory) {
 
 const TERRARIA_SIZES = [["1", "Small"], ["2", "Medium"], ["3", "Large"]];
 const TERRARIA_DIFFICULTY = [["0", "Classic"], ["1", "Expert"], ["2", "Master"], ["3", "Journey"]];
+const TERRARIA_EVIL = [["0", "Random"], ["1", "Corruption"], ["2", "Crimson"]];
 
 function terrariaConfiguration(settings) {
   const labels = {
     world: "World file (.wld)", motd: "Message of the day", password: "Server password", maxplayers: "Maximum players",
     port: "Port (TCP)", ip: "Bind address", autocreate: "Create missing world", difficulty: "Difficulty",
-    worldname: "World name", seed: "Seed", worldrollbackstokeep: "World rollbacks", secure: "Cheat protection",
+    worldname: "World name", seed: "Seed", worldevil: "World evil", worldrollbackstokeep: "World rollbacks", secure: "Cheat protection",
     npcstream: "NPC updates", slowliquids: "Slow liquids",
   };
   const values = {
     world: "Worlds/world.wld", motd: "", password: "", maxplayers: "8", port: "7777", ip: "",
-    autocreate: settings ? "" : "1", difficulty: "0", worldname: "Terraria", seed: "",
+    autocreate: settings ? "" : "1", difficulty: "0", worldname: "Terraria", seed: "", worldevil: "0",
     worldrollbackstokeep: "2", secure: "0", npcstream: "60", slowliquids: "0",
   };
   const toggle = [["0", "Off"], ["1", "On"]];
   const options = {
-    difficulty: TERRARIA_DIFFICULTY, autocreate: [["", "Use existing file only"], ...TERRARIA_SIZES],
+    difficulty: TERRARIA_DIFFICULTY, worldevil: TERRARIA_EVIL, autocreate: [["", "Use existing file only"], ...TERRARIA_SIZES],
     secure: toggle, slowliquids: toggle,
   };
   const numbers = {
@@ -6321,7 +6322,7 @@ function terrariaConfiguration(settings) {
   const groups = [
     ["Game settings", ["world", "maxplayers", "motd", "password"]],
     ["Network", ["port", "ip"]],
-    ["New worlds only", ["autocreate", "difficulty", "worldname", "seed"]],
+    ["New worlds only", ["worldname", "autocreate", "difficulty", "worldevil", "seed"]],
     ["Advanced settings", ["worldrollbackstokeep", "secure", "npcstream", "slowliquids"], true],
   ];
   const special = {
@@ -6488,6 +6489,10 @@ async function pageConfiguration(main) {
       v = el("input", { value: current, ...(k === "password" ? { type: "password", autocomplete: "new-password" } : {}) });
     }
     propInputs[k] = v;
+    if (terraria && d.terraria_world_exists && ["autocreate", "difficulty", "worldname", "seed", "worldevil"].includes(k)) {
+      v.disabled = true;
+      v.title = "Fixed when the world was created. Create a new world to change this.";
+    }
     if (terraria && k === "ip") v.placeholder = "0.0.0.0";
     if (terraria && k === "world") {
       v.required = true;
@@ -7113,7 +7118,7 @@ async function pageBackups(main) {
     ["configuration", "Configuration only"],
     ["protected", "Protected only"],
     ["unprotected", "Unprotected only"],
-  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
   const typeStrip = serverGameFilter(types, results, gameType, "Filter backups by game", "backup-server-groups", (type) => {
     gameType = type;
     S.backupServerId = null;
@@ -7418,7 +7423,7 @@ async function pageSchedules(main) {
     ["result-success", "Result: Success only"],
     ["result-failed", "Result: Failed only"],
     ["result-skipped", "Result: Skipped only"],
-  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
   const typeStrip = scope ? [] : [serverGameFilter(types, results, gameType, "Filter schedules by game", groups.id, (type) => {
     gameType = type;
     draw(search.value.trim().toLowerCase());
@@ -10226,7 +10231,7 @@ async function pageServers(main, createServerIfEmpty = false) {
     ["stopped-only", "Stopped servers only"],
     ["external-only", "External links only"],
     ["managed-only", "Bonghos storage only"],
-  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
   S.updateServerCard = (id) => {
     if (S.page !== "servers" || !cardsHost.isConnected) return;
     if (S.serverStates[id]?.state !== "running") playerCounts.delete(id);
@@ -10937,6 +10942,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   const worldSize = terrariaChoice(TERRARIA_SIZES);
   const worldDifficulty = terrariaChoice(TERRARIA_DIFFICULTY);
   const worldSeed = el("input", { maxlength: "512", placeholder: "Random" });
+  const worldEvil = terrariaChoice(TERRARIA_EVIL);
   const joinPassword = el("input", { type: "password", autocomplete: "new-password", placeholder: "Optional" });
   const rowVersion = el("div", { class: "field-row official-install hidden" },
     versionRow, zipRow, olderRow, versionStatus,
@@ -10945,7 +10951,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     el("div", { class: "grid cols-2" },
       el("label", {}, "Game mode", mode), el("label", {}, "Difficulty", difficulty),
       el("label", {}, "World size", worldSize), el("label", {}, "Difficulty", worldDifficulty),
-      el("label", {}, "Seed", worldSeed), el("label", {}, "Server password", joinPassword),
+      el("label", {}, "Seed", worldSeed), el("label", {}, "World evil", worldEvil), el("label", {}, "Server password", joinPassword),
       el("label", {}, "Game port", port), ipv6Row,
       el("label", {}, "Max players", players)),
     el("label", { class: "inline-option check-row" }, allowList, "Require an allowlist"),
@@ -11047,7 +11053,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     officialChoice.textContent = terraria ? "Download from Terraria" : "Download from Minecraft";
     versionRow.firstChild.nodeValue = terraria ? "Terraria version" : "Minecraft version";
     for (const input of [mode, difficulty, allowList, license]) input.closest("label").hidden = terraria;
-    for (const input of [worldSize, worldDifficulty, worldSeed, joinPassword]) input.closest("label").hidden = !terraria;
+    for (const input of [worldSize, worldDifficulty, worldSeed, worldEvil, joinPassword]) input.closest("label").hidden = !terraria;
     port.closest("label").firstChild.nodeValue = terraria ? "Game port (TCP)" : "Game port";
     players.max = terraria ? "255" : "10000";
     message.placeholder = terraria ? "Optional" : "Uses the server folder name by default";
@@ -11164,7 +11170,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
               ...(serverPath.value.trim() && serverPath.value.trim() !== defaultServerPath ? { server_path: serverPath.value.trim() } : {}),
               world_name: world.value, server_message: message.value, port: Number(port.value), max_players: Number(players.value),
               ...(game.value === terrariaID
-                ? { world_size: worldSize.value, difficulty: worldDifficulty.value, seed: worldSeed.value, password: joinPassword.value }
+                ? { world_size: worldSize.value, difficulty: worldDifficulty.value, seed: worldSeed.value, world_evil: worldEvil.value, password: joinPassword.value }
                 : { game_mode: mode.value, difficulty: difficulty.value, ipv6_port: Number(ipv6Port.value), allow_list: allowList.checked, accept_eula: true }),
               ...(local ? { archive_path: zipPath.value.trim() } : {}),
             }});
@@ -11318,7 +11324,8 @@ const SECURITY_ACTIVITY_ACTION = /^(login_|passkey_|invitation_|role_|account_|s
 const isSecurityActivity = (event) => SECURITY_ACTIVITY_ACTION.test(String(event?.action || ""));
 
 async function pageActivity(main) {
-  const list = await api("/activity");
+  const PAGE_SIZE = 200;
+  let list = await api(`/activity?limit=${PAGE_SIZE}&offset=0`);
   main.innerHTML = "";
   const activityRow = (event) => el("tr", {},
     el("td", {}, fmtTime(event.at)), el("td", {}, event.username), el("td", {}, event.action.replace(/_/g, " ")),
@@ -11356,7 +11363,19 @@ async function pageActivity(main) {
     ["mine", "My activity only"],
     ["security", "Security only"],
     ["server-management", "Server management only"],
-  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
+  const loadMore = el("button", { class: "btn ghost", type: "button",
+    hidden: (list || []).length < PAGE_SIZE ? "" : null,
+    onclick: async () => {
+      loadMore.disabled = true;
+      try {
+        const more = await api(`/activity?limit=${PAGE_SIZE}&offset=${(list || []).length}`);
+        list = [...(list || []), ...(more || [])];
+        if ((more || []).length < PAGE_SIZE) loadMore.hidden = true;
+        draw(search.value.trim().toLowerCase());
+      } catch (error) { toast(error.message, "err"); }
+      loadMore.disabled = false;
+    } }, "Load more activity");
   main.append(
     pageHeader("Activity", "Audit trail of account and server-management actions.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
@@ -11364,7 +11383,8 @@ async function pageActivity(main) {
     el("div", { class: "table-wrap activity-table" },
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "When"), el("th", {}, "User"), el("th", {}, "Action"), el("th", {}, "Target"), el("th", {}, "Detail"))),
-        tbody)));
+        tbody)),
+    el("div", { class: "pagination-row" }, loadMore));
   draw();
 }
 
@@ -11588,6 +11608,11 @@ async function pageUsers(main) {
     el("td", {}, u.Disabled ? "Disabled" : "Active"),
     el("td", { class: "table-actions" }, userActions(u)));
   const tbody = el("tbody");
+  const PAGE_SIZE = 50;
+  let page = 0;
+  const pageInfo = el("span", { class: "muted" });
+  const prevButton = el("button", { class: "btn ghost", type: "button", onclick: () => { page--; draw(search.value.trim().toLowerCase()); } }, "Previous");
+  const nextButton = el("button", { class: "btn ghost", type: "button", onclick: () => { page++; draw(search.value.trim().toLowerCase()); } }, "Next");
   let filterMode = "name-asc";
   const byName = (a, b) => String(a.Username || "").localeCompare(String(b.Username || ""), undefined, { sensitivity: "base" });
   const draw = (query = "") => {
@@ -11607,11 +11632,17 @@ async function pageUsers(main) {
       if (filterMode === "disabled-first") return Number(b.Disabled) - Number(a.Disabled) || byName(a, b);
       return byName(a, b);
     });
-    tbody.replaceChildren(...(visible.length
-      ? visible.map(userRow)
+    const pages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+    page = Math.min(Math.max(page, 0), pages - 1);
+    pageInfo.textContent = visible.length ? `Page ${page + 1} of ${pages} · ${visible.length} users` : "";
+    prevButton.disabled = page === 0;
+    nextButton.disabled = page >= pages - 1;
+    const pageRows = visible.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+    tbody.replaceChildren(...(pageRows.length
+      ? pageRows.map(userRow)
       : [el("tr", {}, el("td", { colspan: "4", class: "muted" }, (users || []).length ? "No matching users." : "No users returned by the API."))]));
   };
-  const search = pageSearchInput("users", draw);
+  const search = pageSearchInput("users", (query) => { page = 0; draw(query); });
   const filter = pageFilterMenu("Filter users", [
     ["name-asc", "Username: A-Z"],
     ["name-desc", "Username: Z-A"],
@@ -11624,7 +11655,7 @@ async function pageUsers(main) {
     ["role-admin", "Admin only"],
     ["role-member", "Member only"],
     ["role-viewer", "Viewer only"],
-  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
   main.append(
     pageHeader("Users", "Accounts, roles, invites, sessions, and final-Owner protection.", [
       canManageUsers ? el("div", { class: "page-search-filter-controls" }, search, filter) : null,
@@ -11635,6 +11666,7 @@ async function pageUsers(main) {
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Username"), el("th", {}, "Role"), el("th", {}, "Status"), el("th", {}, ""))),
         tbody)) : null,
+    canManageUsers ? el("div", { class: "pagination-row" }, prevButton, pageInfo, nextButton) : null,
     canManageUsers ? invitations : null);
   draw();
   if (canManageUsers) void refreshInvitations();

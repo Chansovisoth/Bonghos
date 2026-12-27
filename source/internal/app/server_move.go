@@ -136,7 +136,7 @@ func (a *App) handleServerMove(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("choose Bonghos storage or a linked directory"))
 		return
 	}
-	linkLock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+	linkLock, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".link.lock")
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -159,7 +159,7 @@ func (a *App) handleServerMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, lock := range []func() (func(), error){
-		func() (func(), error) { return operations.ServerLock(a.Home, inst.ID) },
+		func() (func(), error) { return operations.WaitServerLock(r.Context(), a.Home, inst.ID) },
 		func() (func(), error) { return a.lockOffline(inst.ID) },
 	} {
 		unlock, err := lock()
@@ -186,6 +186,11 @@ func (a *App) handleServerMove(w http.ResponseWriter, r *http.Request) {
 	move.OperationID = op.ID
 	a.auditServer(inst.ID, actor.ID, actor.Username, "server_move_requested", inst.Slug, move.Destination, remoteIP(r))
 	background = true
+	// Release the global directory lock before the long copy so other
+	// servers can move/duplicate in parallel (disk work stays bounded
+	// to two by workSlot; this server stays locked until done).
+	releases = releases[1:]
+	linkLock()
 	go func() {
 		defer release()
 		a.runServerMove(move, updated)

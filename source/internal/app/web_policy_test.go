@@ -51,8 +51,8 @@ func TestWebMonitorOnlyAppliesToOwner(t *testing.T) {
 	if code, _ := owner.do("GET", "/api/auth/me", nil, &me); code != http.StatusOK {
 		t.Fatalf("profile status %d", code)
 	}
-	want := []string{"server.view", "server.performance.view", "server.console.view", "server.players.view",
-		"server.backups.view", "activity.view", "host.view"}
+	want := []string{"server.view", "server.console.view", "server.players.view",
+		"server.backups.view", "server.performance.view", "activity.view", "host.view"}
 	if !slices.Equal(me.Permissions, want) {
 		t.Fatalf("unexpected owner permissions: %v", me.Permissions)
 	}

@@ -330,7 +330,7 @@ func (a *App) handleLinkDirectory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	unlock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+	unlock, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".link.lock")
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -370,7 +370,7 @@ func (a *App) handleLinkDirectory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleDiscoverDirectory(w http.ResponseWriter, r *http.Request) {
-	unlock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+	unlock, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".link.lock")
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -418,7 +418,7 @@ func (a *App) handleLinkDirectoryProject(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, err)
 		return
 	}
-	unlock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+	unlock, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".link.lock")
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -473,7 +473,7 @@ func (a *App) handleLinkDirectoryProject(w http.ResponseWriter, r *http.Request)
 }
 
 func (a *App) relinkDirectoryProject(id int64, dir linkedDirectory, path string) (*instance.Instance, error) {
-	unlock, err := operations.ServerLock(a.Home, id)
+	unlock, err := operations.WaitServerLock(context.Background(), a.Home, id)
 	if err != nil {
 		return nil, err
 	}
@@ -505,7 +505,7 @@ func (a *App) relinkDirectoryProject(id int64, dir linkedDirectory, path string)
 }
 
 func (a *App) handleUnlinkDirectory(w http.ResponseWriter, r *http.Request) {
-	unlock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+	unlock, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".link.lock")
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -525,7 +525,7 @@ func (a *App) handleUnlinkDirectory(w http.ResponseWriter, r *http.Request) {
 		if project.ServerDirectoryID != dir.ID {
 			continue
 		}
-		release, err := operations.ServerLock(a.Home, project.ID)
+		release, err := operations.WaitServerLock(r.Context(), a.Home, project.ID)
 		if err != nil {
 			writeErr(w, 409, err)
 			return
@@ -563,7 +563,7 @@ func (a *App) handleUnlinkDirectory(w http.ResponseWriter, r *http.Request) {
 // handleDismissDirectoryNotice hides an unlinked directory from the temporary
 // 24-hour notice without deleting its record or changing any server data.
 func (a *App) handleDismissDirectoryNotice(w http.ResponseWriter, r *http.Request) {
-	unlock, err := operations.RuntimeLock(a.Home, 0, ".link.lock")
+	unlock, err := operations.WaitRuntimeLock(r.Context(), a.Home, 0, ".link.lock")
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -612,7 +612,7 @@ func (a *App) handleChangeLinkedGame(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, errors.New("linked server not found"))
 		return
 	}
-	release, err := operations.ServerLock(a.Home, project.ID)
+	release, err := operations.WaitServerLock(r.Context(), a.Home, project.ID)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
