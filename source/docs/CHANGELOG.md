@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.1-rc.2](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.2)
+
+- Add Release / Prerelease update channel selection in Settings → About. Checking never switches the stored channel; confirmation happens on Update, and the channel persists only then.
+- Add a sticky prerelease channel to `bonghos update` (`--prerelease` / `--stable` / `--check` / `--yes`); updates never downgrade.
+- Check for updates from the public releases feed with caching instead of the rate-limited GitHub API, and verify a downloadable asset exists for your platform before offering an update.
+- Preview images, audio, and video (with seeking) in Files. SVG previews are inert; binaries and archives show "Preview not supported" with Download.
+- Open a server's Overview from its sidebar name, and tidy Settings, Sessions/Invites, and Performance.
+- Fix update-check cache mutation by cloning cached results on every path.
+- Back up your Bonghos home and external game folders before upgrading.
+
 ## [0.3.1-rc.1](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.1)
 
 - Windows: keep the tray running when no browser is available, tighten the home ACL, detect missing game runtimes before launch, and reject wrong-platform Terraria/Bedrock imports.
