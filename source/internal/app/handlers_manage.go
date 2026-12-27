@@ -1238,8 +1238,17 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hytale := inst.ServerType == game.Hytale
+	terraria := inst.ServerType == game.Terraria
 	var access map[string]game.HytaleAccess
 	var accessErr error
+	var appearances map[string]storedTerrariaAppearance
+	var appearanceErr error
+	if terraria {
+		// Merge the optional TShock plugin file; a broken file must not
+		// hide the player list, so report it as a warning like Hytale
+		// access errors.
+		appearances, appearanceErr = a.syncTerrariaAppearances(inst)
+	}
 	if hytale {
 		if err := a.checkStorage(inst); err != nil {
 			writeErr(w, 409, err)
@@ -1265,17 +1274,19 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	type player struct {
 		game.HytaleAccess
-		Hytale           bool   `json:"hytale,omitempty"`
-		Terraria         bool   `json:"terraria,omitempty"`
-		Username         string `json:"username"`
-		UUID             string `json:"uuid,omitempty"`
-		Online           bool   `json:"online"`
-		FirstSeenAt      string `json:"first_seen_at"`
-		LastSeenAt       string `json:"last_seen_at"`
-		LastJoinedAt     string `json:"last_joined_at,omitempty"`
-		LastLeftAt       string `json:"last_left_at,omitempty"`
-		ObservedPlaytime int64  `json:"observed_playtime_seconds"`
-		SessionStart     string `json:"current_session_started_at,omitempty"`
+		Hytale           bool                     `json:"hytale,omitempty"`
+		Terraria         bool                     `json:"terraria,omitempty"`
+		Username         string                   `json:"username"`
+		UUID             string                   `json:"uuid,omitempty"`
+		Online           bool                     `json:"online"`
+		FirstSeenAt      string                   `json:"first_seen_at"`
+		LastSeenAt       string                   `json:"last_seen_at"`
+		LastJoinedAt     string                   `json:"last_joined_at,omitempty"`
+		LastLeftAt       string                   `json:"last_left_at,omitempty"`
+		ObservedPlaytime int64                    `json:"observed_playtime_seconds"`
+		SessionStart     string                   `json:"current_session_started_at,omitempty"`
+		Appearance       *game.TerrariaAppearance `json:"appearance,omitempty"`
+		AppearanceAt     string                   `json:"appearance_updated_at,omitempty"`
 	}
 	out := []player{}
 	for rows.Next() {
@@ -1310,6 +1321,12 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 				p.ObservedPlaytime += max(0, int64(time.Since(started).Seconds()))
 			}
 		}
+		if stored, ok := appearances[strings.ToLower(p.Username)]; ok {
+			appearance := stored.Appearance
+			p.Appearance = &appearance
+			p.AppearanceAt = stored.UpdatedAt
+			delete(appearances, strings.ToLower(p.Username))
+		}
 		out = append(out, p)
 	}
 	// Allow revocation even for players granted access before their first join.
@@ -1321,6 +1338,24 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	for _, id := range unseen {
 		out = append(out, player{Username: id, UUID: id, Hytale: true, HytaleAccess: access[id]})
 	}
+	// The plugin can report a player Bonghos never saw join (panel was down,
+	// or the file came with an imported server). List them offline with
+	// their last-seen appearance instead of dropping the record.
+	var appearanceOnly []string
+	for key := range appearances {
+		appearanceOnly = append(appearanceOnly, key)
+	}
+	slices.Sort(appearanceOnly)
+	for _, key := range appearanceOnly {
+		stored := appearances[key]
+		appearance := stored.Appearance
+		out = append(out, player{
+			Terraria:     true,
+			Username:     stored.Username,
+			Appearance:   &appearance,
+			AppearanceAt: stored.UpdatedAt,
+		})
+	}
 	result := map[string]any{
 		"players": out,
 		"note":    "Playtime reflects only sessions observed while Bonghos was running (observed playtime).",
@@ -1330,6 +1365,9 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	}
 	if accessErr != nil {
 		result["access_warning"] = accessErr.Error()
+	}
+	if appearanceErr != nil {
+		result["appearance_warning"] = appearanceErr.Error()
 	}
 	writeJSON(w, 200, result)
 }

@@ -267,17 +267,20 @@ func TestActivityEndpointMatchesTheSchema(t *testing.T) {
 	c.mustLogin("owner", "correct horse battery", secret)
 
 	// The login above writes an audit row, so there is something to return.
-	var rows []map[string]any
-	status, body := c.do("GET", "/api/activity", nil, &rows)
+	var page struct {
+		Events []map[string]any `json:"events"`
+		Total  int64            `json:"total"`
+	}
+	status, body := c.do("GET", "/api/activity", nil, &page)
 	if status != 200 {
 		t.Fatalf("GET /api/activity returned %d: %s", status, body)
 	}
-	if len(rows) == 0 {
-		t.Fatal("no audit rows returned; logging in should have recorded one")
+	if len(page.Events) == 0 || page.Total < int64(len(page.Events)) {
+		t.Fatalf("no audit rows returned (total %d); logging in should have recorded one", page.Total)
 	}
 	for _, key := range []string{"action", "username", "at"} {
-		if _, ok := rows[0][key]; !ok {
-			t.Errorf("audit row is missing %q: %v", key, rows[0])
+		if _, ok := page.Events[0][key]; !ok {
+			t.Errorf("audit row is missing %q: %v", key, page.Events[0])
 		}
 	}
 }

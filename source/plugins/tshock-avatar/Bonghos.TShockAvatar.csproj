@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Build against the DLLs from YOUR TShock install so the plugin matches
+    the server's Terraria/TShock version exactly:
+
+      dotnet build -c Release -p:TShockDir=/path/to/tshock-server
+
+    TShockDir is the server directory containing ServerPlugins/TShockAPI.dll
+    and (in the root and/or ServerPlugins) TerrariaServerAPI.dll and
+    OTAPI.dll. Alternatively copy those three DLLs next to this file and
+    build with -p:TShockDir=.  (the flat copies are picked up too).
+
+    TargetFramework must match your TShock build: TShock 5.x targets
+    net6.0, TShock 6.x targets net9.0. Override without editing this file:
+      dotnet build -c Release -p:TShockDir=... -p:TargetFramework=net9.0
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>Bonghos.TShockAvatar</AssemblyName>
+    <RootNamespace>Bonghos.TShockAvatar</RootNamespace>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- The server provides these at runtime; never copy them next to the
+         plugin DLL, a stale copy in ServerPlugins can break TShock. -->
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <TShockDir Condition="'$(TShockDir)' == ''">.</TShockDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="TShockAPI" Condition="Exists('$(TShockDir)/ServerPlugins/TShockAPI.dll')">
+      <HintPath>$(TShockDir)/ServerPlugins/TShockAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="TShockAPI" Condition="!Exists('$(TShockDir)/ServerPlugins/TShockAPI.dll') And Exists('$(TShockDir)/TShockAPI.dll')">
+      <HintPath>$(TShockDir)/TShockAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="TerrariaServerAPI" Condition="Exists('$(TShockDir)/TerrariaServerAPI.dll')">
+      <HintPath>$(TShockDir)/TerrariaServerAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="TerrariaServerAPI" Condition="!Exists('$(TShockDir)/TerrariaServerAPI.dll') And Exists('$(TShockDir)/ServerPlugins/TerrariaServerAPI.dll')">
+      <HintPath>$(TShockDir)/ServerPlugins/TerrariaServerAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="OTAPI" Condition="Exists('$(TShockDir)/OTAPI.dll')">
+      <HintPath>$(TShockDir)/OTAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="OTAPI" Condition="!Exists('$(TShockDir)/OTAPI.dll') And Exists('$(TShockDir)/ServerPlugins/OTAPI.dll')">
+      <HintPath>$(TShockDir)/ServerPlugins/OTAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

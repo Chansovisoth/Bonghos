@@ -1319,6 +1319,10 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"events": events})
 }
 
+// securityActivityCondition matches the audit actions the Activity page
+// groups as security events. GLOB keeps the underscores literal, unlike LIKE.
+const securityActivityCondition = `(action GLOB 'login_*' OR action GLOB 'passkey_*' OR action GLOB 'invitation_*' OR action GLOB 'role_*' OR action GLOB 'account_*' OR action GLOB 'sessions_*' OR action GLOB 'user_*' OR action GLOB 'turnstile_*')`
+
 func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 	role := currentUser(r).Role
 	canAdmin := a.hasPermission(role, authorization.PermSecurityManage)
@@ -1330,19 +1334,69 @@ func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && n > 0 {
 		offset = n
 	}
-	query := `SELECT id, user_id, username, action, target, detail, remote_addr, occurred_at FROM audit_log`
+	var conditions []string
 	var args []any
 	if r.PathValue("serverID") != "" {
-		query += " WHERE instance_id=?"
+		conditions = append(conditions, "instance_id=?")
 		args = append(args, a.requestServerID(r))
 	}
-	rows, err := a.DB.Query(query+" ORDER BY id DESC LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	// The filter menu combines category filters and sort orders in one
+	// control, so one parameter carries either kind of mode.
+	order := "id DESC"
+	switch r.URL.Query().Get("filter") {
+	case "oldest":
+		order = "id ASC"
+	case "user-asc":
+		order = "lower(username) ASC, id DESC"
+	case "user-desc":
+		order = "lower(username) DESC, id DESC"
+	case "action-asc":
+		order = "lower(action) ASC, id DESC"
+	case "action-desc":
+		order = "lower(action) DESC, id DESC"
+	case "mine":
+		conditions = append(conditions, "lower(username)=lower(?)")
+		args = append(args, currentUser(r).Username)
+	case "security":
+		conditions = append(conditions, securityActivityCondition)
+	case "server-management":
+		conditions = append(conditions, "NOT "+securityActivityCondition)
+	}
+	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		// Search only fields this role can actually see: detail and target
+		// are redacted below for roles without the matching permission, and
+		// searching them anyway would leak their contents by elimination.
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q))
+		pattern := "%" + escaped + "%"
+		fields := []string{"lower(username) LIKE ? ESCAPE '\\'", "lower(replace(action,'_',' ')) LIKE ? ESCAPE '\\'"}
+		args = append(args, pattern, pattern)
+		if canAdmin {
+			fields = append(fields, "lower(target) LIKE ? ESCAPE '\\'")
+			args = append(args, pattern)
+		}
+		if canAdmin && canConsole {
+			fields = append(fields, "lower(detail) LIKE ? ESCAPE '\\'")
+			args = append(args, pattern)
+		}
+		conditions = append(conditions, "("+strings.Join(fields, " OR ")+")")
+	}
+	where := ""
+	if len(conditions) > 0 {
+		where = " WHERE " + strings.Join(conditions, " AND ")
+	}
+	var total int64
+	if err := a.DB.QueryRow(`SELECT COUNT(*) FROM audit_log`+where, args...).Scan(&total); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	rows, err := a.DB.Query(`SELECT id, user_id, username, action, target, detail, remote_addr, occurred_at FROM audit_log`+where+
+		" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
 	defer rows.Close()
-	var out []map[string]any
+	out := []map[string]any{}
 	for rows.Next() {
 		var id int64
 		var userID *int64
@@ -1369,7 +1423,9 @@ func (a *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 		out = append(out, item)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, map[string]any{
+		"events": out, "total": total, "limit": limit, "offset": offset,
+	})
 }
 
 func (a *App) websocketTopicAllowed(role authorization.Role, topic string) bool {

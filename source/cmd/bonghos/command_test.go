@@ -87,6 +87,10 @@ func TestServerStatusAndBackupVerificationTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.Close)
+	// The default 1 GiB reserve exceeds small CI/tmpfs volumes; this test
+	// covers backup targeting, not the reserve check.
+	a.Cfg.FreeSpaceReserveMB = 0
+	a.Backups.RestoreReserve = 0
 	java := &instance.Instance{Slug: "java", DisplayName: "Java", ServerType: game.VanillaJava}
 	terraria := &instance.Instance{Slug: "terraria", DisplayName: "Terraria", ServerType: game.Terraria}
 	for _, inst := range []*instance.Instance{java, terraria} {

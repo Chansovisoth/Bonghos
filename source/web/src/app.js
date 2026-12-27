@@ -65,11 +65,13 @@ const BUTTON_ICONS = {
   "Cancel": "close-circle-linear",
   "Choose Archive": "folder-open-linear",
   "Clear view": "trash-bin-trash-linear",
+  "Close": "close-circle-linear",
   "Continue": "play-linear",
   "Copy visible": "copy-linear",
   "Deop": "crown-broken",
   "Disable": "close-circle-linear",
   "Discard": "undo-left-linear",
+  "Done": "check-circle-linear",
   "Download world": "download-linear",
   "Duplicate": "copy-linear",
   "Enable": "check-circle-linear",
@@ -292,6 +294,45 @@ function recordMatchesSearch(record, query, ...formattedValues) {
   return `${JSON.stringify(record)} ${formattedValues.join(" ")}`.toLowerCase().includes(query);
 }
 
+// Numbered pagination shared by every paged list: previous arrow, page
+// numbers with an ellipsis for skipped ranges, next arrow. Every item —
+// arrows, numbers, and the ellipsis — is a button; the ellipsis is disabled.
+// `page` is 0-based. Returns the buttons to place inside a .pagination-row.
+function paginationButtons(page, pages, onPage) {
+  const items = [];
+  if (pages <= 7) {
+    for (let n = 1; n <= pages; n++) items.push(n);
+  } else {
+    const current = page + 1;
+    const windowPages = current <= 3 ? [1, 2, 3]
+      : current >= pages - 2 ? [pages - 2, pages - 1, pages]
+      : [current - 1, current, current + 1];
+    if (windowPages[0] > 1) items.push(1, "…");
+    items.push(...windowPages);
+    if (windowPages.at(-1) < pages) items.push("…", pages);
+  }
+  const button = (content, label, target, extra = {}) => el("button", {
+    class: "btn ghost pagination-button", type: "button",
+    "aria-label": label, title: label,
+    onclick: () => onPage(target),
+    ...extra,
+  }, content);
+  return [
+    button(solarIcon("alt-arrow-left-linear"), "Previous page", page - 1,
+      page <= 0 ? { disabled: "" } : {}),
+    ...items.map((item) => item === "…"
+      ? el("button", {
+          class: "btn ghost pagination-button pagination-ellipsis", type: "button",
+          disabled: "", "aria-hidden": "true", tabindex: "-1",
+        }, "…")
+      : button(String(item), `Page ${item}`, item - 1, item - 1 === page
+          ? { class: "btn primary pagination-button is-current", "aria-current": "page" }
+          : {})),
+    button(solarIcon("alt-arrow-right-linear"), "Next page", page + 1,
+      page >= pages - 1 ? { disabled: "" } : {}),
+  ];
+}
+
 function pageSearchInput(label, onSearch) {
   const input = el("input", {
     class: "page-search",
@@ -504,9 +545,12 @@ function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
   const restoreFocus = document.activeElement;
   const views = previous ? [] : [$("#app-view"), $("#login-view")].filter((view) => view && !view.inert);
   const close = () => modalStack.at(-1) === entry && closeActiveModal();
-  const confirmActions = actions.length === 2 && actions.every(Array.isArray) && actions.some(([label]) => /^Cancel$/i.test(label));
+  const confirmActions = actions.length === 2 && actions.every(Array.isArray) && actions.some(([label]) => /^(Cancel|Close)$/i.test(label));
+  // Every two-button footer (confirm dialogs, Sessions, role permissions, …)
+  // stays a left-right row on mobile instead of stacking full-width buttons.
+  const twoActions = actions.length === 2;
   const orderedActions = confirmActions
-    ? [...actions].sort(([a], [b]) => Number(!/^Cancel$/i.test(a)) - Number(!/^Cancel$/i.test(b)))
+    ? [...actions].sort(([a], [b]) => Number(!/^(Cancel|Close)$/i.test(a)) - Number(!/^(Cancel|Close)$/i.test(b)))
     : actions;
   const m = el("div", { class: "overlay", onclick: (e) => { if (e.target === m) close(); } },
     el("div", { class: `modal${modalClass ? " " + modalClass : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title, tabindex: "-1" },
@@ -515,7 +559,7 @@ function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
         el("button", { class: "modal-close", type: "button", "aria-label": "Close dialog", onclick: close },
           solarIcon("close-linear"))),
       ...bodyNodes,
-      el("div", { class: "actions" + (confirmActions ? " modal-confirm-actions" : "") },
+      el("div", { class: "actions" + (twoActions ? " modal-confirm-actions" : "") },
         ...orderedActions.map((action) => {
           if (action instanceof HTMLElement) return action;
           const [label, cls, fn, icon] = action;
@@ -1033,6 +1077,17 @@ let demoScheduleId = 2;
 const demoHytalePlayers = [
   { hytale: true, username: "Rowan", uuid: "e2401943-5e90-409d-9814-f8c898a88acd", op: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 3600000).toISOString(), observed_playtime_seconds: 5400 },
   { hytale: true, username: "Ash", uuid: "50faa070-eb80-4797-a159-90cbd02e304f", whitelisted: true, first_seen_at: new Date(Date.now() - 2 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 2724 },
+];
+
+const demoTerrariaPlayers = [
+  { terraria: true, username: "Fernwick", online: true, first_seen_at: new Date(Date.now() - 9 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 11240,
+    appearance: { hair: 2, skin_variant: 2, colors: { hair: "#4a2c17", skin: "#e8b48c", eye: "#2e5e4e", shirt: "#3f7a52", undershirt: "#e8e3d3", pants: "#5b4a68", shoes: "#6b4423" } } },
+  { terraria: true, username: "Bram", online: true, first_seen_at: new Date(Date.now() - 4 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 5310,
+    appearance: { hair: 4, skin_variant: 1, armor: [0, 0, 0, 5001], colors: { hair: "#b03a2e", skin: "#c68642", eye: "#3a2a1a", shirt: "#38618c", undershirt: "#d9d9d9", pants: "#37474f", shoes: "#263238" } } },
+  { terraria: true, username: "Sable", online: false, first_seen_at: new Date(Date.now() - 15 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 2 * 86400000).toISOString(), observed_playtime_seconds: 9875,
+    appearance: { hair: 5, skin_variant: 3, colors: { hair: "#22252b", skin: "#f1c27d", eye: "#5b3a8c", shirt: "#7a4a7e", undershirt: "#2e2a33", pants: "#2f3e50", shoes: "#17181c" } } },
+  // No appearance data: exercises the initials-chip fallback.
+  { terraria: true, username: "Pip", online: true, first_seen_at: new Date(Date.now() - 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 940 },
 ];
 
 async function demoUpdateTransfer(op, stage, total, signal) {
@@ -1854,7 +1909,7 @@ async function demoApi(path, opts = {}) {
     }
     case "/players": return { players: S.selectedServerId === 5 ? demoHytalePlayers.map((p, i) => ({
       ...p, online: demoServerState[5] === "running" && (p.online ?? i === 0),
-    })) : [
+    })) : S.selectedServerId === 6 ? demoTerrariaPlayers.map((p) => ({ ...p })) : [
       { username: "iKlaude", uuid: "03c69a88-5438-4b03-952a-17efcbcfe6f7", online: true, op: true, whitelisted: true, first_seen_at: new Date(Date.now() - 12 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 7342 },
       { username: "Alex", online: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 3922 },
       { username: "Long_Name_With_Underscores", online: true, first_seen_at: new Date(Date.now() - 7 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 18422 },
@@ -1943,11 +1998,24 @@ async function demoApi(path, opts = {}) {
       { id: 2, name: "Weekly restart", enabled: false, action: "restart_server", schedule_type: "weekly", schedule_expression: "sun 05:00", timezone: "Asia/Phnom_Penh", next_run_at: null, last_result: "skipped" },
     ];
     case "/operations": return demoMoveOperations(0, query.get("active") === "true");
-    case "/activity": return [
-      { at: new Date(Date.now() - 4 * 60000).toISOString(), username: "demo-user", action: "login_success", target: "", detail: "", remote_addr: "192.168.1.24" },
-      { at: new Date(Date.now() - 12 * 60000).toISOString(), username: "demo-user", action: "backup_created", target: "bio1", detail: "full_server verified" },
-      { at: new Date(Date.now() - 46 * 60000).toISOString(), username: "demo-user", action: "configuration_saved", target: "user_jvm_args.txt", detail: "-Xmx changed to 6G" },
-    ];
+    case "/activity": {
+      const demoEvents = [
+        { at: new Date(Date.now() - 4 * 60000).toISOString(), username: "demo-user", action: "login_success", target: "", detail: "", remote_addr: "192.168.1.24" },
+        { at: new Date(Date.now() - 12 * 60000).toISOString(), username: "demo-user", action: "backup_created", target: "bio1", detail: "full_server verified" },
+        { at: new Date(Date.now() - 46 * 60000).toISOString(), username: "demo-user", action: "configuration_saved", target: "user_jvm_args.txt", detail: "-Xmx changed to 6G" },
+      ];
+      const demoQuery = (query.get("q") || "").toLowerCase();
+      const demoFilter = query.get("filter") || "newest";
+      let demoVisible = demoEvents.filter((event) => !demoQuery
+        || JSON.stringify(event).toLowerCase().includes(demoQuery));
+      if (demoFilter === "security") demoVisible = demoVisible.filter(isSecurityActivity);
+      if (demoFilter === "server-management") demoVisible = demoVisible.filter((event) => !isSecurityActivity(event));
+      if (demoFilter === "mine") demoVisible = demoVisible.filter((event) => event.username === DEMO_ME.username);
+      if (demoFilter === "oldest") demoVisible.reverse();
+      const demoOffset = Math.max(0, Number(query.get("offset")) || 0);
+      const demoLimit = Math.max(1, Number(query.get("limit")) || 50);
+      return { events: demoVisible.slice(demoOffset, demoOffset + demoLimit), total: demoVisible.length };
+    }
     case "/users": return [
       { ID: DEMO_ME.id, Username: DEMO_ME.username, Role: DEMO_ME.role, Disabled: false },
       { ID: 2, Username: "admin", Role: "admin", Disabled: false },
@@ -3865,9 +3933,9 @@ function statCard(title, value, sub, valueId = "", performanceTarget = "") {
 
 function overviewPlayerFace(player, moreCount = 0) {
   const username = player?.username || "MHF_Steve";
-  const fallback = el("span", { class: "overview-player-face-fallback", "aria-hidden": "true" },
-    String(username).charAt(0).toUpperCase());
-  const image = player?.terraria ? fallback : playerFaceImage(player?.username, player?.hytale, fallback, 36);
+  const fallback = playerInitialsChip(username, "overview-player-face-fallback");
+  const image = playerAppearanceAvatar(player, "overview-player-face-doll")
+    || (player?.terraria ? fallback : playerFaceImage(player?.username, player?.hytale, fallback, 36));
   return el("span", {
     class: "overview-player-face" + (moreCount ? " is-more" : ""),
     title: moreCount ? `${moreCount} more online` : username,
@@ -4481,10 +4549,10 @@ function playerUsernameAction(server, afterAction) {
 
 function playerRow(p, server, onUpdated) {
   const hytale = p.hytale || (server && serverGameType(server) === "hytale");
-  const fallback = el("span", { class: "player-avatar player-avatar-fallback", "aria-hidden": "true" },
-    String(p.username || "?").charAt(0).toUpperCase());
+  const fallback = playerInitialsChip(p.username, "player-avatar player-avatar-fallback");
   const terraria = p.terraria || (server && serverGameType(server) === "terraria-vanilla");
-  const avatar = terraria ? fallback : playerFaceImage(p.username, hytale, fallback, 32, "player-avatar");
+  const avatar = playerAppearanceAvatar(p, "player-avatar player-avatar-doll")
+    || (terraria ? fallback : playerFaceImage(p.username, hytale, fallback, 32, "player-avatar"));
   const profileURL = hytale || terraria ? "" : playerNameMCProfileURL(p.uuid, p.username);
   const playerSkin = profileURL
     ? el("a", {
@@ -4588,6 +4656,177 @@ function pageAccount(main) {
         el("button", { class: "btn ghost", onclick: () => navigate("security") }, "Account security"),
         el("button", { class: "btn ghost", onclick: () => navigate("appearance") }, "Appearance"))),
   );
+}
+
+// Player profile pictures without a fetched face (Terraria characters and
+// image-load failures): a deterministic initials chip, or — when the server
+// reports character appearance data — an original inline-SVG doll tinted by
+// the character's own colors. No game sprites or other third-party art.
+const PLAYER_CHIP_COLORS = ["#7c4a2d", "#38618c", "#3f7a52", "#7a4a7e", "#8a5a00", "#a03d3d", "#2f6f6a", "#5b5ea6", "#86476b"];
+
+function playerInitials(username) {
+  const parts = String(username || "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const letters = parts.length > 1
+    ? parts.slice(0, 2).map((part) => [...part][0])
+    : [...(parts[0] || "")].slice(0, 2);
+  return letters.join("").toUpperCase() || "?";
+}
+
+function playerInitialsChip(username, className) {
+  let hash = 0x811c9dc5;
+  for (const char of String(username || "?").toLowerCase()) {
+    hash ^= char.codePointAt(0);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const color = PLAYER_CHIP_COLORS[(hash >>> 0) % PLAYER_CHIP_COLORS.length];
+  return el("span", {
+    class: className, "aria-hidden": "true", style: `background:${color};color:#fff`,
+  }, playerInitials(username));
+}
+
+// Only a validated #rrggbb ever reaches the SVG markup, so appearance data
+// from the server cannot inject attributes or elements.
+function normalizeHexColor(value, fallback) {
+  const match = String(value ?? "").trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?$/i);
+  if (!match) return fallback;
+  const hex = match[1].toLowerCase();
+  return "#" + (hex.length === 3 ? [...hex].map((digit) => digit + digit).join("") : hex);
+}
+
+function shadeHexColor(hex, amount) {
+  const target = amount < 0 ? 0 : 255;
+  const mix = Math.abs(amount);
+  const channel = (offset) => {
+    const value = parseInt(hex.slice(offset, offset + 2), 16);
+    return Math.round(value + (target - value) * mix).toString(16).padStart(2, "0");
+  };
+  return "#" + channel(1) + channel(3) + channel(5);
+}
+
+function appearanceHairStyle(hair) {
+  if (typeof hair === "string") {
+    const name = hair.toLowerCase();
+    if (/bald|none|shaved/.test(name)) return "bald";
+    if (/mohawk|mohican/.test(name)) return "mohawk";
+    if (/pony/.test(name)) return "ponytail";
+    if (/bun|topknot/.test(name)) return "bun";
+    if (/curl|afro/.test(name)) return "curly";
+    if (/long/.test(name)) return "long";
+    if (/bob/.test(name)) return "bob";
+    if (/spik/.test(name)) return "spiky";
+    if (/buzz|short/.test(name)) return "buzz";
+    if (!/^\d+$/.test(name.trim())) return "swept";
+    hair = Number(name);
+  }
+  const id = Number(hair);
+  if (!Number.isFinite(id)) return "swept";
+  if (id < 0) return "bald";
+  return ["swept", "spiky", "long", "bob", "mohawk", "bun", "ponytail"][Math.floor(id) % 7];
+}
+
+function appearanceClothingStyle(skinVariant) {
+  if (typeof skinVariant === "string") {
+    const name = skinVariant.toLowerCase();
+    if (/dress|skirt|tunic/.test(name)) return "dress";
+    if (/vest|jacket|coat/.test(name)) return "vest";
+    if (/long|robe/.test(name)) return "long-sleeve";
+    if (!/^\d+$/.test(name.trim())) return "tee";
+    skinVariant = Number(name);
+  }
+  const id = Number(skinVariant);
+  if (!Number.isFinite(id)) return "tee";
+  return ["tee", "long-sleeve", "dress", "vest"][Math.abs(Math.floor(id)) % 4];
+}
+
+function appearanceHasEquipment(equipment) {
+  if (Array.isArray(equipment)) return equipment.some((item) => appearanceHasEquipment(item));
+  if (equipment && typeof equipment === "object") {
+    return Object.values(equipment).some((item) => item && item !== 0
+      && (typeof item !== "object" || appearanceHasEquipment(item)));
+  }
+  return Boolean(equipment);
+}
+
+// Returns an SVG doll for players with appearance data, or null when there
+// is none (vanilla servers / unknown characters) so callers can fall back
+// to the initials chip.
+function playerAppearanceAvatar(player, className) {
+  const appearance = player?.appearance;
+  if (!appearance || typeof appearance !== "object") return null;
+  const colors = appearance.colors && typeof appearance.colors === "object" ? appearance.colors : {};
+  const hair = normalizeHexColor(colors.hair, "#4a2c17");
+  const skin = normalizeHexColor(colors.skin, "#e8b48c");
+  const eye = normalizeHexColor(colors.eye, "#2b2118");
+  const shirt = normalizeHexColor(colors.shirt, "#3f7a52");
+  const undershirt = normalizeHexColor(colors.undershirt, "#e8e3d3");
+  const pants = normalizeHexColor(colors.pants, "#37474f");
+  const shoes = normalizeHexColor(colors.shoes, "#4a3421");
+  const hairDark = shadeHexColor(hair, -0.25);
+  const skinDark = shadeHexColor(skin, -0.22);
+  const shirtDark = shadeHexColor(shirt, -0.22);
+  const hairStyle = appearanceHairStyle(appearance.hair);
+  const clothing = appearanceClothingStyle(appearance.skinVariant ?? appearance.skin_variant);
+
+  const backHair = {
+    long: `<path fill="${hair}" d="M8.6 12.5c0-6 3.3-9.5 7.4-9.5s7.4 3.5 7.4 9.5v8.3c0 1-.8 1.7-1.8 1.7H10.4c-1 0-1.8-.7-1.8-1.7Z"/>`,
+    bob: `<path fill="${hair}" d="M8.9 11.5c0-5.4 3.2-8.5 7.1-8.5s7.1 3.1 7.1 8.5v4.2c0 1-.8 1.8-1.8 1.8H10.7c-1 0-1.8-.8-1.8-1.8Z"/>`,
+    ponytail: `<path fill="${hair}" d="M20.6 4.6c2.6 1.2 3.9 4.6 3.4 9.4-.3 3.4-1.5 6-3.1 7.6-.7-3.9-.9-8-.3-12.4.2-1.7.2-3.2 0-4.6Z"/>`,
+  }[hairStyle] || "";
+  const frontHair = {
+    bald: `<path fill="none" stroke="#fff" stroke-linecap="round" stroke-width="1.1" opacity=".35" d="M12.4 6.2c.8-1 2-1.6 3.3-1.7"/>`,
+    buzz: `<path fill="${hair}" opacity=".85" d="M10.4 8.6c-.2-3.6 2.4-5.6 5.6-5.6s5.8 2 5.6 5.6c-1.7-1.2-3.6-1.8-5.6-1.8s-3.9.6-5.6 1.8Z"/>`,
+    swept: `<path fill="${hair}" d="M10.2 10c-.5-4.6 2.2-7.4 5.8-7.4 3.9 0 6.3 3 5.8 7.2l-2.2-2.9c-3 1.3-6.2 1.2-9.4 3.1Z"/><rect fill="${hair}" x="10.1" y="8.6" width="1.7" height="3.6" rx=".8"/><rect fill="${hair}" x="20.2" y="8.6" width="1.7" height="3.6" rx=".8"/>`,
+    spiky: `<path fill="${hair}" d="M10.2 10.2 9.6 5.4l2.7 1.6.4-4 2.6 2.7 1.6-3.4 1.4 3.5 2.8-2.4.3 4.1 2.8-1.3-.8 4.4c-2.1-1.4-4.6-2.1-7.4-2.1s-5.2.7-5.8 1.7Z"/>`,
+    long: `<path fill="${hair}" d="M10.2 9.4c-.3-4 2.3-6.6 5.8-6.6s6.1 2.6 5.8 6.6c-1.8-1.6-3.8-2.4-5.8-2.4s-4 .8-5.8 2.4Z"/><rect fill="${hair}" x="9.7" y="7.6" width="2.1" height="11.4" rx="1"/><rect fill="${hair}" x="20.2" y="7.6" width="2.1" height="11.4" rx="1"/>`,
+    bob: `<path fill="${hair}" d="M10.2 9.2c-.3-4 2.3-6.6 5.8-6.6s6.1 2.6 5.8 6.6c-3.9-1.5-7.7-1.5-11.6 0Z"/><rect fill="${hair}" x="9.9" y="7.8" width="2" height="7.4" rx="1"/><rect fill="${hair}" x="20.1" y="7.8" width="2" height="7.4" rx="1"/>`,
+    mohawk: `<path fill="${hair}" d="M13.9 8.2 13.4 3l1.8 1.6L16 1.2l1 3.4L18.7 3l-.5 5.2c-1.4-.7-2.9-.7-4.3 0Z"/><path fill="${hairDark}" d="M10.5 8.8c.1-2.8 2.4-4.6 5.5-4.6s5.4 1.8 5.5 4.6c-1.8-.9-3.6-1.4-5.5-1.4s-3.7.5-5.5 1.4Z"/>`,
+    bun: `<circle fill="${hair}" cx="16" cy="2.7" r="2.5"/><path fill="${hair}" d="M10.2 9.6c-.4-4.2 2.3-7 5.8-7s6.2 2.8 5.8 7c-1.9-1.7-3.9-2.6-5.8-2.6s-3.9.9-5.8 2.6Z"/>`,
+    ponytail: `<path fill="${hair}" d="M10.2 9.6c-.4-4.2 2.3-7 5.8-7s6.2 2.8 5.8 7c-1.9-1.7-3.9-2.6-5.8-2.6s-3.9.9-5.8 2.6Z"/><circle fill="${shirt}" cx="21.3" cy="4.4" r="1.2"/>`,
+    curly: `<g fill="${hair}"><circle cx="11.6" cy="6.4" r="2.4"/><circle cx="14" cy="4.4" r="2.6"/><circle cx="16.6" cy="4.2" r="2.6"/><circle cx="19.2" cy="5.4" r="2.5"/><circle cx="20.6" cy="8" r="2.1"/><circle cx="11.2" cy="8.8" r="2"/></g>`,
+  }[hairStyle];
+
+  const sleeve = clothing === "long-sleeve" ? 5.6 : 3.1;
+  const arms = `<rect fill="${skin}" x="8.5" y="15.8" width="3" height="7.4" rx="1.5"/>`
+    + `<rect fill="${skin}" x="20.5" y="15.8" width="3" height="7.4" rx="1.5"/>`
+    + `<rect fill="${shirt}" x="8.5" y="15.8" width="3" height="${sleeve}" rx="1.5"/>`
+    + `<rect fill="${shirt}" x="20.5" y="15.8" width="3" height="${sleeve}" rx="1.5"/>`;
+  const legs = clothing === "dress"
+    ? `<rect fill="${skin}" x="12.9" y="23.6" width="2.5" height="5.2" rx="1.1"/><rect fill="${skin}" x="16.6" y="23.6" width="2.5" height="5.2" rx="1.1"/>`
+    : `<rect fill="${pants}" x="12.4" y="22.2" width="3.3" height="6.4" rx="1.2"/><rect fill="${pants}" x="16.3" y="22.2" width="3.3" height="6.4" rx="1.2"/>`
+      + `<rect fill="${shadeHexColor(pants, -0.25)}" x="15.4" y="22.2" width="1.2" height="6.4"/>`;
+  const footwear = `<rect fill="${shoes}" x="11.9" y="28.3" width="4" height="2.1" rx="1"/>`
+    + `<rect fill="${shoes}" x="16.1" y="28.3" width="4" height="2.1" rx="1"/>`;
+  const torso = {
+    tee: `<rect fill="${shirt}" x="11" y="15" width="10" height="8" rx="2"/><path fill="${undershirt}" d="M13.9 15h4.2l-2.1 2.2Z"/><rect fill="${shirtDark}" x="11" y="21.6" width="10" height="1.4"/>`,
+    "long-sleeve": `<rect fill="${shirt}" x="11" y="15" width="10" height="8" rx="2"/><path fill="${undershirt}" d="M13.9 15h4.2l-2.1 2.2Z"/><rect fill="${undershirt}" x="11" y="21.4" width="10" height="1.6"/>`,
+    dress: `<path fill="${shirt}" d="M11.6 15h8.8l2 9.4c.1.8-.5 1.4-1.3 1.4H10.9c-.8 0-1.4-.6-1.3-1.4Z"/><path fill="${undershirt}" d="M13.9 15h4.2l-2.1 2.2Z"/><path fill="${undershirt}" d="M10.2 23.2h11.6l.4 1.8H9.8Z"/><rect fill="${pants}" x="11.4" y="19.8" width="9.2" height="1.5"/>`,
+    vest: `<rect fill="${undershirt}" x="11" y="15" width="10" height="8" rx="2"/><path fill="${shirt}" d="M11 17c0-1.1.9-2 2-2h1.2v8H11Z"/><path fill="${shirt}" d="M21 17c0-1.1-.9-2-2-2h-1.2v8H21Z"/><rect fill="${shadeHexColor(undershirt, -0.18)}" x="15.7" y="16.4" width=".7" height="6.6"/>`,
+  }[clothing];
+  // A plain strap hints at carried equipment without inventing an item.
+  const strap = appearanceHasEquipment(appearance.equipment ?? [appearance.armor, appearance.misc_equip])
+    ? `<path fill="none" stroke="${shadeHexColor(pants, -0.3)}" stroke-width="1.5" d="M12 15.6 20.2 22.6"/><rect fill="${shoes}" x="15.3" y="18.4" width="1.7" height="1.7" rx=".4"/>`
+    : "";
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", className);
+  svg.setAttribute("viewBox", "0 0 32 32");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.innerHTML = `<rect fill="${undershirt}" opacity=".16" width="32" height="32"/>`
+    + `<circle fill="${shirt}" opacity=".15" cx="16" cy="15.5" r="13"/>`
+    + `<ellipse fill="#000" opacity=".16" cx="16" cy="30.1" rx="9" ry="1.5"/>`
+    + backHair + legs + footwear + arms + torso + strap
+    + `<rect fill="${skinDark}" x="14.6" y="13.6" width="2.8" height="2.4" rx="1"/>`
+    + `<circle fill="${skin}" cx="10.4" cy="9.6" r="1.5"/><circle fill="${skin}" cx="21.6" cy="9.6" r="1.5"/>`
+    + `<rect fill="${skin}" x="10.4" y="3.4" width="11.2" height="11.4" rx="3.4"/>`
+    + `<rect fill="#000" opacity=".07" x="17.8" y="3.4" width="3.8" height="11.4" rx="1.9"/>`
+    + `<rect fill="${eye}" x="13.1" y="9.3" width="1.6" height="2.1" rx=".8"/>`
+    + `<rect fill="${eye}" x="17.3" y="9.3" width="1.6" height="2.1" rx=".8"/>`
+    + `<circle fill="#fff" cx="13.6" cy="9.9" r=".42"/><circle fill="#fff" cx="17.8" cy="9.9" r=".42"/>`
+    + `<path fill="none" stroke="${hairDark}" stroke-linecap="round" stroke-width=".8" d="M12.9 8.3h2M17.1 8.3h2"/>`
+    + `<path fill="none" stroke="${skinDark}" stroke-linecap="round" stroke-width=".9" d="M14.7 12.7c.8.6 1.8.6 2.6 0"/>`
+    + frontHair;
+  return svg;
 }
 
 function playerFaceImage(username, hytale, fallback, displaySize, className = "") {
@@ -6119,7 +6358,7 @@ function changeHytaleDiscovery(server, unlink, render) {
   const showUnavailable = (message, isError = false) => {
     status.className = isError ? "error" : "muted";
     status.textContent = message;
-    cancel.textContent = "Close";
+    cancel.replaceChildren(solarIcon("close-circle-linear"), "Close");
   };
   input?.addEventListener("input", () => {
     if (status.className === "error") status.textContent = "";
@@ -11324,35 +11563,57 @@ const SECURITY_ACTIVITY_ACTION = /^(login_|passkey_|invitation_|role_|account_|s
 const isSecurityActivity = (event) => SECURITY_ACTIVITY_ACTION.test(String(event?.action || ""));
 
 async function pageActivity(main) {
-  const PAGE_SIZE = 200;
-  let list = await api(`/activity?limit=${PAGE_SIZE}&offset=0`);
+  const PAGE_SIZE = 50;
+  let list = [];
+  let total = 0;
+  let page = 0;
+  let filterMode = "newest";
+  let query = "";
+  let requestSeq = 0;
   main.innerHTML = "";
   const activityRow = (event) => el("tr", {},
     el("td", {}, fmtTime(event.at)), el("td", {}, event.username), el("td", {}, event.action.replace(/_/g, " ")),
     el("td", { class: "mono" }, event.target || ""), el("td", { class: "muted" }, event.detail || "",
       S.me.role === "owner" && event.remote_addr ? el("div", { class: "mono" }, `IP ${event.remote_addr}`) : null));
-  const tbody = el("tbody");
-  let filterMode = "newest";
-  const byNewest = (a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0);
-  const byText = (field, a, b) => String(a[field] || "").localeCompare(String(b[field] || ""), undefined, { sensitivity: "base", numeric: true });
-  const draw = (query = "") => {
-    let visible = (list || []).filter((event) => recordMatchesSearch(event, query, fmtTime(event.at), event.action.replace(/_/g, " ")));
-    if (filterMode === "security") visible = visible.filter(isSecurityActivity);
-    if (filterMode === "server-management") visible = visible.filter((event) => !isSecurityActivity(event));
-    if (filterMode === "mine") visible = visible.filter((event) => String(event.username || "").toLowerCase() === String(S.me?.username || "").toLowerCase());
-    visible.sort((a, b) => {
-      if (filterMode === "oldest") return -byNewest(a, b);
-      if (filterMode === "user-asc") return byText("username", a, b) || byNewest(a, b);
-      if (filterMode === "user-desc") return -byText("username", a, b) || byNewest(a, b);
-      if (filterMode === "action-asc") return byText("action", a, b) || byNewest(a, b);
-      if (filterMode === "action-desc") return -byText("action", a, b) || byNewest(a, b);
-      return byNewest(a, b);
-    });
-    tbody.replaceChildren(...(visible.length
-      ? visible.map(activityRow)
-      : [el("tr", {}, el("td", { colspan: "5", class: "muted" }, (list || []).length ? "No matching activity." : "No audit events recorded yet."))]));
+  const tbody = el("tbody", {}, el("tr", {}, el("td", { colspan: "5", class: "muted" }, "Loading activity…")));
+  const pagination = el("nav", { class: "pagination-row", "aria-label": "Activity pages" });
+  const draw = () => {
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    page = Math.min(Math.max(page, 0), pages - 1);
+    pagination.replaceChildren(...paginationButtons(page, pages, (target) => {
+      page = target;
+      void load();
+    }));
+    tbody.replaceChildren(...(list.length
+      ? list.map(activityRow)
+      : [el("tr", {}, el("td", { colspan: "5", class: "muted" }, total || query || filterMode !== "newest" ? "No matching activity." : "No audit events recorded yet."))]));
   };
-  const search = pageSearchInput("activity", draw);
+  const load = async () => {
+    const seq = ++requestSeq;
+    const params = new URLSearchParams({
+      limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE), filter: filterMode,
+    });
+    if (query) params.set("q", query);
+    try {
+      const data = await api(`/activity?${params}`);
+      if (seq !== requestSeq || !main.isConnected || S.page !== "activity") return;
+      // Tolerate a bare-array response from an older panel during updates.
+      list = Array.isArray(data) ? data : (data?.events || []);
+      total = Array.isArray(data) ? data.length : (data?.total ?? list.length);
+      const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      if (page > pages - 1) { page = pages - 1; void load(); return; }
+      draw();
+    } catch (error) {
+      if (seq === requestSeq) toast(error.message, "err");
+    }
+  };
+  let searchTimer = null;
+  const search = pageSearchInput("activity", (value) => {
+    query = value;
+    page = 0;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => void load(), 250);
+  });
   const filter = pageFilterMenu("Filter activity", [
     ["newest", "Date: Newest"],
     ["oldest", "Date: Oldest"],
@@ -11363,19 +11624,7 @@ async function pageActivity(main) {
     ["mine", "My activity only"],
     ["security", "Security only"],
     ["server-management", "Server management only"],
-  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
-  const loadMore = el("button", { class: "btn ghost", type: "button",
-    hidden: (list || []).length < PAGE_SIZE ? "" : null,
-    onclick: async () => {
-      loadMore.disabled = true;
-      try {
-        const more = await api(`/activity?limit=${PAGE_SIZE}&offset=${(list || []).length}`);
-        list = [...(list || []), ...(more || [])];
-        if ((more || []).length < PAGE_SIZE) loadMore.hidden = true;
-        draw(search.value.trim().toLowerCase());
-      } catch (error) { toast(error.message, "err"); }
-      loadMore.disabled = false;
-    } }, "Load more activity");
+  ], (value) => { filterMode = value; page = 0; void load(); }, filterMode);
   main.append(
     pageHeader("Activity", "Audit trail of account and server-management actions.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
@@ -11384,8 +11633,8 @@ async function pageActivity(main) {
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "When"), el("th", {}, "User"), el("th", {}, "Action"), el("th", {}, "Target"), el("th", {}, "Detail"))),
         tbody)),
-    el("div", { class: "pagination-row" }, loadMore));
-  draw();
+    pagination);
+  await load();
 }
 
 
@@ -11610,9 +11859,7 @@ async function pageUsers(main) {
   const tbody = el("tbody");
   const PAGE_SIZE = 50;
   let page = 0;
-  const pageInfo = el("span", { class: "muted" });
-  const prevButton = el("button", { class: "btn ghost", type: "button", onclick: () => { page--; draw(search.value.trim().toLowerCase()); } }, "Previous");
-  const nextButton = el("button", { class: "btn ghost", type: "button", onclick: () => { page++; draw(search.value.trim().toLowerCase()); } }, "Next");
+  const pagination = el("nav", { class: "pagination-row", "aria-label": "Users pages" });
   let filterMode = "name-asc";
   const byName = (a, b) => String(a.Username || "").localeCompare(String(b.Username || ""), undefined, { sensitivity: "base" });
   const draw = (query = "") => {
@@ -11634,9 +11881,10 @@ async function pageUsers(main) {
     });
     const pages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
     page = Math.min(Math.max(page, 0), pages - 1);
-    pageInfo.textContent = visible.length ? `Page ${page + 1} of ${pages} · ${visible.length} users` : "";
-    prevButton.disabled = page === 0;
-    nextButton.disabled = page >= pages - 1;
+    pagination.replaceChildren(...paginationButtons(page, pages, (target) => {
+      page = target;
+      draw(search.value.trim().toLowerCase());
+    }));
     const pageRows = visible.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
     tbody.replaceChildren(...(pageRows.length
       ? pageRows.map(userRow)
@@ -11666,7 +11914,7 @@ async function pageUsers(main) {
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Username"), el("th", {}, "Role"), el("th", {}, "Status"), el("th", {}, ""))),
         tbody)) : null,
-    canManageUsers ? el("div", { class: "pagination-row" }, prevButton, pageInfo, nextButton) : null,
+    canManageUsers ? pagination : null,
     canManageUsers ? invitations : null);
   draw();
   if (canManageUsers) void refreshInvitations();
