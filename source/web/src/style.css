@@ -1011,7 +1011,7 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .about-fact .about-copy{ position: absolute; inset-inline-end: 0; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; padding: 0; border: 0}
 .about-fact .about-copy:is(:hover, :focus-visible){ --button-icon-color: var(--accent); background: var(--surface-2)}
 .about-unavailable{ margin: 0; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border)}
-.update-choice{ grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 28rem}
+.update-choice{ width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr))}
 .update-warning{ margin: var(--space-2) 0 0; font-size: 0.84rem}
 .update-check-row{ display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-top: var(--space-3)}
 .update-status{ margin: 0; font-size: 0.84rem; text-align: end}
