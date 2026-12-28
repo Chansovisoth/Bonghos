@@ -73,6 +73,12 @@ export default function createDemo() {
     const conf = type === "hytale" ? JSON.stringify({ ServerName: name, MaxPlayers: 20, MOTD: "An example Hytale server" }, null, 2) :
       Object.entries(properties).map(([key, value]) => key + "=" + value).join("\n") + "\n";
     const files = new Map([[configPath, conf], ["world", null], ["logs", null], ["logs/latest.log", ""], ["world/readme.txt", "Example world data.\n"]]);
+    if (type === "hytale") {
+      files.set("hytale-network.properties", "port=" + port + "\nbind-address=0.0.0.0\n");
+      files.set("mods", null);
+      files.set("mods/example-mod.jar", "Example mod.\n");
+      files.set("mods/extra-pack.zip.disabled", "Disabled example mod.\n");
+    }
     if (java) {
       files.set("eula.txt", "eula=true\n");
       files.set("user_jvm_args.txt", "# Sample JVM configuration\n-Xms2G\n-Xmx6G\n");
@@ -208,6 +214,8 @@ export default function createDemo() {
     if (path === "/configuration") return {
       instance: info.inst, game: info.game, has_java: info.java || info.inst.server_type === "hytale",
       configuration_path: info.configPath, properties: info.properties,
+      configuration_files: info.inst.server_type === "hytale" ? ["config.json", "hytale-network.properties"] : undefined,
+      mods_path: info.inst.server_type === "hytale" ? "mods" : undefined,
       jvm: info.java ? { xms: info.inst.jvm_xms, xmx: info.inst.jvm_xmx, source_file: "user_jvm_args.txt", source_kind: "args_file" } : null,
       scripts: info.inst.startup_script ? [{ path: info.inst.startup_script, modloader: info.inst.modloader, score: 100 }] : [],
       java: [{ version: 21, path: "/usr/lib/jvm/java-21/bin/java" }],
@@ -227,7 +235,7 @@ export default function createDemo() {
     return content;
   }
 
-  function write(path, method, query, info, data) {
+  function write(path, method, query, info, data, body) {
     if (path === "/servers/slug-preview") return { slug: (data.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") };
     if (path === "/servers/official") {
       const inst = addServer(data.display_name || "New demo project", data.server_type, data.version, Number(data.port) || 25565);
@@ -249,6 +257,17 @@ export default function createDemo() {
     else if (path === "/configuration/property") info.properties[data.key] = data.value;
     else if (path === "/files/content") info.files.set(data.path, data.content);
     else if (path === "/files/mkdir") info.files.set(data.path, null);
+    else if (path === "/files/rename") {
+      if (!info.files.has(data.from)) throw new Error("This sample file does not exist.");
+      info.files.set(data.to, info.files.get(data.from));
+      info.files.delete(data.from);
+    } else if (path === "/files/delete") info.files.delete(data.path);
+    else if (path === "/files/upload") {
+      const dir = query.get("path") || "";
+      const uploaded = body?.getAll?.("file") || [];
+      for (const file of uploaded) info.files.set((dir ? dir + "/" : "") + file.name, "Uploaded in the demo.\n");
+      return { saved: uploaded.map((file) => file.name) };
+    }
     else if (path === "/backups/retention") Object.assign(info.retention, data);
     else if (path === "/security/turnstile") {
       turnstile = { enabled: !!data.enabled, secret_configured: false };
@@ -281,7 +300,7 @@ export default function createDemo() {
     if (scoped && route === "/select") route = "/project/select";
     const method = options.method || "GET";
     const result = method === "GET" ? read(route, url.searchParams, info) :
-      write(route, method, url.searchParams, info, options.json || {});
+      write(route, method, url.searchParams, info, options.json || {}, options.body);
     return structuredClone(result);
   }
 

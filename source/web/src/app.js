@@ -54,6 +54,9 @@ const INLINE_SOLAR_ICONS = {
   "laptop-linear": {
     body: '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><rect x="5" y="4" width="14" height="11" rx="1.5"/><path d="M3 19h18l-1.2-3H4.2L3 19Z"/><path d="M10.5 17.2h3"/></g>',
   },
+  "question-circle-filled": {
+    body: '<path fill="currentColor" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm-1.35 14.65a1.35 1.35 0 1 1 2.7 0 1.35 1.35 0 0 1-2.7 0ZM12 6.2c1.9 0 3.4 1.35 3.4 3.05 0 1.25-.75 2.05-1.55 2.65-.62.46-1.05.85-1.05 1.6h-2.3c0-1.55.8-2.35 1.55-2.95.5-.4.85-.7.85-1.3 0-.55-.45-.95-1-.95s-1 .4-1.05 1H8.55C8.65 7.55 10.05 6.2 12 6.2Z"/>',
+  },
   "plain-2-linear": {
     body: '<g fill="none" stroke="currentColor" stroke-width="1.5"><path d="m17.498 18.485l3.13-9.391c1.248-3.745 1.873-5.618.884-6.606c-.988-.989-2.86-.364-6.606.884l-9.331 3.11c-2.082.694-3.123 1.041-3.439 1.804q-.112.271-.133.564c-.059.824.717 1.6 2.269 3.151l.283.283c.254.254.382.382.478.523c.19.28.297.607.31.945c.008.171-.019.35-.072.705c-.196 1.304-.294 1.956-.179 2.458c.23 1 1.004 1.785 2 2.028c.5.123 1.154.034 2.46-.143l.072-.01c.368-.05.552-.075.729-.064c.32.019.63.124.898.303c.147.098.279.23.541.492l.252.252c1.51 1.51 2.265 2.265 3.066 2.226c.22-.011.438-.062.64-.152c.734-.323 1.072-1.336 1.747-3.362Z"/><path stroke-linecap="round" d="M6 18L21 3"/></g>',
   },
@@ -540,6 +543,22 @@ function attachScreenCaption(target, text) {
   return target;
 }
 
+// Collapsibles (details/summary, Show more/less) must not scroll the page
+// or modal: the toggle stays exactly where it was, content grows below it.
+// A centred modal grows in both directions when content expands, which
+// reads as scrolling; compensate by the toggle's movement after layout.
+document.addEventListener("click", (event) => {
+  const toggle = event.target.closest("summary, .bot-more-toggle");
+  if (!toggle) return;
+  const scroller = toggle.closest(".modal") || document.scrollingElement;
+  const top = toggle.getBoundingClientRect().top;
+  requestAnimationFrame(() => {
+    if (!toggle.isConnected) return;
+    const delta = toggle.getBoundingClientRect().top - top;
+    if (delta && scroller) scroller.scrollTop += delta;
+  });
+}, true);
+
 function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
   const host = $("#modal-host");
   const previous = modalStack.at(-1);
@@ -690,6 +709,9 @@ function renderGlobalOpsTray() {
 
 const THEME_KEY = "bonghos.theme";
 const CORNERS_KEY = "bonghos.corners";
+// v2: Huge was removed and the old Compact became Comfortable, so
+// the old key is ignored and everyone starts on Comfortable.
+const UI_SIZE_KEY = "bonghos.ui-size.v2";
 
 function cornersChoice() {
   return localStorage.getItem(CORNERS_KEY) === "pointy" ? "pointy" : "rounded";
@@ -704,6 +726,23 @@ function setCorners(choice) {
   applyCorners(choice);
   document.querySelectorAll("[data-corners-choice]").forEach((button) => {
     const selected = button.dataset.cornersChoice === choice;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+}
+function uiSizeChoice() {
+  return localStorage.getItem(UI_SIZE_KEY) === "compact" ? "compact" : "comfortable";
+}
+
+function applyUiSize(choice = uiSizeChoice()) {
+  document.documentElement.dataset.uiSize = choice;
+}
+
+function setUiSize(choice) {
+  localStorage.setItem(UI_SIZE_KEY, choice);
+  applyUiSize(choice);
+  document.querySelectorAll("[data-ui-size-choice]").forEach((button) => {
+    const selected = button.dataset.uiSizeChoice === choice;
     button.classList.toggle("active", selected);
     button.setAttribute("aria-pressed", String(selected));
   });
@@ -757,6 +796,7 @@ function setTheme(choice) {
 themeQuery.addEventListener("change", () => { if (themeChoice() === "system") applyTheme("system"); });
 applyTheme();
 applyCorners();
+applyUiSize();
 initializeThemeToggles();
 
 
@@ -2032,6 +2072,16 @@ async function demoApi(path, opts = {}) {
         .filter((entry) => entry.path.startsWith(prefix) && entry.path !== path && !entry.path.slice(prefix.length).includes("/"))
         .map((entry) => ({ ...entry, name: entry.path.slice(prefix.length) }));
     }
+    case "/files/path": {
+      const rel = (query.get("path") || "").replace(/^\/+|\/+$/g, "");
+      if (query.get("root") === "servers") {
+        return { path: "/home/demo/bonghos/servers" + (rel ? "/" + rel : "") };
+      }
+      const server = DEMO_SERVERS.find((entry) => entry.id === (Number(query.get("server_id")) || demoOverviewServerId));
+      const dir = String(server?.server_directory || "servers/demo").replace(/\\/g, "/").replace(/\/+$/, "");
+      const base = dir.startsWith("/") ? dir : "/home/demo/bonghos/" + dir;
+      return { path: base + (rel ? "/" + rel : "") };
+    }
     case "/files/upload": throw new Error("File uploads are unavailable in demo mode.");
     case "/files/content": {
       const serverId = Number(query.get("server_id")) || demoOverviewServerId;
@@ -2273,6 +2323,7 @@ const S = {
   consoleReturn: false,
   overviewFromServers: false,
   pendingFileOpen: null,
+  pendingFilesPath: null,
   perfIntervalSeconds: 2,
   uptimeBase: null,
 };
@@ -2788,10 +2839,11 @@ $("#skip-link")?.addEventListener("click", (event) => {
 });
 
 // Mobile sidebar drag: pull from the left edge to open, swipe the open
-// sidebar (or scrim) left to close. The sidebar follows the finger and
-// snaps open/closed on release by position or flick velocity. Vertical
-// movement keeps scrolling (touch-action: pan-y in CSS); a mostly-vertical
-// gesture aborts the drag before it starts.
+// sidebar (or scrim) left to close. The sidebar follows the finger
+// exactly; on release it settles to whichever side is nearest, with no
+// flick/magnetic pull. Vertical movement keeps scrolling
+// (touch-action: pan-y in CSS); a mostly-vertical gesture aborts the
+// drag before it starts.
 const SIDEBAR_EDGE_WIDTH = 20;
 let sidebarDrag = null;
 let suppressSidebarClick = false;
@@ -2806,7 +2858,7 @@ function applySidebarDrag(progress) {
   const sidebar = $("#app-sidebar");
   const scrim = $("#sidebar-scrim");
   const width = sidebar.offsetWidth;
-  sidebar.style.transform = `translateX(${Math.round((progress - 1) * width)}px)`;
+  sidebar.style.transform = `translateX(${(progress - 1) * width}px)`;
   scrim.style.opacity = String(0.56 * progress);
 }
 
@@ -2815,14 +2867,13 @@ function endSidebarDrag(open) {
   const sidebar = $("#app-sidebar");
   const scrim = $("#sidebar-scrim");
   sidebarDrag = null;
-  // Set final state first, then clear inline styles so the CSS transition
-  // animates from the dragged position to the snapped position.
+  // No magnetic pull: settle to the nearest side; clearing the inline
+  // transform below lets the CSS transition animate the rest of the
+  // way, and visibility flips only after the slide finishes.
   setSidebarOpen(open);
-  requestAnimationFrame(() => {
-    app.classList.remove("sidebar-dragging");
-    sidebar.style.transform = "";
-    scrim.style.opacity = "";
-  });
+  app.classList.remove("sidebar-dragging");
+  sidebar.style.transform = "";
+  scrim.style.opacity = "";
 }
 
 function onSidebarPointerDown(event) {
@@ -2838,10 +2889,8 @@ function onSidebarPointerDown(event) {
     pointerId: event.pointerId,
     startX: event.clientX,
     startY: event.clientY,
-    lastX: event.clientX,
-    lastTime: event.timeStamp,
-    velocity: 0,
     wasOpen,
+    onScrim: !!event.target.closest?.("#sidebar-scrim"),
     width: $("#app-sidebar").offsetWidth || 300,
     active: false,
   };
@@ -2859,31 +2908,44 @@ function onSidebarPointerMove(event) {
     if (!drag.wasOpen && dx < 0) { sidebarDrag = null; return; }
     if (drag.wasOpen && dx > 0) { sidebarDrag = null; return; }
     drag.active = true;
+    drag.startX += dx > 0 ? 8 : -8; // no jump when the drag activates
     $("#app-view").classList.add("sidebar-dragging");
     document.body.classList.add("mobile-nav-open");
   }
-  const dt = event.timeStamp - drag.lastTime;
-  if (dt > 0) drag.velocity = (event.clientX - drag.lastX) / dt;
-  drag.lastX = event.clientX;
-  drag.lastTime = event.timeStamp;
   applySidebarDrag(sidebarDragProgress(drag, event.clientX));
 }
 
 function onSidebarPointerEnd(event) {
   const drag = sidebarDrag;
   if (!drag || event.pointerId !== drag.pointerId) return;
-  if (!drag.active) { sidebarDrag = null; return; }
+  // A tap on the scrim closes immediately, without waiting for the
+  // click event: after a pull-open drag the browser may not fire a
+  // click for the drag itself, so the post-drag click suppression
+  // below used to eat the first outside tap instead (two taps to
+  // close). Small movement still counts as a tap, not a swipe.
+  const tapOnScrim = drag.wasOpen && drag.onScrim &&
+    Math.abs(event.clientX - drag.startX) < 24 &&
+    Math.abs(event.clientY - drag.startY) < 24;
+  if (!drag.active) {
+    sidebarDrag = null;
+    if (tapOnScrim) closeMobileSidebar();
+    return;
+  }
   suppressSidebarClick = true;
   setTimeout(() => { suppressSidebarClick = false; }, 350);
-  const progress = sidebarDragProgress(drag, event.clientX);
-  if (event.timeStamp - drag.lastTime > 80) drag.velocity = 0;
-  let open = progress > 0.5;
-  if (drag.velocity > 0.35) open = true;
-  else if (drag.velocity < -0.35) open = false;
-  endSidebarDrag(open);
+  if (tapOnScrim) { endSidebarDrag(false); sidebarToggle.focus(); return; }
+  // Settle to the nearest side only; no flick velocity, so a short
+  // drag released early falls back instead of being pulled open.
+  endSidebarDrag(sidebarDragProgress(drag, event.clientX) > 0.5);
 }
 
-document.addEventListener("pointerdown", onSidebarPointerDown, { passive: true });
+document.addEventListener("pointerdown", (event) => {
+  // The click a finished drag generates fires before any new
+  // pointerdown, so a fresh touch means suppression has done its
+  // job; never let it swallow the next real tap.
+  suppressSidebarClick = false;
+  onSidebarPointerDown(event);
+}, { passive: true });
 document.addEventListener("pointermove", onSidebarPointerMove, { passive: true });
 document.addEventListener("pointerup", onSidebarPointerEnd, { passive: true });
 document.addEventListener("pointercancel", onSidebarPointerEnd, { passive: true });
@@ -3187,6 +3249,7 @@ function buildNav() {
         fileBrowseRoot = "project";
         fileEscapeAction = null;
         S.pendingFileOpen = null;
+        S.pendingFilesPath = null;
       }
       navigate(page.id);
     };
@@ -3333,6 +3396,7 @@ function navigate(page, opts = {}) {
     if (next === S.page && opts.replaceHash) return;
     const restoreHash = () => {
       S.pendingFileOpen = null;
+      S.pendingFilesPath = null;
       if (location.hash !== `#${S.page}`) {
         const url = new URL(location.href);
         url.hash = S.page;
@@ -5405,6 +5469,11 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     S.pendingFileOpen = null;
     return openFile(main, pending.path, pending.returnTo);
   }
+  if (S.pendingFilesPath) {
+    path = S.pendingFilesPath;
+    root = "project";
+    S.pendingFilesPath = null;
+  }
   let project = currentFileProject();
   if (root === "servers") {
     const projectMatch = projectAtServersPath(path);
@@ -5415,7 +5484,10 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     }
   }
   const scope = fileRequestScope(path, root, project);
+  const hytaleModsDirectory = root === "project" && project && serverGameType(project) === "hytale" &&
+    (path === "mods" || path === "Server/mods") ? path : null;
   const directoryRequest = filePathEndpoint("/files", path, scope);
+  if (hytaleModsDirectory) directoryRequest.url = appendFileQuery(directoryRequest.url, "view", "mods");
   main.fileOpenRequest = null;
   const previousDirectoryRequest = main.fileDirectoryRequest;
   main.fileDirectoryRequest = directoryRequest;
@@ -5456,14 +5528,14 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
   let selectionAutoScrollFrame = 0;
   const renderedFileRows = new Map();
   const crumbs = el("div", { class: "breadcrumb", "aria-label": "Current folder" },
-    el("button", { class: "breadcrumb-item", type: "button", onclick: () => pageFiles(main, "", fileBrowseRoot) },
+    el("a", { class: "breadcrumb-item", href: "#", onclick: (event) => { event.preventDefault(); pageFiles(main, "", fileBrowseRoot); } },
       fileBrowseRoot === "servers" ? "servers" : projectFolderName(currentFileProject())));
   let acc = "";
   for (const part of path.split("/").filter(Boolean)) {
     acc += (acc ? "/" : "") + part;
     const p = acc;
     crumbs.append(el("span", { class: "breadcrumb-separator", "aria-hidden": "true" }, "/"),
-      el("button", { class: "breadcrumb-item", type: "button", onclick: () => pageFiles(main, p, fileBrowseRoot) }, part));
+      el("a", { class: "breadcrumb-item", href: "#", onclick: (event) => { event.preventDefault(); pageFiles(main, p, fileBrowseRoot); } }, part));
   }
   let breadcrumbPath = [fileBrowseRoot === "servers" ? "servers" : projectFolderName(currentFileProject()), path].filter(Boolean).join("/");
   const copyBreadcrumb = () => copyText(breadcrumbPath, "Path copied");
@@ -5893,6 +5965,16 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     dropHint,
     pageHeader("Files", subtitle, headerActions, managedPageBackButton(), "mobile-header-action-row"),
     locationBar,
+    ...(hytaleModsDirectory && can("server.files.manage")
+      ? [hytaleModsPanel(scope.project, hytaleModsDirectory, () => {
+          const y = window.scrollY;
+          const focusedMod = document.activeElement?.dataset?.mod;
+          pageFiles(main, path, root).then(() => {
+            window.scrollTo(0, y);
+            if (focusedMod) main.querySelector('[data-mod="' + CSS.escape(focusedMod) + '"]')?.focus({ preventScroll: true });
+          }).catch(() => {});
+        })]
+      : []),
     uploadStatus,
     selectionBar,
     fileList);
@@ -6100,6 +6182,52 @@ async function openFileEditor(main, rel, returnTo = null) {
     confirmModal("Discard changes", `Discard unsaved changes to "${rel}"?`, "Discard", async () => finishLeaving());
   };
   fileEscapeAction = leaveEditor;
+  const writable = fileRequest.scope.writable;
+  let savingFile = false;
+  const saveButtons = [];
+  const discardButtons = [];
+  const bottomActions = el("div", { class: "configuration-action-bar file-editor-action-bar hidden" });
+  const updateFileActions = () => {
+    const dirty = ta.value !== baseline;
+    saveButtons.forEach((button) => {
+      button.disabled = savingFile || !dirty;
+      setButtonLabel(button, savingFile ? "Saving..." : "Save");
+    });
+    discardButtons.forEach((button) => { button.disabled = savingFile || !dirty; });
+    bottomActions.classList.toggle("hidden", !dirty);
+  };
+  const discardFileChanges = () => {
+    if (savingFile || ta.value === baseline) return;
+    ta.value = baseline;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    updateFileActions();
+    ta.focus();
+  };
+  const saveFile = async () => {
+    if (savingFile || ta.value === baseline) return;
+    savingFile = true;
+    updateFileActions();
+    try {
+      await api(fileScopeEndpoint("/files/content", fileRequest.scope), { method: "POST", json: { path: fileRequest.scope.path, content: ta.value } });
+      baseline = ta.value;
+      toast("Saved (a .bonghos-backup copy of important files is kept)", "ok");
+    } catch (e) { toast(e.message, "err"); }
+    finally { savingFile = false; updateFileActions(); }
+  };
+  const fileActionButton = (label, className, handler, collection, icon) => {
+    const button = el("button", { class: "btn " + className, type: "button", title: label === "Save" ? "Save file" : "Discard changes", onclick: handler, disabled: "" },
+      icon ? solarIcon(icon) : null, label);
+    collection.push(button);
+    return button;
+  };
+  const headerDiscard = writable ? fileActionButton("Discard", "ghost", discardFileChanges, discardButtons) : null;
+  const headerSave = writable ? fileActionButton("Save", "primary", saveFile, saveButtons, "diskette-linear") : null;
+  if (writable) {
+    bottomActions.append(
+      fileActionButton("Discard", "ghost", discardFileChanges, discardButtons),
+      fileActionButton("Save", "primary", saveFile, saveButtons, "diskette-linear"));
+    ta.addEventListener("input", updateFileActions);
+  }
   main.append(
     fileViewerHeader(rel, fileRequest.scope, leaveEditor, returnTo, [
       fileRequest.scope.writable ? null : el("span", { class: "tag" }, "Read only"),
@@ -6112,15 +6240,12 @@ async function openFileEditor(main, rel, returnTo = null) {
         class: "btn ghost", href: "/api" + filePathEndpoint("/files/download", rel).url,
         download: rel.split("/").pop() || "file", title: "Download saved file",
       }, solarIcon("download-linear"), "Download"),
-      fileRequest.scope.writable ? el("button", { class: "btn primary", title: "Save file", onclick: async () => {
-        try {
-          await api(fileScopeEndpoint("/files/content", fileRequest.scope), { method: "POST", json: { path: fileRequest.scope.path, content: ta.value } });
-          baseline = ta.value;
-          toast("Saved (a .bonghos-backup copy of important files is kept)", "ok");
-        } catch (e) { toast(e.message, "err"); }
-      } }, solarIcon("diskette-linear"), "Save") : null,
+      headerDiscard,
+      headerSave,
     ].filter(Boolean)),
-    editor.element);
+    editor.element,
+    ...(writable ? [bottomActions] : []));
+  updateFileActions();
 }
 
 function fileCreateMenu(main, path, writable) {
@@ -6200,13 +6325,13 @@ function fileDestinationPicker(main, path, selectedPaths, operation, singleEntry
       ? (browsePath ? `Servers/${browsePath} (read only)` : "Servers (read only)")
       : (destination ? `${destinationProject.display_name}/${destination}` : destinationProject.display_name);
     crumbs.innerHTML = "";
-    crumbs.append(el("button", { class: "breadcrumb-item", type: "button", onclick: () => renderDestination("") }, projectOnly ? projectFolderName(sourceProject) : "Servers"));
+    crumbs.append(el("a", { class: "breadcrumb-item", href: "#", onclick: (event) => { event.preventDefault(); renderDestination(""); } }, projectOnly ? projectFolderName(sourceProject) : "Servers"));
     let acc = "";
     for (const part of browsePath.split("/").filter(Boolean)) {
       acc += (acc ? "/" : "") + part;
       const target = acc;
       crumbs.append(el("span", { class: "breadcrumb-separator", "aria-hidden": "true" }, "/"),
-        el("button", { class: "breadcrumb-item", type: "button", onclick: () => renderDestination(target) }, part));
+        el("a", { class: "breadcrumb-item", href: "#", onclick: (event) => { event.preventDefault(); renderDestination(target); } }, part));
     }
     const rows = [];
     if (browsePath) {
@@ -6240,7 +6365,7 @@ function fileDestinationPicker(main, path, selectedPaths, operation, singleEntry
   };
   const verb = operation === "copy" ? "Copy" : "Move";
   modal(singleEntry ? `${verb} ${singleEntry.name}` : `${verb} ${sources.length} selected item${sources.length === 1 ? "" : "s"}`, [
-    el("p", { class: "muted" }, `${verb} to `, destinationLabel),
+    el("p", { class: "muted file-destination-label" }, `${verb} to`),
     crumbs,
     folders,
   ], [
@@ -6270,7 +6395,7 @@ function fileDestinationPicker(main, path, selectedPaths, operation, singleEntry
       }
     }],
   ]);
-  confirmDestinationButton = destinationLabel.closest(".modal").querySelector(".actions .btn.primary");
+  confirmDestinationButton = crumbs.closest(".modal").querySelector(".actions .btn.primary");
   renderDestination(initialPath);
 }
 
@@ -6346,7 +6471,7 @@ function jvmSourceNote(jvm) {
     class: "btn ghost small",
     title: "Open this file in the file editor",
     onclick: () => openFileInEditor(jvm.source_file),
-  }, jvm.source_file);
+  }, solarIcon("document-text-linear"), jvm.source_file);
 
   return el("div", { class: "jvm-source" },
     el("p", { class: "muted" },
@@ -6595,8 +6720,8 @@ function hytaleDiscoveryCard(server, configured) {
       el("a", { class: "btn", href: "https://accounts.hytale.com/servers", target: "_blank", rel: "noopener noreferrer" },
         solarIcon("global-bold"), "Server Profiles"),
       canManage ? [link, unlink] : null),
-    canManage ? note : el("p", { class: "hint" }, DEMO_MODE
-      ? "Linking is unavailable in the demo." : "Managing Discovery requires permission to use the console."));
+    canManage ? note : DEMO_MODE ? null
+      : el("p", { class: "hint" }, "Managing Discovery requires permission to use the console."));
 }
 
 function changeHytaleDiscovery(server, unlink, render) {
@@ -6772,7 +6897,16 @@ function validHytaleBindAddress(value) {
   catch { return false; }
 }
 
-function manageHytaleMods(server, directory) {
+function openHytaleMods(server, directory) {
+  if (!can("server.files.manage")) {
+    return toast("You do not have permission to manage files", "err");
+  }
+  S.pendingFileOpen = null;
+  S.pendingFilesPath = directory;
+  navigate("files", { serverId: server.id });
+}
+
+function hytaleModsPanel(server, directory, onChanged) {
   const endpoint = (suffix = "") => fileScopeEndpoint("/files" + suffix, { project: server });
   const list = el("div", { class: "hytale-mod-list" });
   const status = el("p", { class: "muted", role: "status" }, "Loading mods…");
@@ -6781,10 +6915,10 @@ function manageHytaleMods(server, directory) {
     solarIcon("upload-linear"), "Upload mods");
   let entries = [];
   let busy = false;
-  modal("Hytale mods", [
-    el("div", { class: "hytale-mod-row" }, el("span", { class: "mono" }, directory), upload, input),
-    list, status,
-  ], [["Done", "ghost", (close) => close()]], () => clearScreenCaption(list));
+  const panel = el("section", { class: "card hytale-mods-panel", "aria-label": "Hytale mods" },
+    el("div", { class: "hytale-mod-row hytale-mods-heading" },
+      el("h2", {}, "Mods"), el("span", { class: "muted mono" }, directory), upload, input),
+    list, status);
   async function refresh(action) {
     if (busy) return;
     busy = true;
@@ -6804,17 +6938,18 @@ function manageHytaleMods(server, directory) {
           class: "bot-power" + (enabled ? " is-on" : ""), role: "switch", "aria-checked": String(enabled),
           "aria-label": "Enable " + name, "data-mod": name,
           onclick: () => refresh(() => api(endpoint("/rename"), { method: "POST", json: {
-            from: entry.path, to: directory + "/" + name + (enabled ? ".disabled" : ""),
+            from: entry.path || directory + "/" + entry.name, to: directory + "/" + name + (enabled ? ".disabled" : ""),
           } })),
         }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
         el("span", { class: "bot-power-label" }, enabled ? "On" : "Off"));
         const remove = attachScreenCaption(el("button", {
           class: "btn small danger icon-button", "aria-label": "Remove " + name,
           onclick: () => confirmModal("Remove mod", "Delete " + name + " from " + server.display_name + "?", "Delete",
-            () => refresh(() => api(endpoint("/delete"), { method: "POST", json: { path: entry.path, confirm: true } }))),
+            () => refresh(() => api(endpoint("/delete"), { method: "POST", json: { path: entry.path || directory + "/" + entry.name, confirm: true } }))),
         }, solarIcon("trash-bin-trash-linear")), "Remove mod");
         list.append(el("div", { class: "hytale-mod-row" }, el("strong", { title: name }, name), toggle, remove));
       }
+      if (action) onChanged?.();
       const hint = serverIsOnline(server) ? "Restart Hytale to apply changes." : "Changes apply on the next start.";
       status.textContent = list.childElementCount ? hint : "No mods yet. Upload a trusted .jar or .zip file.";
     } catch (error) { status.textContent = error.message; }
@@ -6844,6 +6979,7 @@ function manageHytaleMods(server, directory) {
     else void send();
   };
   void refresh();
+  return panel;
 }
 
 const TERRARIA_SIZES = [["1", "Small"], ["2", "Medium"], ["3", "Large"]];
@@ -7057,18 +7193,21 @@ async function pageConfiguration(main) {
 
   const auto = el("input", { type: "checkbox" }); auto.checked = !!inst.autostart_enabled;
   const recover = el("input", { type: "checkbox" }); recover.checked = !!inst.recover_after_unclean_shutdown;
-  const delay = el("input", { type: "number", min: "0", value: inst.boot_delay_seconds || 0, style: "width:110px" });
+  const delay = el("input", { type: "number", min: "0", value: inst.boot_delay_seconds || 0 });
   const policy = el("select", {},
     el("option", { value: "never" }, "Stay stopped"),
     el("option", { value: "on-failure" }, "Restart server"));
   policy.value = ["on-failure", "always"].includes(inst.restart_policy) ? "on-failure" : "never";
 
-  const automationCard = el("div", { class: "card configuration-automation-card" },
-    el("div", { class: "configuration-automation-controls" },
-      el("div", { class: "field-row" }, el("label", {}, "After a crash", policy)),
-      el("div", { class: "field-row" }, el("label", { class: "check-row" }, auto, " Resume after host reboots")),
-      el("div", { class: "field-row" }, el("label", { class: "check-row" }, recover, " Resume after power loss")),
-      el("div", { class: "field-row configuration-boot-delay" }, el("label", {}, "Boot delay (seconds)", delay))));
+  // Same grouped-table layout as Server settings: label left,
+  // action/input right, two columns on PC.
+  const automationCard = el("div", { class: "card server-properties-card configuration-automation-card" },
+    el("section", { class: "flow-section config-group" },
+      el("div", { class: "server-properties-fields" },
+        el("div", { class: "field-row" }, el("label", {}, "After a crash", policy)),
+        el("div", { class: "field-row" }, el("label", { class: "check-row" }, "Resume after host reboots", auto)),
+        el("div", { class: "field-row" }, el("label", {}, "Boot delay (seconds)", delay)),
+        el("div", { class: "field-row" }, el("label", { class: "check-row" }, "Resume after power loss", recover)))));
 
   let pendingIcon = null;
   let iconChangeVersion = 0;
@@ -7295,15 +7434,28 @@ async function pageConfiguration(main) {
     : ["server.properties", ...(bedrock ? ["allowlist.json", "permissions.json"] : showJava ? ["whitelist.json", "ops.json"] : [])];
   const portFile = hytale ? "hytale-network.properties" : terraria ? "serverconfig.txt" : "server.properties";
   let portShortcut;
+  const hytaleModsPath = d.mods_path || (d.configuration_path?.startsWith("Server/") ? "Server/mods" : "mods");
+  const openMods = () => {
+    if (!isDirty()) return openHytaleMods(inst, hytaleModsPath);
+    confirmModal(
+      "Manage mods",
+      "Open the mods folder in Files and discard the unsaved changes on this page?",
+      "Open mods",
+      async () => { clearUnsavedChangesGuard(); openHytaleMods(inst, hytaleModsPath); },
+      false,
+    );
+  };
   const serverPropertiesCard = el("div", { class: "card server-properties-card" },
-    can("server.files.manage") && configurationFiles.length
+    can("server.files.manage") && (configurationFiles.length || hytale)
       ? el("div", { class: "server-properties-card-actions" },
         configurationFiles.map((path) => {
           const button = el("button", { class: "btn ghost small", title: "Open " + path,
             onclick: () => openConfigurationFile(path) }, solarIcon("document-text-linear"), path.split("/").pop());
           if (path === portFile) portShortcut = button;
           return button;
-        }))
+        }),
+        hytale ? el("button", { class: "btn ghost small", title: "Manage mods in Files",
+          onclick: openMods }, solarIcon("folder-linear"), "Manage mods") : null)
       : null,
     hytale ? [
       ...hytaleDocuments.map(({ path, network, fields, error }) => el("section", { class: "flow-section hytale-configuration-file config-group" },
@@ -7311,7 +7463,7 @@ async function pageConfiguration(main) {
         error ? el("p", { class: "notice" }, error) :
           el("div", { class: "server-properties-fields" }, fields.map(({ label, kind, input }) =>
             el("div", { class: "field-row" }, kind === "checkbox"
-              ? el("label", { class: "check-row" }, input, label)
+              ? el("label", { class: "check-row" }, label, input)
               : el("label", {}, label, input)))))),
       can("server.files.manage") && !hytaleDocuments.some(({ network }) => network === false)
         ? el("p", { class: "muted" }, "Hytale creates its game settings on first start.") : null,
@@ -7327,15 +7479,18 @@ async function pageConfiguration(main) {
           ? el("p", { class: "muted config-locked-note" }, "Locked — fixed when the world was created. Create a new world to change these.")
           : null,
         title === "Special seeds"
-          ? el("div", { class: "seed-chips" }, keys.map((key) => {
+          ? el("div", { class: "server-properties-fields" }, keys.map((key) => {
               const input = propInputs[key];
               input.classList.add("hidden");
-              const chip = el("button", { type: "button", class: "seed-chip", "aria-pressed": String(input.value === "1"),
-                onclick: () => { input.value = input.value === "1" ? "0" : "1"; input.dispatchEvent(new Event("change", { bubbles: true })); } },
-                terra.labels[key]);
-              const sync = () => chip.setAttribute("aria-pressed", String(input.value === "1"));
-              input.addEventListener("change", sync);
-              return el("span", {}, chip, input);
+              const box = el("input", { type: "checkbox" });
+              box.checked = input.value === "1";
+              box.addEventListener("change", () => {
+                input.value = box.checked ? "1" : "0";
+                input.dispatchEvent(new Event("change", { bubbles: true }));
+              });
+              input.addEventListener("change", () => { box.checked = input.value === "1"; });
+              return el("div", { class: "field-row" },
+                el("label", { class: "check-row" }, terra.labels[key], box), input);
             }))
           : el("div", { class: "server-properties-fields" }, keys.map((key) => propInputs[key].closest(".field-row"))));
       if (journeyOnly) {
@@ -7355,27 +7510,23 @@ async function pageConfiguration(main) {
   main.append(
     pageHeader("Configuration", projectContextSubtitle("Editing", inst, inst.id === S.activeId, false), [headerDiscard, headerSave], managedPageBackButton(), "mobile-header-action-row"),
     ...(notice ? [notice] : []),
-    ...(showJava ? [el("div", { class: "grid cols-2" },
-      el("div", { class: "card" },
-        el("h3", {}, "JVM memory"),
-        hytale ? null : jvmSourceNote(d.jvm),
-        el("div", { class: "configuration-memory-fields" },
-          el("div", { class: "field-row" }, el("label", {}, "Minimum (-Xms)", xms)),
-          el("div", { class: "field-row" }, el("label", {}, "Maximum (-Xmx)", xmx)))),
-      el("div", { class: "card" },
-        el("h3", {}, "Startup"),
-        hytale ? null : el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
-        el("div", { class: "field-row flow-section" }, el("label", {}, "Java installation", javaSel)),
-        discoveryStatus))] : []),
-    el("h2", {}, hytale ? "Server images" : "Server icon"),
+    ...(showJava ? [el("h2", {}, "Startup"),
+    el("div", { class: "grid cols-2 configuration-java-grid" },
+      el("div", { class: "configuration-java-section" },
+        el("div", { class: "card" },
+          hytale ? null : jvmSourceNote(d.jvm),
+          el("div", { class: "configuration-memory-fields" },
+            el("div", { class: "field-row" }, el("label", {}, "Minimum (-Xms)", xms)),
+            el("div", { class: "field-row" }, el("label", {}, "Maximum (-Xmx)", xmx))))),
+      el("div", { class: "configuration-java-section" },
+        el("div", { class: "card" },
+          hytale ? null : el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
+          el("div", { class: "field-row" }, el("label", {}, "Java installation", javaSel)),
+          discoveryStatus)))] : []),
+    el("h2", {}, "Server profile"),
     hytale ? el("div", { class: "grid cols-2 hytale-images" }, iconCard, hytaleDiscoveryCard(inst, d.discovery_configured)) : iconCard,
-    ...(hytale || terraria ? [el("h2", {}, "Configuration files")] : []),
+    el("h2", {}, "Server settings"),
     serverPropertiesCard,
-    ...(hytale && can("server.files.manage") ? [el("div", { class: "hytale-mod-row" },
-      el("h2", {}, "Mods"),
-      el("button", { class: "btn small", onclick: () => manageHytaleMods(inst,
-        d.mods_path || (d.configuration_path?.startsWith("Server/") ? "Server/mods" : "mods")) },
-        solarIcon("folder-linear"), "Manage mods"))] : []),
     el("h2", {}, "Automation"),
     automationCard,
     bottomActions);
@@ -7706,7 +7857,7 @@ async function pageBackups(main) {
     syncHash("backups", true);
     draw(search.value.trim().toLowerCase());
   });
-  const backupTips = el("div", { id: "backup-action-tips", class: "backup-action-help hidden", "aria-label": "Backup actions explained" },
+  const backupTips = el("div", { id: "backup-action-tips", class: "backup-action-help", "aria-label": "Backup actions explained" },
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Restore"),
         el("p", { class: "muted" }, "Replaces the backup’s server data. The server must be stopped; Bonghos first makes an emergency backup.")),
@@ -7715,26 +7866,24 @@ async function pageBackups(main) {
         el("p", { class: "muted" }, "Check integrity of this backup to ensure it is readable and unchanged.")),
       el("div", { class: "backup-action-help-item" },
         el("strong", {}, "Protect"),
-        el("p", { class: "muted" }, "Blocks manual and automatic deletion. Restoring still works.")),
-      el("div", { class: "backup-action-help-item" },
-        el("strong", {}, "Delete"),
-        el("p", { class: "muted" }, "Permanently removes an unprotected backup.")));
-  const tipsToggle = dividerToggle("Show tips", "Hide tips", "backup-action-tips",
-    () => !backupTips.classList.toggle("hidden"));
+        el("p", { class: "muted" }, "Blocks manual and automatic deletion. Restoring still works. Backups are only automatically deleted when a server retention limit (count, age, or storage) is set \u2014 none is set by default.")));
+  const tipsButton = attachScreenCaption(el("button", {
+    class: "btn ghost icon-button backup-tips-button", type: "button",
+    "aria-label": "Backup tips", "aria-haspopup": "dialog",
+    onclick: () => modal("Backup tips", [backupTips], [["Close", "ghost", (close) => close()]], null, "backup-tips-modal"),
+  }, solarIcon("question-circle-filled")), "Backup tips");
   const progressHost = el("div", { id: "backup-progress", "aria-label": "Backups in progress" });
   main.append(
     pageHeader("Backups", scopedServer && !serverGameType(scopedServer).startsWith("minecraft-java-")
       ? "Stop the server before creating a backup." : "Create and manage server backups.", [
-      el("div", { class: "page-search-filter-controls" }, search, filter),
+      el("div", { class: "page-search-filter-controls" }, search, filter, tipsButton),
     ], scopedServer ? el("button", {
       class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",
       onclick: () => navigate("servers", { serverTargetId: scopedServer.id }),
     }, solarIcon("arrow-left-linear")) : null, "mobile-header-action-row"),
     ...(scopedServer ? [] : [typeStrip]),
     progressHost,
-    groupsHost,
-    el("div", { class: "security-yapping-toggle-row" }, tipsToggle),
-    backupTips);
+    groupsHost);
   draw();
   if (!DEMO_MODE) pollBackupProgress(progressHost);
 }
@@ -8509,10 +8658,17 @@ function formatCPUTemperature(value, fallback = "—") {
 }
 
 function overviewProcessDetail(sample) {
-  const fields = ["Resident memory"];
-  if (sample.jvm_xms_bytes > 0) fields.push(`${fmtBytes(sample.jvm_xms_bytes)} min heap`);
-  if (sample.jvm_xmx_bytes > 0) fields.push(`${fmtBytes(sample.jvm_xmx_bytes)} max heap`);
-  return fields.join(" · ");
+  const min = sample.jvm_xms_bytes > 0 ? fmtBytes(sample.jvm_xms_bytes) : "";
+  const max = sample.jvm_xmx_bytes > 0 ? fmtBytes(sample.jvm_xmx_bytes) : "";
+  if (min && max) {
+    // "2.0 GiB" + "6.0 GiB" -> "heap 2.0–6.0 GiB"
+    const unit = max.split(" ").pop();
+    const shortMin = min.endsWith(" " + unit) ? min.slice(0, -unit.length - 1) : min;
+    return `Resident · heap ${shortMin}–${max}`;
+  }
+  if (max) return `Resident · heap ≤ ${max}`;
+  if (min) return `Resident · heap ≥ ${min}`;
+  return "Resident";
 }
 
 function updateLiveStats(sample) {
@@ -10236,6 +10392,7 @@ function serverManagementButton(server, page, label, icon) {
         fileBrowseRoot = "project";
         fileEscapeAction = null;
         S.pendingFileOpen = null;
+        S.pendingFilesPath = null;
       }
       navigate(page, { serverId: server.id, fromServers: true });
     },
@@ -12349,7 +12506,7 @@ function userActions(user) {
   if (user.ID === S.me.id) {
     const openSessions = () => showAccountSessions("/account/sessions", "Your sessions", true);
     return el("div", { class: "responsive-row-actions" },
-      el("div", { class: "desktop-row-actions" },
+      el("div", { class: "desktop-row-actions user-sessions-action" },
         el("button", { class: "btn ghost", type: "button", onclick: openSessions }, "Sessions")),
       overflowActionsMenu(`Actions for ${user.Username}`, [
         el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: openSessions },
@@ -13244,7 +13401,7 @@ function botRouteManager(bot) {
       () => { enabled.checked = route.enabled; }));
 
     const remove = attachScreenCaption(el("button", {
-      class: "btn danger small bot-route-remove", type: "button",
+      class: "btn danger small icon-button bot-route-remove", type: "button",
       "aria-label": "Remove route", title: "Remove route",
     }, solarIcon("trash-bin-trash-linear")), "Remove route");
     remove.addEventListener("click", () => {
@@ -13667,18 +13824,18 @@ function playitSettingsSection(initialConfig) {
     update({ ...config, ...next });
   }, control);
 
-  const logout = () => {
+  const logout = (closeAgent = null) => {
     const note = config.guest_saved
       ? "Your guest agent and its saved addresses will resume on this host."
       : "You can set up a guest agent from the Guest tab.";
     confirmModal("Log out of Playit", `Bonghos will stop using this account’s agent. Your tunnels remain in Playit. ${note}`,
-      "Log out", () => run(async () => {
+      "Log out", () => { closeAgent?.(); return run(async () => {
         const next = await hostRequest("/account/logout", "POST", {});
         accountTab = "guest";
         pollUntil = Date.now() + 90000;
         await reloadAgent(next);
         toast("Logged out of Playit", "ok");
-      }));
+      }); });
   };
 
   const openPlayitLink = (href, classes = "", action = "Open") => el("a", {
@@ -13693,7 +13850,16 @@ function playitSettingsSection(initialConfig) {
         disabled: config.claim_pending ? "disabled" : null,
         "data-playit-focus": `account-${mode}`,
         "aria-description": config.secret_configured && config.account_mode === mode ? "Linked on this host" : null,
-        onclick: () => { accountTab = mode; renderEditor(); },
+        onclick: () => {
+          if (mode === "guest" && config.secret_configured && config.account_mode !== "guest") {
+            toast(config.guest_saved
+              ? "Log out of Playit to resume your guest account."
+              : "Log out of Playit to set up a guest account.");
+            return;
+          }
+          accountTab = mode;
+          renderEditor();
+        },
       }, label)));
     let content;
     if (config.claim_pending) {
@@ -13720,9 +13886,7 @@ function playitSettingsSection(initialConfig) {
       content = manage ? el("div", { class: "playit-account-state" },
         el("div", { class: "playit-actions playit-account-actions" }, manage)) : null;
     } else if (accountTab === "guest" && config.secret_configured) {
-      content = el("div", { class: "playit-account-state playit-account-message" }, el("p", { class: "muted" }, config.guest_saved
-        ? "Log out of Playit to resume your guest account."
-        : "Log out of Playit to set up a guest account."));
+      content = null;
     } else {
       const guest = accountTab === "guest";
       const connect = button(guest ? "Set up guest" : "Link Playit account", "primary", (control) => {
@@ -13772,7 +13936,7 @@ function playitSettingsSection(initialConfig) {
     && !!config.agent_id && config.can_manage_tunnels === true;
   const tunnelKey = (route) => route.named ? `named-${route.id}` : route.tunnel_id || route.id || `external-${route.server_id}`;
 
-  function tunnelServerPicker(servers, actionLabel, action, selectedID, key) {
+  function tunnelServerPicker(servers, actionLabel, action, selectedID, key, editing = false) {
     const localAddress = el("span", { class: "muted mono playit-server-preview", "aria-live": "polite", hidden: "" });
     const select = el("select", { "aria-label": "Game server", disabled: servers.length ? null : "",
       "data-playit-focus": `server-${key}` },
@@ -13784,7 +13948,7 @@ function playitSettingsSection(initialConfig) {
         const server = servers.find((item) => String(item.id) === select.value);
         if (server) action(server, add);
       },
-    }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), actionLabel);
+    }, editing ? solarIcon("diskette-linear") : el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), actionLabel);
     const updateSelection = () => {
       add.disabled = !select.value;
       const address = servers.find((server) => String(server.id) === select.value)?.local_address;
@@ -13850,7 +14014,7 @@ function playitSettingsSection(initialConfig) {
         const match = availableServers(server?.id, route.tunnel_type).map((entry) => entry.id === server?.id && !entry.local_address && route.local_port
           ? { ...entry, local_address: `127.0.0.1:${route.local_port}` } : entry);
         const picker = tunnelServerPicker(match, assigned ? "Save game server target" : "Assign game server",
-          (selected, control) => save({ server_id: selected.id }, control), selectedID, key);
+          (selected, control) => save({ server_id: selected.id }, control), selectedID, key, assigned);
         form.replaceChildren(choices, picker);
       } else {
         const port = el("input", {
@@ -13863,13 +14027,16 @@ function playitSettingsSection(initialConfig) {
           class: "btn ghost small bot-route-add", type: "submit", "aria-label": label,
           disabled: port.validity.valid ? null : "",
         }, assigned ? solarIcon("diskette-linear") : el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), label);
+        const portField = el("span", { class: "playit-port-field" }, port,
+          el("span", { class: "muted playit-port-protocol", "aria-hidden": "true" },
+            route.tunnel_type === "hytale" ? "UDP" : "TCP"));
         form.replaceChildren(choices, el("form", {
           class: "bot-route-picker playit-port-picker",
           onsubmit: (event) => {
             event.preventDefault();
             save({ local_port: port.valueAsNumber }, add);
           },
-        }, port, add), el("p", { class: "muted" }, `Any ${route.tunnel_type === "hytale" ? "UDP" : "TCP"} service on this port will be public.`));
+        }, portField, add));
       }
       if (focus) choices.querySelector("[aria-pressed=true]").focus({ preventScroll: true });
     };
@@ -13924,12 +14091,17 @@ function playitSettingsSection(initialConfig) {
     });
     const actions = el("div", { class: "bot-route-buttons playit-server-actions" },
       repair && !changingTarget ? button("Repair tunnel", "ghost small", (control) => saveTunnel(server, control)) : null,
-      canChangeTarget ? button(changingTarget ? "Cancel" : "Change target", "ghost small", () => {
-        changingTunnel = changingTarget ? null : key;
-        renderEditor();
-        const row = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"]`);
-        row?.querySelector(changingTarget ? ".playit-server-actions button" : "[data-target-mode][aria-pressed=true]")?.focus();
-      }) : null,
+      canChangeTarget ? attachScreenCaption(el("button", {
+        class: "btn ghost small icon-button playit-change-target", type: "button",
+        "aria-label": changingTarget ? "Cancel changing target" : "Change target",
+        onclick: () => {
+          changingTunnel = changingTarget ? null : key;
+          renderEditor();
+          const row = editorRoot.querySelector(`[data-tunnel-key="${CSS.escape(key)}"]`);
+          row?.querySelector(changingTarget ? ".playit-change-target" : "[data-target-mode][aria-pressed=true]")?.focus();
+        },
+      }, solarIcon(changingTarget ? "close-linear" : "pen-new-square-linear")),
+        changingTarget ? "Cancel" : "Change target") : null,
       !changingTarget && (route.external || editable) && (hasTarget || route.named) ? attachScreenCaption(el("button", {
         class: "btn danger small bot-route-remove", type: "button", "aria-label": removeLabel,
         onclick: () => removeRoute(server, route),
@@ -13942,7 +14114,9 @@ function playitSettingsSection(initialConfig) {
         solarIcon("alt-arrow-down-linear", "bot-container-chevron")),
       el("div", { class: "bot-channel-list playit-tunnel-thread" },
         route.public_address ? el("div", { class: "playit-tunnel-address" },
-          el("span", { class: "muted" }, "Public address"), copyAddressButton(route.public_address, "Playit address")) : null,
+          el("div", { class: "playit-tunnel-address-head" },
+            el("span", { class: "muted" }, "Public address"), actions),
+          copyAddressButton(route.public_address, "Playit address")) : actions,
         route.reserved && !route.public_address ? el("p", { class: "muted", role: "status" }, "Waiting for an address…") : null,
         hasTarget && !changingTarget ? el("div", { class: "playit-tunnel-target" },
           portTarget ? el("span", { class: "muted" }, "Local port") : null,
@@ -13956,8 +14130,7 @@ function playitSettingsSection(initialConfig) {
           : null,
         assignable || changingTarget ? tunnelTargetPicker(route, server, key, prior)
           : !hasTarget && editable ? el("p", { class: "muted" }, "Manage this tunnel on Playit.gg.")
-          : !route.public_address && !editable && !hasTarget ? el("p", { class: "muted" }, "No public address available.") : null,
-        actions));
+          : !route.public_address && !editable && !hasTarget ? el("p", { class: "muted" }, "No public address available.") : null));
     return panel;
   }
 
@@ -14034,12 +14207,6 @@ function playitSettingsSection(initialConfig) {
       settings.dataset.playitFocus = "agent-settings";
       settings.setAttribute("aria-haspopup", "dialog");
     }
-    const signOut = config.account_mode === "account"
-      ? iconButton("Log out", "logout-2-linear", logout, "danger") : null;
-    if (signOut) {
-      signOut.dataset.playitFocus = "logout";
-      signOut.setAttribute("aria-haspopup", "dialog");
-    }
     const showAdd = button(tunnelFormOpen ? "Cancel" : "Add tunnel", tunnelFormOpen ? "ghost small" : "primary small", () => {
       tunnelFormOpen = !tunnelFormOpen;
       renderEditor();
@@ -14051,7 +14218,7 @@ function playitSettingsSection(initialConfig) {
     return el("section", { class: "playit-server-list bot-route-manager", "aria-labelledby": "playit-tunnels-title" },
       el("div", { class: "bot-group-heading playit-server-list-heading" },
         el("h3", { class: "playit-section-title", id: "playit-tunnels-title" }, "Connected tunnels"),
-        el("div", { class: "bot-group-heading-actions" }, canAdd ? showAdd : dashboard, refreshButton, settings, signOut)),
+        el("div", { class: "bot-group-heading-actions" }, canAdd ? showAdd : dashboard, refreshButton, settings)),
       feedback,
       canAdd ? tunnelNameForm() : null,
       el("div", { class: "bot-containers" },
@@ -14093,11 +14260,15 @@ function playitSettingsSection(initialConfig) {
     const relink = button([solarIcon("link-linear"), "Relink agent"], "small", (control) => confirmModal("Relink Playit agent",
       "This disconnects assigned addresses in Bonghos. Your tunnels stay on Playit.gg.",
       "Relink agent", () => beginClaim(config.account_mode, control, close), true, "link-linear"));
+    const signOut = config.account_mode === "account"
+      ? button([solarIcon("logout-2-linear"), "Log out"], "danger small playit-agent-logout",
+        () => logout(close)) : null;
     const content = el("div", { class: "playit-agent-settings" }, rename,
       el("div", { class: "playit-agent-details" },
         config.agent_version ? el("span", { class: "muted" }, `Version ${config.agent_version}`) : null,
         el("div", { class: "playit-agent-actions" }, relink,
-          config.account_mode === "account" ? openPlayitLink("https://playit.gg/account", "small") : null)));
+          config.account_mode === "account" ? openPlayitLink("https://playit.gg/account", "small") : null,
+          signOut)));
     const close = modal("Agent settings", [content], [], () => {
       if (!trigger.isConnected) {
         editorRoot?.querySelector('[data-playit-focus="agent-settings"]')?.focus({ preventScroll: true });
@@ -14340,6 +14511,14 @@ function pageAppearance(main) {
     "data-corners-choice": value,
     onclick: () => setCorners(value),
   }, label);
+  const uiSize = uiSizeChoice();
+  const makeUiSizeButton = (value, label) => el("button", {
+    class: "btn ghost" + (uiSize === value ? " active" : ""),
+    type: "button",
+    "aria-pressed": String(uiSize === value),
+    "data-ui-size-choice": value,
+    onclick: () => setUiSize(value),
+  }, label);
   main.innerHTML = "";
   main.append(
     pageHeader("Appearance", "Choose how Bonghos looks in this browser."),
@@ -14354,7 +14533,15 @@ function pageAppearance(main) {
         el("div", {}, el("h3", {}, "Corners"), el("p", { class: "muted theme-settings-description" }, "Pointy squares every corner; Rounded keeps the soft edges.")),
         el("div", { class: "segmented-choice corners-choice", role: "group", "aria-label": "Corners" },
           makeCornersButton("pointy", "Pointy"),
-          makeCornersButton("rounded", "Rounded")))));
+          makeCornersButton("rounded", "Rounded"))),
+      // Mobile only: PC already uses the Comfortable sizes.
+      window.matchMedia("(max-width: 980px)").matches
+        ? el("div", { class: "settings-row mobile-ui-size-row" },
+          el("div", {}, el("h3", {}, "UI size"), el("p", { class: "muted theme-settings-description" }, "Comfortable matches PC sizes; Compact is smaller still.")),
+          el("div", { class: "segmented-choice ui-size-choice", role: "group", "aria-label": "UI size" },
+            makeUiSizeButton("comfortable", "Comfortable"),
+            makeUiSizeButton("compact", "Compact")))
+        : null));
 }
 
 function updateSettingsGroup(initial) {
