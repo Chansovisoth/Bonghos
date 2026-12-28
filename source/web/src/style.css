@@ -1541,6 +1541,8 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .qr-box svg{ max-width: 220px; width: 100%; height: auto; background: #fff; padding: var(--space-2); border-radius: var(--radius)}
 .qr-box p{ margin: 0 0 var(--space-2)}
 .theme-choice{ grid-template-columns: repeat(3, minmax(0, 1fr)); align-self: center}
+.corners-choice{ grid-template-columns: repeat(2, minmax(0, 1fr)); align-self: center}
+:root[data-corners="pointy"]{ --radius: 0; --radius-sm: 0; --radius-lg: 0}
 .theme-settings-description{ margin-bottom: 0}
 
 @media (max-width: 1280px){

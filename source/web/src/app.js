@@ -689,6 +689,25 @@ function renderGlobalOpsTray() {
 
 
 const THEME_KEY = "bonghos.theme";
+const CORNERS_KEY = "bonghos.corners";
+
+function cornersChoice() {
+  return localStorage.getItem(CORNERS_KEY) === "pointy" ? "pointy" : "rounded";
+}
+
+function applyCorners(choice = cornersChoice()) {
+  document.documentElement.dataset.corners = choice;
+}
+
+function setCorners(choice) {
+  localStorage.setItem(CORNERS_KEY, choice);
+  applyCorners(choice);
+  document.querySelectorAll("[data-corners-choice]").forEach((button) => {
+    const selected = button.dataset.cornersChoice === choice;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+}
 const themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
 function themeChoice() {
@@ -737,6 +756,7 @@ function setTheme(choice) {
 
 themeQuery.addEventListener("change", () => { if (themeChoice() === "system") applyTheme("system"); });
 applyTheme();
+applyCorners();
 initializeThemeToggles();
 
 
@@ -14269,6 +14289,14 @@ function pageAppearance(main) {
     "data-theme-choice": value,
     onclick: () => setTheme(value),
   }, label);
+  const corners = cornersChoice();
+  const makeCornersButton = (value, label) => el("button", {
+    class: "btn ghost" + (corners === value ? " active" : ""),
+    type: "button",
+    "aria-pressed": String(corners === value),
+    "data-corners-choice": value,
+    onclick: () => setCorners(value),
+  }, label);
   main.innerHTML = "";
   main.append(
     pageHeader("Appearance", "Choose how Bonghos looks in this browser."),
@@ -14278,7 +14306,12 @@ function pageAppearance(main) {
         el("div", { class: "segmented-choice theme-choice", role: "group", "aria-label": "Theme" },
           makeThemeButton("system", "System"),
           makeThemeButton("dark", "Dark"),
-          makeThemeButton("light", "Light")))));
+          makeThemeButton("light", "Light"))),
+      el("div", { class: "settings-row" },
+        el("div", {}, el("h3", {}, "Corners"), el("p", { class: "muted theme-settings-description" }, "Pointy squares every corner; Rounded keeps the soft edges.")),
+        el("div", { class: "segmented-choice corners-choice", role: "group", "aria-label": "Corners" },
+          makeCornersButton("pointy", "Pointy"),
+          makeCornersButton("rounded", "Rounded")))));
 }
 
 function updateSettingsGroup(initial) {
