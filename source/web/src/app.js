@@ -7278,10 +7278,22 @@ async function pageConfiguration(main) {
               : el("label", {}, label, input)))))),
       can("server.files.manage") && !hytaleDocuments.some(({ network }) => network === false)
         ? el("p", { class: "muted" }, "Hytale creates its game settings on first start.") : null,
-    ] : terraria ? terra.groups.map(([title, keys, advanced]) =>
-      el(advanced ? "details" : "section", { class: "flow-section hytale-configuration-file terraria-section" },
+    ] : terraria ? terra.groups.map(([title, keys, advanced]) => {
+      // Journey permissions only exist in Journey mode (difficulty 3).
+      const journeyOnly = title === "Journey permissions";
+      const section = el(advanced ? "details" : "section", {
+        class: "flow-section hytale-configuration-file terraria-section" +
+          (journeyOnly && propInputs.difficulty.value !== "3" ? " hidden" : ""),
+      },
         el(advanced ? "summary" : "h3", {}, title),
-        el("div", { class: "server-properties-fields" }, keys.map((key) => propInputs[key].closest(".field-row")))))
+        el("div", { class: "server-properties-fields" }, keys.map((key) => propInputs[key].closest(".field-row"))));
+      if (journeyOnly) {
+        propInputs.difficulty.addEventListener("change", () => {
+          section.classList.toggle("hidden", propInputs.difficulty.value !== "3");
+        });
+      }
+      return section;
+    })
       : propRows.length
       ? el("div", { class: "server-properties-fields" }, ...propRows)
       : el("p", { class: "muted" }, "No server.properties found yet (it is created on first start)."));

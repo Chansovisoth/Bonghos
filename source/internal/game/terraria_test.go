@@ -33,7 +33,7 @@ func TestTerrariaNativeLaunch(t *testing.T) {
 	if props["world"] != "My world.wld" || props["autocreate"] != "" {
 		t.Fatalf("import ignored existing world %v", props)
 	}
-	must(WriteTerrariaSettings(dir, map[string]string{"ip": "127.0.0.1", "port": "4567", "journeypermission_godmode": "1", "password": "secret"}))
+	must(WriteTerrariaSettings(dir, map[string]string{"ip": "127.0.0.1", "port": "4567", "password": "secret"}))
 	launch, err := profile.Launch(dir, "", "", "", "")
 	must(err)
 	if len(launch.Endpoints) != 1 || launch.Endpoints[0] != (Endpoint{Protocol: "tcp", Address: "127.0.0.1", Port: 4567}) {
@@ -107,5 +107,29 @@ func TestWriteTerrariaSettingsLocksCreationOptions(t *testing.T) {
 	}
 	if err := WriteTerrariaSettings(dir, map[string]string{"motd": "hello"}); err != nil {
 		t.Fatalf("motd change rejected: %v", err)
+	}
+}
+
+func TestWriteTerrariaJourneyPermissionsNeedJourneyMode(t *testing.T) {
+	dir := t.TempDir()
+	// Classic (default difficulty 0): Journey permission changes are rejected.
+	if err := WriteTerrariaSettings(dir, map[string]string{"journeypermission_godmode": "1"}); err == nil {
+		t.Fatal("journey permission accepted for Classic world")
+	}
+	// Switching to Journey in the same submission allows them.
+	if err := WriteTerrariaSettings(dir, map[string]string{"difficulty": "3", "journeypermission_godmode": "1"}); err != nil {
+		t.Fatalf("journey permission rejected for Journey world: %v", err)
+	}
+	// Unchanged resubmit and clearing stay allowed after leaving Journey mode
+	// is impossible once a world exists, but before creation it must not trap
+	// the user: equal values pass, changed values are rejected.
+	if err := WriteTerrariaSettings(dir, map[string]string{"difficulty": "0", "journeypermission_godmode": "1"}); err != nil {
+		t.Fatalf("unchanged journey permission resubmit rejected: %v", err)
+	}
+	if err := WriteTerrariaSettings(dir, map[string]string{"journeypermission_godmode": "0"}); err == nil {
+		t.Fatal("journey permission change accepted after leaving Journey mode")
+	}
+	if err := WriteTerrariaSettings(dir, map[string]string{"journeypermission_godmode": ""}); err != nil {
+		t.Fatalf("clearing journey permission rejected: %v", err)
 	}
 }

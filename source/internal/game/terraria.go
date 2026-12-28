@@ -148,7 +148,7 @@ func ValidateTerrariaValue(key, value string) error {
 		limits, number = [2]int{0, 1}, true
 	}
 	if number {
-		if value == "" && key == "autocreate" {
+		if value == "" && (key == "autocreate" || terrariaJourney.MatchString(key)) {
 			return nil
 		}
 		n, err := strconv.Atoi(value)
@@ -259,10 +259,12 @@ func WriteTerrariaSettings(dir string, changes map[string]string) error {
 	}
 	var keys, lines []string
 	props := map[string]string{}
+	existing := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		key, value, ok := strings.Cut(strings.TrimSpace(strings.TrimPrefix(line, "\ufeff")), "=")
 		key = strings.ToLower(strings.TrimSpace(key))
 		if ok {
+			existing[key] = strings.TrimSpace(value)
 			if _, replaced := changes[key]; replaced {
 				continue
 			}
@@ -272,6 +274,20 @@ func WriteTerrariaSettings(dir string, changes map[string]string) error {
 	}
 	evil, hasEvil := changes["worldevil"]
 	delete(changes, "worldevil")
+	// Journey permissions only exist in Journey mode (difficulty 3). Reject
+	// changes to them for other difficulties instead of writing settings the
+	// server will ignore; unchanged resubmits and clearing stay allowed.
+	difficulty := props["difficulty"]
+	if changed, ok := changes["difficulty"]; ok {
+		difficulty = changed
+	}
+	if difficulty != "3" {
+		for key, value := range changes {
+			if terrariaJourney.MatchString(key) && value != "" && value != existing[key] {
+				return errors.New("Journey permissions only apply when the difficulty is Journey")
+			}
+		}
+	}
 	// World-creation settings are baked into the .wld file: once it exists
 	// the server ignores them, so refuse changes instead of silently
 	// pretending they applied. Equal values (form resubmits) are fine.
