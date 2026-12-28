@@ -799,6 +799,23 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .file-drop-hint > span{ display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--accent); background: var(--surface-2); color: var(--accent); box-shadow: var(--shadow)}
 .file-upload-status:empty{ margin: 0}
 .file-list.has-selection-bar{ margin-bottom: 76px}
+/* Same explorer geometry in view and selection modes: fixed columns, and
+   the checkbox slot (20px + gap) is reserved in view mode so neither the
+   columns nor the file identity shift when selection starts. */
+@media (min-width: 821px){
+  .file-list table{ table-layout: fixed}
+  .file-list th:nth-child(2){ width: 9rem}
+  .file-list th:nth-child(3), .file-list th:nth-child(4){ width: 13rem}
+  .file-list th:nth-child(5){ width: 6.5rem}
+  .file-list td:first-child{ overflow: hidden}
+}
+.file-list th:not(.is-selecting) .file-name-heading{ padding-left: calc(20px + var(--space-3))}
+.file-select-button{ width: 38px; flex: 0 0 38px; padding: 0}
+.file-select-button.is-active{ background: var(--surface-3); border-color: var(--border-strong)}
+.file-select-button.is-active > .icon{ color: var(--accent)}
+.page-header > .mobile-header-action-row .file-select-create-group > .btn.file-select-button{
+  width: 38px; flex: 0 0 38px; padding: 0;
+}
 .file-list tbody tr{ height: 44px}
 .file-list td{ padding-block: var(--space-1)}
 .file-actions-cell .desktop-row-actions{ gap: var(--space-1)}
@@ -2162,7 +2179,8 @@ input, select, textarea{ min-height: 40px}
 .breadcrumb .breadcrumb-copy{ display: inline-grid; place-items: center; width: 32px; padding: 0}
 .file-open-button{
   display: flex; align-items: center; width: 100%; min-height: 44px;
-  padding: 0; border: 0; border-radius: var(--radius-sm);
+  /* Reserve the selection checkbox slot so rows don't shift in edit mode. */
+  padding: 0 0 0 calc(20px + var(--space-3)); border: 0; border-radius: var(--radius-sm);
   background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 .file-open-button:hover .file-name{ color: var(--accent); text-decoration: underline; text-underline-offset: 3px}

@@ -5787,8 +5787,13 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     selectionBar.hidden = !selectionMode;
     fileList?.classList.toggle("has-selection-bar", selectionMode);
     fileList?.classList.toggle("is-selecting", selectionMode);
-    selectButton?.classList.toggle("primary", selectionMode);
+    selectButton?.classList.toggle("is-active", selectionMode);
     selectButton?.setAttribute("aria-pressed", String(selectionMode));
+    if (selectButton && directoryRequest.scope.writable) {
+      const label = selectionMode ? "Exit selection mode" : "Select files";
+      selectButton.title = label;
+      selectButton.setAttribute("aria-label", label);
+    }
     if (nameHeader) nameHeader.classList.toggle("is-selecting", selectionMode);
     if (selectAllInput) {
       selectAllInput.hidden = !selectionMode;
@@ -5850,13 +5855,14 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     ["files-only", "Files only"],
   ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
   selectButton = el("button", {
-    class: "btn",
+    class: "btn file-select-button",
     type: "button",
     title: directoryRequest.scope.writable ? "Select files" : "Selection is available inside a project",
+    "aria-label": directoryRequest.scope.writable ? "Select files" : "Selection is available inside a project",
     disabled: directoryRequest.scope.writable ? null : "disabled",
     "aria-pressed": "false",
     onclick: () => setSelectionMode(!selectionMode),
-  }, "Select");
+  }, solarIcon("pen-new-square-linear"));
   selectAllInput = el("input", {
     class: "file-selection-checkbox", type: "checkbox", hidden: "",
     "aria-label": "Select all visible files",
