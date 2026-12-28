@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.1-rc.3](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.3)
+
+- Queue operations instead of rejecting them with "another operation is in progress": same-server work serializes, different servers run in parallel, disk-heavy work is bounded to two at a time, and Force stop works anytime.
+- Files: copy folders, a Created column with sorting, and a one-line horizontally scrollable breadcrumb on mobile. Servers shows folder size before Created.
+- Terraria world options in create and Configuration: Name, Seed, Size, Difficulty, and Evil (Corruption/Crimson, encoded in the formatted seed). Once a world exists those settings are locked.
+- Terraria player appearances on the Players page via an optional server-side TShock plugin (vanilla clients, no SSC). Dormant until TShock supports Terraria 1.4.6 — Bonghos installs 1.4.6.2 while TShock 6.2.1 targets 1.4.5.8; initials show meanwhile. Plugin default target is now net9.0.
+- Numbered pagination for Users and Activity, role permissions grouped by page, side-by-side modal footers with Close icons, and full-row Release/Prerelease tabs.
+- Back up your Bonghos home and external game folders before upgrading.
+
 ## [0.3.1-rc.2](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.2)
 
 - Add Release / Prerelease update channel selection in Settings → About. Checking never switches the stored channel; confirmation happens on Update, and the channel persists only then.

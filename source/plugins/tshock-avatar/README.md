@@ -13,6 +13,12 @@ that file and shows the appearance on the Players page.
 - Vanilla (non-TShock) Terraria servers don't produce the file; Bonghos
   simply shows no appearance for them.
 
+> **Dormant for now:** Bonghos installs Terraria 1.4.6.2, but the latest
+> TShock (6.2.1) targets Terraria 1.4.5.8 — there is no TShock build for
+> 1.4.6 yet, and current clients/worlds won't load in it. The plugin and
+> Players-page avatar stay dormant (initials fallback) until TShock
+> catches up to 1.4.6.
+
 ## Build
 
 You need the .NET SDK matching your TShock build (TShock 5.x → net6.0,
@@ -28,7 +34,8 @@ dotnet build -c Release -p:TShockDir=/path/to/tshock-server -p:TargetFramework=n
 plus `TerrariaServerAPI.dll` and `OTAPI.dll` (root or `ServerPlugins/`).
 Alternatively copy those three DLLs next to the `.csproj` and use
 `-p:TShockDir=.`. Adjust `TargetFramework` to your TShock version; the
-default in the project file is a placeholder.
+project default is `net9.0` (TShock 6.x). A wrong-runtime plugin fails
+to load silently, so match it exactly.
 
 ## Install
 
