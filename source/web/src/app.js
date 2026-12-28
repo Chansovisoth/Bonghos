@@ -13740,7 +13740,7 @@ function playitSettingsSection(initialConfig) {
   const tunnelKey = (route) => route.named ? `named-${route.id}` : route.tunnel_id || route.id || `external-${route.server_id}`;
 
   function tunnelServerPicker(servers, actionLabel, action, selectedID, key) {
-    const localAddress = el("p", { class: "muted playit-server-preview", "aria-live": "polite", hidden: "" });
+    const localAddress = el("span", { class: "muted mono playit-server-preview", "aria-live": "polite", hidden: "" });
     const select = el("select", { "aria-label": "Game server", disabled: servers.length ? null : "",
       "data-playit-focus": `server-${key}` },
       el("option", { value: "" }, servers.length ? "Choose game server" : "No eligible game servers"),
@@ -13757,11 +13757,15 @@ function playitSettingsSection(initialConfig) {
       const address = servers.find((server) => String(server.id) === select.value)?.local_address;
       localAddress.hidden = !address;
       localAddress.textContent = address || "";
+      select.classList.toggle("has-local-address", !!address);
+      select.style.setProperty("--local-address-width", address ? `${address.length}ch` : "0ch");
+      const selected = servers.find((server) => String(server.id) === select.value);
+      select.title = selected ? (address ? `${selected.name} · ${address}` : selected.name) : "";
     };
     select.value = servers.some((server) => String(server.id) === selectedID) ? selectedID : "";
     select.addEventListener("change", updateSelection);
     updateSelection();
-    return el("div", { class: "bot-route-picker" }, select, add, localAddress);
+    return el("div", { class: "bot-route-picker playit-server-picker" }, select, add, localAddress);
   }
 
   const saveTunnel = (server, control, params) => run(async () => {
@@ -13911,10 +13915,11 @@ function playitSettingsSection(initialConfig) {
           portTarget ? el("span", { class: "muted" }, "Local port") : null,
           portTarget ? el("span", { class: "mono" }, `127.0.0.1:${route.local_port}`)
             : el("div", { class: "bot-route-identity playit-assigned-server" }, project ? serverCardIcon(project) : null,
-              el("span", { class: "bot-route-copy" }, el("strong", { title: server.name }, server.name),
-                gameState || localAddress ? el("span", { class: "bot-route-meta" },
-                  gameState ? el("span", { class: "muted" }, capitalizeFirst(gameState)) : null,
-                  localAddress ? el("span", { class: "muted mono", title: "Local server address" }, localAddress) : null) : null)))
+              el("span", { class: "bot-route-copy" },
+                el("span", { class: "playit-assigned-title" }, el("strong", { title: server.name }, server.name),
+                  localAddress ? el("span", { class: "muted mono playit-assigned-address", title: "Local server address" }, localAddress) : null),
+                gameState ? el("span", { class: "bot-route-meta" },
+                  el("span", { class: "muted" }, capitalizeFirst(gameState))) : null)))
           : null,
         assignable || changingTarget ? tunnelTargetPicker(route, server, key, prior)
           : !hasTarget && editable ? el("p", { class: "muted" }, "Manage this tunnel on Playit.gg.")

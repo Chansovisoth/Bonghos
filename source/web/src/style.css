@@ -996,7 +996,14 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .playit-tunnel-address .copy-value .icon{ flex: 0 0 16px}
 .playit-assigned-server strong{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
 .playit-assigned-server{ padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--inset)}
-.playit-server-preview{ grid-column: 1 / -1}
+.playit-server-picker{ position: relative}
+.playit-server-picker select{ text-overflow: ellipsis}
+.playit-server-picker select.has-local-address{ padding-inline-end: calc(var(--local-address-width, 0ch) + var(--space-6) + var(--space-2))}
+.playit-server-preview{ position: absolute; inset-inline-end: calc(38px + var(--space-6)); top: 50%; translate: 0 -50%; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.78rem; pointer-events: none}
+.playit-server-preview[hidden]{ display: none}
+.playit-assigned-title{ display: flex; align-items: baseline; gap: var(--space-2); min-width: 0}
+.playit-assigned-title strong{ min-width: 0}
+.playit-assigned-address{ flex: 0 0 auto; font-size: 0.78rem; white-space: nowrap}
 .playit-port-picker input{ width: 100%; min-width: 0}
 .playit-tunnel-target > p{ margin: 0}
 .turnstile-settings-form{ display: grid; gap: var(--space-3)}
