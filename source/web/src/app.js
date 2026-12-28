@@ -2660,6 +2660,113 @@ sidebarToggle.addEventListener("click", () =>
 $("#sidebar-scrim").addEventListener("click", closeMobileSidebar);
 mobileNavQuery.addEventListener("change", (event) => { if (!event.matches) setSidebarOpen(false); });
 
+// Mobile sidebar drag: pull from the left edge to open, swipe the open
+// sidebar (or scrim) left to close. The sidebar follows the finger and
+// snaps open/closed on release by position or flick velocity. Vertical
+// movement keeps scrolling (touch-action: pan-y in CSS); a mostly-vertical
+// gesture aborts the drag before it starts.
+const SIDEBAR_EDGE_WIDTH = 20;
+let sidebarDrag = null;
+let suppressSidebarClick = false;
+
+function sidebarDragProgress(drag, clientX) {
+  const delta = clientX - drag.startX;
+  const base = drag.wasOpen ? drag.width : 0;
+  return Math.min(1, Math.max(0, (base + delta) / drag.width));
+}
+
+function applySidebarDrag(progress) {
+  const sidebar = $("#app-sidebar");
+  const scrim = $("#sidebar-scrim");
+  const width = sidebar.offsetWidth;
+  sidebar.style.transform = `translateX(${Math.round((progress - 1) * width)}px)`;
+  scrim.style.opacity = String(0.56 * progress);
+}
+
+function endSidebarDrag(open) {
+  const app = $("#app-view");
+  const sidebar = $("#app-sidebar");
+  const scrim = $("#sidebar-scrim");
+  sidebarDrag = null;
+  // Set final state first, then clear inline styles so the CSS transition
+  // animates from the dragged position to the snapped position.
+  setSidebarOpen(open);
+  requestAnimationFrame(() => {
+    app.classList.remove("sidebar-dragging");
+    sidebar.style.transform = "";
+    scrim.style.opacity = "";
+  });
+}
+
+function onSidebarPointerDown(event) {
+  if (!mobileNavQuery.matches || event.pointerType !== "touch" || sidebarDrag) return;
+  const app = $("#app-view");
+  if (app.classList.contains("hidden")) return;
+  const wasOpen = app.classList.contains("sidebar-open");
+  const onSidebarOrScrim = event.target.closest?.("#app-sidebar, #sidebar-scrim");
+  if (!wasOpen && event.clientX > SIDEBAR_EDGE_WIDTH) return;
+  if (wasOpen && !onSidebarOrScrim) return;
+  if (document.querySelector("#modal-host .overlay")) return;
+  sidebarDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastTime: event.timeStamp,
+    velocity: 0,
+    wasOpen,
+    width: $("#app-sidebar").offsetWidth || 300,
+    active: false,
+  };
+}
+
+function onSidebarPointerMove(event) {
+  const drag = sidebarDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  const dx = event.clientX - drag.startX;
+  const dy = event.clientY - drag.startY;
+  if (!drag.active) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { sidebarDrag = null; return; }
+    if (Math.abs(dx) < 8) return;
+    // Opening needs a rightward pull, closing a leftward swipe.
+    if (!drag.wasOpen && dx < 0) { sidebarDrag = null; return; }
+    if (drag.wasOpen && dx > 0) { sidebarDrag = null; return; }
+    drag.active = true;
+    $("#app-view").classList.add("sidebar-dragging");
+    document.body.classList.add("mobile-nav-open");
+  }
+  const dt = event.timeStamp - drag.lastTime;
+  if (dt > 0) drag.velocity = (event.clientX - drag.lastX) / dt;
+  drag.lastX = event.clientX;
+  drag.lastTime = event.timeStamp;
+  applySidebarDrag(sidebarDragProgress(drag, event.clientX));
+}
+
+function onSidebarPointerEnd(event) {
+  const drag = sidebarDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  if (!drag.active) { sidebarDrag = null; return; }
+  suppressSidebarClick = true;
+  setTimeout(() => { suppressSidebarClick = false; }, 350);
+  const progress = sidebarDragProgress(drag, event.clientX);
+  if (event.timeStamp - drag.lastTime > 80) drag.velocity = 0;
+  let open = progress > 0.5;
+  if (drag.velocity > 0.35) open = true;
+  else if (drag.velocity < -0.35) open = false;
+  endSidebarDrag(open);
+}
+
+document.addEventListener("pointerdown", onSidebarPointerDown, { passive: true });
+document.addEventListener("pointermove", onSidebarPointerMove, { passive: true });
+document.addEventListener("pointerup", onSidebarPointerEnd, { passive: true });
+document.addEventListener("pointercancel", onSidebarPointerEnd, { passive: true });
+document.addEventListener("click", (event) => {
+  if (!suppressSidebarClick) return;
+  suppressSidebarClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+
 function showLogin() {
   clearHytaleDeviceFlow();
   setSidebarOpen(false);

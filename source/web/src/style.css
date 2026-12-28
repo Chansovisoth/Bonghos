@@ -274,7 +274,7 @@ input:disabled, select:disabled, textarea:disabled{ opacity: 0.62; cursor: not-a
 .login-recovery-input.error{ border-color: var(--danger)}
 
 .app{ display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); min-height: 100vh}
-.mobile-topbar, .sidebar-scrim{ display: none}
+.mobile-topbar, .sidebar-scrim, .sidebar-edge{ display: none}
 .sidebar{ position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg-alt); border-right: 1px solid var(--border)}
 nav{ flex: 1; overflow-y: auto; padding: var(--space-2)}
 .nav-section{ color: var(--faint); font-size: 0.68rem; font-weight: 800; letter-spacing: 0.08em; margin: var(--space-4) var(--space-3) var(--space-2); text-transform: uppercase}
@@ -1565,6 +1565,11 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   .app.sidebar-open .sidebar{ transform: translateX(0)}
   .sidebar-scrim{ position: fixed; inset: 56px 0 0 0; z-index: 60; display: block; border: 0; background: rgba(0, 0, 0, 0.56); opacity: 0; pointer-events: none; transition: opacity 180ms ease}
   .app.sidebar-open .sidebar-scrim{ opacity: 1; pointer-events: auto}
+  .sidebar-edge{ position: fixed; top: 56px; bottom: 0; left: 0; z-index: 65; display: block; width: 20px; touch-action: pan-y}
+  .app.sidebar-open .sidebar-edge{ display: none}
+  .sidebar, .sidebar-scrim{ touch-action: pan-y}
+  .app.sidebar-dragging .sidebar, .app.sidebar-dragging .sidebar-scrim{ transition: none}
+  .app.sidebar-dragging .sidebar-scrim{ pointer-events: auto}
   .sidebar .brand.small{ display: none}
   nav{ display: block; overflow-y: auto; padding: var(--space-2)}
   .nav-section{ display: block}
