@@ -2138,6 +2138,30 @@ input, select, textarea{ min-height: 40px}
   overflow-x: auto; overflow-y: hidden;
 }
 .about-panel, .server-record-card{ overflow: hidden}
+/* Console shell is one joined unit: rounded parent clips the toolbar,
+   console and input backgrounds; inner seams stay square. */
+.console-shell{ overflow: hidden}
+.console-shell > :is(.console-toolbar, .console-viewport, .console-input),
+.console-shell .console{ border-radius: 0}
+/* Icon-only buttons are square like the 3-dot menu button: never stretched
+   taller/wider by their row. Joined copy/picker buttons keep the seam rule
+   (stretch to the field), and labelled menu triggers keep their width. */
+.btn.icon-button, .action-menu-trigger, .mobile-icon-only,
+.console-wrap-control, .file-select-button, .modal-close, .toast-close,
+.theme-toggle, .console-jump-latest, .demo-overview-arrow,
+.file-selection-close, .breadcrumb-copy{
+  aspect-ratio: 1; flex: none; align-self: center; padding: 0; min-height: 0;
+}
+.btn.icon-button{ width: 38px; height: 38px}
+.btn.small.icon-button{ width: 32px; height: 32px}
+:is(.copy-value, .activation-secret-row, .activation-recovery-codes,
+  .hytale-device-code, .bot-route-picker, .invite-link-row) .icon-button,
+.page-filter-menu .action-menu-trigger,
+.backup-create-menu > .action-menu-trigger,
+.server-page-menu .action-menu-trigger{
+  aspect-ratio: auto; align-self: stretch;
+}
+.backup-create-menu > .action-menu-trigger{ padding: var(--space-2) var(--space-3); min-height: 38px}
 /* Grouped server tables (Schedules/Backups): heading row + table header
    are one joined unit — outer corners only, seam square. The inner
    .table-wrap must not re-round its top corners against the heading. */
