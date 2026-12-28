@@ -2122,6 +2122,14 @@ input, select, textarea{ min-height: 40px}
   overflow-x: auto; overflow-y: hidden;
 }
 .about-panel, .server-record-card{ overflow: hidden}
+/* Grouped server tables (Schedules/Backups): heading row + table header
+   are one joined unit — outer corners only, seam square. The inner
+   .table-wrap must not re-round its top corners against the heading. */
+.server-record-heading{ border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0}
+.server-record-card > :is(.table-wrap, .server-record-message){
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
+  box-shadow: none;
+}
 .about-panel{ border-radius: var(--radius-lg); box-shadow: var(--shadow-sm)}
 /* Playit tunnel card: outer container rounded + clipped, opened thread
    takes the bottom corners only when it ends the group. */
