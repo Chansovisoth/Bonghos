@@ -7345,9 +7345,11 @@ async function pageConfiguration(main) {
       }
       return section;
     })
-      : propRows.length
-      ? el("div", { class: "server-properties-fields" }, ...propRows)
-      : el("p", { class: "muted" }, "No server.properties found yet (it is created on first start)."));
+      : el("section", { class: "flow-section config-group" },
+        el("h3", {}, "Server Properties"),
+        propRows.length
+          ? el("div", { class: "server-properties-fields" }, ...propRows)
+          : el("p", { class: "muted config-empty-note" }, "No server.properties found yet (it is created on first start).")));
 
   const notice = eulaNotice(d.eula, inst.id);
   main.append(
@@ -7367,7 +7369,7 @@ async function pageConfiguration(main) {
         discoveryStatus))] : []),
     el("h2", {}, hytale ? "Server images" : "Server icon"),
     hytale ? el("div", { class: "grid cols-2 hytale-images" }, iconCard, hytaleDiscoveryCard(inst, d.discovery_configured)) : iconCard,
-    el("h2", {}, hytale || terraria ? "Configuration files" : "server.properties"),
+    ...(hytale || terraria ? [el("h2", {}, "Configuration files")] : []),
     serverPropertiesCard,
     ...(hytale && can("server.files.manage") ? [el("div", { class: "hytale-mod-row" },
       el("h2", {}, "Mods"),

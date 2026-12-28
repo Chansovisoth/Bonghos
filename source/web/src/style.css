@@ -2323,3 +2323,4 @@ input, select, textarea{ min-height: 40px}
 .seed-chip{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);background:transparent;color:var(--text);cursor:pointer;text-align:left}
 .seed-chip[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);font-weight:700}
 @media(max-width:640px){.config-group .field-row>label{grid-template-columns:1fr;gap:var(--space-2)}.seed-chips{grid-template-columns:1fr}}
+.config-empty-note{padding:var(--space-3) var(--space-4);margin:0;border-top:1px solid var(--border)}
