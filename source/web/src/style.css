@@ -171,11 +171,11 @@ a:hover{ color: var(--accent-strong)}
 .activation-intro{ margin-top: calc(-1 * var(--space-2))}
 .activation-step{ display: grid; gap: var(--space-4)}
 .activation-step-kicker{ color: var(--faint); font-size: 0.7rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase}
-.activation-manual{ border: 1px solid var(--border); background: var(--surface-2)}
+.activation-manual{ border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--surface-2)}
 .activation-manual summary{ padding: var(--space-3); color: var(--muted); font-size: 0.78rem; font-weight: 750; cursor: pointer}
 .activation-manual[open] summary{ border-bottom: 1px solid var(--border)}
 .activation-secret{ max-height: 132px; margin: 0; padding: var(--space-3); border: 1px solid var(--border); background: var(--inset); white-space: pre-wrap; word-break: break-all; overflow: auto}
-.activation-secret-row, .activation-recovery-codes{ display: grid; grid-template-columns: minmax(0, 1fr) 40px; align-items: stretch; gap: 0; border: 1px solid var(--border); background: var(--inset); overflow: hidden}
+.activation-secret-row, .activation-recovery-codes{ display: grid; grid-template-columns: minmax(0, 1fr) 40px; align-items: stretch; gap: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--inset); overflow: hidden}
 .activation-secret-row{ margin: var(--space-2)}
 .activation-manual .activation-secret{ display: flex; align-items: center; min-height: 38px; border: 0; background: transparent}
 .activation-recovery-codes pre{ min-width: 0; margin: 0; border: 0; background: transparent}
@@ -1134,7 +1134,9 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .bot-power-track > span{ position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: var(--radius-switch-thumb); background: var(--faint); transition: transform 160ms ease, background 160ms ease}
 .bot-power.is-on{ color: var(--accent)}
 .bot-power.is-on .bot-power-track > span{ background: var(--accent); transform: translateX(14px)}
-.bot-containers{ display: grid; border: 1px solid var(--border)}
+/* Joined accordion group: only outer corners rounded, seams square;
+   overflow clips child backgrounds. Pointy zeroes --radius-lg. */
+.bot-containers{ display: grid; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden}
 .bot-container{ min-width: 0; padding: var(--space-3)}
 .bot-container + .bot-container{ border-top: 1px solid var(--border)}
 .bot-container-heading{ display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 44px; cursor: pointer}
@@ -1165,7 +1167,7 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .bot-destination-meta{ display: flex; flex-wrap: wrap; gap: 2px var(--space-3)}
 .bot-destination-status{ color: var(--danger)}
 .bot-route-items{ display: grid; gap: var(--space-2); margin: var(--space-2) 0 0 var(--space-2); padding-inline-start: var(--route-inset); border-inline-start: 1px solid var(--border)}
-.bot-route{ min-width: 0; border: 1px solid var(--border); background: var(--inset)}
+.bot-route{ min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--inset)}
 .bot-route-toggle{ display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; min-width: 0; min-height: 44px; padding: var(--space-2) var(--route-inset); border: 0; background: transparent; color: var(--text); text-align: start; cursor: pointer}
 .bot-route-identity{ display: flex; align-items: center; gap: var(--space-2); min-width: 0}
 .bot-route-identity .server-card-icon{ width: 32px; height: 32px; flex: 0 0 32px}
@@ -1174,6 +1176,7 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .bot-route-copy .muted{ font-size: 0.75rem}
 .bot-route-toggle > .icon{ width: 16px; height: 16px; flex: 0 0 16px; color: var(--muted)}
 .bot-route-toggle[aria-expanded="true"] > .icon{ transform: rotate(180deg)}
+.bot-route-toggle:focus-visible{ outline: 2px solid var(--accent); outline-offset: -2px}
 .bot-route-body{ display: grid; min-width: 0; gap: var(--space-2); border-top: 1px solid var(--border); padding: var(--space-2) var(--route-inset)}
 .bot-route-body[hidden]{ display: none}
 .bot-route-actions{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2)}
@@ -1187,7 +1190,7 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .bot-group-avatar{ position: relative; width: 38px; height: 38px; flex: 0 0 38px; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); border-radius: 50%; background: var(--surface-2); color: var(--muted); font-size: 0.68rem; font-weight: 850; letter-spacing: 0.02em}
 .bot-group-avatar img{ position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover}
 .bot-events-title{ color: var(--faint); font-size: 0.68rem; font-weight: 850; letter-spacing: 0.07em; text-transform: uppercase}
-.bot-event-grid{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--border)}
+.bot-event-grid{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden}
 .bot-event-option{ min-width: 0; min-height: 64px; flex-direction: row; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--inset); cursor: pointer}
 .bot-event-option:nth-child(2n){ border-right: 0}
 .bot-event-option:nth-last-child(-n + 2){ border-bottom: 0}
@@ -1423,7 +1426,7 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .playit-server-list-heading [aria-busy="true"] .icon{ animation: performance-refresh-spin 900ms linear infinite}
 .performance-storage-loading{ min-height: 180px; display: grid; place-items: center}
 @keyframes performance-refresh-spin{ to{ transform: rotate(360deg)} }
-.performance-meter-grid{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; border: 1px solid var(--border); background: var(--surface)}
+.performance-meter-grid{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--surface)}
 .performance-meter{ min-width: 0; display: grid; gap: var(--space-2); padding: var(--space-3); border-right: 1px solid var(--border); background: var(--surface); color: var(--text)}
 .performance-meter:last-child{ border-right: 0}
 .performance-meter-head{ display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap}
@@ -1479,7 +1482,7 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 
 .performance-core-heading{ display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); margin-top: var(--space-4)}
 .performance-core-heading h3{ margin-bottom: var(--space-2); color: var(--text); text-transform: uppercase; letter-spacing: 0.04em}
-.performance-core-grid{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border: 1px solid var(--border); background: var(--surface)}
+.performance-core-grid{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--surface)}
 .performance-core-grid:empty,.performance-core-grid .performance-chart-empty{ min-height: 96px; background: var(--surface)}
 .performance-core{ min-width: 0; display: grid; gap: var(--space-2); padding: var(--space-3); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border)}
 .performance-core-head{ display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2)}
