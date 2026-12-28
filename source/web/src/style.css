@@ -64,6 +64,11 @@
   --radius-sm: 4px;
   --radius-lg: 10px;
   --radius-pill: 999px;
+  /* Switch: rounded-rectangle track, rounded-square thumb (not pill/circle).
+     Thumb sits 2px inside the 1px track border, so track radius is
+     thumb radius + that inset for concentric corners. */
+  --radius-switch-thumb: 3px;
+  --radius-switch: 6px;
   --page-title-size: clamp(2rem, 3vw, 3.2rem);
 
 
@@ -1125,8 +1130,8 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .bot-card-identity strong{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
 .bot-power{ border-radius: var(--radius); min-width: 82px; min-height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--muted); cursor: pointer; font-weight: 800}
 .bot-power:hover{ border-color: var(--accent); background: var(--surface-3)}
-.bot-power-track{ width: 30px; height: 16px; display: block; position: relative; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--inset)}
-.bot-power-track > span{ position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: var(--radius-pill); background: var(--faint); transition: transform 160ms ease, background 160ms ease}
+.bot-power-track{ width: 30px; height: 16px; display: block; position: relative; border: 1px solid var(--border-strong); border-radius: var(--radius-switch); background: var(--inset)}
+.bot-power-track > span{ position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: var(--radius-switch-thumb); background: var(--faint); transition: transform 160ms ease, background 160ms ease}
 .bot-power.is-on{ color: var(--accent)}
 .bot-power.is-on .bot-power-track > span{ background: var(--accent); transform: translateX(14px)}
 .bot-containers{ display: grid; border: 1px solid var(--border)}
@@ -1550,7 +1555,7 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .qr-box p{ margin: 0 0 var(--space-2)}
 .theme-choice{ grid-template-columns: repeat(3, minmax(0, 1fr)); align-self: center}
 .corners-choice{ grid-template-columns: repeat(2, minmax(0, 1fr)); align-self: center}
-:root[data-corners="pointy"]{ --radius: 0; --radius-sm: 0; --radius-lg: 0; --radius-pill: 0}
+:root[data-corners="pointy"]{ --radius: 0; --radius-sm: 0; --radius-lg: 0; --radius-pill: 0; --radius-switch: 0; --radius-switch-thumb: 0}
 .theme-settings-description{ margin-bottom: 0}
 
 @media (max-width: 1280px){
