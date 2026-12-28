@@ -934,8 +934,14 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .playit-account-state > p{ flex: 1 1 auto; overflow-wrap: anywhere}
 .playit-account-state .playit-actions{ margin-inline-start: auto}
 .playit-account-actions{ align-items: center}
-.segmented-choice{ display: grid; gap: 1px; padding: 1px; background: var(--border)}
-.segmented-choice > .btn{ width: 100%; min-height: 34px; min-width: 0; padding-inline: var(--space-3); border: 0; background: var(--inset); white-space: normal}
+/* Outer radius = child radius + 1px padding, so the frame hugs the tabs
+   concentrically; only the end tabs keep rounded outer corners. Pointy
+   mode zeroes --radius, which squares the whole control. */
+.segmented-choice{ display: grid; gap: 1px; padding: 1px; background: var(--border); border-radius: calc(var(--radius) + 1px); overflow: hidden}
+.segmented-choice > .btn{ width: 100%; min-height: 34px; min-width: 0; padding-inline: var(--space-3); border: 0; border-radius: 0; background: var(--inset); white-space: normal}
+.segmented-choice > .btn:first-child{ border-radius: var(--radius) 0 0 var(--radius)}
+.segmented-choice > .btn:last-child{ border-radius: 0 var(--radius) var(--radius) 0}
+.segmented-choice > .btn:only-child{ border-radius: var(--radius)}
 .segmented-choice > .btn.active{ background: var(--surface-2); color: var(--text); box-shadow: inset 0 -2px var(--accent)}
 .segmented-choice > .btn:hover{ background: var(--surface-3)}
 .segmented-choice > .btn:focus-visible{ outline: 2px solid var(--accent); outline-offset: -2px}
