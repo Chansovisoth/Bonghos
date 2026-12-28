@@ -810,6 +810,7 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
   .file-list td:first-child{ overflow: hidden}
 }
 .file-list th:not(.is-selecting) .file-name-heading{ padding-left: calc(20px + var(--space-3))}
+.file-viewer-path{ font-family: var(--font-mono); overflow-wrap: anywhere}
 .file-select-button{ width: 38px; flex: 0 0 38px; padding: 0}
 .file-select-button.is-active{ background: var(--surface-3); border-color: var(--border-strong)}
 .file-select-button.is-active > .icon{ color: var(--accent)}

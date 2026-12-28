@@ -5954,6 +5954,22 @@ function fileViewerBack(main, returnTo) {
   pageFiles(main);
 }
 
+// Viewing/editing a file keeps the Files page header: back button left of
+// the FILES title, Active/Non-Active project label underneath, then the
+// file path. Actions (Download/Save) stay on the right.
+function fileViewerHeader(rel, scope, back, returnTo, actions) {
+  const backLabel = returnTo ? "Back to Configuration" : "Back to files";
+  const backButton = el("button", {
+    class: "btn ghost page-back-button", type: "button",
+    "aria-label": backLabel, title: backLabel, onclick: back,
+  }, solarIcon("arrow-left-linear"));
+  const subtitle = el("span", {},
+    fileContextSubtitle(scope),
+    " ",
+    el("span", { class: "file-viewer-path" }, rel));
+  return pageHeader("Files", subtitle, actions, backButton, "mobile-header-action-row");
+}
+
 function openFileMediaPreview(main, rel, returnTo = null, kind = "image") {
   const previewRequest = filePathEndpoint("/files/preview", rel);
   const downloadRequest = filePathEndpoint("/files/download", rel);
@@ -5978,11 +5994,9 @@ function openFileMediaPreview(main, rel, returnTo = null, kind = "image") {
   fileEscapeAction = back;
   main.innerHTML = "";
   main.append(
-    el("div", { class: "toolbar file-viewer-toolbar" },
-      el("h1", { class: "mono", style: "font-size:1rem" }, rel),
-      el("div", { class: "spacer" }),
-      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("arrow-left-linear"), "Back"),
-      el("a", { class: "btn", href: download, download: rel.split("/").pop() || "file" }, solarIcon("download-linear"), "Download")),
+    fileViewerHeader(rel, previewRequest.scope, back, returnTo, [
+      el("a", { class: "btn", href: download, download: rel.split("/").pop() || "file" }, solarIcon("download-linear"), "Download"),
+    ]),
     el("div", { class: `file-image-viewer file-media-viewer-${kind}` }, media, error));
 }
 
@@ -5990,14 +6004,13 @@ function openFileUnsupported(main, rel, returnTo = null) {
   main.fileOpenRequest = null;
   main.fileDirectoryRequest = null;
   const back = () => fileViewerBack(main, returnTo);
+  const downloadRequest = filePathEndpoint("/files/download", rel);
   fileEscapeAction = back;
   main.innerHTML = "";
   main.append(
-    el("div", { class: "toolbar file-viewer-toolbar" },
-      el("h1", { class: "mono", style: "font-size:1rem" }, rel),
-      el("div", { class: "spacer" }),
-      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: back }, solarIcon("arrow-left-linear"), "Back"),
-      el("a", { class: "btn", href: "/api" + filePathEndpoint("/files/download", rel).url, download: rel.split("/").pop() || "file" }, solarIcon("download-linear"), "Download")),
+    fileViewerHeader(rel, downloadRequest.scope, back, returnTo, [
+      el("a", { class: "btn", href: "/api" + downloadRequest.url, download: rel.split("/").pop() || "file" }, solarIcon("download-linear"), "Download"),
+    ]),
     el("div", { class: "file-image-viewer" },
       el("p", { class: "muted" }, "Preview not supported for this file type. Download it to open it on your device.")));
 }
@@ -6088,11 +6101,8 @@ async function openFileEditor(main, rel, returnTo = null) {
   };
   fileEscapeAction = leaveEditor;
   main.append(
-    el("div", { class: "toolbar file-viewer-toolbar" },
-      el("h1", { class: "mono", style: "font-size:1rem" }, rel),
+    fileViewerHeader(rel, fileRequest.scope, leaveEditor, returnTo, [
       fileRequest.scope.writable ? null : el("span", { class: "tag" }, "Read only"),
-      el("div", { class: "spacer" }),
-      el("button", { class: "btn ghost", title: returnTo ? "Back to Configuration" : "Back to files", onclick: leaveEditor }, solarIcon("arrow-left-linear"), "Back"),
       DEMO_MODE ? el("button", { class: "btn ghost", type: "button", title: "Download saved file", onclick: () => {
         const url = URL.createObjectURL(new Blob([baseline], { type: "text/plain;charset=utf-8" }));
         const link = el("a", { href: url, download: rel.split("/").pop() || "file" });
@@ -6108,7 +6118,8 @@ async function openFileEditor(main, rel, returnTo = null) {
           baseline = ta.value;
           toast("Saved (a .bonghos-backup copy of important files is kept)", "ok");
         } catch (e) { toast(e.message, "err"); }
-      } }, solarIcon("diskette-linear"), "Save") : null),
+      } }, solarIcon("diskette-linear"), "Save") : null,
+    ].filter(Boolean)),
     editor.element);
 }
 
