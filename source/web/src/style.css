@@ -2273,3 +2273,13 @@ input, select, textarea{ min-height: 40px}
   .page-filter-menu{ flex: 0 0 44px}
   .server-page-menu{ flex: 0 0 44px}
 }
+/* Mobile pagination: one row always — buttons share the width instead of
+   wrapping a single button onto a second line. */
+@media (max-width: 600px){
+  .pagination-row{ flex-wrap: nowrap; gap: 4px; width: 100%}
+  .pagination-row .pagination-button{
+    flex: 1 1 0; width: auto; min-width: 0; padding-inline: 2px;
+    font-size: 0.85rem;
+  }
+  .pagination-row .pagination-ellipsis{ flex-grow: 0.6}
+}
