@@ -7120,7 +7120,7 @@ async function pageConfiguration(main) {
     xmx.value = baseline.xmx;
     scriptSel.value = baseline.startupScript;
     javaSel.value = baseline.javaSelection;
-    Object.entries(propInputs).forEach(([key, input]) => { input.value = baseline.properties[key]; });
+    Object.entries(propInputs).forEach(([key, input]) => { input.value = baseline.properties[key]; if (key.startsWith("seed_")) input.dispatchEvent(new Event("change", { bubbles: true })); });
     for (const { key, kind, input } of hytaleControls) {
       if (kind === "checkbox") input.checked = baseline.hytaleSettings[key];
       else input.value = baseline.hytaleSettings[key];
@@ -7306,7 +7306,7 @@ async function pageConfiguration(main) {
         }))
       : null,
     hytale ? [
-      ...hytaleDocuments.map(({ path, network, fields, error }) => el("section", { class: "flow-section hytale-configuration-file" },
+      ...hytaleDocuments.map(({ path, network, fields, error }) => el("section", { class: "flow-section hytale-configuration-file config-group" },
         el("h3", {}, network ? "Network" : "Game settings"), el("p", { class: "muted mono" }, path),
         error ? el("p", { class: "notice" }, error) :
           el("div", { class: "server-properties-fields" }, fields.map(({ label, kind, input }) =>
@@ -7319,11 +7319,25 @@ async function pageConfiguration(main) {
       // Journey permissions only exist in Journey mode (difficulty 3).
       const journeyOnly = title === "Journey permissions";
       const section = el(advanced ? "details" : "section", {
-        class: "flow-section hytale-configuration-file terraria-section" +
+        class: "flow-section hytale-configuration-file terraria-section config-group" +
           (journeyOnly && propInputs.difficulty.value !== "3" ? " hidden" : ""),
       },
         el(advanced ? "summary" : "h3", {}, title),
-        el("div", { class: "server-properties-fields" }, keys.map((key) => propInputs[key].closest(".field-row"))));
+        title === "New worlds only" && d.terraria_world_exists
+          ? el("p", { class: "muted config-locked-note" }, "Locked — fixed when the world was created. Create a new world to change these.")
+          : null,
+        title === "Special seeds"
+          ? el("div", { class: "seed-chips" }, keys.map((key) => {
+              const input = propInputs[key];
+              input.classList.add("hidden");
+              const chip = el("button", { type: "button", class: "seed-chip", "aria-pressed": String(input.value === "1"),
+                onclick: () => { input.value = input.value === "1" ? "0" : "1"; input.dispatchEvent(new Event("change", { bubbles: true })); } },
+                terra.labels[key]);
+              const sync = () => chip.setAttribute("aria-pressed", String(input.value === "1"));
+              input.addEventListener("change", sync);
+              return el("span", {}, chip, input);
+            }))
+          : el("div", { class: "server-properties-fields" }, keys.map((key) => propInputs[key].closest(".field-row"))));
       if (journeyOnly) {
         propInputs.difficulty.addEventListener("change", () => {
           section.classList.toggle("hidden", propInputs.difficulty.value !== "3");
