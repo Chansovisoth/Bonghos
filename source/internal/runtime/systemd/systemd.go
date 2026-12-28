@@ -47,7 +47,15 @@ WorkingDirectory=%s
 ExecStart=:%s --home %s serve
 Restart=on-failure
 RestartSec=5s
+# Panel shutdown is bounded in code (~15s); without this systemd waits
+# its ~90s default before SIGKILL when a stop wedges.
+TimeoutStopSec=20s
 NoNewPrivileges=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
 
 [Install]
 WantedBy=default.target
@@ -87,6 +95,7 @@ func PlayitUnit(home, bin string) string {
 	return fmt.Sprintf(`[Unit]
 Description=Bonghos Managed Playit.gg Agent
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=exec
@@ -95,7 +104,10 @@ WorkingDirectory=%s
 ExecStart=:%s --home %s playit-agent
 Restart=always
 RestartSec=5s
+TimeoutStopSec=20s
 NoNewPrivileges=true
+PrivateTmp=true
+RestrictSUIDSGID=true
 `, unitArgument("BONGHOS_HOME="+home), strings.ReplaceAll(home, "%", "%%"), unitArgument(bin), unitArgument(home))
 }
 

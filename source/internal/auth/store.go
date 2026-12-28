@@ -514,8 +514,30 @@ func (s *Store) ValidateSession(token string) (*User, error) {
 	if err != nil || u.Disabled {
 		return nil, ErrInvalidCredentials
 	}
-	s.DB.Exec(`UPDATE sessions SET last_seen_at=? WHERE id=?`, now(), hash)
+	// Throttle the activity write: every authenticated request used to
+	// UPDATE the session row, serializing on the single SQLite
+	// connection. Refreshing at most once a minute (and always well
+	// inside the idle window) keeps idle expiry accurate enough.
+	if lastSeenRefreshDue(lastSeen, s.Idle, time.Now()) {
+		s.DB.Exec(`UPDATE sessions SET last_seen_at=? WHERE id=? AND last_seen_at=?`, now(), hash, lastSeen)
+	}
 	return u, nil
+}
+
+// lastSeenRefreshDue reports whether the stored activity timestamp is
+// old enough to rewrite. The interval is a minute, shortened to a
+// quarter of the idle window when that is smaller so a short idle
+// timeout can never expire a session that is actively in use.
+func lastSeenRefreshDue(lastSeen string, idle time.Duration, at time.Time) bool {
+	interval := time.Minute
+	if idle > 0 && idle/4 < interval {
+		interval = idle / 4
+	}
+	last, err := time.Parse(time.RFC3339, lastSeen)
+	if err != nil {
+		return true
+	}
+	return at.Sub(last) >= interval
 }
 
 // SessionRole checks a live connection's session without writing an activity

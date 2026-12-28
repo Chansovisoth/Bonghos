@@ -43,6 +43,16 @@ func writeFrame(w io.Writer, m *Message) error {
 	if err != nil {
 		return err
 	}
+	if len(data) > maxFrame && len(m.Line) > maxFrame/2 {
+		// One over-long console line must not drop the whole panel
+		// console connection; send it clipped instead.
+		clipped := *m
+		clipped.Line = m.Line[:maxFrame/2] + " …[truncated]"
+		data, err = json.Marshal(&clipped)
+		if err != nil {
+			return err
+		}
+	}
 	if len(data) > maxFrame {
 		return errors.New("frame too large")
 	}
@@ -51,6 +61,23 @@ func writeFrame(w io.Writer, m *Message) error {
 	copy(frame[4:], data)
 	_, err = w.Write(frame)
 	return err
+}
+
+// frameConn serializes frame writes on one connection. The command
+// goroutine (error/ok replies) and the live-line writer loop share the
+// socket; without a mutex their frames can interleave and corrupt the
+// stream, and the write deadline races with them.
+type frameConn struct {
+	conn net.Conn
+	mu   sync.Mutex
+}
+
+func (f *frameConn) write(m *Message) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_ = f.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	defer f.conn.SetWriteDeadline(time.Time{})
+	return writeFrame(f.conn, m)
 }
 
 // historyChunkBytes keeps each replayed history frame well inside maxFrame,
@@ -62,9 +89,9 @@ const historyChunkBytes = maxFrame / 2
 // single message meant the write failed and the client silently received no
 // backlog at all. An over-long individual line is truncated rather than
 // dropping its chunk, because slightly clipped output beats an empty console.
-func writeHistory(conn net.Conn, history []string) error {
+func writeHistory(conn *frameConn, history []string) error {
 	if len(history) == 0 {
-		return writeFrame(conn, &Message{Type: "history", Lines: nil})
+		return conn.write(&Message{Type: "history", Lines: nil})
 	}
 	chunk := make([]string, 0, 64)
 	size := 0
@@ -72,7 +99,7 @@ func writeHistory(conn net.Conn, history []string) error {
 		if len(chunk) == 0 {
 			return nil
 		}
-		err := writeFrame(conn, &Message{Type: "history", Lines: chunk, MoreHistory: more})
+		err := conn.write(&Message{Type: "history", Lines: chunk, MoreHistory: more})
 		chunk = chunk[:0]
 		size = 0
 		return err
@@ -198,13 +225,14 @@ func (s *Server) handle(conn net.Conn) {
 
 	history, lines, cancel := s.Sup.Subscribe()
 	defer cancel()
+	frames := &frameConn{conn: conn}
 
-	writeFrame(conn, &Message{Type: "status", State: string(s.Sup.State())})
+	frames.write(&Message{Type: "status", State: string(s.Sup.State())})
 
 	// History is replayed in chunks. A single frame is capped, and a modded
 	// server's boot output does not fit in one: sending it as one frame meant
 	// the write failed and the client silently received no backlog at all.
-	if err := writeHistory(conn, history); err != nil {
+	if err := writeHistory(frames, history); err != nil {
 		return
 	}
 
@@ -220,22 +248,22 @@ func (s *Server) handle(conn net.Conn) {
 			switch m.Type {
 			case "command":
 				if err := s.Sup.SendCommand(m.Command); err != nil {
-					writeFrame(conn, &Message{Type: "error", Error: err.Error()})
+					frames.write(&Message{Type: "error", Error: err.Error()})
 				}
 			case "internal_command":
 				// Bonghos bookkeeping (player polling). The supervisor only
 				// hides commands on its own closed list, so this cannot be
 				// used to run something invisibly.
 				if err := s.Sup.SendInternalCommand(m.Command); err != nil {
-					writeFrame(conn, &Message{Type: "error", Error: err.Error()})
+					frames.write(&Message{Type: "error", Error: err.Error()})
 				}
 			case "control":
 				// Fixed lifecycle verbs only — never a shell.
 				err := s.control(m.Command)
 				if err != nil {
-					writeFrame(conn, &Message{Type: "error", Error: err.Error()})
+					frames.write(&Message{Type: "error", Error: err.Error()})
 				} else {
-					writeFrame(conn, &Message{Type: "ok"})
+					frames.write(&Message{Type: "ok"})
 				}
 			}
 		}
@@ -250,8 +278,7 @@ func (s *Server) handle(conn net.Conn) {
 			if !ok {
 				return
 			}
-			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := writeFrame(conn, &Message{Type: "line", Line: line}); err != nil {
+			if err := frames.write(&Message{Type: "line", Line: line}); err != nil {
 				return // slow or dead client: disconnect without blocking the game server
 			}
 		}
@@ -264,6 +291,14 @@ func (s *Server) handle(conn net.Conn) {
 type Client struct {
 	Home string
 	conn net.Conn
+	// writeMu serializes frames if a caller sends from several goroutines.
+	writeMu sync.Mutex
+}
+
+func (c *Client) write(m *Message) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return writeFrame(c.conn, m)
 }
 
 // Dial connects and authenticates using the socket token.
@@ -317,17 +352,17 @@ func (c *Client) Read() (*Message, error) { return readFrame(c.conn) }
 // Send forwards a game console command.
 // Control sends a lifecycle verb (stop | restart | force-stop) to the supervisor.
 func (c *Client) Control(verb string) error {
-	return writeFrame(c.conn, &Message{Type: "control", Command: verb})
+	return c.write(&Message{Type: "control", Command: verb})
 }
 
 func (c *Client) Send(cmd string) error {
-	return writeFrame(c.conn, &Message{Type: "command", Command: cmd})
+	return c.write(&Message{Type: "command", Command: cmd})
 }
 
 // SendInternal issues a Bonghos bookkeeping command whose echo and reply are
 // kept out of the operator's console.
 func (c *Client) SendInternal(cmd string) error {
-	return writeFrame(c.conn, &Message{Type: "internal_command", Command: cmd})
+	return c.write(&Message{Type: "internal_command", Command: cmd})
 }
 
 // Interactive attaches stdin/stdout of the current terminal to the console.

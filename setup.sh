@@ -82,6 +82,41 @@ ask() { # ask "question" "default" -> echoes answer
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# version_lt A B: true when semver A is older than B. A prerelease is
+# older than its release (0.3.1-rc.3 < 0.3.1); build metadata is ignored.
+version_lt() {
+  local a="${1#v}" b="${2#v}" a_core a_pre b_core b_pre
+  a="${a%%+*}"; b="${b%%+*}"
+  a_core="${a%%-*}"; b_core="${b%%-*}"
+  if [ "$a" = "$a_core" ]; then a_pre=""; else a_pre="${a#*-}"; fi
+  if [ "$b" = "$b_core" ]; then b_pre=""; else b_pre="${b#*-}"; fi
+  local -a av bv ap bp
+  IFS=. read -r -a av <<< "$a_core"
+  IFS=. read -r -a bv <<< "$b_core"
+  local i x y
+  for i in 0 1 2; do
+    x="${av[i]:-0}"; y="${bv[i]:-0}"
+    if ((10#$x < 10#$y)); then return 0; fi
+    if ((10#$x > 10#$y)); then return 1; fi
+  done
+  if [ -z "$a_pre" ] && [ -n "$b_pre" ]; then return 1; fi
+  if [ -n "$a_pre" ] && [ -z "$b_pre" ]; then return 0; fi
+  if [ -z "$a_pre" ]; then return 1; fi
+  IFS=. read -r -a ap <<< "$a_pre"
+  IFS=. read -r -a bp <<< "$b_pre"
+  for ((i = 0; i < ${#ap[@]} && i < ${#bp[@]}; i++)); do
+    x="${ap[i]}"; y="${bp[i]}"
+    [ "$x" = "$y" ] && continue
+    if [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]]; then
+      if ((10#$x < 10#$y)); then return 0; else return 1; fi
+    fi
+    if [[ "$x" =~ ^[0-9]+$ ]]; then return 0; fi
+    if [[ "$y" =~ ^[0-9]+$ ]]; then return 1; fi
+    if [[ "$x" < "$y" ]]; then return 0; else return 1; fi
+  done
+  (( ${#ap[@]} < ${#bp[@]} ))
+}
+
 # ---------------------------------------------------------------------------
 # Option parsing (order-flexible)
 # ---------------------------------------------------------------------------
@@ -653,6 +688,17 @@ mode_update() {
     info "Building the source currently present here (no source retrieval)."
   fi
 
+  # Downgrade gate, after any pull so the candidate is final: installing
+  # an older release over a newer database is refused before building
+  # or stopping anything. Equal versions rebuild in place, as before.
+  if [[ "$installed_version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    if version_lt "$BONGHOS_VERSION" "$installed_version"; then
+      die "refusing to downgrade Bonghos $installed_version to $BONGHOS_VERSION; updates never downgrade"
+    fi
+  elif [ -n "$installed_version" ] && [ "$installed_version" != "unknown" ]; then
+    warn "Installed version '$installed_version' is not a release version; skipping the downgrade check."
+  fi
+
   check_dependencies
   check_disk "$BONGHOS_HOME"
 
@@ -770,34 +816,60 @@ mode_update() {
     exit 1
   fi
 
+  # Restore prior running state. A service that was running before the
+  # update and does not come back is an update failure, not a warning
+  # under an "Updated" banner: collect failures and exit non-zero so
+  # callers (bonghos update, scripts) see it. Everything is still
+  # attempted, and the new binary stays installed for diagnosis.
+  local -a restart_failures=()
   if [ "${SYSTEMD_OK:-0}" = "1" ]; then
-    "$BIN_PATH" --home "$BONGHOS_HOME" service repair || warn "service repair reported a problem"
+    "$BIN_PATH" --home "$BONGHOS_HOME" service repair || restart_failures+=("service repair reported a problem")
   fi
 
-  # Restore prior running state.
   flock -u 9
   install_command_launcher || warn "Could not update the bonghos shortcut."
   if [ "$cp_was_active" = "1" ]; then
     info "Starting the control plane ..."
-    systemctl --user start bonghos.service || warn "could not start bonghos.service"
+    if ! systemctl --user start bonghos.service; then
+      restart_failures+=("could not start bonghos.service")
+    else
+      # systemctl start returns once exec'd; confirm the panel stays up
+      # instead of crash-looping on the new binary.
+      local attempt
+      for attempt in 1 2 3 4 5; do
+        systemctl --user is-active --quiet bonghos.service || break
+        sleep 1
+      done
+      systemctl --user is-active --quiet bonghos.service || restart_failures+=("bonghos.service did not stay running after the update")
+    fi
   fi
   if [ "$mc_was_active" = "1" ]; then
     info "Restarting the legacy server through the new supervisor ..."
     if [[ "$legacy_id" =~ ^[1-9][0-9]*$ ]]; then
-      "$BIN_PATH" --home "$BONGHOS_HOME" server start --server "$legacy_id" || warn "could not restart server $legacy_id"
+      "$BIN_PATH" --home "$BONGHOS_HOME" server start --server "$legacy_id" || restart_failures+=("could not restart server $legacy_id")
     else
-      warn "The legacy supervisor had no recorded server ID."
+      restart_failures+=("the legacy supervisor had no recorded server ID and was not restarted")
     fi
   fi
 
   for unit in "${running_units[@]}"; do
     sid="${unit#bonghos-server@}"
     sid="${sid%.service}"
-    "$BIN_PATH" --home "$BONGHOS_HOME" server start --server "$sid" || \
-      systemctl --user is-active --quiet "$unit" || warn "could not restart server $sid"
+    if ! "$BIN_PATH" --home "$BONGHOS_HOME" server start --server "$sid" && \
+       ! systemctl --user is-active --quiet "$unit"; then
+      restart_failures+=("could not restart server $sid")
+    fi
   done
 
   remember_checkout
+  if [ "${#restart_failures[@]}" -gt 0 ]; then
+    err "Bonghos $BONGHOS_VERSION is installed, but restoring services failed:"
+    local failure
+    for failure in "${restart_failures[@]}"; do err "  - $failure"; done
+    err "Safety copies kept at: $safety"
+    err "Check: systemctl --user status bonghos.service"
+    return 1
+  fi
   ok "Updated to $("$BIN_PATH" version | awk '{print $2}')"
   say ""
   say "Safety copies (remove when you are satisfied): $safety"

@@ -8,13 +8,14 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/config"
 )
 
-func TestUpdateCheckOwnerOnlyAndChannelPersists(t *testing.T) {
+func TestUpdateCheckOwnerOnlyAndChannelNotPersisted(t *testing.T) {
 	env := newTestEnv(t)
 	ownerSecret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
 	adminSecret := env.createUser("admin", "correct horse battery", authorization.RoleAdmin)
 
-	oldFetch, oldVersion := fetchUpdateReleases, Version
-	defer func() { fetchUpdateReleases, Version = oldFetch, oldVersion }()
+	oldFetch, oldVersion, oldAsset := fetchUpdateReleases, Version, checkUpdateAsset
+	defer func() { fetchUpdateReleases, Version, checkUpdateAsset = oldFetch, oldVersion, oldAsset }()
+	checkUpdateAsset = func(context.Context, string, string) (bool, error) { return true, nil }
 	Version = "0.3.0"
 	fetchUpdateReleases = func(context.Context) ([]updateRelease, error) {
 		return []updateRelease{
@@ -54,19 +55,21 @@ func TestUpdateCheckOwnerOnlyAndChannelPersists(t *testing.T) {
 	if err != nil || cfg.UpdateChannel == "prerelease" {
 		t.Fatalf("check persisted channel: %+v %v", cfg, err)
 	}
-	// Only a confirmed update switches the stored channel.
+	// Confirming in the panel must not switch the stored channel either:
+	// the host command may never run. The CLI records the switch after
+	// a successful update; saved_channel stays on the old channel.
 	var confirmed struct {
 		UpdateCommand string `json:"update_command"`
 		SavedChannel  string `json:"saved_channel"`
 	}
 	if status, body := owner.do("POST", "/api/system/update/check",
 		map[string]any{"channel": "prerelease", "confirm": true}, &confirmed); status != 200 ||
-		confirmed.UpdateCommand != "bonghos update --prerelease" || confirmed.SavedChannel != "prerelease" {
+		confirmed.UpdateCommand != "bonghos update --prerelease" || confirmed.SavedChannel != "stable" {
 		t.Fatalf("confirm = %d %+v %s", status, confirmed, body)
 	}
 	cfg, err = config.Load(env.app.Home)
-	if err != nil || cfg.UpdateChannel != "prerelease" {
-		t.Fatalf("channel not persisted on confirm: %+v %v", cfg, err)
+	if err != nil || cfg.UpdateChannel == "prerelease" {
+		t.Fatalf("channel persisted on confirm: %+v %v", cfg, err)
 	}
 	if status, _ := owner.do("POST", "/api/system/update/check", map[string]string{"channel": "nightly"}, nil); status != 400 {
 		t.Fatalf("bad channel = %d, want 400", status)
@@ -85,5 +88,28 @@ func TestSelectWebUpdateStableExcludesSemverPrerelease(t *testing.T) {
 	got, ok := selectWebUpdate(list, "v0.3.0", "stable")
 	if !ok || got.Tag != "v0.3.1" {
 		t.Fatalf("stable = %+v %v", got, ok)
+	}
+}
+
+func TestSelectWebUpdateWithAssetSkipsMissingPlatformAsset(t *testing.T) {
+	oldAsset := checkUpdateAsset
+	defer func() { checkUpdateAsset = oldAsset }()
+	// Newest release has no asset for this platform (e.g. Linux-only
+	// stable offered to a Windows panel); the older one does.
+	checkUpdateAsset = func(_ context.Context, tag, name string) (bool, error) {
+		if name != "Bonghos-"+tag+"-windows-amd64.zip" {
+			t.Errorf("asset name = %q for %s", name, tag)
+		}
+		return tag == "v0.3.1", nil
+	}
+	list := []updateRelease{{Tag: "v0.3.2"}, {Tag: "v0.3.1"}}
+	asset := func(tag string) string { return "Bonghos-" + tag + "-windows-amd64.zip" }
+	got, ok, err := selectWebUpdateWithAsset(context.Background(), list, "v0.3.0", "stable", asset)
+	if err != nil || !ok || got.Tag != "v0.3.1" {
+		t.Fatalf("asset select = %+v %v %v", got, ok, err)
+	}
+	checkUpdateAsset = func(context.Context, string, string) (bool, error) { return false, nil }
+	if _, ok, err = selectWebUpdateWithAsset(context.Background(), list, "v0.3.0", "stable", asset); err != nil || ok {
+		t.Fatalf("no-asset select = %v %v", ok, err)
 	}
 }

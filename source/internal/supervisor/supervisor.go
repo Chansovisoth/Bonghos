@@ -471,6 +471,70 @@ func startConsole(cmd *exec.Cmd, pipes bool) (*os.File, *os.File, error) {
 	return startTerminal(cmd)
 }
 
+// maxRawConsoleLine bounds how much of one console line is kept. Output
+// beyond it is drained and discarded up to the newline: a bufio.Scanner
+// with a size cap instead stops reading entirely on an over-long line,
+// nobody drains the pipe/PTY after that, and the game blocks on its next
+// write while the panel still reports it running. 64 KiB is far above
+// what SanitizeLine keeps (4000 runes), so nothing visible is lost.
+const maxRawConsoleLine = 64 * 1024
+
+// readConsoleLine reads one line, keeping at most maxRawConsoleLine bytes
+// and discarding the rest of an over-long line so the stream keeps
+// draining. A carriage return restarts the kept text, matching what a
+// terminal (and SanitizeLine) would show for progress redraws. ok is
+// false only when no more data remains.
+func readConsoleLine(r *bufio.Reader) (line string, ok bool) {
+	var buf []byte
+	truncated := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if n := len(chunk); n > 0 && chunk[n-1] == '\n' {
+			chunk = chunk[:n-1]
+			if n := len(chunk); n > 0 && chunk[n-1] == '\r' {
+				chunk = chunk[:n-1]
+			}
+		}
+		if i := lastIndexByte(chunk, '\r'); i >= 0 {
+			buf = buf[:0]
+			truncated = false
+			chunk = chunk[i+1:]
+		}
+		if room := maxRawConsoleLine - len(buf); len(chunk) > room {
+			buf = append(buf, chunk[:room]...)
+			truncated = true
+		} else {
+			buf = append(buf, chunk...)
+		}
+		switch err {
+		case nil: // newline consumed
+			if truncated {
+				buf = append(buf, " …[truncated]"...)
+			}
+			return string(buf), true
+		case bufio.ErrBufferFull:
+			continue
+		default: // EOF or read error: emit any partial line, then stop
+			if len(buf) == 0 && !truncated {
+				return "", false
+			}
+			if truncated {
+				buf = append(buf, " …[truncated]"...)
+			}
+			return string(buf), true
+		}
+	}
+}
+
+func lastIndexByte(b []byte, c byte) int {
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] == c {
+			return i
+		}
+	}
+	return -1
+}
+
 // readConsole streams server output to subscribers, history and log files.
 func (s *Supervisor) readConsole(tty *os.File) {
 	logPath := filepath.Join(s.cfg.ServerDir, "logs", "bonghos-console.log")
@@ -479,11 +543,13 @@ func (s *Supervisor) readConsole(tty *os.File) {
 	if logFile != nil {
 		defer logFile.Close()
 	}
-	sc := bufio.NewScanner(tty)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	reader := bufio.NewReaderSize(tty, 32*1024)
 	var lastProgress time.Time
-	for sc.Scan() {
-		raw := sc.Text()
+	for {
+		raw, ok := readConsoleLine(reader)
+		if !ok {
+			return
+		}
 		// World generation emits tens of thousands of incremental updates.
 		if s.cfg.Profile.ID == game.Terraria && game.IsTerrariaProgress(raw) {
 			if time.Since(lastProgress) < 250*time.Millisecond {
@@ -695,16 +761,12 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 		return -1, ""
 	}
 	err := cmd.Wait()
-	s.closeJob()
+	if s.closeJob != nil {
+		s.closeJob()
+	}
 	if s.configPath != "" {
 		os.Remove(s.configPath)
 		s.configPath = ""
-	}
-	if tty != nil {
-		tty.Close()
-	}
-	if readerDone != nil {
-		<-readerDone
 	}
 	s.mu.Lock()
 	pgid := s.pgid
@@ -715,8 +777,34 @@ func (s *Supervisor) wait(ctx context.Context) (int, string) {
 	s.endpoints = nil
 	s.mu.Unlock()
 
+	// Give the reader a short grace period to drain final output, then
+	// kill the group before waiting for console EOF in earnest. The
+	// wrapper can exit while a same-group child keeps the inherited
+	// stdout open; waiting for the reader first then hangs forever with
+	// the kill unreachable (all Windows pipe mode, Terraria on Linux).
+	// The bounded final wait also covers a child that escaped the
+	// group/job yet still holds the pipe: the reader goroutine may
+	// outlive this run, but wait must not.
+	drained := readerDone == nil
+	if !drained {
+		select {
+		case <-readerDone:
+			drained = true
+		case <-time.After(750 * time.Millisecond):
+		}
+	}
 	if pgid > 0 {
 		_ = signalGroup(pgid, syscall.SIGKILL)
+	}
+	if tty != nil {
+		tty.Close()
+	}
+	if !drained {
+		select {
+		case <-readerDone:
+		case <-time.After(5 * time.Second):
+			s.broadcast("[bonghos] console output did not close after the server exited; continuing")
+		}
 	}
 
 	if err == nil {

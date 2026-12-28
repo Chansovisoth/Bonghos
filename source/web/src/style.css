@@ -32,7 +32,7 @@
   --border-strong: oklch(48% 0.02 63);
   --text: oklch(94% 0.01 80);
   --muted: oklch(70% 0.018 76);
-  --faint: oklch(55% 0.018 76);
+  --faint: oklch(65% 0.018 76);
   --accent: oklch(80% 0.15 82);
   --accent-strong: oklch(69% 0.17 65);
   --accent-ink: oklch(16% 0.018 63);
@@ -58,8 +58,11 @@
   --danger: oklch(63% 0.16 29);
   --info: oklch(67% 0.08 240);
   --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
-  --shadow: 0 18px 45px rgba(0, 0, 0, 0.32);
-  --radius: 0;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --radius: 6px;
+  --radius-sm: 4px;
+  --radius-lg: 10px;
   --page-title-size: clamp(2rem, 3vw, 3.2rem);
 
 
@@ -86,7 +89,7 @@
   --border-strong: oklch(57% 0.018 75);
   --text: oklch(18% 0.012 70);
   --muted: oklch(42% 0.018 70);
-  --faint: oklch(54% 0.014 70);
+  --faint: oklch(47% 0.014 70);
   --accent: oklch(54% 0.14 65);
   --accent-strong: oklch(47% 0.15 55);
   --accent-ink: oklch(98% 0.005 75);
@@ -111,7 +114,8 @@
   --warn: oklch(50% 0.15 58);
   --danger: oklch(48% 0.15 28);
   --info: oklch(48% 0.09 240);
-  --shadow: 0 18px 45px rgba(40, 28, 14, 0.13);
+  --shadow: 0 12px 32px rgba(40, 28, 14, 0.13);
+  --shadow-sm: 0 1px 2px rgba(40, 28, 14, 0.08);
 }
 
 *{ box-sizing: border-box; -webkit-tap-highlight-color: transparent}
@@ -2045,3 +2049,147 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .pagination-button{min-width:36px;padding:var(--space-2);font-variant-numeric:tabular-nums}
 .pagination-button .icon{width:16px;height:16px}
 .pagination-ellipsis:disabled{opacity:1;color:var(--muted);cursor:default}
+
+/* UI overhaul (audit 28/12/2026): restrained shadcn-style polish on top of
+   the existing Bonghos branding — soft radius, subtle card shadow, calmer
+   table headers, consistent focus rings — plus keyboard/touch fixes.
+   Square pixel elements (checkboxes, status badges, game cards) stay square. */
+.skip-link{
+  position: fixed; top: var(--space-3); left: var(--space-3); z-index: 300;
+  padding: var(--space-2) var(--space-4); border: 1px solid var(--accent);
+  border-radius: var(--radius); background: var(--surface-2); color: var(--text);
+  font-weight: 750; transform: translateY(-300%);
+}
+.skip-link:focus-visible{ transform: none; box-shadow: var(--focus); outline: none}
+main:focus{ outline: none}
+
+.btn{ min-height: 38px; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease}
+.btn.small{ min-height: 32px}
+input, select, textarea{ min-height: 40px}
+.page-search{ min-height: 38px}
+.nav-item{ min-height: 38px; border-radius: var(--radius); text-decoration: none}
+.nav-item:hover, .nav-item:focus-visible{ color: var(--text)}
+.card, .panel, .login-card, .modal, .server-record-card, .table-wrap,
+.file-list, .console-shell, .editor-surface, .file-image-viewer,
+.archive-preview, .file-destination-list, .operation-card{
+  border-radius: var(--radius-lg);
+}
+.card, .panel, .server-record-card, .table-wrap, .file-list{ box-shadow: var(--shadow-sm)}
+.action-menu, .path-suggestions, .toast, .file-selection-bar,
+.notice, .alert, .empty, .dropzone, .global-ops-button{ border-radius: var(--radius)}
+.action-menu-item{ border-radius: var(--radius-sm)}
+.table-wrap th, .file-list th, .server-record-card th{
+  background: color-mix(in oklch, var(--surface-2) 55%, var(--surface));
+}
+:is(summary, .breadcrumb-item, .breadcrumb-copy, .file-open-button,
+  .global-ops-button, .auth-code-switch):focus-visible{
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+
+/* Breadcrumbs and file rows are real buttons (keyboard-openable). */
+.breadcrumb-item, .breadcrumb-copy{
+  min-height: 32px; padding: var(--space-1) var(--space-2);
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--accent);
+  font-family: var(--font-mono); font-size: inherit; cursor: pointer;
+}
+.breadcrumb-item:hover, .breadcrumb-copy:hover{
+  border-color: var(--border); background: var(--surface-2); color: var(--accent-strong);
+}
+.breadcrumb .breadcrumb-separator{ color: var(--faint); cursor: default}
+.breadcrumb .breadcrumb-copy{ display: inline-grid; place-items: center; width: 32px; padding: 0}
+.file-open-button{
+  display: flex; align-items: center; width: 100%; min-height: 44px;
+  padding: 0; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.file-open-button:hover .file-name{ color: var(--accent); text-decoration: underline; text-underline-offset: 3px}
+.file-open-button:focus-visible{ outline-offset: -2px}
+
+/* Operations tray outside the Servers page. */
+#global-ops-host{
+  position: fixed; right: var(--space-5);
+  bottom: max(var(--space-5), env(safe-area-inset-bottom)); z-index: 45;
+  width: min(380px, calc(100vw - (2 * var(--space-4))));
+}
+#global-ops-host[hidden]{ display: none}
+.global-ops-button{
+  display: flex; align-items: center; gap: var(--space-3); width: 100%;
+  min-height: 52px; padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong); border-left: 3px solid var(--accent);
+  background: var(--surface-2); color: var(--text); box-shadow: var(--shadow);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.global-ops-button:hover{ border-color: var(--accent); background: var(--surface-3)}
+.global-ops-copy{ flex: 1; min-width: 0; display: grid; gap: 1px}
+.global-ops-copy strong{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.86rem}
+.global-ops-copy small{ color: var(--muted); font-size: 0.74rem; font-weight: 700}
+/* Keep clear of the Configuration save bar and the Files selection bar. */
+#global-ops-host[data-page="configuration"],
+#global-ops-host[data-page="files"]{ bottom: calc(84px + env(safe-area-inset-bottom)) }
+@media (max-width: 820px){
+  #global-ops-host{ left: var(--space-4); right: var(--space-4); width: auto;
+    bottom: calc(76px + env(safe-area-inset-bottom)); }
+}
+
+/* Closed mobile sidebar: invisible as well as off-canvas (JS also inerts it). */
+@media (max-width: 980px){
+  .sidebar{ visibility: hidden; transition: transform 180ms ease, visibility 0s linear 180ms}
+  .app.sidebar-open .sidebar, .app.sidebar-dragging .sidebar{
+    visibility: visible; transition: transform 180ms ease, visibility 0s;
+  }
+}
+
+/* Touch: 44px key targets and 16px inputs (no iOS focus zoom). */
+@media (pointer: coarse){
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  select, textarea{ font-size: 16px; min-height: 44px}
+  .editor-surface, .editor-surface .editor, .editor-highlight,
+  .editor-gutter, .editor-line-measure{ font-size: 16px}
+  .btn, .btn.small{ min-height: 44px}
+  .nav-item, .action-menu-item, .file-destination-row,
+  .copy-value, .auth-code-switch{ min-height: 44px}
+  .action-menu-trigger, .server-card-quick-action,
+  .server-card-actions .action-menu-trigger, .file-desktop-download,
+  .overview-console-button, .console-overview-button,
+  .overview-configuration-button, .overview-lifecycle-menu .action-menu-trigger,
+  .operation-controls > .icon-button, .console-wrap-control,
+  .file-editor-wrap-control, .file-selection-close, .pagination-button{
+    width: 44px; min-width: 44px; height: 44px; min-height: 44px; flex-basis: 44px;
+  }
+  .page-filter-menu{ width: 44px; flex-basis: 44px}
+  .file-create-menu .action-menu-trigger,
+  .server-page-menu .action-menu-trigger{ width: 44px; min-height: 44px}
+  .breadcrumb-item, .breadcrumb-copy{ min-height: 44px; min-width: 44px}
+  .modal-close{ flex-basis: 44px; width: 44px; height: 44px}
+  .toast-notification{ grid-template-columns: 18px minmax(0, 1fr) 44px}
+  .toast-controls, .toast-close{ width: 44px; height: 44px}
+  .check-row{ min-height: 44px}
+  .check-row input[type="checkbox"], .file-selection-checkbox, .server-selection-input{
+    width: 24px; height: 24px; min-height: 24px; flex-basis: 24px;
+  }
+  .backup-action-grid{ grid-template-columns: 88px 120px 104px 44px 44px}
+  .schedule-action-grid{ grid-template-columns: 104px 120px 44px 44px}
+  .demo-role-control select{ min-height: 44px; height: 44px}
+  .sidebar-foot-actions #logout-btn{ height: 44px; min-height: 44px}
+  .theme-toggle{ width: 44px; height: 44px; min-height: 44px; flex-basis: 44px}
+  .page-search{ min-height: 44px}
+}
+@media (pointer: coarse) and (max-width: 980px){
+  .app{ padding-top: 64px}
+  .mobile-topbar{ height: 64px}
+  .mobile-topbar .icon-button{ width: 44px; min-height: 44px}
+  .mobile-theme-toggle{ height: 44px; flex-basis: 44px}
+  .sidebar, .sidebar-scrim, .sidebar-edge{ top: 64px}
+  .operation-card{ scroll-margin-top: calc(64px + var(--space-3))}
+  .nav-item{ min-height: 44px}
+}
+@media (pointer: coarse) and (max-width: 820px){
+  .console-toolbar > .console-icon-control,
+  .mobile-icon-only{
+    width: 44px; min-width: 44px; min-height: 44px;
+    flex: 0 0 44px !important;
+  }
+  .page-filter-menu{ flex: 0 0 44px}
+  .server-page-menu{ flex: 0 0 44px}
+}

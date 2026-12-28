@@ -206,6 +206,7 @@ function lifecycleLoadingIcon(onCycleEnd = null) {
 }
 
 function decorateButton(button) {
+  if (button.matches(".file-open-button, .breadcrumb-item, .breadcrumb-copy, .global-ops-button")) return;
   if (button.querySelector(":scope > .icon")) return;
   const name = buttonIconName(button.textContent.trim());
   if (name) button.prepend(solarIcon(name));
@@ -596,6 +597,92 @@ function confirmModal(title, message, confirmLabel, onConfirm, danger = true, ic
       catch (error) { toast(error.message, "err"); }
     }, icon],
   ]);
+}
+
+// Unsaved-changes guard: Configuration and the file editor register a dirty
+// check while they are on screen. Navigation (see navigate) and page unload
+// ask before discarding. The check must return false once its controls are
+// disconnected, so a stale registration can never block later navigation.
+let unsavedChangesGuard = null;
+function setUnsavedChangesGuard(isDirty, label) {
+  unsavedChangesGuard = { isDirty, label };
+  return unsavedChangesGuard;
+}
+function clearUnsavedChangesGuard(guard = null) {
+  if (!guard || unsavedChangesGuard === guard) unsavedChangesGuard = null;
+}
+function unsavedChangesLabel() {
+  if (!unsavedChangesGuard) return "";
+  try { return unsavedChangesGuard.isDirty() ? unsavedChangesGuard.label : ""; }
+  catch { return ""; }
+}
+function confirmDiscardUnsavedChanges(onDiscard, onCancel = null) {
+  const label = unsavedChangesLabel();
+  if (!label) return false;
+  let settled = false;
+  modal("Discard unsaved changes", [
+    el("p", {}, `Discard unsaved changes to ${label}?`),
+  ], [
+    ["Cancel", "ghost", (close) => { settled = true; close(); onCancel?.(); }],
+    ["Discard", "danger", (close) => {
+      settled = true;
+      close();
+      clearUnsavedChangesGuard();
+      onDiscard();
+    }],
+  ], () => { if (!settled) onCancel?.(); });
+  return true;
+}
+window.addEventListener("beforeunload", (event) => {
+  if (!unsavedChangesLabel()) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+
+// Operations tray: queued/running operations stay visible outside the
+// Servers page (where the full operation cards live) as a compact bar that
+// links back to Servers. Fed by the same operation events as the cards.
+const activeOperations = new Map();
+function operationStageLabel(op) {
+  const labels = { queued: "Queued", receiving_upload: "Receiving files", staged: "Ready to apply" };
+  const stage = String(op?.stage || "running");
+  return labels[stage] || stage.replace(/[-_]/g, " ").replace(/^./, (char) => char.toUpperCase());
+}
+function trackActiveOperation(op) {
+  if (!op?.id) return;
+  if (["completed", "failed", "cancelled", "update_review"].includes(op.stage)) {
+    activeOperations.delete(op.id);
+  } else {
+    activeOperations.set(op.id, { ...activeOperations.get(op.id), ...op });
+  }
+  renderGlobalOpsTray();
+}
+function renderGlobalOpsTray() {
+  const host = $("#global-ops-host");
+  if (!host) return;
+  const ops = [...activeOperations.values()];
+  const show = !!S.me && ops.length > 0 && S.page !== "servers";
+  host.dataset.page = S.page || "";
+  host.hidden = !show;
+  if (!show) { host.replaceChildren(); return; }
+  const first = ops[0];
+  const server = first.instance_id ? S.servers.find((entry) => entry.id === first.instance_id) : null;
+  const name = first.display_name || server?.display_name || first.detail?.display_name
+    || String(first.kind || "Operation").replace(/[-_]/g, " ");
+  const queued = ops.filter((op) => op.stage === "queued").length;
+  const title = ops.length === 1
+    ? `${operationStageLabel(first)}: ${name}`
+    : `${ops.length} operations${queued ? ` · ${queued} queued` : ""} · ${name}`;
+  host.replaceChildren(el("button", {
+    class: "global-ops-button", type: "button",
+    "aria-label": `View operations on Servers. ${title}`,
+    onclick: () => navigate("servers"),
+  },
+    el("span", { class: "operation-spinner", "aria-hidden": "true" }),
+    el("span", { class: "global-ops-copy" },
+      el("strong", {}, title),
+      el("small", {}, "View on Servers")),
+    solarIcon("alt-arrow-right-linear")));
 }
 
 
@@ -2502,9 +2589,19 @@ sidebarToggle.append(solarIcon("hamburger-menu-linear"));
 
 function setSidebarOpen(open) {
   const app = $("#app-view");
+  const sidebar = $("#app-sidebar");
   const next = !!open && mobileNavQuery.matches;
+  // A closed mobile sidebar is off-canvas: keep it out of the tab order and
+  // the accessibility tree, not just translated off screen.
+  const closedOnMobile = mobileNavQuery.matches && !next;
+  if (closedOnMobile && sidebar.contains(document.activeElement)) {
+    sidebarToggle.focus({ preventScroll: true });
+  }
   app.classList.toggle("sidebar-open", next);
   document.body.classList.toggle("mobile-nav-open", next);
+  sidebar.inert = closedOnMobile;
+  if (closedOnMobile) sidebar.setAttribute("aria-hidden", "true");
+  else sidebar.removeAttribute("aria-hidden");
   sidebarToggle.setAttribute("aria-expanded", String(next));
   sidebarToggle.setAttribute("aria-label", next ? "Close navigation" : "Open navigation");
 }
@@ -2658,7 +2755,17 @@ function resetLoginTurnstile() {
 sidebarToggle.addEventListener("click", () =>
   setSidebarOpen(!$("#app-view").classList.contains("sidebar-open")));
 $("#sidebar-scrim").addEventListener("click", closeMobileSidebar);
-mobileNavQuery.addEventListener("change", (event) => { if (!event.matches) setSidebarOpen(false); });
+mobileNavQuery.addEventListener("change", () =>
+  setSidebarOpen($("#app-view").classList.contains("sidebar-open")));
+setSidebarOpen(false);
+// The hash is the router, so the skip link focuses main directly instead of
+// navigating to #main.
+$("#skip-link")?.addEventListener("click", (event) => {
+  event.preventDefault();
+  const main = $("#main");
+  main.focus({ preventScroll: true });
+  main.scrollIntoView({ block: "start" });
+});
 
 // Mobile sidebar drag: pull from the left edge to open, swipe the open
 // sidebar (or scrim) left to close. The sidebar follows the finger and
@@ -2769,6 +2876,9 @@ document.addEventListener("click", (event) => {
 
 function showLogin() {
   clearHytaleDeviceFlow();
+  clearUnsavedChangesGuard();
+  activeOperations.clear();
+  document.title = "Sign in · Bonghos";
   setSidebarOpen(false);
   stopPerformanceInternetPolling();
   cancelPerformanceSpeedTest();
@@ -2997,6 +3107,9 @@ function enterApp() {
   syncCurrentUserUI();
   buildNav();
   connectWS();
+  api("/operations?active=true").then((ops) => {
+    for (const op of ops || []) trackActiveOperation(op);
+  }).catch(() => {});
   refreshServers().then(navigateFromHash);
 }
 
@@ -3057,10 +3170,17 @@ function buildNav() {
       }
       navigate(page.id);
     };
-    nav.append(el("div", { class: "nav-item", "data-page": page.id, tabindex: disabled ? null : "0",
-      "aria-disabled": disabled ? "true" : null, onclick: disabled ? null : openPage, onkeydown: disabled ? null : (e) => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPage(); }
-    } }, el("span", { class: "nav-icon", "aria-hidden": "true" }, solarIcon(page.icon)), label));
+    nav.append(el(disabled ? "div" : "a", {
+      class: "nav-item" + (S.page === page.id ? " active" : ""),
+      "data-page": page.id,
+      href: disabled ? null : `#${page.id}`,
+      "aria-current": S.page === page.id ? "page" : null,
+      "aria-disabled": disabled ? "true" : null,
+      onclick: disabled ? null : (e) => { e.preventDefault(); openPage(); },
+      onkeydown: disabled ? null : (e) => {
+        if (e.key === " ") { e.preventDefault(); openPage(); }
+      },
+    }, el("span", { class: "nav-icon", "aria-hidden": "true" }, solarIcon(page.icon)), label));
   }
   syncManageServerHint();
 }
@@ -3188,6 +3308,23 @@ function openServerOverview(server) {
 
 function navigate(page, opts = {}) {
   let next = pageAllowed(page) ? page : defaultPage();
+  if (!opts.skipUnsavedGuard && unsavedChangesLabel()) {
+    // A hash restore for the page already on screen is not a departure.
+    if (next === S.page && opts.replaceHash) return;
+    const restoreHash = () => {
+      S.pendingFileOpen = null;
+      if (location.hash !== `#${S.page}`) {
+        const url = new URL(location.href);
+        url.hash = S.page;
+        history.replaceState(history.state, "", url);
+      }
+    };
+    if (confirmDiscardUnsavedChanges(
+      () => navigate(page, { ...opts, skipUnsavedGuard: true }), restoreHash)) {
+      setSidebarOpen(false);
+      return;
+    }
+  }
   const previousPage = S.page;
   const requiresServer = pageRequiresServer(PAGES.find((entry) => entry.id === next));
   const needsServer = requiresServer && (!S.selectedServerId || (opts.serverId && opts.fromServers));
@@ -3213,8 +3350,14 @@ function navigate(page, opts = {}) {
   setSidebarOpen(false);
   syncHash(next, !!opts.replaceHash);
   syncPageSubscription(next);
-  document.querySelectorAll(".nav-item").forEach((n) =>
-    n.classList.toggle("active", n.dataset.page === next));
+  document.querySelectorAll(".nav-item").forEach((n) => {
+    const active = n.dataset.page === next;
+    n.classList.toggle("active", active);
+    if (active) n.setAttribute("aria-current", "page");
+    else n.removeAttribute("aria-current");
+  });
+  document.title = `${PAGES.find((entry) => entry.id === next)?.label || "Bonghos"} · Bonghos`;
+  renderGlobalOpsTray();
   if (previousPage === "overview" && next === "overview") {
     renderPage();
     return;
@@ -4381,7 +4524,11 @@ async function pageConsole(main) {
           try { await navigator.clipboard.writeText(S.consoleLines.join("\n")); toast("Console buffer copied", "ok", "copy-linear"); }
           catch { toast("Copy failed in this browser", "err", "copy-linear"); }
         } }, "Copy"),
-        el("button", { class: "btn ghost console-clear-control", onclick: () => { S.consoleHistoryRequest++; box.innerHTML = ""; S.consoleLines = []; updateConsoleJump(box); } }, "Clear"),
+        el("button", { class: "btn ghost console-clear-control", onclick: () => {
+          const clearConsole = () => { S.consoleHistoryRequest++; box.innerHTML = ""; S.consoleLines = []; updateConsoleJump(box); };
+          if (!S.consoleLines.length) { clearConsole(); return; }
+          confirmModal("Clear console", "Clear the console lines shown here? The server log itself is not changed.", "Clear", async () => clearConsole());
+        } }, "Clear"),
         el("span", { class: "console-wrap-desktop-group" },
           el("span", { class: "console-wrap-desktop-label" }, "Wrap text"),
           desktopWrapButton)),
@@ -5288,26 +5435,22 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
   let suppressSelectionClick = false;
   let selectionAutoScrollFrame = 0;
   const renderedFileRows = new Map();
-  const crumbs = el("div", { class: "breadcrumb" },
-    el("span", { onclick: () => pageFiles(main, "", fileBrowseRoot) },
+  const crumbs = el("div", { class: "breadcrumb", "aria-label": "Current folder" },
+    el("button", { class: "breadcrumb-item", type: "button", onclick: () => pageFiles(main, "", fileBrowseRoot) },
       fileBrowseRoot === "servers" ? "servers" : projectFolderName(currentFileProject())));
   let acc = "";
   for (const part of path.split("/").filter(Boolean)) {
     acc += (acc ? "/" : "") + part;
     const p = acc;
-    crumbs.append(" / ", el("span", { onclick: () => pageFiles(main, p, fileBrowseRoot) }, part));
+    crumbs.append(el("span", { class: "breadcrumb-separator", "aria-hidden": "true" }, "/"),
+      el("button", { class: "breadcrumb-item", type: "button", onclick: () => pageFiles(main, p, fileBrowseRoot) }, part));
   }
   let breadcrumbPath = [fileBrowseRoot === "servers" ? "servers" : projectFolderName(currentFileProject()), path].filter(Boolean).join("/");
   const copyBreadcrumb = () => copyText(breadcrumbPath, "Path copied");
-  const breadcrumbCopy = el("span", {
-    class: "breadcrumb-copy", role: "button", tabindex: "0",
+  const breadcrumbCopy = el("button", {
+    class: "breadcrumb-copy", type: "button",
     title: breadcrumbPath, "aria-label": `Copy path ${breadcrumbPath}`,
     onclick: copyBreadcrumb,
-    onkeydown: (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      copyBreadcrumb();
-    },
   }, solarIcon("copy-linear"));
   crumbs.append(breadcrumbCopy);
   // Replace the relative breadcrumb with the actual filesystem path for the
@@ -5560,9 +5703,19 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
           updateSelectionUI();
         } else if (entry.is_dir) pageFiles(main, rel, fileBrowseRoot);
         else openFile(main, rel);
-      } }, el("span", { class: "file-selectable-identity" },
-        selectionMode ? checkbox : null,
-        fileIdentity(entry, fmtTime(entry.mod_time || entry.modified)))),
+      } }, selectionMode
+        ? el("span", { class: "file-selectable-identity" },
+            checkbox,
+            fileIdentity(entry, fmtTime(entry.mod_time || entry.modified)))
+        : el("button", {
+            class: "file-open-button", type: "button",
+            "aria-label": `${entry.is_dir ? "Open folder" : "Open"} ${entry.name}`,
+            onclick: (event) => {
+              event.stopPropagation();
+              if (entry.is_dir) pageFiles(main, rel, fileBrowseRoot);
+              else openFile(main, rel);
+            },
+          }, fileIdentity(entry, fmtTime(entry.mod_time || entry.modified)))),
       el("td", { class: "file-size-column" }, entry.is_dir ? "—" : fmtBytes(entry.size)),
       el("td", { class: "mobile-hide" }, entry.created ? fmtTime(entry.created) : "—"),
       el("td", { class: "mobile-hide" }, fmtTime(entry.mod_time || entry.modified)),
@@ -5579,12 +5732,21 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
       onclick: () => {
         if (!selectionMode) pageFiles(main, parentLocation.path, parentLocation.root);
       },
-    }, el("span", { class: "file-selectable-identity" },
-      selectionMode ? el("input", {
-        class: "file-selection-checkbox", type: "checkbox", disabled: "disabled",
-        "aria-label": "Parent directory cannot be selected",
-      }) : null,
-      fileIdentity({ name: "..", is_dir: true }))));
+    }, selectionMode
+      ? el("span", { class: "file-selectable-identity" },
+          el("input", {
+            class: "file-selection-checkbox", type: "checkbox", disabled: "disabled",
+            "aria-label": "Parent directory cannot be selected",
+          }),
+          fileIdentity({ name: "..", is_dir: true }))
+      : el("button", {
+          class: "file-open-button", type: "button",
+          "aria-label": "Open parent directory",
+          onclick: (event) => {
+            event.stopPropagation();
+            pageFiles(main, parentLocation.path, parentLocation.root);
+          },
+        }, fileIdentity({ name: "..", is_dir: true }))));
   const tbody = el("tbody");
   const selectedCount = el("strong", { class: "file-selection-count" }, "0 selected");
   const bulkCopyButton = el("button", { class: "btn ghost small", disabled: "disabled" }, solarIcon("copy-linear"), "Copy");
@@ -5666,7 +5828,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
     ["size-smallest", "Size: Smallest"],
     ["folders-only", "Folders only"],
     ["files-only", "Files only"],
-  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
   selectButton = el("button", {
     class: "btn",
     type: "button",
@@ -5728,17 +5890,20 @@ function fileActions(main, path, entry, writable = true) {
     if (menu) attachScreenCaption($(".action-menu-trigger", menu), "More actions");
     return menu;
   };
+  const openItem = () => el("button", {
+    class: "action-menu-item", type: "button", role: "menuitem",
+    onclick: () => { if (entry.is_dir) pageFiles(main, rel, fileBrowseRoot); else openFile(main, rel); },
+  }, solarIcon(entry.is_dir ? "folder-open-linear" : "document-text-linear"), "Open");
   const desktop = el("div", { class: "row-actions desktop-row-actions" },
     download ? attachScreenCaption(el("a", {
       class: "btn ghost small icon-button file-desktop-download",
       href: download, "aria-label": `Download ${entry.name}`,
     }, solarIcon("download-linear")), "Download") : null,
-    actionsMenu(editItems()));
-  const mobileItems = download ? [el("a", {
+    actionsMenu([openItem(), ...editItems()]));
+  const mobileItems = [openItem(), ...(download ? [el("a", {
     class: "action-menu-item", role: "menuitem",
     href: download, title: "Download", "aria-label": `Download ${entry.name}`,
-  }, solarIcon("download-linear"), "Download"), ...editItems()] : editItems();
-  if (!mobileItems.length && !download) return "";
+  }, solarIcon("download-linear"), "Download")] : []), ...editItems()];
   return el("div", { class: "responsive-row-actions" }, desktop,
     actionsMenu(mobileItems, "mobile-row-actions"));
 }
@@ -5839,6 +6004,8 @@ async function openFileEditor(main, rel, returnTo = null) {
   };
   syncEditorWrap();
   let baseline = data.content;
+  const editorGuard = setUnsavedChangesGuard(
+    () => ta.isConnected && ta.value !== baseline, `"${rel}"`);
   const toggleEditorWrap = () => {
     S.fileEditorWrap = !S.fileEditorWrap;
     syncEditorWrap();
@@ -5878,6 +6045,7 @@ async function openFileEditor(main, rel, returnTo = null) {
       desktopWrapButton),
     mobileWrapButton);
   const finishLeaving = () => {
+    clearUnsavedChangesGuard(editorGuard);
     if (returnTo?.page === "configuration") {
       fileEscapeAction = null;
       navigate("configuration", { serverId: returnTo.serverId, fromOverview: returnTo.fromOverview, fromServers: returnTo.fromServers, fromConsole: returnTo.fromConsole });
@@ -5995,12 +6163,13 @@ function fileDestinationPicker(main, path, selectedPaths, operation, singleEntry
       ? (browsePath ? `Servers/${browsePath} (read only)` : "Servers (read only)")
       : (destination ? `${destinationProject.display_name}/${destination}` : destinationProject.display_name);
     crumbs.innerHTML = "";
-    crumbs.append(el("span", { onclick: () => renderDestination("") }, projectOnly ? projectFolderName(sourceProject) : "Servers"));
+    crumbs.append(el("button", { class: "breadcrumb-item", type: "button", onclick: () => renderDestination("") }, projectOnly ? projectFolderName(sourceProject) : "Servers"));
     let acc = "";
     for (const part of browsePath.split("/").filter(Boolean)) {
       acc += (acc ? "/" : "") + part;
       const target = acc;
-      crumbs.append(" / ", el("span", { onclick: () => renderDestination(target) }, part));
+      crumbs.append(el("span", { class: "breadcrumb-separator", "aria-hidden": "true" }, "/"),
+        el("button", { class: "breadcrumb-item", type: "button", onclick: () => renderDestination(target) }, part));
     }
     const rows = [];
     if (browsePath) {
@@ -6896,6 +7065,7 @@ async function pageConfiguration(main) {
   function isDirty() {
     return JSON.stringify(currentState()) !== JSON.stringify(baseline);
   }
+  setUnsavedChangesGuard(() => bottomActions.isConnected && isDirty(), "Configuration");
 
   function updateActions() {
     recover.disabled = delay.disabled = !auto.checked;
@@ -7078,7 +7248,7 @@ async function pageConfiguration(main) {
       `Open ${path}`,
       `Open ${path} and discard the unsaved changes on this page?`,
       "Open file",
-      async () => openFileInEditor(path),
+      async () => { clearUnsavedChangesGuard(); openFileInEditor(path); },
       false,
     );
   };
@@ -7464,7 +7634,7 @@ async function pageBackups(main) {
     ["configuration", "Configuration only"],
     ["protected", "Protected only"],
     ["unprotected", "Unprotected only"],
-  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
   const typeStrip = serverGameFilter(types, results, gameType, "Filter backups by game", "backup-server-groups", (type) => {
     gameType = type;
     S.backupServerId = null;
@@ -7769,7 +7939,7 @@ async function pageSchedules(main) {
     ["result-success", "Result: Success only"],
     ["result-failed", "Result: Failed only"],
     ["result-skipped", "Result: Skipped only"],
-  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
   const typeStrip = scope ? [] : [serverGameFilter(types, results, gameType, "Filter schedules by game", groups.id, (type) => {
     gameType = type;
     draw(search.value.trim().toLowerCase());
@@ -7784,12 +7954,22 @@ async function pageSchedules(main) {
   draw();
 }
 
+const scheduleRunsInFlight = new Set();
 function scheduleActions(schedule, server) {
   const schedulePath = `/servers/${server.id}/schedules/${schedule.id}`;
   const actions = [
-    { label: "Run now", icon: "play-linear", run: async () => {
-      try { await api(`${schedulePath}/run`, { method: "POST", json: {} }); toast("Running now", "ok"); }
-      catch (error) { toast(error.message, "err"); }
+    { label: "Run now", icon: "play-linear", run: () => {
+      const key = `${server.id}:${schedule.id}`;
+      if (scheduleRunsInFlight.has(key)) { toast(`"${schedule.name}" is already running`, "err"); return; }
+      confirmModal("Run schedule now",
+        `Run "${schedule.name}" (${String(schedule.action || "").replace(/_/g, " ")}) on ${server.display_name} now?`,
+        "Run now", async () => {
+          if (scheduleRunsInFlight.has(key)) return;
+          scheduleRunsInFlight.add(key);
+          try { await api(`${schedulePath}/run`, { method: "POST", json: {} }); toast("Running now", "ok"); }
+          catch (error) { toast(error.message, "err"); }
+          finally { scheduleRunsInFlight.delete(key); }
+        }, false);
     } },
     { label: "Duplicate", icon: "copy-linear", run: () => scheduleForm(server, schedule, true) },
     { label: "Edit", icon: "pen-new-square-linear", run: () => scheduleForm(server, schedule) },
@@ -10577,7 +10757,7 @@ async function pageServers(main, createServerIfEmpty = false) {
     ["stopped-only", "Stopped servers only"],
     ["external-only", "External links only"],
     ["managed-only", "Bonghos storage only"],
-  ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
+  ], (value) => { filterMode = value; draw(search.value.trim().toLowerCase()); }, filterMode);
   S.updateServerCard = (id) => {
     if (S.page !== "servers" || !cardsHost.isConnected) return;
     if (S.serverStates[id]?.state !== "running") playerCounts.delete(id);
@@ -10646,6 +10826,15 @@ async function pageServers(main, createServerIfEmpty = false) {
     }
   }
   const visibleOps = (ops || []).filter((op) => op.stage !== "update_review" && !browserUploadOwnsProgress(op));
+  for (const id of [...activeOperations.keys()]) {
+    if (!String(id).startsWith("browser-upload-") && !(ops || []).some((op) => op.id === id)) {
+      activeOperations.delete(id);
+    }
+  }
+  for (const op of visibleOps) trackActiveOperation(op);
+  for (const op of ops || []) {
+    if (op.stage === "update_review") activeOperations.delete(op.id);
+  }
   main.append(
     pageHeader("Servers", "Manage your servers and see which ones are online.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
@@ -10749,9 +10938,12 @@ function removeBrowserUpload(key) {
   clearScreenCaption(card);
   card.remove();
   browserUploadCards.delete(key);
+  activeOperations.delete(card.dataset.op);
+  renderGlobalOpsTray();
 }
 
 function watchServerOperation(op, reveal = false) {
+  trackActiveOperation(op);
   if (!op?.id || !S.me || S.page !== "servers" || operationDone(op.stage) || op.stage === "update_review") return;
   const host = $("#ops-host");
   let card = host?.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
@@ -10980,6 +11172,7 @@ function updateOperation(op, type) {
   }
   if (type === "installed") { toast("Server installed: " + (op.display_name || op.slug), "ok"); refreshServers().then(() => { if (S.page === "servers") renderPage(); }); return; }
   if (browserUploadOwnsProgress(op)) return;
+  trackActiveOperation(op);
   if (isUpdateOperation(op) && op.stage === "update_review") {
     watchedServerOperations.delete(op.id);
     const card = $(`#ops-host [data-op="${CSS.escape(op.id)}"]`);
@@ -11016,10 +11209,15 @@ function updateOperation(op, type) {
   const card = existing || opCard(op);
   if (existing) operationCardUpdates.get(existing)?.(op);
   else host.prepend(card);
-  if (["completed", "failed", "cancelled"].includes(op.stage)) setTimeout(() => {
-    clearScreenCaption(card);
-    card.remove();
-  }, 8000);
+  if (["completed", "failed", "cancelled"].includes(op.stage)) {
+    const removeCard = () => {
+      // Do not pull a finished card out from under keyboard focus.
+      if (card.contains(document.activeElement)) { setTimeout(removeCard, 8000); return; }
+      clearScreenCaption(card);
+      card.remove();
+    };
+    setTimeout(removeCard, 8000);
+  }
 }
 
 function deleteProject(s2) {
@@ -11071,6 +11269,7 @@ function uploadCreateArchive(file, displayName, serverType, settings) {
   } });
   const closeCard = () => removeBrowserUpload(uploadKey);
   browserUploadCards.set(uploadKey, card);
+  trackActiveOperation(op);
   $("#ops-host")?.prepend(card);
 
   xhr.upload.addEventListener("progress", (event) => {

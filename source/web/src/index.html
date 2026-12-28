@@ -62,11 +62,12 @@
       <button type="button" id="login-turnstile-retry" class="btn ghost small hidden">Retry security check</button>
     </div>
 
-    <div id="login-error" class="error hidden"></div>
+    <div id="login-error" class="error hidden" role="alert"></div>
   </form>
 </div>
 
 <div id="app-view" class="app hidden">
+  <a id="skip-link" class="skip-link" href="#main">Skip to content</a>
   <header class="mobile-topbar">
     <button id="sidebar-toggle" class="btn ghost icon-button" type="button" aria-label="Open navigation" aria-controls="app-sidebar" aria-expanded="false"></button>
     <a class="brand brand-logo mobile-brand" href="#overview" aria-label="Go to Overview">
@@ -109,7 +110,8 @@
       </div>
     </div>
   </aside>
-  <main id="main"></main>
+  <main id="main" tabindex="-1"></main>
+  <div id="global-ops-host" hidden></div>
 </div>
 
 <div id="toast-host"></div>

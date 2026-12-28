@@ -3,6 +3,7 @@
 # Generated automatically by `bonghos service install` / `bonghos service repair`
 # and installed to ~/.config/systemd/user/bonghos-playit.service. Bonghos starts
 # it only after Playit is enabled and linked in Settings.
+# Directives mirror PlayitUnit in internal/runtime/systemd; keep in sync.
 
 [Unit]
 Description=Bonghos Managed Playit.gg Agent
@@ -13,12 +14,13 @@ Wants=network-online.target
 Type=exec
 Environment="BONGHOS_HOME=<resolved-root>"
 WorkingDirectory=<resolved-root>
-ExecStart="<resolved-root>/system/bin/bonghos" --home "<resolved-root>" playit-agent
-Restart=on-failure
+ExecStart=:"<resolved-root>/system/bin/bonghos" --home "<resolved-root>" playit-agent
+Restart=always
 RestartSec=5s
-NoNewPrivileges=yes
-PrivateTmp=yes
-RestrictSUIDSGID=yes
+TimeoutStopSec=20s
+NoNewPrivileges=true
+PrivateTmp=true
+RestrictSUIDSGID=true
 
 # No [Install] section: the Bonghos control plane starts this service only when
 # the integration remains enabled. The official playitd executable is used;

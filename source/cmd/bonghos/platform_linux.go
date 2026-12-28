@@ -74,7 +74,19 @@ func cmdUpdate(home string, args []string) error {
 	if err != nil || len(output) > 0 {
 		return errors.New("update requires a clean Git checkout")
 	}
-	fmt.Printf("Current: %s\nChannel: %s\nSource: %s (Linux updates follow this checkout, not release assets)\n", current, channel, checkout)
+	scriptBody, err := os.ReadFile(script)
+	if err != nil {
+		return err
+	}
+	candidate, err := checkoutVersion(scriptBody)
+	if err != nil {
+		return err
+	}
+	// No downgrade gate here: setup.sh pulls first, so the checkout
+	// version can legitimately lag the installed one until then. The
+	// pulled installer refuses a candidate older than the installed
+	// version before building or stopping anything.
+	fmt.Printf("Current: %s\nCheckout: %s (before pull)\nChannel: %s\nSource: %s (Linux updates follow this checkout, not release assets)\n", current, candidate, channel, checkout)
 	if opts.channel == "prerelease" {
 		fmt.Println("This records the prerelease channel for update checks; Linux still updates from this checkout. Switch back with: bonghos update --stable")
 	}
@@ -88,15 +100,19 @@ func cmdUpdate(home string, args []string) error {
 			return nil
 		}
 	}
-	if opts.channel != "" {
-		if err := persistUpdateChannel(home, channel); err != nil {
-			return err
-		}
-	}
 	cmd := exec.Command("bash", script, "--update", "--pull", "--yes", "--home", home)
 	cmd.Dir = checkout
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
+	if err := cmd.Run(); err != nil {
+		// A failed update must not switch the stored channel.
+		return err
+	}
+	if opts.channel != "" {
+		if err := persistUpdateChannel(home, channel); err != nil {
+			return fmt.Errorf("update succeeded but the %s channel was not saved: %w", channel, err)
+		}
+	}
+	return nil
 }
 
 func localControls(a *app.App) (func(), error) { return func() {}, nil }

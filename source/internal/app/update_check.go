@@ -4,8 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -29,6 +28,57 @@ func selectWebUpdate(list []updateRelease, current, channel string) (updateRelea
 	return updatecheck.Select(list, current, channel)
 }
 
+// checkUpdateAsset is replaceable in tests.
+var checkUpdateAsset = func(ctx context.Context, tag, name string) (bool, error) {
+	return updatecheck.HasAsset(ctx, Version, tag, name)
+}
+
+// platformUpdateAsset names the release asset this panel's platform
+// installs from, mirroring the CLI updater. "" means this platform has
+// no release asset, so no release can be offered.
+func platformUpdateAsset(tag string) string {
+	switch runtime.GOOS {
+	case "windows":
+		return "Bonghos-" + tag + "-windows-amd64.zip"
+	case "linux":
+		return "bonghos-linux-" + runtime.GOARCH
+	default:
+		return ""
+	}
+}
+
+// selectWebUpdateWithAsset picks the newest channel upgrade that
+// actually publishes this platform's asset. Without it the panel
+// offered e.g. a Linux-only stable release to Windows installs, whose
+// updater then found no package. Releases without the asset are
+// skipped in favour of older ones that have it, like the CLI.
+func selectWebUpdateWithAsset(ctx context.Context, list []updateRelease, current, channel string, assetName func(tag string) string) (updateRelease, bool, error) {
+	for {
+		release, found := selectWebUpdate(list, current, channel)
+		if !found {
+			return release, false, nil
+		}
+		name := assetName(release.Tag)
+		if name == "" {
+			return release, false, nil
+		}
+		ok, err := checkUpdateAsset(ctx, release.Tag, name)
+		if err != nil {
+			return release, false, err
+		}
+		if ok {
+			return release, true, nil
+		}
+		next := make([]updateRelease, 0, len(list)-1)
+		for _, r := range list {
+			if r.Tag != release.Tag {
+				next = append(next, r)
+			}
+		}
+		list = next
+	}
+}
+
 func effectiveUpdateChannel(stored string) string {
 	if stored == "stable" || stored == "prerelease" {
 		return stored
@@ -49,9 +99,11 @@ func (a *App) requireOwnerUpdate(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // handleUpdateCheck serves GET (current version + stored channel) and
-// POST (check GitHub releases on the selected channel). Checking never
-// persists the channel; only a confirmed update (confirm: true, sent
-// after the Update modal) switches the stored channel.
+// POST (check GitHub releases on the selected channel). The panel never
+// persists the channel: confirming only shows the host command (with an
+// explicit --stable/--prerelease flag when switching), and the CLI
+// records the switch after the update actually succeeds. Persisting on
+// confirm switched the channel even when the command was never run.
 // Applying an update stays with `bonghos update` on the host, where the
 // signed package is verified; the panel never replaces its own binary.
 func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
@@ -89,25 +141,6 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	savedChannel := effectiveUpdateChannel(cfg.UpdateChannel)
 	switching := req.Channel != savedChannel
-	if req.Confirm && cfg.UpdateChannel != req.Channel {
-		cfg.UpdateChannel = req.Channel
-		if err := os.MkdirAll(filepath.Join(a.Home, config.DirConfig), 0o700); err != nil {
-			writeErr(w, 500, err)
-			return
-		}
-		if err := config.Save(a.Home, cfg); err != nil {
-			writeErr(w, 500, err)
-			return
-		}
-		if a.Cfg != nil {
-			a.Cfg.UpdateChannel = req.Channel
-		}
-		user := currentUser(r)
-		a.audit(user.ID, user.Username, "update_channel", "panel", req.Channel, remoteIP(r))
-	}
-	if req.Confirm {
-		savedChannel = req.Channel
-	}
 	command := "bonghos update"
 	if switching {
 		if req.Channel == "prerelease" {
@@ -120,7 +153,12 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		"current": current, "channel": req.Channel, "saved_channel": savedChannel,
 		"update_available": false, "update_command": command,
 	}
-	if best, ok := selectWebUpdate(releases, current, req.Channel); ok {
+	best, ok, err := selectWebUpdateWithAsset(r.Context(), releases, current, req.Channel, platformUpdateAsset)
+	if err != nil {
+		writeErr(w, 502, errors.New("could not check for updates: "+err.Error()))
+		return
+	}
+	if ok {
 		notes := strings.TrimSpace(best.Body)
 		if len(notes) > 4000 {
 			notes = notes[:4000]

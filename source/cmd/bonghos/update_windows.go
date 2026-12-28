@@ -79,24 +79,22 @@ func checkUpdate(home string, desktop bool, opts updateOptions) error {
 	if releaseKey == "" {
 		if desktop {
 			if confirm(message + "\n\nThis preview requires a manual update. Open the release page?") {
-				if switching {
-					if err := persistUpdateChannel(home, channel); err != nil {
-						return err
-					}
+				if err := openDesktop(manual); err != nil {
+					return err
 				}
-				return openDesktop(manual)
+				if switching {
+					return persistUpdateChannel(home, channel)
+				}
 			}
 		} else {
 			ok, err := confirmUpdate(os.Stdout, input, stdinInteractive(), opts.yes, current, release, channel, switching)
 			if err != nil || !ok {
 				return err
 			}
-			if switching {
-				if err := persistUpdateChannel(home, channel); err != nil {
-					return err
-				}
-			}
 			fmt.Println("This preview requires a manual update:", manual)
+			if switching {
+				return persistUpdateChannel(home, channel)
+			}
 		}
 		return nil
 	}
@@ -114,11 +112,9 @@ func checkUpdate(home string, desktop bool, opts updateOptions) error {
 		}
 		fmt.Println(notes)
 	}
-	if switching {
-		if err := persistUpdateChannel(home, channel); err != nil {
-			return err
-		}
-	}
+	// The channel is recorded only after the verified update helper
+	// has launched below; a failed download or verification must not
+	// switch the stored channel.
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -189,6 +185,11 @@ func checkUpdate(home string, desktop bool, opts updateOptions) error {
 		return err
 	}
 	launched = true
+	if switching {
+		if err := persistUpdateChannel(home, channel); err != nil {
+			return fmt.Errorf("update launched but the %s channel was not saved: %w", channel, err)
+		}
+	}
 	if !desktop {
 		fmt.Println("Verified. The update helper will restart Bonghos and the selected games.")
 	}
