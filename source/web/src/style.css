@@ -178,8 +178,8 @@ a:hover{ color: var(--accent-strong)}
 .activation-secret-row, .activation-recovery-codes{ display: grid; grid-template-columns: minmax(0, 1fr) 40px; align-items: stretch; gap: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--inset); overflow: hidden}
 .activation-secret-row{ margin: var(--space-2)}
 .invite-link-row{ margin: 0}
-.invite-link-row input{ min-width: 0; border: 0; background: transparent}
-.activation-manual .activation-secret{ display: flex; align-items: center; min-height: 38px; border: 0; background: transparent}
+.invite-link-row input{ min-width: 0; min-height: 30px; padding-block: var(--space-1); border: 0; background: transparent}
+.activation-manual .activation-secret{ display: flex; align-items: center; min-height: 30px; padding-block: var(--space-1); border: 0; background: transparent}
 .activation-recovery-codes pre{ min-width: 0; margin: 0; border: 0; background: transparent}
 /* Copyable row reads as one joined control: container clips, value takes
    the left outer corners, copy button the right, seam square. */
@@ -1570,9 +1570,9 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .kv{ display: grid; grid-template-columns: minmax(130px, 0.35fr) minmax(0, 0.65fr); gap: var(--space-2) var(--space-4); font-size: 0.87rem}
 .kv dt{ color: var(--muted)}
 .kv dd{ margin: 0; min-width: 0; overflow-wrap: anywhere}
-.copy-value{ display: inline-flex; align-items: center; gap: var(--space-2); min-height: 30px; padding: var(--space-1) var(--space-2); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: transparent; color: var(--text); white-space: nowrap; cursor: pointer}
+.copy-value{ display: inline-flex; align-items: center; gap: var(--space-2); min-height: 26px; padding: 2px var(--space-2); line-height: 1.2; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: transparent; color: var(--text); white-space: nowrap; cursor: pointer}
 .copy-value:hover{ border-color: var(--accent); background: var(--surface-2)}
-.copy-value .icon{ width: 16px; height: 16px; color: var(--muted)}
+.copy-value .icon{ width: 14px; height: 14px; flex: 0 0 14px; color: var(--muted)}
 code, pre{ background: var(--inset); border: 1px solid var(--border); padding: var(--space-1) var(--space-2); border-radius: var(--radius)}
 pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
 .notice, .alert{ border: 1px solid color-mix(in oklch, var(--warn) 70%, var(--border)); background: color-mix(in oklch, var(--warn) 10%, transparent); padding: var(--space-3) var(--space-4); font-size: 0.86rem; margin-bottom: var(--space-4)}
@@ -2229,7 +2229,8 @@ input, select, textarea{ min-height: 40px}
   .editor-gutter, .editor-line-measure{ font-size: 16px}
   .btn, .btn.small{ min-height: 44px}
   .nav-item, .action-menu-item, .file-destination-row,
-  .copy-value, .auth-code-switch{ min-height: 44px}
+  .auth-code-switch{ min-height: 44px}
+  .copy-value, .invite-link-row input{ min-height: 34px}
   .action-menu-trigger, .server-card-quick-action,
   .server-card-actions .action-menu-trigger, .file-desktop-download,
   .overview-console-button, .console-overview-button,
