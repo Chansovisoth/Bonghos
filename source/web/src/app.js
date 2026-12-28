@@ -12368,7 +12368,12 @@ function inviteUser(onCreated) {
         const link = location.origin + d.activation_path;
         modal("Invite created", [
           el("p", {}, "Share this one-time link with the new user:"),
-          el("input", { value: link, readonly: "", onclick: (e) => e.target.select() }),
+          el("div", { class: "activation-secret-row invite-link-row" },
+            el("input", { value: link, readonly: "", onclick: (e) => e.target.select() }),
+            el("button", {
+              class: "btn ghost small icon-button", type: "button", title: "Copy invite link",
+              "aria-label": "Copy invite link", onclick: () => copyText(link, "Invite link copied"),
+            }, solarIcon("copy-linear"))),
           el("p", { class: "muted modal-control-note" }, "Expires " + fmtTime(d.expires_at) + "."),
         ], [["Done", "primary", (c2) => c2()]]);
       } catch (e) { toast(e.message, "err"); }

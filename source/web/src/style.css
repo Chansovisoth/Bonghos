@@ -177,9 +177,15 @@ a:hover{ color: var(--accent-strong)}
 .activation-secret{ max-height: 132px; margin: 0; padding: var(--space-3); border: 1px solid var(--border); background: var(--inset); white-space: pre-wrap; word-break: break-all; overflow: auto}
 .activation-secret-row, .activation-recovery-codes{ display: grid; grid-template-columns: minmax(0, 1fr) 40px; align-items: stretch; gap: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--inset); overflow: hidden}
 .activation-secret-row{ margin: var(--space-2)}
+.invite-link-row{ margin: 0}
+.invite-link-row input{ min-width: 0; border: 0; background: transparent}
 .activation-manual .activation-secret{ display: flex; align-items: center; min-height: 38px; border: 0; background: transparent}
 .activation-recovery-codes pre{ min-width: 0; margin: 0; border: 0; background: transparent}
-:is(.activation-secret-row, .activation-recovery-codes) .btn.ghost{ width: 40px; min-height: 100%; align-self: stretch; padding: 0; border: 0; border-left: 1px solid var(--border); background: transparent}
+/* Copyable row reads as one joined control: container clips, value takes
+   the left outer corners, copy button the right, seam square. */
+:is(.activation-secret-row, .activation-recovery-codes) > :first-child{ border-radius: var(--radius) 0 0 var(--radius)}
+:is(.activation-secret-row, .activation-recovery-codes) .btn.ghost{ width: 40px; min-height: 100%; align-self: stretch; padding: 0; border: 0; border-left: 1px solid var(--border); border-radius: 0 var(--radius) var(--radius) 0; background: transparent}
+:is(.activation-secret-row, .activation-recovery-codes) .btn.ghost:focus-visible{ box-shadow: inset 0 0 0 2px var(--accent)}
 :is(.activation-secret-row, .activation-recovery-codes) .btn.ghost:hover{ border-left-color: var(--border); background: var(--surface-3)}
 .auth-actions{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3)}
 .auth-actions .btn{ width: 100%}
@@ -980,7 +986,7 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .playit-tunnel-feedback:empty, .playit-server-actions:empty{ display: none}
 .playit-tunnel-row > summary:focus-visible{ outline: 2px solid var(--accent); outline-offset: 2px}
 .playit-tunnel-row .bot-container-name > strong{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
-.playit-tunnel-row .playit-tunnel-icon{ display: grid; place-items: center; width: 32px; height: 32px; flex: 0 0 32px; color: var(--muted)}
+.playit-tunnel-row .playit-tunnel-icon{ display: grid; place-items: center; width: 32px; height: 32px; flex: 0 0 32px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--inset); color: var(--muted)}
 .playit-tunnel-icon > .icon{ width: 18px; height: 18px}
 .playit-tunnel-empty{ display: flex; align-items: center; min-height: 44px}
 .playit-tunnel-row > .playit-tunnel-thread{ min-width: 0; margin: var(--space-2) calc(-1 * var(--space-3)) calc(-1 * var(--space-3)); padding: var(--space-3); border: 0; border-top: 1px solid var(--border); background: var(--inset)}
@@ -989,7 +995,7 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .playit-tunnel-address .copy-value span{ min-width: 0; overflow-wrap: anywhere}
 .playit-tunnel-address .copy-value .icon{ flex: 0 0 16px}
 .playit-assigned-server strong{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
-.playit-assigned-server{ padding: var(--space-2) var(--space-3); background: var(--inset)}
+.playit-assigned-server{ padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--inset)}
 .playit-server-preview{ grid-column: 1 / -1}
 .playit-port-picker input{ width: 100%; min-width: 0}
 .playit-tunnel-target > p{ margin: 0}
@@ -1182,9 +1188,13 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .bot-route-actions{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2)}
 .bot-route-buttons{ display: flex; align-items: stretch; gap: var(--space-2); margin-inline-start: auto}
 .bot-route-remove.btn{ width: 34px; padding-inline: 0}
-.bot-route-picker{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2)}
-.bot-route-picker select{ width: 100%; min-width: 0}
-.bot-route-add.btn{ width: 38px; padding-inline: 0; background: var(--inset)}
+/* Picker (select/input + add) is one joined control: outer corners
+   rounded, seam square, container clips child backgrounds. */
+.bot-route-picker{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--inset); overflow: hidden}
+.bot-route-picker select, .bot-route-picker input{ width: 100%; min-width: 0; border: 0; border-radius: var(--radius) 0 0 var(--radius); background: transparent}
+.bot-route-picker > .btn{ width: 38px; padding-inline: 0; border: 0; border-left: 1px solid var(--border); border-radius: 0 var(--radius) var(--radius) 0; background: transparent}
+.bot-route-picker > .btn:hover{ background: var(--surface-3)}
+.bot-route-picker :is(select, input, .btn):focus-visible{ box-shadow: inset 0 0 0 2px var(--accent); outline: none}
 .bot-event-option.is-unavailable{ cursor: default; opacity: 0.72}
 .bot-event-option.is-unavailable input{ cursor: default}
 .bot-group-avatar{ position: relative; width: 38px; height: 38px; flex: 0 0 38px; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); border-radius: 50%; background: var(--surface-2); color: var(--muted); font-size: 0.68rem; font-weight: 850; letter-spacing: 0.02em}
@@ -1277,9 +1287,11 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .hytale-dialog-content p{ margin: 0; font-size: 0.86rem}
 .hytale-dialog-content p:empty, .hytale-device-field:empty, .hytale-device-modal > .actions:empty{ display: none}
 .hytale-discovery-field, .hytale-device-field{ display: grid; gap: var(--space-2); min-width: 0}
-.hytale-device-code{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2)}
-.hytale-device-code code{ display: flex; align-items: center; padding-inline: var(--space-3)}
-.hytale-device-code .icon-button{ width: 38px; min-height: 38px; padding: 0}
+.hytale-device-code{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--inset); overflow: hidden}
+.hytale-device-code code{ display: flex; align-items: center; padding-inline: var(--space-3); border: 0; border-radius: var(--radius) 0 0 var(--radius); background: transparent}
+.hytale-device-code .icon-button{ width: 38px; min-height: 38px; padding: 0; border: 0; border-left: 1px solid var(--border); border-radius: 0 var(--radius) var(--radius) 0; background: transparent}
+.hytale-device-code .icon-button:hover{ background: var(--surface-3)}
+.hytale-device-code .icon-button:focus-visible{ box-shadow: inset 0 0 0 2px var(--accent)}
 .hytale-device-modal > .actions > .btn{ font-size: 0.85rem}
 #backup-server-groups, #schedule-server-groups{ display: grid; gap: var(--space-6); margin-top: var(--space-6)}
 .server-record-stack{ display: grid; gap: var(--space-6)}
@@ -1533,7 +1545,7 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .kv{ display: grid; grid-template-columns: minmax(130px, 0.35fr) minmax(0, 0.65fr); gap: var(--space-2) var(--space-4); font-size: 0.87rem}
 .kv dt{ color: var(--muted)}
 .kv dd{ margin: 0; min-width: 0; overflow-wrap: anywhere}
-.copy-value{ display: inline-flex; align-items: center; gap: var(--space-2); min-height: 30px; padding: var(--space-1) var(--space-2); border: 1px solid var(--border); background: transparent; color: var(--text); white-space: nowrap; cursor: pointer}
+.copy-value{ display: inline-flex; align-items: center; gap: var(--space-2); min-height: 30px; padding: var(--space-1) var(--space-2); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: transparent; color: var(--text); white-space: nowrap; cursor: pointer}
 .copy-value:hover{ border-color: var(--accent); background: var(--surface-2)}
 .copy-value .icon{ width: 16px; height: 16px; color: var(--muted)}
 code, pre{ background: var(--inset); border: 1px solid var(--border); padding: var(--space-1) var(--space-2); border-radius: var(--radius)}
@@ -2104,6 +2116,10 @@ input, select, textarea{ min-height: 40px}
 }
 .about-panel, .server-record-card{ overflow: hidden}
 .about-panel{ border-radius: var(--radius-lg); box-shadow: var(--shadow-sm)}
+/* Playit tunnel card: outer container rounded + clipped, opened thread
+   takes the bottom corners only when it ends the group. */
+.playit-server-list .bot-containers{ border-radius: var(--radius-lg); overflow: hidden}
+.bot-container:last-child > .playit-tunnel-thread{ border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px)}
 /* Running/Stopped etc. status pills stay pointy in both modes. */
 .server-status-badge{ border-radius: 0}
 .action-menu, .path-suggestions, .toast, .file-selection-bar,
