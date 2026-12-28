@@ -1196,9 +1196,13 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .bot-event-copy small, .bot-modal-event small{ color: var(--faint); font-size: 0.68rem; font-weight: 600; line-height: 1.25}
 .bot-event-option input, .bot-modal-event input{ width: 18px; height: 18px; min-height: 18px; flex: 0 0 18px; accent-color: var(--accent); cursor: pointer}
 .bot-card-primary-action, .bot-invite-group > .btn{ height: 34px; min-height: 34px}
+/* Joined buttons read as one: no gap, shared seam border, only the
+   outermost corners rounded; touching edges stay square. Pointy mode
+   zeroes --radius, squaring the whole group. */
 .bot-invite-group{ display: inline-flex; align-items: stretch; gap: 0}
-.bot-invite-group.is-primary{ gap: 1px}
-.bot-invite-group.is-ghost > .btn:first-child{ border-right: 0}
+.bot-invite-group > .btn:first-child{ border-right: 0; border-radius: var(--radius) 0 0 var(--radius)}
+.bot-invite-group > .btn:last-child{ border-radius: 0 var(--radius) var(--radius) 0}
+.bot-invite-group > .btn:focus-visible{ position: relative; z-index: 1}
 .bot-invite-copy{ width: 34px; flex: 0 0 34px; padding: 0}
 .bot-empty{ min-height: 220px; display: grid; place-items: center; align-content: center; gap: var(--space-2); text-align: center}
 .bot-empty > .icon{ width: 32px; height: 32px; color: var(--accent)}
