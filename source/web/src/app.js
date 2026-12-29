@@ -803,8 +803,11 @@ initializeThemeToggles();
 
 
 const DEMO_PARAMS = new URLSearchParams(location.search);
-const DEMO_MODE = DEMO_PARAMS.has("demo");
-const DEMO_VIEW = (DEMO_PARAMS.get("demo") || "app").toLowerCase();
+// Screenshot mode reuses the demo data with realistic names and no demo
+// chrome, so documentation captures look like a real deployment.
+const SCREENSHOT_MODE = DEMO_PARAMS.has("screenshot");
+const DEMO_MODE = DEMO_PARAMS.has("demo") || SCREENSHOT_MODE;
+const DEMO_VIEW = (DEMO_PARAMS.get("demo") || DEMO_PARAMS.get("screenshot") || "app").toLowerCase();
 const DEMO_DEBUG_BOTS = DEMO_MODE && DEMO_PARAMS.has("debug-bots");
 const DEMO_ROLES = ["owner", "admin", "member", "viewer"];
 const requestedDemoRole = (DEMO_PARAMS.get("demo-role") || "owner").toLowerCase();
@@ -872,6 +875,24 @@ const DEMO_SERVERS = [
   { id: 7, slug: "example-server", display_name: "Example Server", server_type: "demo-placeholder", server_directory: "servers/demo-placeholder/example-server", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 8 * 86400000).toISOString() },
   { id: 8, slug: "linked-survival", display_name: "Linked Survival", server_type: "minecraft-java-modded", modloader: "neoforge", minecraft_version: "1.21.1", external_directory: true, server_directory_id: 1, demo_folder: "linked-survival", server_directory: "/mnt/hdd/servers/linked-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 4 * 86400000).toISOString() },
 ];
+if (SCREENSHOT_MODE) {
+  DEMO_ME.username = "klaude";
+  const renames = {
+    1: ["Bio Survival", "bio-survival", "servers/minecraft-java/modded/bio-survival"],
+    2: ["ATM10 Skyblock", "atm10-skyblock", "servers/minecraft-java/modded/atm10-skyblock"],
+    3: ["Vanilla SMP", "vanilla-smp", "servers/minecraft-java/vanilla/vanilla-smp"],
+    4: ["Bedrock SMP", "bedrock-smp", "servers/minecraft-bedrock-vanilla/bedrock-smp"],
+    6: ["Terraria Journey", "terraria-journey", "servers/terraria/vanilla/terraria-journey"],
+    8: ["ATM10 SMP", "atm10-smp", "/mnt/hdd/servers/atm10-smp"],
+  };
+  for (let i = DEMO_SERVERS.length - 1; i >= 0; i--) {
+    const server = DEMO_SERVERS[i];
+    if (server.server_type === "demo-placeholder") { DEMO_SERVERS.splice(i, 1); continue; }
+    const rename = renames[server.id];
+    if (rename) [server.display_name, server.slug, server.server_directory] = rename;
+    if (server.demo_folder) server.demo_folder = server.slug;
+  }
+}
 const demoServerState = { 1: "running", 2: "running" };
 let demoHytaleUpdate = { stage: "available", version: "0.8.1" };
 const demoMoves = new Map();
@@ -885,7 +906,7 @@ function demoMoveOperations(serverID, activeOnly) {
 let demoOverviewServerId = 1;
 const demoFilesByServer = new Map();
 const demoBedrockProperties = {
-  "server-name": "Bedrock Friends", "level-name": "Bedrock level", "level-seed": "",
+  "server-name": "Bedrock SMP", "level-name": "Bedrock level", "level-seed": "",
   gamemode: "survival", "force-gamemode": "false", difficulty: "normal", "allow-cheats": "false",
   "max-players": "10", "allow-list": "true", "online-mode": "true",
   "default-player-permission-level": "member", "server-port": "19132", "server-portv6": "19133",
@@ -904,7 +925,7 @@ function demoBedrockConfig(serverId) {
 function demoTerrariaConfig(serverId) {
   if (!demoTerrariaSettings.has(serverId)) {
     demoTerrariaSettings.set(serverId, {
-      world: "Worlds/world.wld", worldname: "Terraria World", autocreate: "1", motd: "Terraria World",
+      world: "Worlds/world.wld", worldname: "Terraria Journey", autocreate: "1", motd: "Terraria Journey",
       port: "7777", maxplayers: "8", banlist: "banlist.txt",
     });
   }
@@ -1155,11 +1176,11 @@ let DEMO_RECOVERY_CODES = Array.from({ length: 8 }, (_, index) => ({
 }));
 const DEMO_CONSOLE = [
   "[19:27:36] [Server thread/INFO]: Starting minecraft server version 1.20.1",
-  "[19:27:43] [Server thread/INFO]: Loading Forge mods from /home/klaude/bonghos/servers/minecraft-java/modded/bio1/mods",
+  "[19:27:43] [Server thread/INFO]: Loading Forge mods from /home/klaude/bonghos/servers/minecraft-java/modded/bio-survival/mods",
   "[19:28:12] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2475ms behind",
   "[19:28:40] [Server thread/INFO]: Steve joined the game",
   "[19:28:50] [Server thread/INFO]: [Server] Welcome to the server!",
-  "[19:29:04] [Server thread/ERROR]: Example datapack warning for visual review only",
+  "[19:29:04] [Server thread/ERROR]: Datapack warning: recipe book entry skipped",
 ];
 const DEMO_INVITE_TOKEN = "demo-invite";
 const DEMO_INVITE_SECRET = "JBSWY3DPEHPK3PXP";
@@ -1222,12 +1243,12 @@ const demoSchedulesByServer = new Map();
 let demoScheduleId = 2;
 
 const demoHytalePlayers = [
-  { hytale: true, username: "Rowan", uuid: "e2401943-5e90-409d-9814-f8c898a88acd", op: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 3600000).toISOString(), observed_playtime_seconds: 5400 },
+  { hytale: true, username: SCREENSHOT_MODE ? "Klaude" : "Rowan", uuid: "e2401943-5e90-409d-9814-f8c898a88acd", op: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 3600000).toISOString(), observed_playtime_seconds: 5400 },
   { hytale: true, username: "Ash", uuid: "50faa070-eb80-4797-a159-90cbd02e304f", whitelisted: true, first_seen_at: new Date(Date.now() - 2 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 2724 },
 ];
 
 const demoTerrariaPlayers = [
-  { terraria: true, username: "Fernwick", online: true, first_seen_at: new Date(Date.now() - 9 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 11240,
+  { terraria: true, username: SCREENSHOT_MODE ? "Klaude" : "Fernwick", online: true, first_seen_at: new Date(Date.now() - 9 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 11240,
     appearance: { hair: 2, skin_variant: 2, colors: { hair: "#4a2c17", skin: "#e8b48c", eye: "#2e5e4e", shirt: "#3f7a52", undershirt: "#e8e3d3", pants: "#5b4a68", shoes: "#6b4423" } } },
   { terraria: true, username: "Bram", online: true, first_seen_at: new Date(Date.now() - 4 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 5310,
     appearance: { hair: 4, skin_variant: 1, armor: [0, 0, 0, 5001], colors: { hair: "#b03a2e", skin: "#c68642", eye: "#3a2a1a", shirt: "#38618c", undershirt: "#d9d9d9", pants: "#37474f", shoes: "#263238" } } },
@@ -1977,7 +1998,7 @@ async function demoApi(path, opts = {}) {
     case "/bots/options": return { servers: demoRouteServerOptions() };
     case "/playit": return demoPlayitConfig();
     case "/health": return {ok:true};
-    case "/version": return { version: "0.3.1-rc.4-demo" };
+    case "/version": return { version: (SCREENSHOT_MODE ? "0.3.1-rc.4" : "0.3.1-rc.4-demo") };
     case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
       states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped",
         ...(id === 5 ? { hytale_update: demoHytaleUpdate } : {}),
@@ -1986,9 +2007,9 @@ async function demoApi(path, opts = {}) {
     case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
     case "/overview": return {
       state: demoServerState[demoOverviewServerId] || "stopped",
-      version: "0.3.1-rc.4-demo",
+      version: (SCREENSHOT_MODE ? "0.3.1-rc.4" : "0.3.1-rc.4-demo"),
       instance: [...DEMO_SERVERS, ...DEMO_RECENT_SERVERS].find((server) => server.id === demoOverviewServerId) || DEMO_SERVERS[0],
-      motd: "A precise Bonghos local demo",
+      motd: (SCREENSHOT_MODE ? "Welcome to Bio Survival" : "A precise Bonghos local demo"),
       playit_address: DEMO_PLAYIT.enabled ? demoPlayitConfig().connections.find((row) => row.server_id === demoOverviewServerId)?.public_address : "",
       lan_ip: "192.168.1.42",
       port: serverGameType(DEMO_SERVERS.find((server) => server.id === demoOverviewServerId) || {}) === "minecraft-bedrock-vanilla"
@@ -2004,14 +2025,14 @@ async function demoApi(path, opts = {}) {
     };
     case "/host": return {
       bind_address: "127.0.0.1", lan_bind_address: "192.168.1.42", lan_ip: "192.168.1.42",
-      port: 8080, direct_lan_address: "192.168.1.42:8080", home: "/home/demo/bonghos",
+      port: 8080, direct_lan_address: "192.168.1.42:8080", home: (SCREENSHOT_MODE ? "/home/klaude/bonghos" : "/home/demo/bonghos"),
       session_hours: 72,
       metrics_interval_seconds: 10,
       mem_total: 32 * 1024 * 1024 * 1024, mem_available: 18 * 1024 * 1024 * 1024,
       disk_total: 512 * 1024 * 1024 * 1024, disk_free: 186 * 1024 * 1024 * 1024,
       load1: 0.82, systemd: true, service_bonghos_name: "bonghos.service", service_bonghos_state: "active",
       running_servers: Object.values(demoServerState).filter((state) => state === "running").length,
-      version: "0.3.1-rc.4-demo",
+      version: (SCREENSHOT_MODE ? "0.3.1-rc.4" : "0.3.1-rc.4-demo"),
       note: "Demo data only. Local listening does not prove public accessibility.",
     };
     case "/events": return { events: [
@@ -2058,9 +2079,9 @@ async function demoApi(path, opts = {}) {
       ...p, online: demoServerState[5] === "running" && (p.online ?? i === 0),
     })) : S.selectedServerId === 6 ? demoTerrariaPlayers.map((p) => ({ ...p })) : [
       { username: "iKlaude", uuid: "03c69a88-5438-4b03-952a-17efcbcfe6f7", online: true, op: true, whitelisted: true, first_seen_at: new Date(Date.now() - 12 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 7342 },
-      { username: "Alex", online: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 3922 },
-      { username: "Long_Name_With_Underscores", online: true, first_seen_at: new Date(Date.now() - 7 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 18422 },
-      { username: "OfflineMiner", online: false, banned: true, first_seen_at: new Date(Date.now() - 20 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 7521 },
+      { username: SCREENSHOT_MODE ? "Notch" : "Alex", online: true, first_seen_at: new Date(Date.now() - 3 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 3922 },
+      { username: SCREENSHOT_MODE ? "Jeb_" : "Long_Name_With_Underscores", online: true, first_seen_at: new Date(Date.now() - 7 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 18422 },
+      { username: SCREENSHOT_MODE ? "Steve" : "OfflineMiner", online: false, banned: true, first_seen_at: new Date(Date.now() - 20 * 86400000).toISOString(), last_seen_at: new Date(Date.now() - 86400000).toISOString(), observed_playtime_seconds: 7521 },
     ] };
     case "/files": {
       if (query.get("root") === "servers") {
@@ -2075,11 +2096,11 @@ async function demoApi(path, opts = {}) {
     case "/files/path": {
       const rel = (query.get("path") || "").replace(/^\/+|\/+$/g, "");
       if (query.get("root") === "servers") {
-        return { path: "/home/demo/bonghos/servers" + (rel ? "/" + rel : "") };
+        return { path: (SCREENSHOT_MODE ? "/home/klaude/bonghos/servers" : "/home/demo/bonghos/servers") + (rel ? "/" + rel : "") };
       }
       const server = DEMO_SERVERS.find((entry) => entry.id === (Number(query.get("server_id")) || demoOverviewServerId));
       const dir = String(server?.server_directory || "servers/demo").replace(/\\/g, "/").replace(/\/+$/, "");
-      const base = dir.startsWith("/") ? dir : "/home/demo/bonghos/" + dir;
+      const base = dir.startsWith("/") ? dir : (SCREENSHOT_MODE ? "/home/klaude/bonghos/" : "/home/demo/bonghos/") + dir;
       return { path: base + (rel ? "/" + rel : "") };
     }
     case "/files/upload": throw new Error("File uploads are unavailable in demo mode.");
@@ -2119,7 +2140,7 @@ async function demoApi(path, opts = {}) {
         if (query.get("path") === "banlist.txt") return { content: "" };
       }
       if (["ops.json", "whitelist.json"].includes(query.get("path"))) return { content: "[]\n" };
-      return { content: "motd=A precise Bonghos local demo\nserver-port=25565\nmax-players=20\n" };
+      return { content: "motd=Welcome to Bio Survival\nserver-port=25565\nmax-players=20\n" };
     }
     case "/configuration": {
       const instance = DEMO_SERVERS.find((server) => server.id === Number(query.get("server_id"))) || DEMO_SERVERS[0];
@@ -2145,14 +2166,14 @@ async function demoApi(path, opts = {}) {
         jvm: { xms: "2G", xmx: "6G", source_file: "user_jvm_args.txt", source_kind: "jvm_args_file", editable: true },
         scripts: [{ path: "run.sh", modloader: "forge", score: 98 }],
         java: [{ path: "/usr/lib/jvm/java-21-openjdk/bin/java", version: "21" }],
-        properties: { motd: "A precise Bonghos local demo", "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true" },
+        properties: { motd: (SCREENSHOT_MODE ? "Welcome to Bio Survival" : "A precise Bonghos local demo"), "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true" },
       };
     }
     case "/backups": return [
-      { backup_id: "demo-full-20260803-1900", backup_type: "full_server", consistency_mode: "online", trigger_type: "manual", compressed_size: 4620000000, verification_status: "verified", created_at: new Date(Date.now() - 5 * 3600000).toISOString(), protected: true },
-      { backup_id: "demo-world-20260802-0400", backup_type: "world_and_player_data", consistency_mode: "offline", trigger_type: "schedule", compressed_size: 2110000000, verification_status: "verified", created_at: new Date(Date.now() - 29 * 3600000).toISOString(), protected: false },
+      { backup_id: SCREENSHOT_MODE ? "bio-survival-full-20261229-0331" : "demo-full-20260803-1900", backup_type: "full_server", consistency_mode: "online", trigger_type: "manual", compressed_size: 4620000000, verification_status: "verified", created_at: new Date(Date.now() - 5 * 3600000).toISOString(), protected: true },
+      { backup_id: SCREENSHOT_MODE ? "bio-survival-world-20261228-0331" : "demo-world-20260802-0400", backup_type: "world_and_player_data", consistency_mode: "offline", trigger_type: "schedule", compressed_size: 2110000000, verification_status: "verified", created_at: new Date(Date.now() - 29 * 3600000).toISOString(), protected: false },
     ];
-    case "/backups/storage": return { path: "/home/demo/bonghos/backups", external: false, included_in_bonghos_size: true };
+    case "/backups/storage": return { path: (SCREENSHOT_MODE ? "/home/klaude/bonghos/backups" : "/home/demo/bonghos/backups"), external: false, included_in_bonghos_size: true };
     case "/schedules": return [
       { id: 1, name: "Nightly verified backup", enabled: true, action: "backup", schedule_type: "daily", schedule_expression: "04:00", timezone: "Asia/Phnom_Penh", next_run_at: new Date(Date.now() + 3 * 3600000).toISOString(), last_result: "success" },
       { id: 2, name: "Weekly restart", enabled: false, action: "restart_server", schedule_type: "weekly", schedule_expression: "sun 05:00", timezone: "Asia/Phnom_Penh", next_run_at: null, last_result: "skipped" },
@@ -2160,9 +2181,9 @@ async function demoApi(path, opts = {}) {
     case "/operations": return demoMoveOperations(0, query.get("active") === "true");
     case "/activity": {
       const demoEvents = [
-        { at: new Date(Date.now() - 4 * 60000).toISOString(), username: "demo-user", action: "login_success", target: "", detail: "", remote_addr: "192.168.1.24" },
-        { at: new Date(Date.now() - 12 * 60000).toISOString(), username: "demo-user", action: "backup_created", target: "bio1", detail: "full_server verified" },
-        { at: new Date(Date.now() - 46 * 60000).toISOString(), username: "demo-user", action: "configuration_saved", target: "user_jvm_args.txt", detail: "-Xmx changed to 6G" },
+        { at: new Date(Date.now() - 4 * 60000).toISOString(), username: SCREENSHOT_MODE ? "klaude" : "demo-user", action: "login_success", target: "", detail: "", remote_addr: "192.168.1.24" },
+        { at: new Date(Date.now() - 12 * 60000).toISOString(), username: SCREENSHOT_MODE ? "klaude" : "demo-user", action: "backup_created", target: SCREENSHOT_MODE ? "bio-survival" : "bio1", detail: "full_server verified" },
+        { at: new Date(Date.now() - 46 * 60000).toISOString(), username: SCREENSHOT_MODE ? "klaude" : "demo-user", action: "configuration_saved", target: "user_jvm_args.txt", detail: "-Xmx changed to 6G" },
       ];
       const demoQuery = (query.get("q") || "").toLowerCase();
       const demoFilter = query.get("filter") || "newest";
@@ -2336,11 +2357,11 @@ const canAny = (...permissions) => permissions.some(can);
 function syncCurrentUserUI() {
   if (!S.me) return;
   const whoami = $("#whoami");
-  whoami.classList.toggle("hidden", DEMO_MODE);
-  if (!DEMO_MODE) whoami.textContent = `${asText(S.me.username)} · ${asText(S.me.role)}`;
+  whoami.classList.toggle("hidden", DEMO_MODE && !SCREENSHOT_MODE);
+  if (!DEMO_MODE || SCREENSHOT_MODE) whoami.textContent = `${asText(S.me.username)} · ${asText(S.me.role)}`;
   const control = $("#demo-role-control");
   const select = $("#demo-role-select");
-  control?.classList.toggle("hidden", !DEMO_MODE);
+  control?.classList.toggle("hidden", !DEMO_MODE || SCREENSHOT_MODE);
   if (select && DEMO_MODE) select.value = S.me.role;
 }
 
@@ -3057,17 +3078,22 @@ async function boot() {
   if (DEMO_MODE) {
     if (DEMO_VIEW === "login") {
       showLogin();
-      $("#login-form > .muted").textContent = "Demo sign-in · use any non-empty credentials and authenticator code.";
-      $("#login-user").value = "demo-user";
-      $("#login-pass").value = "demo-password";
+      if (SCREENSHOT_MODE) {
+        $("#login-user").value = "klaude";
+      } else {
+        $("#login-form > .muted").textContent = "Demo sign-in · use any non-empty credentials and authenticator code.";
+        $("#login-user").value = "demo-user";
+        $("#login-pass").value = "demo-password";
+      }
       return;
     }
+    if (SCREENSHOT_MODE && DEMO_VIEW === "account") DEMO_ME.permissions = [];
     S.me = demoUserSnapshot();
     S.status = { state: "running" };
     S.consoleLines = [...DEMO_CONSOLE];
     S.perf = [...DEMO_METRICS];
     enterApp();
-    setTimeout(() => {
+    if (!SCREENSHOT_MODE) setTimeout(() => {
       toast("Demo mode uses local mock data. No server changes are made.");
       toast("Warning toast preview", "warn");
       toast("Success toast preview", "ok");
@@ -3101,7 +3127,8 @@ $("#login-passkey").addEventListener("click", async () => {
   button.disabled = true;
   try {
     if (DEMO_MODE) {
-      S.me = demoUserSnapshot();
+      if (SCREENSHOT_MODE && DEMO_VIEW === "account") DEMO_ME.permissions = [];
+    S.me = demoUserSnapshot();
       enterApp();
       toast("Demo passkey sign-in completed locally.", "ok");
       return;
@@ -7616,7 +7643,7 @@ async function pageConfiguration(main) {
 
 function gameTypesForServers(results) {
   const types = [{ id: "all", name: "All", mark: "All", theme: "other" }, ...SERVER_TYPES];
-  if (DEMO_MODE) types.push({ id: "demo-placeholder", name: "Example game", mark: "E", theme: "other" });
+  if (DEMO_MODE && !SCREENSHOT_MODE) types.push({ id: "demo-placeholder", name: "Example game", mark: "E", theme: "other" });
   for (const { server } of results) {
     const id = serverGameType(server);
     if (!types.some((type) => type.id === id)) types.push({ id, name: id.replaceAll("-", " "), mark: id[0].toUpperCase(), theme: "other" });
@@ -10795,7 +10822,7 @@ async function pageServers(main, createServerIfEmpty = false) {
     counts.set(type, (counts.get(type) || 0) + 1);
   }
   const types = [{ id: "all", name: "All", mark: "All", theme: "other" }, ...SERVER_TYPES];
-  if (DEMO_MODE) types.push({ id: "demo-placeholder", name: "Example game", mark: "E", theme: "other" });
+  if (DEMO_MODE && !SCREENSHOT_MODE) types.push({ id: "demo-placeholder", name: "Example game", mark: "E", theme: "other" });
   for (const id of counts.keys()) {
     if (!types.some((type) => type.id === id)) {
       types.push({ id, name: id.replaceAll("-", " "), mark: id[0].toUpperCase(), theme: "other" });
