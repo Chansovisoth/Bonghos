@@ -537,7 +537,7 @@ type JavaInstall struct {
 // Windows registry, common install locations and Bonghos' managed java
 // folder, deduplicated by resolved path. A fresh Windows install often has
 // a JDK in none of PATH or JAVA_HOME (per-user installer, IDE-managed,
-// Minecraft launcher runtime), and Hytale needs Java 25 specifically, so
+// Minecraft launcher runtime), and Hytale needs Java 25 or newer, so
 // discovery has to look where installers actually put JDKs. Server folders
 // are never searched: project files must not authorize executables.
 func DiscoverJava() []JavaInstall {
@@ -792,6 +792,44 @@ func ResolveJava(selection string) (string, error) {
 		}
 		return "", errors.New("select a Java installation discovered on the host")
 	}
+}
+
+// ResolveJavaAtLeast returns the oldest discovered installation that is at
+// least the given major version, so a server built for Java 25 keeps using
+// Java 25 when present but still starts on a Java 27-only host, and a build
+// that requires Java 27 never gets handed Java 25.
+func ResolveJavaAtLeast(minimum int) (string, error) {
+	return resolveJavaAtLeast(DiscoverJava(), minimum)
+}
+
+func resolveJavaAtLeast(installs []JavaInstall, minimum int) (string, error) {
+	best := JavaInstall{}
+	bestMajor := 0
+	for _, j := range installs {
+		major, err := strconv.Atoi(j.Version)
+		if err != nil || major < minimum {
+			continue
+		}
+		if best.Path == "" || major < bestMajor {
+			best, bestMajor = j, major
+		}
+	}
+	if best.Path == "" {
+		return "", fmt.Errorf("Java %d or newer not found; %s", minimum, javaInstallHint)
+	}
+	return best.Path, nil
+}
+
+// JavaInstallVersion reports the major version of a discovered installation
+// by path; ok is false when the version could not be determined.
+func JavaInstallVersion(path string) (int, bool) {
+	for _, j := range DiscoverJava() {
+		if j.Path == path {
+			major, err := strconv.Atoi(j.Version)
+			return major, err == nil
+		}
+	}
+	return 0, false
 }
 
 func contains(list []string, s string) bool {

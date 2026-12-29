@@ -293,7 +293,7 @@ type officialSetup struct {
 }
 
 func (setup officialSetup) terrariaSettings() map[string]string {
-	return map[string]string{"world": "Worlds/" + setup.World + ".wld", "worldname": setup.World, "autocreate": setup.WorldSize, "difficulty": setup.Difficulty, "seed": game.ComposeTerrariaSeed(setup.WorldSize, setup.Difficulty, setup.WorldEvil, setup.Seed), "motd": setup.Message, "maxplayers": strconv.Itoa(setup.MaxPlayers), "password": setup.Password, "port": strconv.Itoa(setup.Port)}
+	return map[string]string{"world": "Worlds/" + setup.World + ".wld", "worldname": setup.World, "autocreate": setup.WorldSize, "difficulty": setup.Difficulty, "seed": game.ComposeTerrariaSeed(setup.WorldSize, setup.Difficulty, setup.WorldEvil, game.TerrariaSeedSpecial(setup.Seed), setup.Seed), "motd": setup.Message, "maxplayers": strconv.Itoa(setup.MaxPlayers), "password": setup.Password, "port": strconv.Itoa(setup.Port)}
 }
 
 func (setup *officialSetup) defaults() error {

@@ -446,6 +446,7 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		if stat, err := os.Lstat(filepath.Join(dir, "hytale-network.properties")); err == nil && stat.Mode().IsRegular() {
 			configurationFiles = append(configurationFiles, "hytale-network.properties")
 		}
+		configurationFiles = append(configurationFiles, hytaleWorldConfigFiles(dir, configurationPath)...)
 	}
 	response := map[string]any{
 		"instance": inst, "properties": props, "jvm": jvm, "scripts": scripts,
@@ -461,6 +462,16 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		response["world_files"] = worlds
 		if props != nil {
 			props["worldevil"] = game.TerrariaSeedEvil(props["seed"])
+			// Special seeds live in the seed bitmask; legacy seed_* keys
+			// still count until the next seed-related save migrates them.
+			special := game.TerrariaSeedSpecial(props["seed"])
+			for key, bit := range game.TerrariaSpecialSeeds {
+				if props[key] == "1" || special&bit != 0 {
+					props[key] = "1"
+				} else {
+					props[key] = "0"
+				}
+			}
 			if info, err := os.Stat(filepath.Join(dir, props["world"])); err == nil && info.Mode().IsRegular() {
 				response["terraria_world_exists"] = true
 			}
@@ -475,6 +486,31 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, response)
+}
+
+// hytaleWorldConfigFiles lists per-world config.json files under
+// universe/worlds/<world>/ in the active runtime directory, so common
+// gameplay fields (PvP, fall damage, NPC spawning) can be edited in the
+// Configuration form instead of only in the file editor.
+func hytaleWorldConfigFiles(dir, configurationPath string) []string {
+	runtimeDir := filepath.Dir(configurationPath)
+	worldsDir := filepath.Join(dir, runtimeDir, "universe", "worlds")
+	entries, err := os.ReadDir(worldsDir)
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, entry := range entries {
+		if !entry.IsDir() || len(files) >= 32 {
+			continue
+		}
+		path := filepath.Join(runtimeDir, "universe", "worlds", entry.Name(), "config.json")
+		if stat, err := os.Lstat(filepath.Join(dir, path)); err == nil && stat.Mode().IsRegular() {
+			files = append(files, filepath.ToSlash(path))
+		}
+	}
+	slices.Sort(files)
+	return files
 }
 
 func (a *App) handleConfigJVM(w http.ResponseWriter, r *http.Request) {
@@ -635,7 +671,7 @@ func (a *App) handleJavaList(w http.ResponseWriter, r *http.Request) {
 func (a *App) hytaleJavaInstallations() []minecraft.JavaInstall {
 	installs := make([]minecraft.JavaInstall, 0)
 	for _, java := range minecraft.DiscoverJava() {
-		if java.Version == "25" {
+		if major, err := strconv.Atoi(java.Version); err == nil && major >= 25 {
 			installs = append(installs, java)
 		}
 	}

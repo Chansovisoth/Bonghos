@@ -149,3 +149,20 @@ func TestJavaVersionFromFolderName(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveJavaAtLeast(t *testing.T) {
+	installs := []JavaInstall{
+		{Path: "/jdk21/bin/java", Version: "21"},
+		{Path: "/jdk27/bin/java", Version: "27"},
+		{Path: "/jdk25/bin/java", Version: "25"},
+	}
+	if path, err := resolveJavaAtLeast(installs, 25); err != nil || path != "/jdk25/bin/java" {
+		t.Fatalf("Java 25 floor picked %q, %v", path, err)
+	}
+	if path, err := resolveJavaAtLeast(installs, 27); err != nil || path != "/jdk27/bin/java" {
+		t.Fatalf("Java 27 floor picked %q, %v", path, err)
+	}
+	if _, err := resolveJavaAtLeast(installs[:1], 25); err == nil {
+		t.Fatal("Java 21 accepted for a Java 25 floor")
+	}
+}

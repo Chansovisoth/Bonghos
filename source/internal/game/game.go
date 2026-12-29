@@ -2,8 +2,11 @@
 package game
 
 import (
+	"archive/zip"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -320,6 +323,58 @@ func (p Profile) CheckPrerequisites() error {
 	return fmt.Errorf("missing Windows runtime prerequisites: %s", strings.Join(parts, "; "))
 }
 
+// hytaleRequiredJava reads the class-file version of the installed server
+// jar: Java 25 is class version 69, Java 27 is 71. The floor is 25, the
+// current release requirement; unreadable jars keep that floor.
+func hytaleRequiredJava(jar string) int {
+	required := 25
+	reader, err := zip.OpenReader(jar)
+	if err != nil {
+		return required
+	}
+	defer reader.Close()
+	checked := 0
+	for _, entry := range reader.File {
+		if checked >= 512 {
+			break
+		}
+		if !strings.HasSuffix(entry.Name, ".class") || strings.HasPrefix(entry.Name, "META-INF/") {
+			continue
+		}
+		checked++
+		rc, err := entry.Open()
+		if err != nil {
+			continue
+		}
+		var header [8]byte
+		_, readErr := io.ReadFull(rc, header[:])
+		rc.Close()
+		if readErr != nil || binary.BigEndian.Uint32(header[:4]) != 0xCAFEBABE {
+			continue
+		}
+		if major := int(binary.BigEndian.Uint16(header[6:8])) - 44; major > required {
+			required = major
+		}
+	}
+	return required
+}
+
+// hytaleEarlyPlugins reports whether earlyplugins/ holds any plugin file.
+// Early plugins run before the server proper and are refused unless the
+// launch accepts them explicitly, so only opt in when one is present.
+func hytaleEarlyPlugins(runtimeDir string) bool {
+	entries, err := os.ReadDir(filepath.Join(runtimeDir, "earlyplugins"))
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && !strings.HasPrefix(entry.Name(), ".") {
+			return true
+		}
+	}
+	return false
+}
+
 func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 	if err := checkPlatformFiles(p.ID, dir, runtime.GOOS); err != nil {
 		return Launch{}, err
@@ -336,9 +391,20 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 	if p.Java {
 		var err error
 		if p.ID == Hytale && (java == "" || java == "auto") {
-			java = "java-25"
+			// Current builds need Java 25; Update 9 needs Java 27. Detect
+			// the requirement from the installed jar instead of pinning a
+			// version that a future build will outgrow.
+			javaPath, err = minecraft.ResolveJavaAtLeast(hytaleRequiredJava(hytaleBinary))
+		} else {
+			javaPath, err = minecraft.ResolveJava(java)
+			if err == nil && p.ID == Hytale {
+				if major, known := minecraft.JavaInstallVersion(javaPath); known {
+					if required := hytaleRequiredJava(hytaleBinary); major < required {
+						err = fmt.Errorf("this Hytale build needs Java %d or newer; the selected runtime is Java %d", required, major)
+					}
+				}
+			}
 		}
-		javaPath, err = minecraft.ResolveJava(java)
 		if err != nil {
 			return Launch{}, err
 		}
@@ -381,6 +447,12 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 		if max != "" {
 			args = append(args, "-Xmx"+max)
 		}
+		if p.ID == Hytale {
+			// Official launch uses the shipped AOT cache for faster boot.
+			if aot, err := regularPath(dir, filepath.Join(filepath.Dir(jar), "HytaleServer.aot")); err == nil {
+				args = append(args, "-XX:AOTCache="+aot)
+			}
+		}
 		args = append(args, "-jar", jar)
 		var endpoints []Endpoint
 		if p.ID == VanillaJava {
@@ -393,6 +465,9 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 			}
 			bind := net.JoinHostPort(endpoints[0].Address, strconv.Itoa(endpoints[0].Port))
 			args = append(args, "--assets", hytaleAssets, "--bind", bind)
+			if hytaleEarlyPlugins(p.RuntimeDirectory(dir)) {
+				args = append(args, "--accept-early-plugins")
+			}
 		}
 		return Launch{Dir: p.RuntimeDirectory(dir), Args: args, Endpoints: endpoints}, nil
 	case Bedrock:

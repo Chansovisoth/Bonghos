@@ -1,8 +1,12 @@
 package game
 
 import (
+	"archive/zip"
+	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -139,5 +143,79 @@ func TestHytaleAuthorizationLinesAreOperatorOnly(t *testing.T) {
 	}
 	if hytale.OperatorConsoleLine("Hytale Server Booted!") {
 		t.Fatal("ordinary game output was restricted")
+	}
+}
+
+func TestHytaleLaunchAOTCacheAndEarlyPlugins(t *testing.T) {
+	dir := t.TempDir()
+	java := hostJavaFixture(t)
+	for _, name := range []string{"HytaleServer.jar", "Assets.zip", "HytaleServer.aot"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, _ := Lookup(Hytale)
+	launch, err := p.Launch(dir, "", java, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(launch.Args, "-XX:AOTCache="+filepath.Join(dir, "HytaleServer.aot")) {
+		t.Fatalf("AOT cache flag missing: %#v", launch.Args)
+	}
+	if slices.Contains(launch.Args, "--accept-early-plugins") {
+		t.Fatalf("early plugins accepted without any present: %#v", launch.Args)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "earlyplugins"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launch, err = p.Launch(dir, "", java, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(launch.Args, "--accept-early-plugins") {
+		t.Fatalf("early plugins accepted for empty folder: %#v", launch.Args)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "earlyplugins", "early.jar"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launch, err = p.Launch(dir, "", java, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(launch.Args, "--accept-early-plugins") {
+		t.Fatalf("early plugins not accepted: %#v", launch.Args)
+	}
+}
+
+func TestHytaleRequiredJavaFromJar(t *testing.T) {
+	writeJar := func(classMajor uint16) string {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, err := zw.Create("com/example/Main.class")
+		if err != nil {
+			t.Fatal(err)
+		}
+		header := []byte{0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 0}
+		binary.BigEndian.PutUint16(header[6:8], classMajor)
+		if _, err := w.Write(header); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "HytaleServer.jar")
+		if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	if got := hytaleRequiredJava(writeJar(69)); got != 25 {
+		t.Fatalf("Java 25 jar requires %d", got)
+	}
+	if got := hytaleRequiredJava(writeJar(71)); got != 27 {
+		t.Fatalf("Java 27 jar requires %d", got)
+	}
+	if got := hytaleRequiredJava(filepath.Join(t.TempDir(), "missing.jar")); got != 25 {
+		t.Fatalf("missing jar floor = %d", got)
 	}
 }

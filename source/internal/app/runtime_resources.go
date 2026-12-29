@@ -325,6 +325,18 @@ func endpointConflict(a, b game.Endpoint) bool {
 	return wildcard(a.Address) || wildcard(b.Address) || a.Address == b.Address
 }
 
+// insertHytaleBackupArgs enables Hytale's own automatic backups the way the
+// official wrapper does (--backup --backup-dir <dir> --backup-frequency 30);
+// --backup-dir alone is undocumented and may never schedule a backup. The
+// flags go before --bind so later launch flags keep their position.
+func insertHytaleBackupArgs(args []string, dir string) []string {
+	backup := []string{"--backup", "--backup-dir", dir, "--backup-frequency", "30"}
+	if index := slices.Index(args, "--bind"); index >= 0 {
+		return slices.Insert(args, index, backup...)
+	}
+	return append(args, backup...)
+}
+
 // PrepareSupervisorLaunch resolves the saved launch settings for each attempt
 // and serializes the binding checks and actual launch across servers.
 func PrepareSupervisorLaunch(ctx context.Context, home string, db *sql.DB, original *instance.Instance, profile game.Profile) (game.Launch, func(), error) {
@@ -375,7 +387,7 @@ func PrepareSupervisorLaunch(ctx context.Context, home string, db *sql.DB, origi
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return game.Launch{}, nil, err
 		}
-		launch.Args = slices.Insert(launch.Args, len(launch.Args)-2, "--backup-dir", dir)
+		launch.Args = insertHytaleBackupArgs(launch.Args, dir)
 	}
 	if launch.Endpoints == nil {
 		launch.Endpoints, err = profile.Endpoints(inst.AbsoluteDir(home))

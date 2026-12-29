@@ -37,7 +37,7 @@ func TerrariaVersion(dir string) string {
 	return ""
 }
 
-const defaultTerrariaConfig = "world=Worlds/world.wld\nworldname=Terraria\nworldpath=Worlds\nautocreate=1\ndifficulty=0\nport=7777\nmaxplayers=8\nbanlist=banlist.txt\nupnp=0\n"
+const defaultTerrariaConfig = "world=Worlds/world.wld\nworldname=Terraria\nworldpath=Worlds\nautocreate=1\ndifficulty=0\nport=7777\nmaxplayers=8\nbanlist=banlist.txt\nupnp=0\npriority=1\nlanguage=en-US\n"
 
 // TerrariaWorlds lists the native save folders and the project root.
 func TerrariaWorlds(dir string) []string {
@@ -134,7 +134,26 @@ var terrariaLimits = map[string][2]int{
 }
 
 var terrariaJourney = regexp.MustCompile(`^journeypermission_(time_set(frozen|dawn|noon|dusk|midnight|speed)|godmode|wind_set(strength|frozen)|rain_set(strength|frozen)|increaseplacementrange|setdifficulty|biomespread_setfrozen|setspawnrate)$`)
-var terrariaSeed = regexp.MustCompile(`^seed_(celebration|theconstant|notthebees|notraps|fortheworthy|remix|drunk|zenith)$`)
+var terrariaSeed = regexp.MustCompile(`^seed_(celebration|theconstant|notthebees|notraps|fortheworthy|remix|drunk|zenith|skyblock)$`)
+
+// TerrariaSpecialSeeds maps each special-seed setting to its bit in the
+// formatted world seed ("size.difficulty.evil.special.identifier"). The
+// seed_* config keys override the seed text, which would discard the evil
+// biome encoded in it, so Bonghos folds special seeds into this bitmask
+// instead of writing seed_* keys. Skyblock has no seed_* key at all.
+var TerrariaSpecialSeeds = map[string]int{
+	"seed_drunk": 1, "seed_notthebees": 2, "seed_fortheworthy": 4,
+	"seed_celebration": 8, "seed_theconstant": 16, "seed_remix": 32,
+	"seed_notraps": 64, "seed_zenith": 128, "seed_skyblock": 256,
+}
+
+// TerrariaLanguages are the server language codes from the shipped
+// serverconfig.txt example (1.4.6.2, including ja-JP, ko-KR and zh-Hant).
+var TerrariaLanguages = map[string]bool{
+	"en-US": true, "de-DE": true, "it-IT": true, "fr-FR": true,
+	"es-ES": true, "ru-RU": true, "zh-Hans": true, "pt-BR": true,
+	"pl-PL": true, "ja-JP": true, "ko-KR": true, "zh-Hant": true,
+}
 
 func ValidateTerrariaValue(key, value string) error {
 	if strings.ContainsAny(value, "\r\n\x00") || len(value) > 512 || strings.TrimSpace(value) != value {
@@ -148,7 +167,7 @@ func ValidateTerrariaValue(key, value string) error {
 		limits, number = [2]int{0, 1}, true
 	}
 	if number {
-		if value == "" && (key == "autocreate" || terrariaJourney.MatchString(key)) {
+		if value == "" && (key == "autocreate" || terrariaJourney.MatchString(key) || terrariaSeed.MatchString(key)) {
 			return nil
 		}
 		n, err := strconv.Atoi(value)
@@ -169,6 +188,10 @@ func ValidateTerrariaValue(key, value string) error {
 	case "worldname":
 		if len([]rune(value)) > 64 || strings.ContainsAny(value, "/\\") {
 			return errors.New("use a world name up to 64 characters without path separators")
+		}
+	case "language":
+		if !TerrariaLanguages[value] {
+			return errors.New("choose a supported Terraria server language")
 		}
 	case "seed", "motd", "password":
 	case "worldevil":
@@ -211,28 +234,69 @@ func validateTerrariaPaths(dir string, props map[string]string) (string, error) 
 	return path, nil
 }
 
-// TerrariaSeedEvil extracts the evil biome (1 Corruption, 2 Crimson) from a
-// formatted world seed "size.difficulty.evil.special.identifier".
-func TerrariaSeedEvil(seed string) string {
+// parseTerrariaSeed splits a formatted world seed
+// "size.difficulty.evil.special.identifier". Evil 0 means random (the
+// server reports Evil: -1 for it); anything else is a plain identifier.
+func parseTerrariaSeed(seed string) ([]string, bool) {
 	parts := strings.SplitN(seed, ".", 5)
-	if len(parts) == 5 && (parts[2] == "1" || parts[2] == "2") {
+	if len(parts) != 5 {
+		return nil, false
+	}
+	size, err1 := strconv.Atoi(parts[0])
+	diff, err2 := strconv.Atoi(parts[1])
+	evil, err3 := strconv.Atoi(parts[2])
+	special, err4 := strconv.Atoi(parts[3])
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil ||
+		size < 1 || size > 3 || diff < 1 || diff > 4 ||
+		evil < 0 || evil > 2 || special < 0 || special > 511 {
+		return nil, false
+	}
+	return parts, true
+}
+
+// TerrariaSeedEvil extracts the evil biome (1 Corruption, 2 Crimson) from a
+// formatted world seed; "0" means random or unformatted.
+func TerrariaSeedEvil(seed string) string {
+	if parts, ok := parseTerrariaSeed(seed); ok {
 		return parts[2]
 	}
 	return "0"
 }
 
-// ComposeTerrariaSeed encodes size/difficulty/evil into the seed, the only
-// server-side way to choose Corruption vs Crimson (serverconfig.txt has no
-// evil option). Difficulty here is the serverconfig value 0-3; the seed
-// format uses 1-4. A blank identifier gets a random one.
-func ComposeTerrariaSeed(size, difficulty, evil, seed string) string {
-	if evil != "1" && evil != "2" {
+// TerrariaSeedSpecial extracts the special-seed bitmask from a formatted
+// world seed, or 0 for a plain identifier.
+func TerrariaSeedSpecial(seed string) int {
+	if parts, ok := parseTerrariaSeed(seed); ok {
+		special, _ := strconv.Atoi(parts[3])
+		return special
+	}
+	return 0
+}
+
+// ComposeTerrariaSeed encodes size/difficulty/evil/special seeds into the
+// seed, the only server-side way to choose Corruption vs Crimson
+// (serverconfig.txt has no evil option) without seed_* keys overriding the
+// seed text. Difficulty here is the serverconfig value 0-3; the seed format
+// uses 1-4. A random evil with no special seeds leaves the identifier
+// untouched; a blank identifier gets a random one when formatting is needed.
+// A seed that is already formatted keeps its size/difficulty parts, so a
+// pasted seed is only adjusted for the explicit evil/special choices.
+func ComposeTerrariaSeed(size, difficulty, evil string, special int, seed string) string {
+	if parts, ok := parseTerrariaSeed(seed); ok {
+		if evil == "1" || evil == "2" || evil == "0" {
+			parts[2] = evil
+		}
+		parts[3] = strconv.Itoa(special)
+		if parts[2] == "0" && special == 0 {
+			return parts[4]
+		}
+		return strings.Join(parts, ".")
+	}
+	if evil != "1" && evil != "2" && special == 0 {
 		return seed
 	}
-	if TerrariaSeedEvil(seed) != "0" {
-		parts := strings.SplitN(seed, ".", 5)
-		parts[2] = evil
-		return strings.Join(parts, ".")
+	if evil != "1" && evil != "2" {
+		evil = "0"
 	}
 	diff, _ := strconv.Atoi(difficulty)
 	if diff < 0 || diff > 3 {
@@ -245,7 +309,7 @@ func ComposeTerrariaSeed(size, difficulty, evil, seed string) string {
 	if identifier == "" {
 		identifier = strconv.Itoa(int(time.Now().UnixNano() % 2147483647))
 	}
-	return fmt.Sprintf("%s.%d.%s.0.%s", size, diff+1, evil, identifier)
+	return fmt.Sprintf("%s.%d.%s.%d.%s", size, diff+1, evil, special, identifier)
 }
 
 // Merge a single form submission atomically, retaining comments and settings
@@ -257,7 +321,7 @@ func WriteTerrariaSettings(dir string, changes map[string]string) error {
 	} else if err != nil {
 		return err
 	}
-	var keys, lines []string
+	var lines []string
 	props := map[string]string{}
 	existing := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
@@ -274,6 +338,19 @@ func WriteTerrariaSettings(dir string, changes map[string]string) error {
 	}
 	evil, hasEvil := changes["worldevil"]
 	delete(changes, "worldevil")
+	if hasEvil {
+		if err := ValidateTerrariaValue("worldevil", evil); err != nil {
+			return err
+		}
+	}
+	// Effective special seeds come from legacy seed_* keys and from the
+	// bitmask of an already formatted seed alike.
+	effectiveSpecial := TerrariaSeedSpecial(existing["seed"])
+	for key, bit := range TerrariaSpecialSeeds {
+		if existing[key] == "1" {
+			effectiveSpecial |= bit
+		}
+	}
 	// Journey permissions only exist in Journey mode (difficulty 3). Reject
 	// changes to them for other difficulties instead of writing settings the
 	// server will ignore; unchanged resubmits and clearing stay allowed.
@@ -295,15 +372,28 @@ func WriteTerrariaSettings(dir string, changes map[string]string) error {
 	if changed, ok := changes["world"]; ok {
 		worldName = changed
 	}
+	worldExists := false
 	if worldPath, err := terrariaPath(dir, worldName); err == nil {
 		if info, statErr := os.Stat(worldPath); statErr == nil && info.Mode().IsRegular() {
+			worldExists = true
 			for _, key := range []string{"autocreate", "difficulty", "worldname", "seed"} {
-				if value, changed := changes[key]; changed && value != props[key] {
+				if value, changed := changes[key]; changed && value != existing[key] {
 					return fmt.Errorf("%s is fixed when the world is created; create a new world to change it", key)
 				}
 			}
-			if hasEvil && evil != "0" && evil != "" && evil != TerrariaSeedEvil(props["seed"]) {
+			if hasEvil && evil != "" && evil != TerrariaSeedEvil(existing["seed"]) {
 				return errors.New("world evil is fixed when the world is created; create a new world to change it")
+			}
+			for key, bit := range TerrariaSpecialSeeds {
+				if value, changed := changes[key]; changed {
+					current := "0"
+					if effectiveSpecial&bit != 0 {
+						current = "1"
+					}
+					if value != "" && value != current {
+						return errors.New("special seeds are fixed when the world is created; create a new world to change them")
+					}
+				}
 			}
 		}
 	}
@@ -312,39 +402,74 @@ func WriteTerrariaSettings(dir string, changes map[string]string) error {
 			return err
 		}
 		props[k] = v
-		if v != "" {
-			keys = append(keys, k)
+	}
+	// Fold special seeds into the seed bitmask whenever the submission
+	// touches seed, evil or a special seed, migrating legacy seed_* keys
+	// (which override the seed text and would discard the evil choice).
+	// Unrelated saves and existing worlds keep the file as it is.
+	_, seedTouched := changes["seed"]
+	specialTouched := false
+	for key := range TerrariaSpecialSeeds {
+		if _, ok := changes[key]; ok {
+			specialTouched = true
 		}
 	}
-	if hasEvil {
-		if err := ValidateTerrariaValue("worldevil", evil); err != nil {
-			return err
+	if worldExists {
+		// Unchanged special-seed resubmits must not rewrite seed_* keys.
+		for key := range TerrariaSpecialSeeds {
+			delete(changes, key)
 		}
-		if evil == "1" || evil == "2" {
-			seed := ComposeTerrariaSeed(props["autocreate"], props["difficulty"], evil, props["seed"])
-			if seed != props["seed"] {
-				props["seed"] = seed
-				if _, already := changes["seed"]; !already {
-					keys = append(keys, "seed")
+	} else if hasEvil || seedTouched || specialTouched {
+		special := effectiveSpecial
+		if seedTouched {
+			// A newly entered formatted seed carries its own bitmask;
+			// legacy seed_* keys still union in unless toggled off below.
+			special = TerrariaSeedSpecial(props["seed"])
+			for key, bit := range TerrariaSpecialSeeds {
+				if existing[key] == "1" {
+					special |= bit
 				}
-				changes["seed"] = seed
 			}
 		}
+		for key, bit := range TerrariaSpecialSeeds {
+			switch changes[key] {
+			case "1":
+				special |= bit
+			case "0", "":
+				if _, changed := changes[key]; changed {
+					special &^= bit
+				}
+			}
+			changes[key] = ""
+			delete(props, key)
+		}
+		if !hasEvil {
+			evil = TerrariaSeedEvil(props["seed"])
+		}
+		seed := ComposeTerrariaSeed(props["autocreate"], props["difficulty"], evil, special, props["seed"])
+		props["seed"] = seed
+		changes["seed"] = seed
 	}
 	if _, err := validateTerrariaPaths(dir, props); err != nil {
 		return err
 	}
-	sort.Strings(keys)
-	if _, composed := changes["seed"]; composed {
-		kept := lines[:0]
-		for _, line := range lines {
-			if key, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.ToLower(strings.TrimSpace(key)) == "seed" {
+	kept := lines[:0]
+	for _, line := range lines {
+		if key, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			if _, replaced := changes[strings.ToLower(strings.TrimSpace(key))]; replaced {
 				continue
 			}
-			kept = append(kept, line)
 		}
-		lines = kept
+		kept = append(kept, line)
 	}
+	lines = kept
+	var keys []string
+	for k, v := range changes {
+		if v != "" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
 	for _, k := range keys {
 		lines = append(lines, k+"="+changes[k])
 	}
@@ -392,8 +517,14 @@ func (p Profile) terrariaLaunch(dir string) (Launch, error) {
 	}
 	// Terraria reads serverconfig.txt after command-line options. Normalize a
 	// private copy for this run so duplicate directives cannot override the
-	// checked endpoint or world, and console events are stable across locales.
-	props["language"] = "en-US"
+	// checked endpoint or world.
+	if !TerrariaLanguages[props["language"]] {
+		props["language"] = "en-US"
+	}
+	if ValidateTerrariaValue("priority", props["priority"]) != nil {
+		// Match the shipped example's default when the key is absent.
+		props["priority"] = "1"
+	}
 	props["upnp"] = "0"
 	var settings strings.Builder
 	var keys []string

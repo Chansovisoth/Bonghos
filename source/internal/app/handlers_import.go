@@ -86,7 +86,7 @@ func (a *App) validateImportSettings(settings importSettings, serverType string)
 			return nil
 		}
 	}
-	return errors.New("choose an installed Java 25 runtime for Hytale")
+	return errors.New("choose an installed Java 25 or newer runtime for Hytale")
 }
 
 func (s importSettings) apply(dir string) error {
@@ -833,7 +833,7 @@ func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...i
 		if settings.JavaSelection != "" && settings.JavaSelection != "auto" {
 			inst.JavaSelection = settings.JavaSelection
 		} else if inst.JavaSelection == "auto" || inst.JavaSelection == "" {
-			if _, err := minecraft.ResolveJava("java-25"); err != nil {
+			if _, err := minecraft.ResolveJavaAtLeast(25); err != nil {
 				if java := a.hytaleJavaInstallations(); len(java) > 0 {
 					inst.JavaSelection = java[0].Path
 				}

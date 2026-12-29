@@ -2098,16 +2098,19 @@ async function demoApi(path, opts = {}) {
       if (server && serverGameType(server) === "hytale") {
         const path = method === "POST" ? opts.json?.path : query.get("path");
         const key = serverId + "/" + path;
-        if (method === "POST" && ["Server/config.json", "hytale-network.properties"].includes(path)) {
+        if (method === "POST" && ["Server/config.json", "hytale-network.properties", "Server/universe/worlds/default/config.json"].includes(path)) {
           demoHytaleFileContents.set(key, opts.json.content);
           return { ok: true };
         }
         if (demoHytaleFileContents.has(key)) return { content: demoHytaleFileContents.get(key) };
         if (path === "Server/config.json") return { content: JSON.stringify({
-          ServerName: server.display_name, MOTD: "", Password: "", MaxPlayers: 20, MaxViewRadius: 32,
+          ServerName: server.display_name, MOTD: "", Password: "", MaxPlayers: 20, MaxViewRadius: 12,
           RequireJoinPermission: false, Defaults: { World: "default", GameMode: "Adventure", HardcoreMode: "None" },
         }, null, 2) + "\n" };
         if (path === "hytale-network.properties") return { content: "port=" + (server.demo_hytale_port || "5520") + "\nbind-address=0.0.0.0\n" };
+        if (path === "Server/universe/worlds/default/config.json") return { content: JSON.stringify({
+          IsPvpEnabled: false, IsFallDamageEnabled: true, IsSpawningNPC: true, IsAllNPCFrozen: false,
+        }, null, 2) + "\n" };
       }
       if (server && serverGameType(server) === "terraria-vanilla") {
         if (query.get("path") === "serverconfig.txt") {
@@ -2133,7 +2136,7 @@ async function demoApi(path, opts = {}) {
         return {
           instance, eula: true, has_java: true,
           java: [{ path: "/usr/lib/jvm/temurin-25-jdk-amd64/bin/java", version: "25" }],
-          configuration_files: ["Server/config.json", "hytale-network.properties"],
+          configuration_files: ["Server/config.json", "hytale-network.properties", "Server/universe/worlds/default/config.json"],
         };
       }
       return {
@@ -4452,7 +4455,7 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
     ];
     const server = S.servers.find((entry) => entry.id === S.selectedServerId);
     if (server) {
-      menuItems.push(...[serverUpdateMenuItem(server), serverBackupMenuItem(server), serverDownloadMenuItem(server), serverRenameMenuItem(server)].filter(Boolean));
+      menuItems.push(...[serverUpdateMenuItem(server), serverBackupMenuItem(server), serverScheduleMenuItem(server), serverDownloadMenuItem(server), serverRenameMenuItem(server)].filter(Boolean));
     }
     if (can("server.force_stop") && st !== "stopped") {
       menuItems.push(el("button", {
@@ -6831,11 +6834,20 @@ const hytaleGameSettings = [
   { key: "MOTD", label: "Message of the day", kind: "text" },
   { key: "Password", label: "Server password", kind: "password" },
   { key: "MaxPlayers", label: "Maximum players", kind: "number", fallback: 100 },
-  { key: "MaxViewRadius", label: "Maximum view radius", kind: "number", fallback: 32 },
+  { key: "MaxViewRadius", label: "Maximum view radius", kind: "number", fallback: 12 },
   { key: "World", group: "Defaults", label: "Default world", kind: "text", fallback: "default" },
   { key: "GameMode", group: "Defaults", label: "Default game mode", options: ["Adventure", "Creative"] },
   { key: "HardcoreMode", group: "Defaults", label: "Hardcore mode", options: ["None", "PerPlayer", "Global"] },
   { key: "RequireJoinPermission", label: "Require join permission", kind: "checkbox" },
+];
+
+// Per-world fields from universe/worlds/<world>/config.json, limited to
+// common gameplay toggles with keys verified in a generated world config.
+const hytaleWorldSettings = [
+  { key: "IsPvpEnabled", label: "PvP", kind: "checkbox", fallback: false },
+  { key: "IsFallDamageEnabled", label: "Fall damage", kind: "checkbox", fallback: true },
+  { key: "IsSpawningNPC", label: "NPC spawning", kind: "checkbox", fallback: true },
+  { key: "IsAllNPCFrozen", label: "Freeze all NPCs", kind: "checkbox", fallback: false },
 ];
 
 const hytaleNetworkSettings = [
@@ -6918,6 +6930,8 @@ function hytaleModsPanel(server, directory, onChanged) {
   const panel = el("section", { class: "card hytale-mods-panel", "aria-label": "Hytale mods" },
     el("div", { class: "hytale-mod-row hytale-mods-heading" },
       el("h2", {}, "Mods"), el("span", { class: "muted mono" }, directory), upload, input),
+    el("p", { class: "muted" },
+      "Early plugins in ", el("code", {}, "earlyplugins/"), " load before the server and are accepted automatically when present — only install ones you trust."),
     list, status);
   async function refresh(action) {
     if (busy) return;
@@ -6991,31 +7005,34 @@ function terrariaConfiguration(settings) {
     world: "World file (.wld)", motd: "Message of the day", password: "Server password", maxplayers: "Maximum players",
     port: "Port (TCP)", ip: "Bind address", autocreate: "Create missing world", difficulty: "Difficulty",
     worldname: "World name", seed: "Seed", worldevil: "World evil", worldrollbackstokeep: "World rollbacks", secure: "Cheat protection",
-    npcstream: "NPC updates", slowliquids: "Slow liquids",
+    npcstream: "NPC updates", slowliquids: "Slow liquids", priority: "Process priority", language: "Server language",
   };
   const values = {
     world: "Worlds/world.wld", motd: "", password: "", maxplayers: "8", port: "7777", ip: "",
     autocreate: settings ? "" : "1", difficulty: "0", worldname: "Terraria", seed: "", worldevil: "0",
-    worldrollbackstokeep: "2", secure: "0", npcstream: "60", slowliquids: "0",
+    worldrollbackstokeep: "2", secure: "0", npcstream: "60", slowliquids: "0", priority: "1", language: "en-US",
   };
   const toggle = [["0", "Off"], ["1", "On"]];
   const options = {
     difficulty: TERRARIA_DIFFICULTY, worldevil: TERRARIA_EVIL, autocreate: [["", "Use existing file only"], ...TERRARIA_SIZES],
     secure: toggle, slowliquids: toggle,
+    language: [["en-US", "English"], ["de-DE", "German"], ["it-IT", "Italian"], ["fr-FR", "French"],
+      ["es-ES", "Spanish"], ["ru-RU", "Russian"], ["zh-Hans", "Chinese (Simplified)"], ["pt-BR", "Portuguese (Brazil)"],
+      ["pl-PL", "Polish"], ["ja-JP", "Japanese"], ["ko-KR", "Korean"], ["zh-Hant", "Chinese (Traditional)"]],
   };
   const numbers = {
     maxplayers: { min: "1", max: "255" }, port: { min: "1", max: "65535" },
-    worldrollbackstokeep: { min: "0", max: "99" }, npcstream: { min: "0", max: "60" },
+    worldrollbackstokeep: { min: "0", max: "99" }, npcstream: { min: "0", max: "60" }, priority: { min: "0", max: "5" },
   };
   const groups = [
     ["Game settings", ["world", "maxplayers", "motd", "password"]],
     ["Network", ["port", "ip"]],
     ["New worlds only", ["worldname", "autocreate", "difficulty", "worldevil", "seed"]],
-    ["Advanced settings", ["worldrollbackstokeep", "secure", "npcstream", "slowliquids"], true],
+    ["Advanced settings", ["worldrollbackstokeep", "secure", "npcstream", "slowliquids", "priority", "language"], true],
   ];
   const special = {
     celebration: "Celebration", theconstant: "The Constant", notthebees: "Not the Bees", notraps: "No Traps",
-    fortheworthy: "For the Worthy", remix: "Remix", drunk: "Drunk World", zenith: "Zenith",
+    fortheworthy: "For the Worthy", remix: "Remix", drunk: "Drunk World", zenith: "Zenith", skyblock: "Skyblock",
   };
   const powers = {
     time_setfrozen: "Freeze time", time_setdawn: "Dawn", time_setnoon: "Noon", time_setdusk: "Dusk",
@@ -7048,7 +7065,7 @@ async function pageConfiguration(main) {
   const terraria = serverGameType(inst) === "terraria-vanilla";
   const suppliedFiles = configurationPaths(d.configuration_files);
   const hytaleFiles = [...suppliedFiles];
-  const hasHytaleConfig = hytaleFiles.some((path) => path.split("/").pop() === "config.json");
+  const hasHytaleConfig = hytaleFiles.some((path) => path.split("/").pop() === "config.json" && !path.includes("universe/worlds/"));
   const hasHytaleNetwork = hytaleFiles.includes("hytale-network.properties");
   if (hytale && can("server.files.manage") && (!hasHytaleConfig || !hasHytaleNetwork)) {
     const listFiles = async (path) => {
@@ -7083,7 +7100,9 @@ async function pageConfiguration(main) {
         hytaleDocuments.push({ path, error: "Could not read " + path + ". The file editor is available below." });
         continue;
       }
-      hytaleDocuments.push({ path, url, network, data, fields: (network ? hytaleNetworkSettings : hytaleGameSettings).map((field) => {
+      const world = /(?:^|\/)universe\/worlds\/([^/]+)\/config\.json$/.exec(path)?.[1];
+      const fieldSet = network ? hytaleNetworkSettings : world ? hytaleWorldSettings : hytaleGameSettings;
+      hytaleDocuments.push({ path, url, network, world, data, fields: fieldSet.map((field) => {
         const value = hytaleSettingValue(data, field);
         let input;
         if (field.options) {
@@ -7101,7 +7120,7 @@ async function pageConfiguration(main) {
           });
           if (field.kind === "checkbox") input.checked = value === true;
         }
-        return { ...field, input };
+        return { ...field, id: path + ":" + field.key, input };
       }) });
     }
     if (!main.isConnected) return;
@@ -7124,7 +7143,7 @@ async function pageConfiguration(main) {
     el("option", { value: startupScript, disabled: startupScript ? null : "" }, startupScript || "No script selected"));
   const javaSel = el("select", { disabled: "" },
     el("option", { value: javaSelection }, javaSelection === "auto" ? "Automatic" : javaSelection));
-  const discoveryStatus = el("p", { class: "hint", role: "status" }, hytale ? "Finding Java 25 installations…" : "Finding startup scripts and Java installations…");
+  const discoveryStatus = el("p", { class: "hint", role: "status" }, hytale ? "Finding Java 25 or newer installations…" : "Finding startup scripts and Java installations…");
   scriptSel.value = startupScript;
 
   const terra = terraria ? terrariaConfiguration(d.properties) : null;
@@ -7220,8 +7239,8 @@ async function pageConfiguration(main) {
   const currentState = () => ({
     xms: xms.value,
     xmx: xmx.value,
-    hytaleSettings: Object.fromEntries(hytaleControls.map(({ key, kind, input }) =>
-      [key, kind === "checkbox" ? input.checked : input.value])),
+    hytaleSettings: Object.fromEntries(hytaleControls.map(({ id, kind, input }) =>
+      [id, kind === "checkbox" ? input.checked : input.value])),
     startupScript: scriptSel.value,
     javaSelection: javaSel.value,
     properties: Object.fromEntries(Object.entries(propInputs).map(([key, input]) => [key, input.value])),
@@ -7260,9 +7279,9 @@ async function pageConfiguration(main) {
     scriptSel.value = baseline.startupScript;
     javaSel.value = baseline.javaSelection;
     Object.entries(propInputs).forEach(([key, input]) => { input.value = baseline.properties[key]; if (key.startsWith("seed_")) input.dispatchEvent(new Event("change", { bubbles: true })); });
-    for (const { key, kind, input } of hytaleControls) {
-      if (kind === "checkbox") input.checked = baseline.hytaleSettings[key];
-      else input.value = baseline.hytaleSettings[key];
+    for (const { id, kind, input } of hytaleControls) {
+      if (kind === "checkbox") input.checked = baseline.hytaleSettings[id];
+      else input.value = baseline.hytaleSettings[id];
     }
     auto.checked = baseline.autostartEnabled;
     recover.checked = baseline.recoverAfterUncleanShutdown;
@@ -7292,7 +7311,7 @@ async function pageConfiguration(main) {
     try {
       let restartRequired = false;
       const hytaleEdits = hytaleDocuments.filter(({ fields }) => fields?.some(
-        ({ key }) => next.hytaleSettings[key] !== baseline.hytaleSettings[key]));
+        ({ id }) => next.hytaleSettings[id] !== baseline.hytaleSettings[id]));
       if (hytaleEdits.some(({ network }) => !network) && !DEMO_MODE) {
         const status = await api("/servers/" + inst.id + "/status");
         if (!["stopped", "crashed"].includes(status?.state)) {
@@ -7305,9 +7324,9 @@ async function pageConfiguration(main) {
         const data = hytaleSettingsDocument(current.content, document.network);
         const changes = {};
         for (const field of document.fields) {
-          const { key, kind, group } = field;
-          const value = next.hytaleSettings[key];
-          if (value === baseline.hytaleSettings[key]) continue;
+          const { key, id, kind, group } = field;
+          const value = next.hytaleSettings[id];
+          if (value === baseline.hytaleSettings[id]) continue;
           if (hytaleSettingValue(data, field) !== hytaleSettingValue(document.data, field)) {
             throw new Error(document.path + " changed since it was opened. Reload Configuration before saving.");
           }
@@ -7334,7 +7353,9 @@ async function pageConfiguration(main) {
         const result = await api(document.url.split("&path=")[0], { method: "POST", json: { path: document.path, content } });
         if (!result?.ok) throw new Error("Could not save " + document.path + ".");
         document.data = data;
-        for (const key of Object.keys(changes)) baseline.hytaleSettings[key] = next.hytaleSettings[key];
+        for (const field of document.fields) {
+          if (field.key in changes) baseline.hytaleSettings[field.id] = next.hytaleSettings[field.id];
+        }
         restartRequired = true;
       }
       if (next.xms !== baseline.xms || next.xmx !== baseline.xmx) {
@@ -7449,8 +7470,10 @@ async function pageConfiguration(main) {
     can("server.files.manage") && (configurationFiles.length || hytale)
       ? el("div", { class: "server-properties-card-actions" },
         configurationFiles.map((path) => {
+          const worldName = /(?:^|\/)universe\/worlds\/([^/]+)\/config\.json$/.exec(path)?.[1];
           const button = el("button", { class: "btn ghost small", title: "Open " + path,
-            onclick: () => openConfigurationFile(path) }, solarIcon("document-text-linear"), path.split("/").pop());
+            onclick: () => openConfigurationFile(path) }, solarIcon("document-text-linear"),
+            worldName ? "World: " + worldName : path.split("/").pop());
           if (path === portFile) portShortcut = button;
           return button;
         }),
@@ -7458,14 +7481,27 @@ async function pageConfiguration(main) {
           onclick: openMods }, solarIcon("folder-linear"), "Manage mods") : null)
       : null,
     hytale ? [
-      ...hytaleDocuments.map(({ path, network, fields, error }) => el("section", { class: "flow-section hytale-configuration-file config-group" },
-        el("h3", {}, network ? "Network" : "Game settings"), el("p", { class: "muted mono" }, path),
-        error ? el("p", { class: "notice" }, error) :
-          el("div", { class: "server-properties-fields" }, fields.map(({ label, kind, input }) =>
-            el("div", { class: "field-row" }, kind === "checkbox"
-              ? el("label", { class: "check-row" }, label, input)
-              : el("label", {}, label, input)))))),
-      can("server.files.manage") && !hytaleDocuments.some(({ network }) => network === false)
+      ...hytaleDocuments.map(({ path, network, world, fields, error }) => {
+        const viewRadius = fields?.find(({ key }) => key === "MaxViewRadius");
+        const viewWarning = viewRadius ? el("p", { class: "notice hidden", role: "status" },
+          "View radius above 12 chunks is the main driver of Hytale memory use; the manual recommends 12 or less.") : null;
+        const syncViewWarning = () => viewWarning?.classList.toggle("hidden", !(Number(viewRadius.input.value) > 12));
+        viewRadius?.input.addEventListener("input", syncViewWarning);
+        syncViewWarning();
+        return el("section", { class: "flow-section hytale-configuration-file config-group" },
+          el("h3", {}, network ? "Network" : world ? "World: " + world : "Game settings"),
+          el("p", { class: "muted mono" }, path),
+          network ? el("p", { class: "muted" },
+            "Custom domain? An ", el("code", {}, "_hytale._udp"), " SRV record lets players join by hostname without the port (DNS-only, not proxied).") : null,
+          world ? el("p", { class: "muted" }, "Per-world gameplay settings. Stop the server before saving.") : null,
+          viewWarning,
+          error ? el("p", { class: "notice" }, error) :
+            el("div", { class: "server-properties-fields" }, fields.map(({ label, kind, input }) =>
+              el("div", { class: "field-row" }, kind === "checkbox"
+                ? el("label", { class: "check-row" }, label, input)
+                : el("label", {}, label, input)))));
+      }),
+      can("server.files.manage") && !hytaleDocuments.some(({ network, world }) => network === false && !world)
         ? el("p", { class: "muted" }, "Hytale creates its game settings on first start.") : null,
     ] : terraria ? terra.groups.map(([title, keys, advanced]) => {
       // Journey permissions only exist in Journey mode (difficulty 3).
@@ -7475,8 +7511,16 @@ async function pageConfiguration(main) {
           (journeyOnly && propInputs.difficulty.value !== "3" ? " hidden" : ""),
       },
         el(advanced ? "summary" : "h3", {}, title),
-        title === "New worlds only" && d.terraria_world_exists
+        (title === "New worlds only" || title === "Special seeds") && d.terraria_world_exists
           ? el("p", { class: "muted config-locked-note" }, "Locked — fixed when the world was created. Create a new world to change these.")
+          : null,
+        title === "Game settings"
+          ? el("p", { class: "muted" }, "Crossplay: Xbox and PlayStation players can join this PC server (online subscription required); Switch cannot join privately hosted dedicated servers.")
+          : null,
+        title === "Advanced settings"
+          ? el("p", { class: "muted" },
+            "TShock has no Terraria 1.4.6 build yet (6.2.1 targets 1.4.5.8): a world saved by this server will not load on TShock, so back it up before switching. ",
+            "Non-English server language may stop join/leave detection recognising players.")
           : null,
         title === "Special seeds"
           ? el("div", { class: "server-properties-fields" }, keys.map((key) => {
@@ -7484,6 +7528,11 @@ async function pageConfiguration(main) {
               input.classList.add("hidden");
               const box = el("input", { type: "checkbox" });
               box.checked = input.value === "1";
+              if (d.terraria_world_exists) {
+                box.disabled = true;
+                input.disabled = true;
+                box.title = "Fixed when the world was created. Create a new world to change this.";
+              }
               box.addEventListener("change", () => {
                 input.value = box.checked ? "1" : "0";
                 input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -7547,8 +7596,8 @@ async function pageConfiguration(main) {
     return el("option", { value: script.path }, `${script.path} (${loader}${score})`);
   });
   if (!scriptOptions.some((option) => option.value === startupScript)) scriptOptions.unshift(scriptSel.options[0]);
-  const javaOptions = [el("option", { value: "auto" }, hytale ? "Automatic (Java 25)" : "Automatic"),
-    ...(java || []).filter((install) => configurationValue(install?.path) && (!hytale || install.version === "25"))
+  const javaOptions = [el("option", { value: "auto" }, hytale ? "Automatic (Java 25 or newer)" : "Automatic"),
+    ...(java || []).filter((install) => configurationValue(install?.path) && (!hytale || Number(install.version) >= 25))
       .map((install) => {
         const version = configurationValue(install.version);
         return el("option", { value: install.path }, version ? `${version} — ${install.path}` : install.path);
@@ -7560,7 +7609,7 @@ async function pageConfiguration(main) {
   javaSel.value = javaSelection;
   scriptSel.disabled = !availableScripts.length;
   javaSel.disabled = false;
-  if (hytale && javaOptions.length === 1) discoveryStatus.textContent = "Install Java 25 on the host before starting the server.";
+  if (hytale && javaOptions.length === 1) discoveryStatus.textContent = "Install Java 25 or newer on the host before starting the server.";
   else discoveryStatus.remove();
 }
 
@@ -9818,6 +9867,13 @@ function serverBackupMenuItem(server) {
     solarIcon("archive-linear"), "Backup");
 }
 
+function serverScheduleMenuItem(server) {
+  if (!can("server.schedules.manage")) return null;
+  return el("button", { class: "action-menu-item", type: "button", role: "menuitem",
+    onclick: () => navigate("schedules", { serverId: server.id, fromServers: true }) },
+    solarIcon("calendar-linear"), "Schedule");
+}
+
 function serverDownloadMenuItem(server) {
   if (server.directory_missing || !can("server.files.manage")) return null;
   const path = `/servers/${server.id}/download`;
@@ -11727,7 +11783,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       "I accept the ", el("a", { href: "https://www.minecraft.net/eula", target: "_blank", rel: "noopener noreferrer" }, "Minecraft EULA"),
       " and have read the ", el("a", { href: "https://privacy.microsoft.com/privacystatement", target: "_blank", rel: "noopener noreferrer" }, "Microsoft Privacy Statement"), ".")));
 
-  const hytaleJava = el("select", {}, el("option", { value: "auto" }, "Automatic (Java 25)"));
+  const hytaleJava = el("select", {}, el("option", { value: "auto" }, "Automatic (Java 25 or newer)"));
   const hytaleJavaStatus = el("span", { class: "hint", role: "status" });
   const hytalePort = el("input", { type: "number", min: "1", max: "65535", placeholder: "5520" });
   const hytalePortRow = el("label", {}, "Game port (UDP)", hytalePort);
@@ -11744,9 +11800,9 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     try {
       const installs = await api("/java?server_type=hytale");
       for (const install of installs) {
-        hytaleJava.append(el("option", { value: install.path }, `Java 25 · ${install.path}`));
+        hytaleJava.append(el("option", { value: install.path }, `Java ${install.version} · ${install.path}`));
       }
-      if (!installs.length) hytaleJavaStatus.textContent = "Install Java 25 on the host before starting the server.";
+      if (!installs.length) hytaleJavaStatus.textContent = "Install Java 25 or newer on the host before starting the server.";
     } catch {
       hytaleJavaRequested = false;
       hytaleJavaStatus.textContent = "Couldn’t look up installed Java runtimes.";
@@ -15079,7 +15135,7 @@ function hytaleAuthNotice() {
   const running = S.status.state === "running";
   const signIn = el("button", { class: "btn", type: "button", onclick: () => showHytaleDeviceDialog(serverId) }, "Sign in");
   return el("div", { class: "notice hytale-auth-notice" },
-    el("span", {}, el("strong", {}, "Hytale sign-in required. "), "Sign in to enable online play and updates. ",
+    el("span", {}, el("strong", {}, "Hytale sign-in required. "), "Sign in to enable online play and updates. Sign-in expires after about 30 days stopped, so a long-stopped server may need it again. ",
       !can("server.console.use") ? "Ask a server operator to sign in." : !running ? "Start the server to sign in." : ""),
     running && can("server.console.use") ? signIn : null);
 }
