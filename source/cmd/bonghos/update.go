@@ -113,6 +113,19 @@ func resolveUpdateChannel(home string, opts updateOptions) (string, error) {
 	return "stable", nil
 }
 
+// checkoutVersion extracts BONGHOS_VERSION from a setup.sh body.
+func checkoutVersion(setupScript []byte) (string, error) {
+	for _, line := range strings.Split(string(setupScript), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), `BONGHOS_VERSION="`); ok {
+			if version, _, found := strings.Cut(rest, `"`); found && semver.IsValid("v"+strings.TrimPrefix(version, "v")) {
+				return "v" + strings.TrimPrefix(version, "v"), nil
+			}
+			break
+		}
+	}
+	return "", errors.New("could not read BONGHOS_VERSION from setup.sh")
+}
+
 func persistUpdateChannel(home, channel string) error {
 	if channel != "stable" && channel != "prerelease" {
 		return fmt.Errorf("update_channel must be \"stable\" or \"prerelease\", not %q", channel)

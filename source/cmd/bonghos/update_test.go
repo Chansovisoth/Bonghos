@@ -94,3 +94,16 @@ func TestUpdateCheckWordingAndStableSemver(t *testing.T) {
 		t.Fatalf("stable selected semver prerelease %s", got.Tag)
 	}
 }
+
+func TestCheckoutVersion(t *testing.T) {
+	got, err := checkoutVersion([]byte("#!/usr/bin/env bash\nBONGHOS_VERSION=\"0.3.1-rc.3\"\n"))
+	if err != nil || got != "v0.3.1-rc.3" {
+		t.Fatalf("checkoutVersion = %q, %v", got, err)
+	}
+	if _, err := checkoutVersion([]byte("BONGHOS_VERSION=\"latest\"\n")); err == nil {
+		t.Fatal("invalid checkout version accepted")
+	}
+	if _, err := checkoutVersion([]byte("echo hi\n")); err == nil {
+		t.Fatal("missing checkout version accepted")
+	}
+}

@@ -9,6 +9,7 @@
 # angle brackets must be replaced with real absolute paths if used by hand.
 #
 # Run Bonghos and its game servers as a normal Linux user.
+# Directives mirror ControlPlaneUnit in internal/runtime/systemd; keep in sync.
 
 [Unit]
 Description=Bonghos Game Server Control Panel
@@ -16,20 +17,21 @@ After=network.target
 
 [Service]
 Type=exec
-Environment=BONGHOS_HOME=<resolved-root>
+Environment="BONGHOS_HOME=<resolved-root>"
 WorkingDirectory=<resolved-root>
-ExecStart=<resolved-root>/system/bin/bonghos --home <resolved-root> serve
+ExecStart=:"<resolved-root>/system/bin/bonghos" --home "<resolved-root>" serve
 Restart=on-failure
 RestartSec=5s
+TimeoutStopSec=20s
 
 # Conservative hardening. These are compatible with the control plane, which
 # only touches BONGHOS_HOME and starts the game server user services.
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectControlGroups=yes
-ProtectKernelModules=yes
-ProtectKernelTunables=yes
-RestrictSUIDSGID=yes
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
 
 [Install]
 WantedBy=default.target
