@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.1-rc.4](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.4)
+
+- UI overhaul: Pointy/Rounded corners, joined controls with square seams, square single-icon and pagination buttons, grouped Configuration tables (two columns on desktop), hyperlink breadcrumbs, and a mobile UI size option (Comfortable/Compact).
+- Files editor Discard/Save stay disabled until something changes, with a sticky bottom action bar; Move/Copy dialogs show a breadcrumb destination.
+- Sidebar drag is natural/raw with no magnetic snap, one-tap scrim close, and a slide animation that finishes before hiding.
+- Audit fixes: Servers/Files/Backups/Schedules sort and filter, supervisor and console hang/drain handling, keyboard access and focus/aria for the sidebar and Files, destructive-action confirmations, and an unsaved-changes guard.
+- Update safety: the channel persists only after a successful update, the panel verifies a downloadable asset exists for your platform, Linux refuses downgrades and reports restart failures, and a stable release fails closed instead of publishing Linux-only or unsigned artifacts.
+- Panel service units set TimeoutStopSec=20s so stops are bounded instead of inheriting the systemd default.
+- Linux: install or update from the tagged source with setup.sh as shown in the release notes. Linux installs on v0.3.1-rc.1 predate the update-check code and need a manual pull and rebuild first.
+- Known limitation: Terraria player appearances stay dormant (initials fallback) until TShock supports Terraria 1.4.6.
+- Back up your Bonghos home and external game folders before upgrading.
+
 ## [0.3.1-rc.3](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.3)
 
 - Queue operations instead of rejecting them with "another operation is in progress": same-server work serializes, different servers run in parallel, disk-heavy work is bounded to two at a time, and Force stop works anytime.
