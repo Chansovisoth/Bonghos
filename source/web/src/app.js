@@ -14741,6 +14741,7 @@ function aboutSettingsSection(versionResponse, host, canViewHost, updateInfo = n
       !host && canViewHost ? el("p", { class: "muted about-unavailable" }, "Host details couldn’t be loaded.") : null,
       el("footer", { class: "settings-footer" },
       el("div", { class: "settings-footer-line" },
+        external("Docs", "https://chansovisoth.github.io/Bonghos/index.html"), " · ",
         external("Release notes", repository + "/releases"), " · ",
         external("Source", repository), " · ",
         external("Issues", repository + "/issues"), " · ",
