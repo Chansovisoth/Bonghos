@@ -2177,6 +2177,9 @@ textarea{ min-height: 140px}
 }
 .btn.icon-button{ width: 38px; height: 38px}
 .btn.small.icon-button{ width: 32px; height: 32px}
+/* 3-dot menus beside 38px controls match them, despite .small. */
+:is(.toolbar, .page-header .actions, .console-toolbar, .server-card-actions)
+  .btn.small.icon-button.action-menu-trigger{ width: 38px; height: 38px; min-height: 38px}
 :is(.copy-value, .activation-secret-row, .activation-recovery-codes,
   .hytale-device-code, .bot-route-picker, .invite-link-row) .icon-button,
 .page-filter-menu .action-menu-trigger,
