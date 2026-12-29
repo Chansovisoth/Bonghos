@@ -1998,7 +1998,7 @@ async function demoApi(path, opts = {}) {
     case "/bots/options": return { servers: demoRouteServerOptions() };
     case "/playit": return demoPlayitConfig();
     case "/health": return {ok:true};
-    case "/version": return { version: (SCREENSHOT_MODE ? "0.3.1-rc.4" : "0.3.1-rc.4-demo") };
+    case "/version": return SCREENSHOT_MODE ? { version: "0.3.1-rc.4" } : { version: "0.3.1-rc.4-demo" };
     case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
       states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped",
         ...(id === 5 ? { hytale_update: demoHytaleUpdate } : {}),
