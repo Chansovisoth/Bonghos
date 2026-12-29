@@ -122,10 +122,10 @@
 
       <section id="before-you-start" aria-labelledby="requirements-title">
         <h2 id="requirements-title">Before you start</h2>
-        <p>This guide covers the <strong>v0.3.0 stable release</strong> for Linux x86-64 and ARM64. Read the release notes before upgrading. <a href="https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.0">Release notes and downloads</a></p>
+        <p>The current release is the <strong>v0.3.1-rc.4 prerelease</strong> for Linux x86-64/ARM64 and Windows x64, signed on both platforms. The latest stable release is v0.3.0 (Linux only). Read the release notes before upgrading. <a href="https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.4">rc.4 release notes and downloads</a></p>
         <dl class="requirements">
           <div><dt>Linux</dt><dd>x86-64 or ARM64, a regular user account, Git, internet access, and space for games and backups. The guided installer builds from source using GCC, Go with automatic toolchains, tar and gzip. On APT systems, setup can offer to install missing tools.</dd></div>
-          <div><dt>Windows preview</dt><dd>Windows 11 x64 or Windows Server 2025 x64 and a private, writable NTFS folder. The native executable includes the panel and database.</dd></div>
+          <div><dt>Windows</dt><dd>Windows 11 x64 or Windows Server 2025 x64 and a private, writable NTFS folder. The native executable includes the panel and database.</dd></div>
           <div><dt>Both</dt><dd>An authenticator app for the Owner account. Game requirements vary by title and version.</dd></div>
         </dl>
       </section>
@@ -135,13 +135,13 @@
         <ol class="steps">
           <li>
             <h3>Clone and run the installer</h3>
-            <p>Install the stable release on the host as the user who will manage the servers. To track <code>main</code> for <code>bonghos update</code>, omit <code>--branch v0.3.0</code>.</p>
-            <div class="code-block"><pre><code>git clone --depth 1 --branch v0.3.0 https://github.com/Chansovisoth/Bonghos.git ~/bonghos/installer
+            <p>Install the current prerelease on the host as the user who will manage the servers. For the stable release instead, use <code>--branch v0.3.0</code>. To track <code>main</code> for <code>bonghos update</code>, omit <code>--branch</code> entirely.</p>
+            <div class="code-block"><pre><code>git clone --depth 1 --branch v0.3.1-rc.4 https://github.com/Chansovisoth/Bonghos.git ~/bonghos/installer
 ~/bonghos/installer/setup.sh</code></pre></div>
             <details>
               <summary><span>Use a drive such as <code>/mnt/HDD1</code></span></summary>
               <p>Use a mounted, writable drive. The installer, settings, games and backups can all share one Bonghos folder.</p>
-              <div class="code-block"><pre><code>git clone --depth 1 --branch v0.3.0 https://github.com/Chansovisoth/Bonghos.git /mnt/HDD1/bonghos/installer
+              <div class="code-block"><pre><code>git clone --depth 1 --branch v0.3.1-rc.4 https://github.com/Chansovisoth/Bonghos.git /mnt/HDD1/bonghos/installer
 /mnt/HDD1/bonghos/installer/setup.sh --home /mnt/HDD1/bonghos</code></pre></div>
             </details>
             <details>
@@ -174,7 +174,7 @@
       <section id="install-windows" aria-labelledby="windows-title">
         <h2 id="windows-title" class="platform-heading"><svg class="platform-icon" aria-hidden="true"><use href="#icon-windows"></use></svg>Install on Windows</h2>
         <ol class="steps">
-          <li><h3>Download and extract the preview</h3><p>Download the signed Windows x64 ZIP from the v0.3.1-rc.4 release and extract it into a folder such as <code>D:\Bonghos</code>. <a href="https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.4">Get the Windows release candidate</a></p></li>
+          <li><h3>Download and extract the release</h3><p>Download the signed Windows x64 ZIP from the v0.3.1-rc.4 release and extract it into a folder such as <code>D:\Bonghos</code>. <a href="https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.4">Get the Windows release candidate</a></p></li>
           <li><h3>Open the setup wizard</h3>
             <p>Double-click <code>bonghos.exe</code>. The wizard opens in your browser on the same computer. Choose your data folder, create the Owner, enroll your authenticator and save your recovery codes.</p>
             <div class="screenshot-frame" aria-hidden="true"><!-- Windows setup wizard, cropped to the data location step --></div>
@@ -215,8 +215,8 @@
               <tr><th scope="row">Minecraft Java</th><td>The JDK required by your release. Choose the official download or import an existing server, then review the EULA.</td></tr>
               <tr><th scope="row">Modded Java</th><td>A trusted server pack, the right JDK and enough memory. Use a launcher for your OS, such as a <code>.bat</code> or <code>.cmd</code> file on Windows.</td></tr>
               <tr><th scope="row">Minecraft Bedrock</th><td>The package for your host and a free UDP port. The official Linux package targets x86-64.</td></tr>
-              <tr><th scope="row">Hytale</th><td>Java 25. Approve the device code for the official download, then authenticate the running server separately. Use the newest code shown by Bonghos.</td></tr>
-              <tr><th scope="row">Terraria</th><td>The official vanilla package or an existing server folder. The default game port is TCP 7777.</td></tr>
+              <tr><th scope="row">Hytale</th><td>A JDK new enough for your server build — Bonghos detects the required Java version from the server jar (Java 25 minimum, newer builds may need more) and picks a suitable installed JDK. Approve the device code for the official download, then authenticate the running server separately. Use the newest code shown by Bonghos. Default game port is UDP 5520.</td></tr>
+              <tr><th scope="row">Terraria</th><td>The official vanilla package or an existing server folder. The default game port is TCP 7777. Note: TShock does not yet support Terraria 1.4.6, so player avatars fall back to initials and a world saved by 1.4.6 will not load on TShock 6.2.1 — back up first.</td></tr>
             </tbody>
           </table>
         </div>
@@ -256,6 +256,8 @@
         <h3>Windows</h3>
         <p>Use <strong>Check for Updates…</strong> in the tray, or <code>.\bonghos.exe update</code> with the panel running. In-app installation requires a signed release manifest and a build with the matching verification key.</p>
         <p>For an unsigned preview, download the new ZIP and <code>SHA256SUMS.txt</code> from the same release. Use <code>Get-FileHash -Algorithm SHA256</code> on the ZIP and compare the full hash with its entry. Shut down Bonghos, save the old executable and replace only <code>bonghos.exe</code>. Start it from the same location so it uses your existing data.</p>
+        <h3>Release and prerelease channels</h3>
+        <p>Owners choose <strong>Release</strong> or <strong>Prerelease</strong> under <strong>System → Settings → About → Updates</strong>. Checking only reports what is available; the channel is saved when you confirm an update. Bonghos never downgrades. Note: the v0.3.0 stable updater does not offer prereleases, and Linux rc.1 has no in-app update check — from those, install the newer release manually (fresh source or verified binary, above), then use the channel from rc.2 onward.</p>
         <p>After either update, check the installed version, open the panel and confirm your server list before starting games.</p>
       </section>
 
@@ -323,6 +325,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 12.204c0-2.289 0-3.433.52-4.381c.518-.949 1.467-1.537 3.364-2.715l2-1.241C9.889 2.622 10.892 2 12 2s2.11.622 4.116 1.867l2 1.241c1.897 1.178 2.846 1.766 3.365 2.715S22 9.915 22 12.203v1.522c0 3.9 0 5.851-1.172 7.063S17.771 22 14 22h-4c-3.771 0-5.657 0-6.828-1.212S2 17.626 2 13.725z"/><path stroke-linecap="round" d="M12 15v3"/></g></svg>Overview</h1>
         <p>Check whether the selected game is running, how long it has been up and who is online. Use <strong>Start</strong>, <strong>Stop</strong> or <strong>Restart</strong> here. If startup stalls, follow the messages in <a href="#console">Console</a>.</p>
         <div class="screenshot-frame" aria-hidden="true"><!-- Overview status and server controls --></div>
+        <p>The Overview <strong>⋯</strong> menu shortcuts to that server’s <strong>Backup</strong> and <strong>Schedule</strong> pages.</p>
         <p>Use <strong>Stop</strong> for a normal shutdown so the game can save. If the process is stuck, <strong>Force stop</strong> ends it immediately and can lose unsaved progress.</p>
         <h2>Find the join address</h2>
         <p>Look under <strong>Project</strong>. For players on the same network, copy the LAN IP and give them the game port. If the address says <strong>Local only</strong>, it works on the host alone. For a configured tunnel, copy the public or Playit address. See <a href="#settings-playit">Playit.gg</a> to set up remote access for players.</p>
@@ -406,7 +409,8 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         <h2>Java and game files</h2>
         <p>Under <strong>Startup</strong>, check the Java installation and any selected startup script. <strong>JVM memory</strong> controls the initial heap (<code>-Xms</code>) and maximum heap (<code>-Xmx</code>). If the fields are read-only, follow the detected source to edit the file that supplies them.</p>
         <div class="screenshot-frame screenshot-frame--compact" aria-hidden="true"><!-- Startup settings with Java and JVM memory controls --></div>
-        <p>For Hytale, open <strong>Manage mods</strong> to work with the mods folder. Server Discovery links the project to its listing. Complete the game’s own sign-in separately when prompted in Overview or Console.</p>
+        <p>For Hytale, open <strong>Manage mods</strong> to work with the mods folder (early plugins in <code>earlyplugins/</code> load only when present — only add ones you trust). Server Discovery links the project to its listing. Complete the game’s own sign-in separately when prompted in Overview or Console; authentication expires after roughly 30 days. Bonghos enables Hytale’s native backups every 30 minutes, uses the AOT cache when shipped beside the jar, and defaults MaxViewRadius to 12 — higher values use much more RAM. Per-world settings (PvP, fall damage, NPC spawning) live in Configuration.</p>
+        <p>For Terraria, special seeds combine with your Corruption/Crimson choice and lock once the world exists. Advanced settings include process priority and language; non-English languages may affect join/leave detection. Journey-mode options appear only in Journey mode.</p>
         <h2>Automation</h2>
         <p><strong>After a crash</strong> chooses whether to restart or stay stopped. <strong>Resume after host reboots</strong> brings back a game that was running before the reboot. For a restart at a specific time, use <a href="#schedules">Schedules</a>.</p>
       </article>
@@ -577,9 +581,9 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
 
       <article id="appearance">
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17 12C17 14.7614 14.7614 17 12 17C9.23858 17 7 14.7614 7 12C7 9.23858 9.23858 7 12 7C14.7614 7 17 9.23858 17 12Z"/><path fill="currentColor" fill-rule="evenodd" d="M12 1.25C12.4142 1.25 12.75 1.58579 12.75 2V4C12.75 4.41421 12.4142 4.75 12 4.75C11.5858 4.75 11.25 4.41421 11.25 4V2C11.25 1.58579 11.5858 1.25 12 1.25ZM3.66865 3.71609C3.94815 3.41039 4.42255 3.38915 4.72825 3.66865L6.95026 5.70024C7.25596 5.97974 7.2772 6.45413 6.9977 6.75983C6.7182 7.06553 6.2438 7.08677 5.9381 6.80727L3.71609 4.77569C3.41039 4.49619 3.38915 4.02179 3.66865 3.71609ZM20.3314 3.71609C20.6109 4.02179 20.5896 4.49619 20.2839 4.77569L18.0619 6.80727C17.7562 7.08677 17.2818 7.06553 17.0023 6.75983C16.7228 6.45413 16.744 5.97974 17.0497 5.70024L19.2718 3.66865C19.5775 3.38915 20.0518 3.41039 20.3314 3.71609ZM1.25 12C1.25 11.5858 1.58579 11.25 2 11.25H4C4.41421 11.25 4.75 11.5858 4.75 12C4.75 12.4142 4.41421 12.75 4 12.75H2C1.58579 12.75 1.25 12.4142 1.25 12ZM19.25 12C19.25 11.5858 19.5858 11.25 20 11.25H22C22.4142 11.25 22.75 11.5858 22.75 12C22.75 12.4142 22.4142 12.75 22 12.75H20C19.5858 12.75 19.25 12.4142 19.25 12ZM17.0255 17.0252C17.3184 16.7323 17.7933 16.7323 18.0862 17.0252L20.3082 19.2475C20.6011 19.5404 20.601 20.0153 20.3081 20.3082C20.0152 20.6011 19.5403 20.601 19.2475 20.3081L17.0255 18.0858C16.7326 17.7929 16.7326 17.3181 17.0255 17.0252ZM6.97467 17.0253C7.26756 17.3182 7.26756 17.7931 6.97467 18.086L4.75244 20.3082C4.45955 20.6011 3.98468 20.6011 3.69178 20.3082C3.39889 20.0153 3.39889 19.5404 3.69178 19.2476L5.91401 17.0253C6.2069 16.7324 6.68177 16.7324 6.97467 17.0253ZM12 19.25C12.4142 19.25 12.75 19.5858 12.75 20V22C12.75 22.4142 12.4142 22.75 12 22.75C11.5858 22.75 11.25 22.4142 11.25 22V20C11.25 19.5858 11.5858 19.25 12 19.25Z" clip-rule="evenodd"/></svg>Appearance</h1>
-        <p>Open <strong>Account → Appearance → Theme</strong>. Choose <strong>System</strong> to follow your device’s color scheme, or choose <strong>Dark</strong> or <strong>Light</strong> to keep one theme.</p>
+        <p>Open <strong>Account → Appearance</strong>. <strong>Theme</strong>: choose <strong>System</strong> to follow your device’s color scheme, or <strong>Dark</strong>/<strong>Light</strong> to keep one theme. <strong>Corners</strong>: <strong>Rounded</strong> (default) or <strong>Pointy</strong>. On mobile, <strong>UI size</strong>: <strong>Comfortable</strong> (default) or <strong>Compact</strong>.</p>
         <div class="screenshot-frame screenshot-frame--compact" aria-hidden="true"><!-- Appearance theme picker --></div>
-        <p>The choice applies to this browser. If you use the panel on a phone and a computer, set the theme separately on each device.</p>
+        <p>These choices apply to this browser. If you use the panel on a phone and a computer, set the theme separately on each device.</p>
       </article>
 
       <footer class="footer">
