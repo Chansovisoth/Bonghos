@@ -711,7 +711,7 @@ const THEME_KEY = "bonghos.theme";
 const CORNERS_KEY = "bonghos.corners";
 // v2: Huge was removed and the old Compact became Comfortable, so
 // the old key is ignored and everyone starts on Comfortable.
-const UI_SIZE_KEY = "bonghos.ui-size.v2";
+const UI_SIZE_PREF = "bonghos.ui-size.v2";
 
 function cornersChoice() {
   return localStorage.getItem(CORNERS_KEY) === "pointy" ? "pointy" : "rounded";
@@ -731,7 +731,7 @@ function setCorners(choice) {
   });
 }
 function uiSizeChoice() {
-  return localStorage.getItem(UI_SIZE_KEY) === "compact" ? "compact" : "comfortable";
+  return localStorage.getItem(UI_SIZE_PREF) === "compact" ? "compact" : "comfortable";
 }
 
 function applyUiSize(choice = uiSizeChoice()) {
@@ -739,7 +739,7 @@ function applyUiSize(choice = uiSizeChoice()) {
 }
 
 function setUiSize(choice) {
-  localStorage.setItem(UI_SIZE_KEY, choice);
+  localStorage.setItem(UI_SIZE_PREF, choice);
   applyUiSize(choice);
   document.querySelectorAll("[data-ui-size-choice]").forEach((button) => {
     const selected = button.dataset.uiSizeChoice === choice;

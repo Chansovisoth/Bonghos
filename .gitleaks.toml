@@ -9,7 +9,6 @@ paths = [
 ]
 regexTarget = "match"
 regexes = [
-  '''GH_TOKEN: \$\{\{ github\.token \}\}''',
   '''FN7UXCXJSFSNIA6QQAOBH2TSPPNASYVL''',
   '''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''',
 ]
