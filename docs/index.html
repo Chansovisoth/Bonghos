@@ -160,7 +160,7 @@
           <li>
             <h3>Choose storage and create the Owner</h3>
             <p>Accept <code>~/bonghos</code> or choose a custom data location. Create the Owner, enroll your authenticator and save the recovery codes somewhere private.</p>
-            <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/linux-installer.png" alt="Linux installer prompt for the data folder" loading="lazy" width="1440" height="900"><figcaption>1. Accept the default data folder or type a custom path.</figcaption></figure>
+            <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/linux-installer.png" alt="Linux installer prompt for the data folder" loading="lazy" width="1200" height="780"><figcaption>Accept the default data folder or type a custom path.</figcaption></figure>
           </li>
           <li>
             <h3>Start the panel</h3>
@@ -177,11 +177,11 @@
           <li><h3>Download and extract the release</h3><p>Download the signed Windows x64 ZIP from the v0.3.1-rc.4 release and extract it into a folder such as <code>D:\Bonghos</code>. <a href="https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.4">Get the Windows release candidate</a></p></li>
           <li><h3>Open the setup wizard</h3>
             <p>Double-click <code>bonghos.exe</code>. The wizard opens in your browser on the same computer. Choose your data folder, create the Owner, enroll your authenticator and save your recovery codes.</p>
-            <figure class="screenshot-frame"><img src="screenshots/windows-wizard.png" alt="Windows setup wizard data location step" loading="lazy" width="1440" height="900"><figcaption>1. Choose the data folder, then Continue.</figcaption></figure>
+            <figure class="screenshot-frame"><img src="screenshots/windows-wizard.png" alt="Windows setup wizard data location step" loading="lazy" width="1440" height="900"><figcaption>Choose the data folder, then Continue.</figcaption></figure>
           </li>
           <li><h3>Use the tray</h3>
             <p>Right-click the Bonghos tray icon to open the panel or data folder and control Bonghos. The panel also has Owner controls in <strong>System → Settings</strong>.</p>
-            <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/tray-menu.png" alt="Bonghos tray menu" loading="lazy" width="1440" height="900"><figcaption>1. Right-click the tray icon to open the panel or control Bonghos.</figcaption></figure>
+            <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/tray-menu.png" alt="Bonghos tray menu" loading="lazy" width="680" height="600"><figcaption>Right-click the tray icon to open the panel or control Bonghos.</figcaption></figure>
           </li>
         </ol>
         <details>
@@ -197,7 +197,7 @@
       <section id="open-the-panel" aria-labelledby="panel-title">
         <h2 id="panel-title">Open the panel</h2>
         <p>On the Bonghos host, open <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a> and sign in with your password and a fresh <a href="#security-totp">authenticator code</a>. For remote administration over SSH, run this on your own computer with the host’s SSH login.</p>
-        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/sign-in.png" alt="Panel sign-in form" loading="lazy" width="1440" height="900"><figcaption>1. Enter your username and password, then Continue.</figcaption></figure>
+        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/sign-in.png" alt="Panel sign-in form" loading="lazy" width="520" height="560"><figcaption>Enter your username and password, then Continue.</figcaption></figure>
         <div class="code-block"><pre><code>ssh -N -L 18080:127.0.0.1:8080 user@your-server</code></pre></div>
         <p>Leave SSH connected and open <a href="http://127.0.0.1:18080">http://127.0.0.1:18080</a> on that computer. Give players the game address and port. Keep the administration port private.</p>
         <p><a href="#security-passkeys">Passkeys and security keys</a> work with a supported browser on localhost or on an HTTPS panel address. For a LAN hostname or IP address, configure HTTPS before enrolling a passkey there. <a href="https://github.com/Chansovisoth/Bonghos/blob/main/source/docs/TECHNICAL.md#https-proxy-and-session-settings">HTTPS proxy settings</a></p>
@@ -207,7 +207,7 @@
       <section id="create-a-server" aria-labelledby="server-title">
         <h2 id="server-title">Create a server</h2>
         <p>In <strong>Servers → Create Server</strong>, choose a game and how to obtain its files. Use a separate folder and an available port for each game. Run packages and scripts from sources you trust.</p>
-        <figure class="screenshot-frame"><img src="screenshots/create-server.png" alt="Create Server dialog" loading="lazy" width="1440" height="900"><figcaption>1. Choose a game and how to obtain its files.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/create-server.png" alt="Create Server dialog" loading="lazy" width="760" height="880"><figcaption>Choose a game and how to obtain its files.</figcaption></figure>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Game setup requirements">
           <table>
             <thead><tr><th scope="col">Game</th><th scope="col">What you need</th></tr></thead>
@@ -309,7 +309,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
       <article id="servers">
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M3.17157 4.17157C2 5.34315 2 7.22876 2 11V11.25H22V11C22 7.22876 22 5.34315 20.8284 4.17157C19.6569 3 17.7712 3 14 3H10C6.22876 3 4.34315 3 3.17157 4.17157ZM22 12.75H2V13C2 16.7712 2 18.6569 3.17157 19.8284C4.34315 21 6.22876 21 10 21H14C17.7712 21 19.6569 21 20.8284 19.8284C22 18.6569 22 16.7712 22 13V12.75ZM5.25 17.5C5.25 17.9142 5.58579 18.25 6 18.25C6.41421 18.25 6.75 17.9142 6.75 17.5V15.5C6.75 15.0858 6.41421 14.75 6 14.75C5.58579 14.75 5.25 15.0858 5.25 15.5L5.25 17.5ZM9 18.25C8.58579 18.25 8.25 17.9142 8.25 17.5V15.5C8.25 15.0858 8.58579 14.75 9 14.75C9.41421 14.75 9.75 15.0858 9.75 15.5V17.5C9.75 17.9142 9.41421 18.25 9 18.25ZM13.5 15.75C13.0858 15.75 12.75 16.0858 12.75 16.5C12.75 16.9142 13.0858 17.25 13.5 17.25H18C18.4142 17.25 18.75 16.9142 18.75 16.5C18.75 16.0858 18.4142 15.75 18 15.75H13.5ZM9 9.25C8.58579 9.25 8.25 8.91421 8.25 8.5V6.5C8.25 6.08579 8.58579 5.75 9 5.75C9.41421 5.75 9.75 6.08579 9.75 6.5V8.5C9.75 8.91421 9.41421 9.25 9 9.25ZM5.25 8.5C5.25 8.91421 5.58579 9.25 6 9.25C6.41421 9.25 6.75 8.91421 6.75 8.5V6.5C6.75 6.08579 6.41421 5.75 6 5.75C5.58579 5.75 5.25 6.08579 5.25 6.5L5.25 8.5ZM12.75 7.5C12.75 7.08579 13.0858 6.75 13.5 6.75H18C18.4142 6.75 18.75 7.08579 18.75 7.5C18.75 7.91421 18.4142 8.25 18 8.25H13.5C13.0858 8.25 12.75 7.91421 12.75 7.5Z" clip-rule="evenodd"/></svg>Servers</h1>
         <p>Choose which game to manage. Each card shows its name, game version, status and player count. Use the game tabs, search or filters to find a running server or one stored in an external folder.</p>
-        <figure class="screenshot-frame"><img src="screenshots/servers.png" alt="Server cards with game tabs" loading="lazy" width="1440" height="900"><figcaption>1. Pick a game tab to filter servers. 2. Open a server card to manage it.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/servers.png" alt="Server cards with game tabs" loading="lazy" width="1440" height="800"><figcaption>Pick a game tab to filter servers. Then open a server card to manage it.</figcaption></figure>
         <h2>Open or switch servers</h2>
         <p>Select a card to open its <a href="#overview">Overview</a>. Click the selected server name in the sidebar to return to the list. Switching servers leaves running games online. To add another game, choose <a href="#create-a-server">Create Server</a>.</p>
         <h2>Manage game files on another drive</h2>
@@ -317,19 +317,19 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         <p><strong>Unlink</strong> detaches the directory and keeps its files, settings and backup history. Relink it to use those projects again. For bulk operations, choose <strong>Select</strong>, check the target servers and review the selection before choosing <strong>Move</strong> or <strong>Delete</strong>. Press Escape to leave selection mode.</p>
         <h2>Update a game</h2>
         <p>Make a <a href="#backups">Server backup</a> first. Where available, open the card menu and choose <strong>Update</strong>. For Minecraft Java and Terraria, choose the source, select <strong>Next</strong> and review the prepared changes before applying them. For Hytale, download the update and confirm the restart when ready. Follow startup in <a href="#console">Console</a>.</p>
-        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/update-review.png" alt="Server update review dialog" loading="lazy" width="1440" height="900"><figcaption>1. Review the update method and target before confirming.</figcaption></figure>
+        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/update-review.png" alt="Server update review dialog" loading="lazy" width="780" height="560"><figcaption>Review the update method and target before confirming.</figcaption></figure>
         <p>For the management panel itself, follow <a href="#update">Update Bonghos</a>.</p>
       </article>
 
       <article id="overview">
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M2.5192 7.82274C2 8.77128 2 9.91549 2 12.2039V13.725C2 17.6258 2 19.5763 3.17157 20.7881C4.34315 22 6.22876 22 10 22H14C17.7712 22 19.6569 22 20.8284 20.7881C22 19.5763 22 17.6258 22 13.725V12.2039C22 9.91549 22 8.77128 21.4808 7.82274C20.9616 6.87421 20.0131 6.28551 18.116 5.10812L16.116 3.86687C14.1106 2.62229 13.1079 2 12 2C10.8921 2 9.88939 2.62229 7.88403 3.86687L5.88403 5.10813C3.98695 6.28551 3.0384 6.87421 2.5192 7.82274ZM11.25 18C11.25 18.4142 11.5858 18.75 12 18.75C12.4142 18.75 12.75 18.4142 12.75 18V15C12.75 14.5858 12.4142 14.25 12 14.25C11.5858 14.25 11.25 14.5858 11.25 15V18Z" clip-rule="evenodd"/></svg>Overview</h1>
         <p>Check whether the selected game is running, how long it has been up and who is online. Use <strong>Start</strong>, <strong>Stop</strong> or <strong>Restart</strong> here. If startup stalls, follow the messages in <a href="#console">Console</a>.</p>
-        <figure class="screenshot-frame"><img src="screenshots/overview.png" alt="Overview status and server controls" loading="lazy" width="1440" height="900"><figcaption>1. Check status, players and resources; stop or restart here.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/overview.png" alt="Overview status and server controls" loading="lazy" width="1440" height="900"><figcaption>Check status, players and resources; stop or restart here.</figcaption></figure>
         <p>The Overview <strong>⋯</strong> menu shortcuts to that server’s <strong>Backup</strong> and <strong>Schedule</strong> pages.</p>
         <p>Use <strong>Stop</strong> for a normal shutdown so the game can save. If the process is stuck, <strong>Force stop</strong> ends it immediately and can lose unsaved progress.</p>
         <h2>Find the join address</h2>
         <p>Look under <strong>Project</strong>. For players on the same network, copy the LAN IP and give them the game port. If the address says <strong>Local only</strong>, it works on the host alone. For a configured tunnel, copy the public or Playit address. See <a href="#settings-playit">Playit.gg</a> to set up remote access for players.</p>
-        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/project-card.png" alt="Project card with join address and port" loading="lazy" width="1440" height="900"><figcaption>1. Copy the LAN IP and port to join the game.</figcaption></figure>
+        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/project-card.png" alt="Project card with join address and port" loading="lazy" width="740" height="320"><figcaption>Copy the LAN IP and port to join the game.</figcaption></figure>
         <p>Select the port’s edit control to open <a href="#configuration">Configuration</a>. If you change it, check the target of any tunnel and give players the updated address.</p>
         <h2>Investigate a change</h2>
         <p>Read <strong>Recent activity</strong> around the time of a restart. Check the crash and reboot policies, last backup and next schedule under <strong>Project</strong>. Open <strong>Players online</strong> for the <a href="#players">roster</a> or select a resource card to inspect its trend in <a href="#performance">Performance</a>.</p>
@@ -344,7 +344,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
           <li>Choose <strong>Pause</strong> to stop automatic scrolling while the game continues. Switch to <strong>All lines</strong> and clear the search to read the context around the first error. Turn on <strong>Wrap text</strong> for long lines.</li>
           <li>Select <strong>Resume</strong> to follow new output. <strong>Clear</strong> empties the panel’s buffer. Saved game logs remain on disk.</li>
         </ol>
-        <figure class="screenshot-frame"><img src="screenshots/console.png" alt="Console with sample output" loading="lazy" width="1440" height="900"><figcaption>1. Read the log buffer and send commands below it.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/console.png" alt="Console with sample output" loading="lazy" width="1190" height="730"><figcaption>Read the log buffer and send commands below it.</figcaption></figure>
         <aside class="note"><strong>Sharing logs</strong><p><strong>Copy</strong> copies the whole buffer, including lines hidden by filters. Paste it into a private editor and remove secrets and personal details before sharing an excerpt.</p></aside>
         <h2>Send a game command</h2>
         <p>Once the server is running, enter a command and press Enter. For example, use <code>list</code> on Minecraft Java to see connected players. Use the up and down arrows to recall commands. Quick command buttons send their commands immediately.</p>
@@ -355,7 +355,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.2929 2.29289C17 2.58579 17 3.05719 17 4V17C17 17.9428 17 18.4142 17.2929 18.7071C17.5858 19 18.0572 19 19 19C19.9428 19 20.4142 19 20.7071 18.7071C21 18.4142 21 17.9428 21 17V4C21 3.05719 21 2.58579 20.7071 2.29289C20.4142 2 19.9428 2 19 2C18.0572 2 17.5858 2 17.2929 2.29289Z"/><path fill="currentColor" d="M10 7C10 6.05719 10 5.58579 10.2929 5.29289C10.5858 5 11.0572 5 12 5C12.9428 5 13.4142 5 13.7071 5.29289C14 5.58579 14 6.05719 14 7V17C14 17.9428 14 18.4142 13.7071 18.7071C13.4142 19 12.9428 19 12 19C11.0572 19 10.5858 19 10.2929 18.7071C10 18.4142 10 17.9428 10 17V7Z"/><path fill="currentColor" d="M3.29289 9.29289C3 9.58579 3 10.0572 3 11V17C3 17.9428 3 18.4142 3.29289 18.7071C3.58579 19 4.05719 19 5 19C5.94281 19 6.41421 19 6.70711 18.7071C7 18.4142 7 17.9428 7 17V11C7 10.0572 7 9.58579 6.70711 9.29289C6.41421 9 5.94281 9 5 9C4.05719 9 3.58579 9 3.29289 9.29289Z"/><path fill="currentColor" d="M3 21.25C2.58579 21.25 2.25 21.5858 2.25 22C2.25 22.4142 2.58579 22.75 3 22.75H21C21.4142 22.75 21.75 22.4142 21.75 22C21.75 21.5858 21.4142 21.25 21 21.25H3Z"/></svg>Performance</h1>
         <p>Open <strong>System → Performance</strong> to see host metrics for the last hour. <strong>Running servers</strong> shows each active game’s thumbnail, name, CPU usage and memory. The memory bar shows the process’s share of host RAM. Use <strong>Update interval</strong> to change how often live readings refresh.</p>
         <h2>Read the graphs</h2>
-        <figure class="screenshot-frame"><img src="screenshots/performance.png" alt="Performance CPU and memory charts" loading="lazy" width="1440" height="900"><figcaption>1. Watch host and process usage over the last hour.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/performance.png" alt="Performance CPU and memory charts" loading="lazy" width="1190" height="860"><figcaption>Watch host and process usage over the last hour.</figcaption></figure>
         <dl class="requirements">
           <div><dt>CPU</dt><dd>Machine CPU averages all logical CPUs. For the server process, 100% represents one fully occupied core. Check <strong>Logical CPUs</strong> for a busy core even when the average looks low.</dd></div>
           <div><dt>Memory</dt><dd>Resident memory (RSS) is the physical memory the process uses. For Java, this includes the heap and other allocations. Compare it with available host memory before changing <a href="#configuration">JVM memory</a>.</dd></div>
@@ -371,14 +371,14 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         <p>Find current and recent players for one game. <strong>Online</strong> counts current connections. <strong>Observed</strong> counts players Bonghos has seen. First seen, last seen and playtime reflect the history available to Bonghos.</p>
         <h2>Find a player</h2>
         <p>Search by name or, for Hytale, UUID. Filter to <strong>Online only</strong> to find someone currently connected, or sort by last seen or playtime. Where supported, badges show operator (OP), whitelist (WL) and ban status.</p>
-        <figure class="screenshot-frame"><img src="screenshots/players.png" alt="Player roster with faces and status" loading="lazy" width="1440" height="900"><figcaption>1. See who is online, with faces and access badges. 2. Kick, ban, whitelist or op a player.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/players.png" alt="Player roster with faces and status" loading="lazy" width="1190" height="580"><figcaption>See who is online, with faces and access badges. Kick, ban, whitelist or op a player.</figcaption></figure>
         <h2>Manage access to the game</h2>
         <ul>
           <li><strong>Minecraft Java and Hytale.</strong> Use a player’s row or <strong>Manage player</strong> to ban, whitelist or grant operator access. To reverse a change, use <strong>Unban</strong>, <strong>Unwhitelist</strong> or <strong>Deop</strong>. For a new Hytale player, use their UUID when granting OP or editing access while the server is stopped.</li>
           <li><strong>Terraria.</strong> Select an online character to kick or ban them. Offline characters remain available for history.</li>
           <li><strong>Minecraft Bedrock.</strong> Use the roster to check connections. Manage access through the game’s supported commands and settings.</li>
         </ul>
-        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/manage-player.png" alt="Manage player dialog" loading="lazy" width="1440" height="900"><figcaption>1. Confirm the action for the selected player.</figcaption></figure>
+        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/manage-player.png" alt="Manage player dialog" loading="lazy" width="720" height="480"><figcaption>Confirm the action for the selected player.</figcaption></figure>
         <p><strong>Kick</strong> disconnects a player. <strong>Ban</strong> blocks a return. Operator privileges apply inside the game. To grant access to the Bonghos panel, invite the person through <a href="#users">Users</a>.</p>
       </article>
 
@@ -391,7 +391,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
           <li>Navigate to the folder and open the text file. For common game properties, <a href="#configuration">Configuration</a> provides labeled fields.</li>
           <li>Edit the text and choose <strong>Save</strong>. <strong>Download</strong> retrieves the saved version. Start the game again and check <a href="#console">Console</a> for errors.</li>
         </ol>
-        <figure class="screenshot-frame"><img src="screenshots/files-editor.png" alt="Files editor with a configuration file" loading="lazy" width="1440" height="900"><figcaption>1. Edit the file, then Save.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/files-editor.png" alt="Files editor with a configuration file" loading="lazy" width="1190" height="780"><figcaption>Edit the file, then Save.</figcaption></figure>
         <h2>Organize a project</h2>
         <p>Inside a writable project, choose <strong>New folder</strong>, <strong>New file</strong> or <strong>Upload</strong>. Open an entry’s actions to rename, move or delete it. For a second copy of a file, choose <strong>Copy</strong> and select the destination. Use <strong>Select</strong> for several entries.</p>
       </article>
@@ -405,10 +405,10 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
           <li>Choose a free port for the game’s protocol. Check additional listeners such as Bedrock’s IPv6 port. Choose <strong>Save changes</strong>, or <strong>Discard</strong> to undo pending edits.</li>
           <li>Restart when prompted, check the new port in Overview and update any <a href="#settings-playit">tunnel</a> that points to the old one.</li>
         </ol>
-        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/configuration-port.png" alt="Configuration port field" loading="lazy" width="1440" height="900"><figcaption>1. Change server-port, then Save changes.</figcaption></figure>
+        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/configuration-port.png" alt="Configuration port field" loading="lazy" width="1190" height="570"><figcaption>Change server-port, then Save changes.</figcaption></figure>
         <h2>Java and game files</h2>
         <p>Under <strong>Startup</strong>, check the Java installation and any selected startup script. <strong>JVM memory</strong> controls the initial heap (<code>-Xms</code>) and maximum heap (<code>-Xmx</code>). If the fields are read-only, follow the detected source to edit the file that supplies them.</p>
-        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/startup.png" alt="Startup settings with Java and JVM memory" loading="lazy" width="1440" height="900"><figcaption>1. Set JVM memory and the Java installation.</figcaption></figure>
+        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/startup.png" alt="Startup settings with Java and JVM memory" loading="lazy" width="1190" height="600"><figcaption>Set JVM memory and the Java installation.</figcaption></figure>
         <p>For Hytale, open <strong>Manage mods</strong> to work with the mods folder (early plugins in <code>earlyplugins/</code> load only when present — only add ones you trust). Server Discovery links the project to its listing. Complete the game’s own sign-in separately when prompted in Overview or Console; authentication expires after roughly 30 days. Bonghos enables Hytale’s native backups every 30 minutes, uses the AOT cache when shipped beside the jar, and defaults MaxViewRadius to 12 — higher values use much more RAM. Per-world settings (PvP, fall damage, NPC spawning) live in Configuration.</p>
         <p>For Terraria, special seeds combine with your Corruption/Crimson choice and lock once the world exists. Advanced settings include process priority and language; non-English languages may affect join/leave detection. Journey-mode options appear only in Journey mode.</p>
         <h2>Automation</h2>
@@ -425,12 +425,12 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
             <li>Choose <strong>Server backup</strong> for the whole project, <strong>World backup</strong> for world data or <strong>Config backup</strong> for settings. Review the files in the preview and select <strong>Create</strong>. Available scopes vary by game.</li>
             <li>When the job finishes, select <strong>Check</strong> to verify integrity. Use <strong>Protect</strong> to guard against deletion and <strong>Download</strong> to keep a copy off the host.</li>
           </ol>
-          <figure class="screenshot-frame"><img src="screenshots/backup-scope.png" alt="Backup scope picker" loading="lazy" width="1440" height="900"><figcaption>1. Open Backup for the server. 2. Pick world, server or config scope.</figcaption></figure>
+          <figure class="screenshot-frame"><img src="screenshots/backup-scope.png" alt="Backup scope picker" loading="lazy" width="880" height="760"><figcaption>Open Backup for the server. Pick world, server or config scope.</figcaption></figure>
         </div>
         <div class="topic">
           <h2 id="backups-restore-a-previous-save">Restore a previous save</h2>
           <p>Stop the target server and confirm the server name, archive date and backup type. Choose <strong>Restore</strong> and review the scope. A world-only restore replaces the world data. A full restore can also replace software and configuration.</p>
-          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/restore.png" alt="Restore confirmation" loading="lazy" width="1440" height="900"><figcaption>1. Check the archive and scope before restoring.</figcaption></figure>
+          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/restore.png" alt="Restore confirmation" loading="lazy" width="720" height="580"><figcaption>Check the archive and scope before restoring.</figcaption></figure>
           <p>Bonghos creates an emergency backup before replacing files. Wait for completion, start the game and check that the expected world loads. For panel accounts, settings and secrets, follow <a href="#backup-and-recovery">Back up, move and recover</a>.</p>
         </div>
       </article>
@@ -445,7 +445,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
           <li>Review <strong>Run behavior</strong>. Decide what to do if a run was missed or the task conflicts with another operation. Check that the schedule is enabled, then save it.</li>
           <li>Check <strong>Next run</strong>. After that time, check <strong>Last result</strong> and find the archive in <a href="#backups">Backups</a>.</li>
         </ol>
-        <figure class="screenshot-frame"><img src="screenshots/schedule-editor.png" alt="Schedule editor" loading="lazy" width="1440" height="900"><figcaption>1. Set the action, timing and timezone.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/schedule-editor.png" alt="Schedule editor" loading="lazy" width="660" height="900"><figcaption>Set the action, timing and timezone.</figcaption></figure>
         <p>Filter for failed or skipped runs to investigate missed work. Use <strong>Edit</strong> to adjust timing, or <strong>Duplicate</strong> to start from an existing task. <strong>Run now</strong> executes the action immediately, including a stop or restart.</p>
       </article>
 
@@ -454,7 +454,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         <p>Use the audit trail to find who changed something in Bonghos and when. Each entry shows the user, action, target and any recorded detail.</p>
         <h2>Trace a change</h2>
         <p>Search for a username or target, then choose <strong>Security only</strong> for account events or <strong>Server management only</strong> for operations on games. Sort by oldest first to reconstruct the sequence. Choose <strong>My activity only</strong> to review your own actions.</p>
-        <figure class="screenshot-frame"><img src="screenshots/activity.png" alt="Activity audit entries" loading="lazy" width="1440" height="900"><figcaption>1. Trace who changed what, and when.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/activity.png" alt="Activity audit entries" loading="lazy" width="1190" height="460"><figcaption>Trace who changed what, and when.</figcaption></figure>
         <p>For example, if a game stopped unexpectedly, look for a stop or restart around that time. Check <a href="#schedules">Schedules</a> for an automated run and <a href="#console">Console</a> for the game’s shutdown messages.</p>
       </article>
 
@@ -467,13 +467,13 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
           <li>The recipient opens the link, chooses their username and password, enrolls an authenticator and saves their <a href="#security-recovery">recovery codes</a>.</li>
           <li>Find the new account by username. Check its role and status. Use <strong>Role</strong> to change one person’s access.</li>
         </ol>
-        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/invite-user.png" alt="Invite user dialog" loading="lazy" width="1440" height="900"><figcaption>1. Pick a role, then create the invite link.</figcaption></figure>
+        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/invite-user.png" alt="Invite user dialog" loading="lazy" width="720" height="480"><figcaption>Pick a role, then create the invite link.</figcaption></figure>
         <h2>Revoke a pending invitation</h2>
         <p>While an invitation is pending, it appears under <strong>Pending invitations</strong>. Select <strong>Revoke</strong> beside the invitation and confirm to cancel the link. The section disappears when the list is empty.</p>
         <h2>Review role permissions</h2>
         <p>With the default permissions, a <strong>Viewer</strong> can monitor servers, see players and read the console. A <strong>Member</strong> can see players and start, stop or restart games. An <strong>Admin</strong> can also manage players and create backups. An <strong>Owner</strong> has full control.</p>
         <p>Open <strong>Role permissions</strong> to check your installation’s actual grants. Review the prerequisites, then choose <strong>Save permissions</strong> for the selected role. Changes apply to everyone with that role. For example, <strong>Use console</strong> allows unrestricted game commands, while <strong>View console</strong> allows reading output.</p>
-        <figure class="screenshot-frame"><img src="screenshots/role-permissions.png" alt="Role permissions editor" loading="lazy" width="1440" height="900"><figcaption>1. Toggle what each role can do.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/role-permissions.png" alt="Role permissions editor" loading="lazy" width="820" height="790"><figcaption>Toggle what each role can do.</figcaption></figure>
         <h2>End access</h2>
         <p>Choose <strong>Sessions</strong> beside a user to sign out a device or all devices for that account. <strong>Disable</strong> prevents the user from signing in again until you enable the account. Delegated managers can act on lower roles. Bonghos protects the last active Owner against removal, disabling or demotion.</p>
       </article>
@@ -489,7 +489,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
             <li>For a Bonghos-managed agent, choose <strong>Add tunnel</strong>, give it a name and assign the game server. Check the local port and protocol against the game’s settings.</li>
             <li>Start the game, confirm the agent is online and check the tunnel status. Copy the public address from the tunnel or <a href="#overview">Overview</a>. If forwarding is paused or mismatched, check the assigned target.</li>
           </ol>
-          <figure class="screenshot-frame"><img src="screenshots/playit.png" alt="Playit.gg tunnel settings" loading="lazy" width="1440" height="900"><figcaption>1. Turn Playit on for public access without port forwarding.</figcaption></figure>
+          <figure class="screenshot-frame"><img src="screenshots/playit.png" alt="Playit.gg tunnel settings" loading="lazy" width="1190" height="270"><figcaption>Turn Playit on for public access without port forwarding.</figcaption></figure>
         </div>
         <div class="topic">
           <h2 id="settings-bots">Discord and Telegram bots</h2>
@@ -498,17 +498,17 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
             <li>Invite the bot and run <code>/bonghos</code> in the intended Discord channel or Telegram chat or topic. In the bot editor, check the destination name and choose <strong>Approve destination</strong> if prompted.</li>
             <li>Assign a game server to the destination. Choose which start, stop, join and leave events to send. Enable the bot and the route, then use <strong>Send test</strong> and check the receiving channel.</li>
           </ol>
-          <figure class="screenshot-frame"><img src="screenshots/bots.png" alt="Discord and Telegram bot routing" loading="lazy" width="1440" height="900"><figcaption>1. Add a bot and route server alerts to a channel.</figcaption></figure>
+          <figure class="screenshot-frame"><img src="screenshots/bots.png" alt="Discord and Telegram bot routing" loading="lazy" width="1190" height="270"><figcaption>Add a bot and route server alerts to a channel.</figcaption></figure>
         </div>
         <div class="topic">
           <h2 id="settings-login">Login protection</h2>
           <p>The Owner can enable Cloudflare Turnstile for panel sign-ins. Open <strong>Login protection</strong>, edit the site key and secret key, then enable the check. Keep the current session open and test sign-in in a private window. Each user still manages their sign-in methods under <a href="#security">Account → Security</a>.</p>
-          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/login-protection.png" alt="Login protection settings" loading="lazy" width="1440" height="900"><figcaption>1. Enable Cloudflare Turnstile to block automated sign-ins.</figcaption></figure>
+          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/login-protection.png" alt="Login protection settings" loading="lazy" width="1190" height="250"><figcaption>Enable Cloudflare Turnstile to block automated sign-ins.</figcaption></figure>
         </div>
         <div class="topic">
           <h2 id="settings-bonghos-controls-and-about">Bonghos controls and About</h2>
           <p>As Owner, choose <strong>Restart Web UI</strong> to restart the panel while game supervisors continue running. <strong>Restart</strong> also stops and brings back running games. <strong>Shutdown</strong> stops Bonghos and its games.</p>
-          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/bonghos-controls.png" alt="Bonghos controls and About in Settings" loading="lazy" width="1440" height="900"><figcaption>1. Check version, installation and service status.</figcaption></figure>
+          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/bonghos-controls.png" alt="Bonghos controls and About in Settings" loading="lazy" width="1190" height="470"><figcaption>Check version, installation and service status.</figcaption></figure>
           <p>Check <strong>About</strong> for the installed version. With host access, you can also check the listening address and service status when <a href="#troubleshooting">troubleshooting</a>.</p>
         </div>
       </article>
@@ -516,7 +516,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
       <article id="account">
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 13.001C12.866 13.001 16 14.7918 16 17.001C16 19.2101 12.866 21.001 9 21.001C5.13401 21.001 2 19.2101 2 17.001C2 14.7918 5.13401 13.001 9 13.001Z"/><path fill="currentColor" d="M16.4756 14.001C18.9605 14.0011 20.9987 15.3434 20.999 17C20.999 18.6569 18.9628 20 16.4775 20C17.2097 19.1997 17.7138 18.1955 17.7139 17.002C17.7139 15.8071 17.209 14.8017 16.4756 14.001Z"/><path fill="currentColor" d="M9 2C11.2091 2 13 3.79086 13 6C13 8.20914 11.2091 10 9 10C6.79086 10 5 8.20914 5 6C5 3.79086 6.79086 2 9 2Z"/><path fill="currentColor" d="M14.999 3.00098C16.6557 3.00118 17.999 4.34425 17.999 6.00098C17.9989 7.6576 16.6556 9.00078 14.999 9.00098C14.6378 9.00098 14.2914 8.93633 13.9707 8.81934C14.4435 7.98748 14.7138 7.02523 14.7139 6C14.7139 4.97534 14.444 4.0132 13.9717 3.18164C14.2921 3.06489 14.6382 3.00098 14.999 3.00098Z"/></svg>Account</h1>
         <p>If you see <strong>No primary workspace assigned</strong>, your role currently has no server or system pages. You can still open <a href="#security">Account security</a> and <a href="#appearance">Appearance</a>.</p>
-        <figure class="screenshot-frame"><img src="screenshots/account.png" alt="No primary workspace assigned screen" loading="lazy" width="1440" height="900"><figcaption>1. Security and Appearance stay available from Account.</figcaption></figure>
+        <figure class="screenshot-frame"><img src="screenshots/account.png" alt="No primary workspace assigned screen" loading="lazy" width="1190" height="560"><figcaption>Security and Appearance stay available from Account.</figcaption></figure>
         <p>To request access, tell an Owner which task you need to perform. They can check your role under <a href="#users">Users</a>. Select a game server to open server-specific pages such as <a href="#console">Console</a> and <a href="#files">Files</a>.</p>
       </article>
 
@@ -531,7 +531,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
             <li>Scan the QR code with an authenticator app. It generates a six-digit time-based one-time password (TOTP). Enter the current code to finish enrollment.</li>
             <li>Save the eight recovery codes somewhere private that you can reach if you lose your phone. Bonghos shows the codes only when it generates them.</li>
           </ol>
-          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/authenticator.png" alt="Authenticator enrollment with QR code" loading="lazy" width="1440" height="900"><figcaption>1. Scan the QR code, then enter the six-digit code.</figcaption></figure>
+          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/authenticator.png" alt="Authenticator enrollment with QR code" loading="lazy" width="720" height="680"><figcaption>Scan the QR code, then enter the six-digit code.</figcaption></figure>
           <p>To sign in with your password, enter your username and password, choose <strong>Continue</strong> and enter a fresh six-digit code. If you just used a code during setup, wait for the next one. Check the time on the phone and host if fresh codes fail.</p>
         </div>
         <div class="topic">
@@ -543,19 +543,19 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
             <li>Choose this device, another device or a compatible USB or NFC security key. Complete the browser’s verification prompt. A hardware key must support storing a passkey and verifying its user.</li>
             <li>Check the entry under <strong>Passkeys</strong>. Try <strong>Sign in with a passkey</strong> in a private window using the same hostname.</li>
           </ol>
-          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/passkeys.png" alt="Passkeys section" loading="lazy" width="1440" height="900"><figcaption>1. Add a passkey or security key for this address.</figcaption></figure>
+          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/passkeys.png" alt="Passkeys section" loading="lazy" width="1190" height="360"><figcaption>Add a passkey or security key for this address.</figcaption></figure>
           <p>Passkey sign-in skips the username, password and TOTP prompts. Your password and authenticator remain available. Review each passkey’s address and last use, rename it for clarity or remove a lost key after verifying your identity.</p>
         </div>
         <div class="topic">
           <h2 id="security-recovery">Use or replace recovery codes</h2>
           <p>Enter your username and password, choose <strong>Continue → Use a recovery code</strong> and enter one unused code. Each code works once. If you use a code to sign in, you’ll need another unused code or a registered passkey to verify an authenticator change.</p>
           <p><strong>Recovery codes</strong> shows how many remain. Choose <strong>Replace codes</strong> if you lose the list or run low, or <strong>Generate codes</strong> if you have none. Replacing the set revokes every old code immediately. Save the new set before closing the dialog.</p>
-          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/recovery-codes.png" alt="Recovery codes card" loading="lazy" width="1440" height="900"><figcaption>1. Replace codes if you lose the saved set.</figcaption></figure>
+          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/recovery-codes.png" alt="Recovery codes card" loading="lazy" width="1190" height="310"><figcaption>Replace codes if you lose the saved set.</figcaption></figure>
         </div>
         <div class="topic">
           <h2 id="security-change">Change a password or replace a phone</h2>
           <p>Under <strong>Sign-in credentials</strong>, choose <strong>Change password</strong> or <strong>Change authenticator</strong>. Verify with your password and a fresh authenticator or recovery code, or choose <strong>Use passkey</strong> when offered. Both changes sign out your other sessions.</p>
-          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/credentials.png" alt="Sign-in credentials card" loading="lazy" width="1440" height="900"><figcaption>1. Change your password or authenticator here.</figcaption></figure>
+          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/credentials.png" alt="Sign-in credentials card" loading="lazy" width="1190" height="360"><figcaption>Change your password or authenticator here.</figcaption></figure>
           <p>For a new phone, scan the replacement QR code and enter the code from the new app. The old authenticator works until the new code is confirmed. Save the new recovery codes because the previous set is revoked.</p>
         </div>
         <div class="topic">
@@ -574,7 +574,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         <div class="topic">
           <h2 id="security-protection">Review account protection</h2>
           <p>Choose <strong>Show yapping</strong> at the bottom of Security to expand <strong>Account protection</strong>. Check whether your current connection uses HTTPS and review the session information. Bonghos hashes passwords with Argon2id, temporarily limits repeated failed sign-ins and uses HttpOnly, SameSite session cookies and CSRF checks.</p>
-          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/account-protection.png" alt="Account protection and sessions" loading="lazy" width="1440" height="900"><figcaption>1. Review signed-in browsers and devices.</figcaption></figure>
+          <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/account-protection.png" alt="Account protection and sessions" loading="lazy" width="1190" height="360"><figcaption>Review signed-in browsers and devices.</figcaption></figure>
           <p>For installation-wide browser checks, see <a href="#settings-login">Login protection</a>. To report a security concern privately, follow the <a href="https://github.com/Chansovisoth/Bonghos/blob/main/.github/SECURITY.md">security policy</a>.</p>
         </div>
       </article>
@@ -582,7 +582,7 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
       <article id="appearance">
         <h1><svg class="page-heading-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17 12C17 14.7614 14.7614 17 12 17C9.23858 17 7 14.7614 7 12C7 9.23858 9.23858 7 12 7C14.7614 7 17 9.23858 17 12Z"/><path fill="currentColor" fill-rule="evenodd" d="M12 1.25C12.4142 1.25 12.75 1.58579 12.75 2V4C12.75 4.41421 12.4142 4.75 12 4.75C11.5858 4.75 11.25 4.41421 11.25 4V2C11.25 1.58579 11.5858 1.25 12 1.25ZM3.66865 3.71609C3.94815 3.41039 4.42255 3.38915 4.72825 3.66865L6.95026 5.70024C7.25596 5.97974 7.2772 6.45413 6.9977 6.75983C6.7182 7.06553 6.2438 7.08677 5.9381 6.80727L3.71609 4.77569C3.41039 4.49619 3.38915 4.02179 3.66865 3.71609ZM20.3314 3.71609C20.6109 4.02179 20.5896 4.49619 20.2839 4.77569L18.0619 6.80727C17.7562 7.08677 17.2818 7.06553 17.0023 6.75983C16.7228 6.45413 16.744 5.97974 17.0497 5.70024L19.2718 3.66865C19.5775 3.38915 20.0518 3.41039 20.3314 3.71609ZM1.25 12C1.25 11.5858 1.58579 11.25 2 11.25H4C4.41421 11.25 4.75 11.5858 4.75 12C4.75 12.4142 4.41421 12.75 4 12.75H2C1.58579 12.75 1.25 12.4142 1.25 12ZM19.25 12C19.25 11.5858 19.5858 11.25 20 11.25H22C22.4142 11.25 22.75 11.5858 22.75 12C22.75 12.4142 22.4142 12.75 22 12.75H20C19.5858 12.75 19.25 12.4142 19.25 12ZM17.0255 17.0252C17.3184 16.7323 17.7933 16.7323 18.0862 17.0252L20.3082 19.2475C20.6011 19.5404 20.601 20.0153 20.3081 20.3082C20.0152 20.6011 19.5403 20.601 19.2475 20.3081L17.0255 18.0858C16.7326 17.7929 16.7326 17.3181 17.0255 17.0252ZM6.97467 17.0253C7.26756 17.3182 7.26756 17.7931 6.97467 18.086L4.75244 20.3082C4.45955 20.6011 3.98468 20.6011 3.69178 20.3082C3.39889 20.0153 3.39889 19.5404 3.69178 19.2476L5.91401 17.0253C6.2069 16.7324 6.68177 16.7324 6.97467 17.0253ZM12 19.25C12.4142 19.25 12.75 19.5858 12.75 20V22C12.75 22.4142 12.4142 22.75 12 22.75C11.5858 22.75 11.25 22.4142 11.25 22V20C11.25 19.5858 11.5858 19.25 12 19.25Z" clip-rule="evenodd"/></svg>Appearance</h1>
         <p>Open <strong>Account → Appearance</strong>. <strong>Theme</strong>: choose <strong>System</strong> to follow your device’s color scheme, or <strong>Dark</strong>/<strong>Light</strong> to keep one theme. <strong>Corners</strong>: <strong>Rounded</strong> (default) or <strong>Pointy</strong>. On mobile, <strong>UI size</strong>: <strong>Comfortable</strong> (default) or <strong>Compact</strong>.</p>
-        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/appearance.png" alt="Appearance theme picker" loading="lazy" width="1440" height="900"><figcaption>1. Pick a theme. 2. Choose Pointy or Rounded corners.</figcaption></figure>
+        <figure class="screenshot-frame screenshot-frame--compact"><img src="screenshots/appearance.png" alt="Appearance theme picker" loading="lazy" width="1190" height="450"><figcaption>Pick a theme. Choose Pointy or Rounded corners.</figcaption></figure>
         <p>These choices apply to this browser. If you use the panel on a phone and a computer, set the theme separately on each device.</p>
       </article>
 
