@@ -9743,8 +9743,9 @@ function overflowActionsMenu(label, items, className = "", triggerChildren = nul
   const triggerContent = triggerChildren === null
     ? [solarIcon("menu-dots-bold")]
     : (Array.isArray(triggerChildren) ? triggerChildren : [triggerChildren]);
+  const labelled = triggerContent.some((child) => typeof child === "string" && child.trim());
   const trigger = el("button", {
-    class: "btn ghost small icon-button action-menu-trigger",
+    class: labelled ? "btn ghost small action-menu-trigger labelled-menu-trigger" : "btn ghost small icon-button action-menu-trigger",
     type: "button",
     title: label,
     "aria-label": label,

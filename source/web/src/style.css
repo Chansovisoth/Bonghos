@@ -2710,3 +2710,23 @@ textarea{ min-height: 140px}
   :root[data-ui-size="compact"] .sidebar-edge{ top: 48px}
   :root[data-ui-size="compact"] .operation-card{ scroll-margin-top: calc(48px + var(--space-3))}
 }
+
+/* Labelled menu triggers (e.g. Backup) are text buttons: natural width,
+   never the single-icon square. Last + !important so the mobile and
+   UI-size square invariants above cannot clip the label. */
+.action-menu-trigger.labelled-menu-trigger{
+  width: auto !important; min-width: 0 !important; max-width: none !important;
+  flex: none !important; aspect-ratio: auto;
+  padding: var(--space-2) var(--space-3) !important;
+}
+@media (pointer: coarse), (max-width: 980px){
+  .action-menu-trigger.labelled-menu-trigger{
+    height: 44px !important; min-height: 44px !important; max-height: 44px !important;
+  }
+  :root[data-ui-size="comfortable"] .action-menu-trigger.labelled-menu-trigger{
+    height: 38px !important; min-height: 38px !important; max-height: 38px !important;
+  }
+  :root[data-ui-size="compact"] .action-menu-trigger.labelled-menu-trigger{
+    height: 32px !important; min-height: 32px !important; max-height: 32px !important;
+  }
+}
