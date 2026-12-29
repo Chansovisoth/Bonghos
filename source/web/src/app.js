@@ -840,6 +840,7 @@ const DEMO_PERMISSION_CATALOG = [
   ["playit.manage", "Settings", "Manage Playit.gg", "Manage public game server tunnels and the Playit agent.", ["server.view"], ["admin"]],
   ["bots.manage", "Settings", "Manage notification bots", "Configure Discord and Telegram bots.", ["server.view"], DEMO_ACTION_ASSIGNABLE_ROLES],
   ["security.manage", "Settings", "Manage security", "Manage host-wide login protection.", [], []],
+  ["host.manage", "Settings", "Manage host", "Update and control the Bonghos panel service.", ["host.view"], []],
   ["host.view", "Settings", "View host", "See Bonghos installation, listener, and service details.", [], DEMO_VIEW_ASSIGNABLE_ROLES],
 ].map(([id, group, label, description, requires, assignable_roles]) => ({ id, group, label, description, requires, assignable_roles }));
 const DEMO_PERMS = DEMO_PERMISSION_CATALOG.map(({ id }) => id);
@@ -2035,6 +2036,7 @@ async function demoApi(path, opts = {}) {
       version: (SCREENSHOT_MODE ? "0.3.1-rc.4" : "0.3.1-rc.4-demo"),
       note: "Demo data only. Local listening does not prove public accessibility.",
     };
+    case "/system/update": return { current: "0.3.1-rc.4", channel: "prerelease" };
     case "/events": return { events: [
       { occurred_at: new Date(Date.now() - 9 * 60000).toISOString(), severity: "info", message: "Server reached ready state" },
       { occurred_at: new Date(Date.now() - 22 * 60000).toISOString(), severity: "warning", message: "Backup verification took longer than usual" },
@@ -14831,7 +14833,7 @@ async function pageSettings(main) {
     can("bots.manage") ? api("/bots") : Promise.resolve([]),
     canViewHost ? api("/host?check_lan=1").catch(() => null) : Promise.resolve(null),
     can("security.manage") ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
-    S.me?.role === "owner" && can("host.manage") && !DEMO_MODE
+    S.me?.role === "owner" && can("host.manage") && (!DEMO_MODE || SCREENSHOT_MODE)
       ? api("/system/update").catch(() => null) : Promise.resolve(null),
   ]);
   if (!main.isConnected || S.page !== "settings") return;
