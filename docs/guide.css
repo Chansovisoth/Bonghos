@@ -173,7 +173,7 @@ kbd, code, pre { font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", 
 .brand-symbol { width: 1.05em; height: 1.05em; display: block; flex: 0 0 auto; }
 .top-link { color: var(--muted); font-family: "Jersey 10", sans-serif; font-size: 1.4rem; font-weight: 400; text-decoration: none; }
 .github-link { display: inline-flex; align-items: center; gap: .4rem; }
-.github-link img { width: 1.6rem; height: 1.6rem; image-rendering: pixelated; }
+.github-link img { width: 1.6rem; height: 1.6rem; image-rendering: pixelated; transform: translateY(.14rem); }
 .sidebar .sidebar-github { display: none; }
 .search-toggle, .nav-toggle, .search-close {
   border: var(--button-border-width) solid var(--line);

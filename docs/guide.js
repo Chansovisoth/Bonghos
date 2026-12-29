@@ -33,7 +33,7 @@ Promise.all([
 const nav = document.querySelector("#guide-nav");
 const sidebar = nav.closest(".sidebar");
 const navToggle = document.querySelector(".nav-toggle");
-const navLinks = [...nav.querySelectorAll("a")];
+const navLinks = [...nav.querySelectorAll('a[href^="#"]')];
 const sections = [...document.querySelectorAll("main > .intro, main > section[id]")];
 const guideTitle = document.title;
 const searchToggle = document.querySelector(".search-toggle");
