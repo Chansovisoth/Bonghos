@@ -2169,7 +2169,7 @@ textarea{ min-height: 140px}
 /* Icon-only buttons are square like the 3-dot menu button: never stretched
    taller/wider by their row. Joined copy/picker buttons keep the seam rule
    (stretch to the field), and labelled menu triggers keep their width. */
-.btn.icon-button, .action-menu-trigger, .mobile-icon-only,
+.btn.icon-button, .action-menu-trigger:not(.labelled-menu-trigger), .mobile-icon-only,
 .console-wrap-control, .file-select-button, .modal-close, .toast-close,
 .theme-toggle, .console-jump-latest, .demo-overview-arrow,
 .file-selection-close, .breadcrumb-copy{
@@ -2297,7 +2297,7 @@ textarea{ min-height: 140px}
   .nav-item, .action-menu-item, .file-destination-row,
   .auth-code-switch{ min-height: 44px}
   .copy-value, .invite-link-row input{ min-height: 34px}
-  .action-menu-trigger, .server-card-quick-action,
+  .action-menu-trigger:not(.labelled-menu-trigger), .server-card-quick-action,
   .server-card-actions .action-menu-trigger, .file-desktop-download,
   .overview-console-button, .console-overview-button,
   .overview-configuration-button, .overview-lifecycle-menu .action-menu-trigger,
@@ -2472,7 +2472,7 @@ textarea{ min-height: 140px}
   .btn, .btn.small, .page-search,
   input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
   select{ min-height: 44px}
-  .btn.icon-button, .action-menu-trigger, .mobile-icon-only,
+  .btn.icon-button, .action-menu-trigger:not(.labelled-menu-trigger), .mobile-icon-only,
   .console-toolbar > .console-icon-control,
   .console-wrap-control, .file-editor-wrap-control,
   .file-select-button, .modal-close, .toast-close, .toast-controls,
@@ -2587,7 +2587,7 @@ textarea{ min-height: 140px}
     height: 38px; min-height: 38px;
   }
   :root[data-ui-size="comfortable"] .btn.icon-button,
-  :root[data-ui-size="comfortable"] .action-menu-trigger,
+  :root[data-ui-size="comfortable"] .action-menu-trigger:not(.labelled-menu-trigger),
   :root[data-ui-size="comfortable"] .mobile-icon-only,
   :root[data-ui-size="comfortable"] .console-toolbar > .console-icon-control,
   :root[data-ui-size="comfortable"] .console-wrap-control,
@@ -2667,7 +2667,7 @@ textarea{ min-height: 140px}
     height: 32px; min-height: 32px;
   }
   :root[data-ui-size="compact"] .btn.icon-button,
-  :root[data-ui-size="compact"] .action-menu-trigger,
+  :root[data-ui-size="compact"] .action-menu-trigger:not(.labelled-menu-trigger),
   :root[data-ui-size="compact"] .mobile-icon-only,
   :root[data-ui-size="compact"] .console-toolbar > .console-icon-control,
   :root[data-ui-size="compact"] .console-wrap-control,
@@ -2714,19 +2714,19 @@ textarea{ min-height: 140px}
 /* Labelled menu triggers (e.g. Backup) are text buttons: natural width,
    never the single-icon square. Last + !important so the mobile and
    UI-size square invariants above cannot clip the label. */
-.action-menu-trigger.labelled-menu-trigger{
+:root .overflow-actions > .action-menu-trigger.labelled-menu-trigger{
   width: auto !important; min-width: 0 !important; max-width: none !important;
   flex: none !important; aspect-ratio: auto;
   padding: var(--space-2) var(--space-3) !important;
 }
 @media (pointer: coarse), (max-width: 980px){
-  .action-menu-trigger.labelled-menu-trigger{
+  :root .overflow-actions > .action-menu-trigger.labelled-menu-trigger{
     height: 44px !important; min-height: 44px !important; max-height: 44px !important;
   }
-  :root[data-ui-size="comfortable"] .action-menu-trigger.labelled-menu-trigger{
+  :root[data-ui-size="comfortable"] .overflow-actions > .action-menu-trigger.labelled-menu-trigger{
     height: 38px !important; min-height: 38px !important; max-height: 38px !important;
   }
-  :root[data-ui-size="compact"] .action-menu-trigger.labelled-menu-trigger{
+  :root[data-ui-size="compact"] .overflow-actions > .action-menu-trigger.labelled-menu-trigger{
     height: 32px !important; min-height: 32px !important; max-height: 32px !important;
   }
 }

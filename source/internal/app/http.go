@@ -179,6 +179,9 @@ func (a *App) spaHandler() http.Handler {
 	}
 	fileServer := http.FileServer(http.FS(a.WebFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Embedded assets change with the binary; never let a browser
+		// heuristically cache a stale UI across an update.
+		w.Header().Set("Cache-Control", "no-cache")
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		if p == "" {
 			p = "index.html"
