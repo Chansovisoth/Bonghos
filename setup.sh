@@ -835,8 +835,7 @@ mode_update() {
     else
       # systemctl start returns once exec'd; confirm the panel stays up
       # instead of crash-looping on the new binary.
-      local attempt
-      for attempt in 1 2 3 4 5; do
+      for _attempt in 1 2 3 4 5; do
         systemctl --user is-active --quiet bonghos.service || break
         sleep 1
       done
