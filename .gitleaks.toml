@@ -2,13 +2,14 @@
 useDefault = true
 
 [allowlist]
-description = "Vendored upstream fixtures and documented public TOTP examples"
+description = "Vendored upstream fixtures, documented public TOTP examples, and the UI size localStorage name"
 paths = [
   '''^source/bin/''',
   '''^source/third_party/''',
 ]
 regexTarget = "match"
 regexes = [
+  '''bonghos\.ui-size\.v2''',
   '''FN7UXCXJSFSNIA6QQAOBH2TSPPNASYVL''',
   '''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''',
 ]
