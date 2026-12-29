@@ -468,7 +468,7 @@ tbody th { width: 28%; }
   .search-label { display: none; }
   .search-icon { display: block; }
   .topbar .top-link, .search-toggle kbd { display: none; }
-  .sidebar .sidebar-github { display: flex; width: 100%; box-sizing: border-box; margin: .6rem 0 0; padding-inline-start: .75rem; font-size: 1.4rem; }
+  .sidebar .sidebar-github { display: flex; width: 100%; box-sizing: border-box; margin: 0 0 .6rem; margin-inline-start: 0; padding-inline-start: .75rem; font-size: 1.4rem; }
   .brand { font-size: 1.15rem; }
   .table-wrap th, .table-wrap td { padding: .6rem; }
 }
