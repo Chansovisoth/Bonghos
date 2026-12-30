@@ -190,28 +190,36 @@ type Config struct {
 	AdmissionTerrariaMB     int64
 	AdmissionHytaleMB       int64
 	AdmissionModdedMB       int64
+	// Limits (Phase 4): the visible RAM safety ceiling as a percent of
+	// host RAM (above it needs explicit confirmation, never a hidden
+	// clamp) and the host-default swap allowance (MiB, -1 = host
+	// default/unlimited) applied to RAM-limited servers that inherit.
+	LimitsSafetyCeilingPercent int
+	LimitsSwapDefaultMB        int64
 }
 
 func Default() *Config {
 	return &Config{
-		BindAddress:             "127.0.0.1",
-		Port:                    8080,
-		AllowInsecureHTTPURL:    false,
-		MaxUploadBytes:          32 << 30,
-		MaxArchiveBytes:         64 << 30,
-		MaxArchiveFiles:         1000000,
-		GracefulStopSeconds:     120,
-		MetricsIntervalSec:      10,
-		MetricsRetentionDays:    14,
-		SessionHours:            72,
-		FreeSpaceReserveMB:      1024,
-		LogLevel:                "info",
-		AdmissionWarnPercent:    85,
-		AdmissionConfirmPercent: 100,
-		AdmissionBedrockMB:      1536,
-		AdmissionTerrariaMB:     1024,
-		AdmissionHytaleMB:       4096,
-		AdmissionModdedMB:       4096,
+		BindAddress:                "127.0.0.1",
+		Port:                       8080,
+		AllowInsecureHTTPURL:       false,
+		MaxUploadBytes:             32 << 30,
+		MaxArchiveBytes:            64 << 30,
+		MaxArchiveFiles:            1000000,
+		GracefulStopSeconds:        120,
+		MetricsIntervalSec:         10,
+		MetricsRetentionDays:       14,
+		SessionHours:               72,
+		FreeSpaceReserveMB:         1024,
+		LogLevel:                   "info",
+		AdmissionWarnPercent:       85,
+		AdmissionConfirmPercent:    100,
+		AdmissionBedrockMB:         1536,
+		AdmissionTerrariaMB:        1024,
+		AdmissionHytaleMB:          4096,
+		AdmissionModdedMB:          4096,
+		LimitsSafetyCeilingPercent: 90,
+		LimitsSwapDefaultMB:        -1,
 	}
 }
 
@@ -318,6 +326,10 @@ func Load(home string) (*Config, error) {
 			c.AdmissionHytaleMB = atoi64(v, -1)
 		case "admission_modded_mb":
 			c.AdmissionModdedMB = atoi64(v, -1)
+		case "limits_safety_ceiling_percent":
+			c.LimitsSafetyCeilingPercent = atoi(v, -1)
+		case "limits_swap_default_mb":
+			c.LimitsSwapDefaultMB = atoi64(v, -2)
 		case "update_channel":
 			if v != "stable" && v != "prerelease" {
 				return nil, errors.New("update_channel must be \"stable\" or \"prerelease\"")
@@ -326,6 +338,9 @@ func Load(home string) (*Config, error) {
 		}
 	}
 	if err := c.ValidateAdmission(); err != nil {
+		return nil, err
+	}
+	if err := c.ValidateLimits(); err != nil {
 		return nil, err
 	}
 	lanIP, _ := netip.ParseAddr(c.LANBindAddress)
@@ -362,6 +377,25 @@ func (c *Config) ValidateAdmission() error {
 		}
 	}
 	return nil
+}
+
+// ValidateLimits checks the Phase 4 host limit settings.
+func (c *Config) ValidateLimits() error {
+	if c.LimitsSafetyCeilingPercent < 10 || c.LimitsSafetyCeilingPercent > 200 {
+		return errors.New("limits_safety_ceiling_percent must be between 10 and 200")
+	}
+	if c.LimitsSwapDefaultMB < -1 || c.LimitsSwapDefaultMB > 1<<20 {
+		return errors.New("limits_swap_default_mb must be -1 (host default) or 0-1048576 MiB")
+	}
+	return nil
+}
+
+// SafetyCeilingBytes is the visible RAM ceiling for a host of hostBytes.
+func (c *Config) SafetyCeilingBytes(hostBytes int64) int64 {
+	if hostBytes <= 0 {
+		return 0
+	}
+	return hostBytes * int64(c.LimitsSafetyCeilingPercent) / 100
 }
 
 // Save writes bonghos.toml atomically.
@@ -409,6 +443,9 @@ func Save(home string, c *Config) error {
 	fmt.Fprintf(&b, "admission_terraria_mb = %d\n", c.AdmissionTerrariaMB)
 	fmt.Fprintf(&b, "admission_hytale_mb = %d\n", c.AdmissionHytaleMB)
 	fmt.Fprintf(&b, "admission_modded_mb = %d\n\n", c.AdmissionModdedMB)
+	b.WriteString("[limits]\n")
+	fmt.Fprintf(&b, "limits_safety_ceiling_percent = %d\n", c.LimitsSafetyCeilingPercent)
+	fmt.Fprintf(&b, "limits_swap_default_mb = %d\n\n", c.LimitsSwapDefaultMB)
 	b.WriteString("[logging]\n")
 	fmt.Fprintf(&b, "log_level = %q\n", c.LogLevel)
 	return AtomicWrite(filepath.Join(home, FileConfig), []byte(b.String()), 0o600)

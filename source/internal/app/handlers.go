@@ -40,6 +40,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("PUT /api/security/turnstile", a.requirePerm(authorization.PermSecurityManage, a.handleTurnstileSettingsUpdate))
 	mux.HandleFunc("GET /api/admission", a.requirePerm(authorization.PermHostManage, a.handleAdmissionSettings))
 	mux.HandleFunc("PUT /api/admission", a.requirePerm(authorization.PermHostManage, a.handleAdmissionSettingsUpdate))
+	mux.HandleFunc("GET /api/limits-settings", a.requirePerm(authorization.PermHostManage, a.handleLimitsSettings))
+	mux.HandleFunc("PUT /api/limits-settings", a.requirePerm(authorization.PermHostManage, a.handleLimitsSettingsUpdate))
 	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
 	mux.HandleFunc("POST /api/auth/passkey/begin", a.handleTurnstilePasskeyLoginBegin)
 	mux.HandleFunc("POST /api/auth/passkey/finish", a.handlePasskeyLoginFinish)
@@ -218,6 +220,7 @@ func (a *App) routes() http.Handler {
 	a.serverRoute(mux, "POST", "/api/configuration/gamerules/apply", "configuration/gamerules/apply", authorization.PermConfigManage, a.handleGameRuleApply)
 	a.serverRoute(mux, "POST", "/api/configuration/bedrock-packs", "configuration/bedrock-packs", authorization.PermConfigManage, a.handleBedrockPacks)
 	a.serverRoute(mux, "POST", "/api/configuration/bedrock-scale", "configuration/bedrock-scale", authorization.PermConfigManage, a.handleBedrockScale)
+	a.serverRoute(mux, "POST", "/api/configuration/limits", "configuration/limits", authorization.PermConfigManage, a.handleConfigLimits)
 	mux.HandleFunc("GET /api/java", a.requirePerm(authorization.PermConfigManage, a.handleJavaList))
 
 	// --- backups ------------------------------------------------------------

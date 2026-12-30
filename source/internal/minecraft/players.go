@@ -88,6 +88,38 @@ func ParseLogLine(line string) *LogEvent {
 	return nil
 }
 
+// Bedrock Dedicated Server answers `list` as:
+// [2026-12-31 06:00:00:000 INFO] There are 1/10 players online: Steve
+var reBedrockList = regexp.MustCompile(`^\[[^\]]*INFO\] There are (\d+)/(\d+) players online:?\s*(.*)$`)
+
+// ParsePlayerList parses a `list` reply from Java or Bedrock and returns
+// the authoritative online count plus best-effort names. ok=false means
+// the player state is unknown; callers (idle auto-stop) must never treat
+// unknown as zero. Chat lines cannot forge a reply: Java requires the
+// server-thread prefix, Bedrock the timestamped INFO prefix.
+func ParsePlayerList(line string) (count int, names []string, ok bool) {
+	if ev := ParseLogLine(line); ev != nil && ev.Kind == "list" {
+		return ev.Count, ev.Online, true
+	}
+	m := reBedrockList.FindStringSubmatch(strings.TrimSpace(line))
+	if m == nil {
+		return 0, nil, false
+	}
+	fmt.Sscanf(m[1], "%d", &count)
+	rest := strings.TrimSpace(m[3])
+	if rest != "" {
+		for _, name := range strings.Split(rest, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+	if count == 0 {
+		names = nil
+	}
+	return count, names, true
+}
+
 // ----- fixed command templates -----------------------------------------------
 
 var playerNameRE = regexp.MustCompile(`^[A-Za-z0-9_]{1,16}$`)

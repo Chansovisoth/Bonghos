@@ -18,6 +18,7 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/host"
+	"github.com/Chansovisoth/Bonghos/internal/limits"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
@@ -26,16 +27,17 @@ const maxFrame = 64 * 1024
 
 // Message types exchanged on the socket.
 type Message struct {
-	Type        string   `json:"type"` // hello | history | line | status | command | internal_command | error | ok
-	Line        string   `json:"line,omitempty"`
-	Lines       []string `json:"lines,omitempty"`
-	MoreHistory bool     `json:"more_history,omitempty"`
-	State       string   `json:"state,omitempty"`
-	Command     string   `json:"command,omitempty"`
-	Error       string   `json:"error,omitempty"`
-	Auth        string   `json:"auth,omitempty"`
-	RequestOnly bool     `json:"request_only,omitempty"`
-	Match       string   `json:"match,omitempty"`
+	Type        string           `json:"type"` // hello | history | line | status | command | internal_command | error | ok
+	Line        string           `json:"line,omitempty"`
+	Lines       []string         `json:"lines,omitempty"`
+	MoreHistory bool             `json:"more_history,omitempty"`
+	State       string           `json:"state,omitempty"`
+	Command     string           `json:"command,omitempty"`
+	Error       string           `json:"error,omitempty"`
+	Auth        string           `json:"auth,omitempty"`
+	RequestOnly bool             `json:"request_only,omitempty"`
+	Match       string           `json:"match,omitempty"`
+	Limits      *limits.Settings `json:"limits,omitempty"`
 }
 
 func writeFrame(w io.Writer, m *Message) error {
@@ -464,6 +466,33 @@ func Request(home string, id int64, kind, command, match string, timeout time.Du
 	return msg, nil
 }
 
+// RequestLimits asks a running supervisor to apply new limits live
+// (Windows Job Object; Linux scope via systemctl). An older supervisor
+// answers "unknown supervisor request", which the panel labels as
+// restart-required rather than pretending the change is live.
+func RequestLimits(home string, id int64, next limits.Settings, timeout time.Duration) error {
+	c, err := dial(home, id, true)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_ = c.conn.SetDeadline(time.Now().Add(timeout))
+	if err := writeFrame(c.conn, &Message{Type: "limits_apply", Limits: &next}); err != nil {
+		return err
+	}
+	msg, err := c.Read()
+	if err != nil {
+		return err
+	}
+	if msg.Type == "error" {
+		return errors.New(msg.Error)
+	}
+	if msg.Type != "ok" {
+		return errors.New("supervisor did not acknowledge the request")
+	}
+	return nil
+}
+
 func (s *Server) request(conn net.Conn) {
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
 	m, err := readFrame(conn)
@@ -500,6 +529,12 @@ func (s *Server) request(conn net.Conn) {
 		err = s.Sup.SendInternalCommand(m.Command)
 	case "player_list":
 		result.Line, err = s.Sup.ListPlayerLine()
+	case "limits_apply":
+		if m.Limits == nil {
+			err = errors.New("limits_apply requires limits")
+		} else {
+			err = s.Sup.ApplyLimitsLive(*m.Limits)
+		}
 	case "control":
 		err = s.control(m.Command)
 	default:

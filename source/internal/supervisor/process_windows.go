@@ -12,19 +12,24 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"runtime"
+	"time"
+
 	"github.com/Chansovisoth/Bonghos/internal/host"
+	"github.com/Chansovisoth/Bonghos/internal/limits"
 )
 
 var jobs sync.Map
 
-func prepareJob(cmd *exec.Cmd) (func(), error) {
+func prepareJob(cmd *exec.Cmd, s *Supervisor) (func(), error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+	// The job contains only the game (assigned suspended, race-free);
+	// the supervisor itself is never in the job, so a JobMemoryLimit
+	// failure cannot take the supervisor down with the game.
+	if err = setJobLimits(job, s.cfg.Limits.WindowsPlan(runtime.NumCPU())); err != nil {
 		windows.CloseHandle(job)
 		return nil, err
 	}
@@ -115,4 +120,133 @@ func processIdentity(pid int) string {
 		return ""
 	}
 	return fmt.Sprint(created.Nanoseconds())
+}
+
+// ----- lax limits: Job Object ---------------------------------------------
+//
+// CPU priority is the Job weight (1-9), hard cores become a hard CPU
+// rate cap (hundredths of a percent of total CPU), RAM hard is
+// JobMemoryLimit (commit). RAM target has no Windows squeeze: it is a
+// notification/alert only and is labelled that way in the UI. Swap has
+// no separate Windows knob (the commit cap already covers pagefile), so
+// a swap setting is labelled ignored on Windows.
+
+const (
+	jobCPURateEnable      = 0x1
+	jobCPURateWeightBased = 0x2
+	jobCPURateHardCap     = 0x4
+)
+
+type jobCPURateControl struct {
+	ControlFlags uint32
+	Value        uint32 // CpuRate or Weight, per ControlFlags
+}
+
+func setJobLimits(job windows.Handle, plan limits.WindowsPlan) error {
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if plan.JobMemoryLimit > 0 {
+		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
+		info.JobMemoryLimit = uintptr(plan.JobMemoryLimit)
+	}
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		return err
+	}
+	var rate jobCPURateControl
+	switch {
+	case plan.Weight > 0:
+		rate = jobCPURateControl{ControlFlags: jobCPURateEnable | jobCPURateWeightBased, Value: uint32(plan.Weight)}
+	case plan.HardCapRate > 0:
+		rate = jobCPURateControl{ControlFlags: jobCPURateEnable | jobCPURateHardCap, Value: plan.HardCapRate}
+	}
+	// Zero ControlFlags clears any previous rate control (disable path).
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectCpuRateControlInformation, uintptr(unsafe.Pointer(&rate)), uint32(unsafe.Sizeof(rate))); err != nil {
+		return err
+	}
+	return nil
+}
+
+func wrapLaunch(args []string, s *Supervisor) ([]string, string, limits.Status) {
+	cfg := s.cfg.Limits.Normalize()
+	if !cfg.Active() {
+		return args, "", limits.Status{State: "off", Platform: "windows-job"}
+	}
+	note := "game runs in a Job Object; supervisor is outside the job"
+	if cfg.RAMMode == "target" {
+		note += "; RAM target is notification/alert only on Windows (no squeeze)"
+	}
+	if cfg.SwapMode != "inherit" {
+		note += "; swap setting ignored on Windows (commit cap covers pagefile)"
+	}
+	return args, "", limits.Status{State: "applied", Platform: "windows-job", Note: note}
+}
+
+func applyLimitsLive(s *Supervisor, next limits.Settings) error {
+	s.mu.Lock()
+	pid := s.scriptPID
+	s.mu.Unlock()
+	value, ok := jobs.Load(pid)
+	if !ok {
+		return fmt.Errorf("running game has no Job Object handle; restart required to apply limits")
+	}
+	return setJobLimits(value.(windows.Handle), next.WindowsPlan(runtime.NumCPU()))
+}
+
+func readLimitsStatus(s *Supervisor) (limits.Status, bool) {
+	s.mu.Lock()
+	pid := s.scriptPID
+	prev := s.limitsStatus
+	s.mu.Unlock()
+	value, ok := jobs.Load(pid)
+	if !ok {
+		return limits.Status{}, false
+	}
+	job := value.(windows.Handle)
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+		return limits.Status{}, false
+	}
+	st := limits.Status{State: "applied", Platform: "windows-job", Note: prev.Note,
+		MemoryPeakBytes: int64(info.PeakJobMemoryUsed),
+		UpdatedAt:       time.Now().UTC().Format(time.RFC3339)}
+	// Current usage: sum working sets of job processes.
+	var list struct {
+		Assigned, Count uint32
+		PIDs            [128]uintptr
+	}
+	if err := windows.QueryInformationJobObject(job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil); err == nil && list.Count <= uint32(len(list.PIDs)) {
+		for _, p := range list.PIDs[:list.Count] {
+			st.MemoryCurrentBytes += processWorkingSet(int(p))
+		}
+	}
+	if st.MemoryCurrentBytes == 0 {
+		st.MemoryCurrentBytes = st.MemoryPeakBytes
+	}
+	return st, true
+}
+
+func processWorkingSet(pid int) int64 {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return 0
+	}
+	defer windows.CloseHandle(h)
+	var counters struct {
+		CB                         uint32
+		PageFaultCount             uint32
+		PeakWorkingSetSize         uintptr
+		WorkingSetSize             uintptr
+		QuotaPeakPagedPoolUsage    uintptr
+		QuotaPagedPoolUsage        uintptr
+		QuotaPeakNonPagedPoolUsage uintptr
+		QuotaNonPagedPoolUsage     uintptr
+		PagefileUsage              uintptr
+		PeakPagefileUsage          uintptr
+	}
+	counters.CB = uint32(unsafe.Sizeof(counters))
+	r, _, _ := windows.NewLazySystemDLL("psapi.dll").NewProc("GetProcessMemoryInfo").Call(uintptr(h), uintptr(unsafe.Pointer(&counters)), uintptr(counters.CB))
+	if r == 0 {
+		return 0
+	}
+	return int64(counters.WorkingSetSize)
 }

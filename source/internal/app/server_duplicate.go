@@ -14,6 +14,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/limits"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
@@ -203,6 +204,9 @@ func (a *App) reserveDuplicate(source *instance.Instance, parent, name string) (
 			return nil, err
 		}
 		clone.RecoverAfterUncleanShutdown = source.RecoverAfterUncleanShutdown
+		// Limits/idle are operator intent for the server, so a duplicate
+		// inherits them (idle stays opt-in exactly as configured).
+		_ = limits.Save(a.DB, clone.ID, limits.Get(a.DB, source.ID))
 		return clone, nil
 	}
 	return nil, errors.New("could not allocate a unique duplicate slug")

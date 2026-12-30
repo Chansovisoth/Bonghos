@@ -1,0 +1,346 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/game"
+	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/limits"
+	"github.com/Chansovisoth/Bonghos/internal/minecraft"
+	"github.com/Chansovisoth/Bonghos/internal/monitoring"
+	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
+)
+
+// Phase 4 lax limits + idle auto-stop.
+//
+// CPU Unrestricted|Priority|Hard cores; RAM Unrestricted|Target|Hard
+// with a visible safety ceiling and a configurable host swap default.
+// Linux enforces through a per-game systemd scope (supervisor outside
+// the cgroup), Windows through the Job Object (weight 1-9, hard rate
+// cap, JobMemoryLimit; RAM target is notification/alert only, labelled).
+// Unsupported hosts launch unlimited and label the limits ignored.
+// Idle auto-stop is opt-in (off default), Java+Bedrock player detection,
+// unknown player count never stops, a join cancels the countdown, and
+// wake-on-join is deferred (labelled, not faked).
+
+func idleSupported(inst *instance.Instance) bool {
+	p, err := game.Lookup(inst.ServerType)
+	return err == nil && (p.MinecraftJava || p.ID == game.Bedrock)
+}
+
+func (a *App) limitsXmxBytes(inst *instance.Instance) int64 {
+	est := a.admissionEstimate(inst)
+	if strings.HasPrefix(est.Source, "Xmx ") {
+		return est.Bytes
+	}
+	return 0
+}
+
+type limitsView struct {
+	Settings        limits.Settings   `json:"settings"`
+	HostRAMBytes    int64             `json:"host_ram_bytes"`
+	HostCores       int               `json:"host_cores"`
+	SafetyCeilingMB int64             `json:"safety_ceiling_mb"`
+	CeilingPercent  int               `json:"safety_ceiling_percent"`
+	SwapDefaultMB   int64             `json:"swap_default_mb"`
+	XmxMB           int64             `json:"xmx_mb,omitempty"`
+	HeapOverheadMB  int64             `json:"heap_overhead_mb,omitempty"`
+	Platform        string            `json:"platform"`
+	PlatformNote    string            `json:"platform_note"`
+	IdleSupported   bool              `json:"idle_supported"`
+	Idle            limits.IdleStatus `json:"idle"`
+	Status          *limits.Status    `json:"status,omitempty"`
+	Running         bool              `json:"running"`
+}
+
+func (a *App) limitsViewFor(inst *instance.Instance) limitsView {
+	hostRAM, _ := monitoring.HostMemory()
+	xmx := a.limitsXmxBytes(inst)
+	view := limitsView{
+		Settings:       limits.Get(a.DB, inst.ID),
+		HostRAMBytes:   hostRAM,
+		HostCores:      runtime.NumCPU(),
+		CeilingPercent: a.Cfg.LimitsSafetyCeilingPercent,
+		SwapDefaultMB:  a.Cfg.LimitsSwapDefaultMB,
+		IdleSupported:  idleSupported(inst),
+	}
+	if hostRAM > 0 {
+		view.SafetyCeilingMB = a.Cfg.SafetyCeilingBytes(hostRAM) >> 20
+	}
+	if xmx > 0 {
+		view.XmxMB = xmx >> 20
+		view.HeapOverheadMB = limits.HeapOverheadBytes(xmx) >> 20
+	}
+	switch runtime.GOOS {
+	case "windows":
+		view.Platform = "windows-job"
+		view.PlatformNote = "Windows Job Object: CPU priority is weight 1-9, hard cores are a hard CPU rate cap, RAM hard is a commit cap (JobMemoryLimit). RAM target is notification/alert only on Windows — there is no squeeze. Swap has no separate Windows knob and is ignored."
+	default:
+		view.Platform = "linux-systemd-scope"
+		view.PlatformNote = "Linux systemd scope: CPU priority is CPUWeight (bursts into idle capacity), hard cores are CPUQuota, RAM target is MemoryHigh (squeeze, no kill by itself), RAM hard is MemoryMax. The supervisor runs outside the game cgroup. Without a systemd user manager, limits are labelled ignored."
+	}
+	state, ps := a.RunnerFor(inst.ID).State()
+	view.Running = state == "running" || state == "starting"
+	if ps != nil && ps.LimitsStatus != nil {
+		view.Status = ps.LimitsStatus
+	}
+	view.Idle = a.idleStatusFor(inst)
+	return view
+}
+
+func (a *App) idleStatusFor(inst *instance.Instance) limits.IdleStatus {
+	s := limits.Get(a.DB, inst.ID)
+	if !s.IdleEnabled {
+		return limits.IdleStatus{Enabled: false, State: "off", Players: -1, Supported: idleSupported(inst)}
+	}
+	a.idleMu.Lock()
+	tracker := a.idleTrackers[inst.ID]
+	a.idleMu.Unlock()
+	if tracker == nil {
+		return limits.IdleStatus{Enabled: true, Minutes: s.IdleMinutes, State: "unknown", Players: -1, Supported: idleSupported(inst)}
+	}
+	return tracker.Status(time.Now())
+}
+
+type limitsRequest struct {
+	limits.Settings
+	ConfirmAboveCeiling bool `json:"confirm_above_ceiling"`
+	ConfirmLowering     bool `json:"confirm_lowering"`
+}
+
+// handleConfigLimits saves per-server limits/idle and live-applies to a
+// running game where safe. Lowering RAM below current usage needs
+// explicit confirmation; a game started without a scope/job handle is
+// labelled restart-required instead of pretending to be live.
+func (a *App) handleConfigLimits(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	inst, err := a.requestInstance(r)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	var req limitsRequest
+	if err := readJSON(r, &req, 1<<14); err != nil {
+		writeErr(w, 400, errors.New("invalid request"))
+		return
+	}
+	next := req.Settings.Normalize()
+	hostRAM, _ := monitoring.HostMemory()
+	err = next.Validate(limits.Validation{
+		HostRAMBytes: hostRAM, HostCores: runtime.NumCPU(),
+		XmxBytes: a.limitsXmxBytes(inst), SafetyCeilingBytes: a.Cfg.SafetyCeilingBytes(hostRAM),
+		ConfirmAboveCeiling: req.ConfirmAboveCeiling, IdleSupported: idleSupported(inst),
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "safety ceiling") {
+			writeJSON(w, 409, map[string]any{"error": err.Error(), "code": "limits_ceiling_confirm_required"})
+			return
+		}
+		writeErr(w, 400, err)
+		return
+	}
+	state, ps := a.RunnerFor(inst.ID).State()
+	running := state == "running" || state == "starting"
+	// Lowering a RAM target/hard below current usage can squeeze or kill
+	// the game immediately: confirm first (or restart into the new cap).
+	if running && next.RAMMode != "unrestricted" && ps != nil && ps.LimitsStatus != nil &&
+		ps.LimitsStatus.MemoryCurrentBytes > next.RAMMB<<20 && !req.ConfirmLowering {
+		writeJSON(w, 409, map[string]any{
+			"error": fmt.Sprintf("current memory use %d MiB is above the new %s limit %d MiB; applying now may squeeze or kill the server. Confirm to apply live, or save and restart.",
+				ps.LimitsStatus.MemoryCurrentBytes>>20, next.RAMMode, next.RAMMB),
+			"code": "limits_lowering_confirm_required",
+		})
+		return
+	}
+	if err := limits.Save(a.DB, inst.ID, next); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	// Idle tracker follows the new setting immediately.
+	a.idleMu.Lock()
+	if a.idleTrackers == nil {
+		a.idleTrackers = map[int64]*limits.IdleTracker{}
+	}
+	if next.IdleEnabled {
+		if tr := a.idleTrackers[inst.ID]; tr != nil {
+			tr.SetMinutes(next.IdleMinutes)
+		} else {
+			a.idleTrackers[inst.ID] = limits.NewIdleTracker(next.IdleMinutes)
+		}
+	} else {
+		delete(a.idleTrackers, inst.ID)
+	}
+	a.idleMu.Unlock()
+
+	applied := "saved"
+	note := ""
+	if running {
+		if err := console.RequestLimits(a.Home, inst.ID, next, 10*time.Second); err != nil {
+			applied = "restart-required"
+			note = "saved; the running supervisor cannot apply limits live (" + err.Error() + ") — restart the server to apply"
+		} else {
+			applied = "live"
+			note = "applied to the running server"
+			if !next.Active() {
+				note = "limits disabled; effective values cleared on the running server"
+			}
+		}
+	}
+	a.auditServer(inst.ID, u.ID, u.Username, "limits_updated", inst.Slug,
+		fmt.Sprintf("cpu=%s priority=%d hard_cores=%g ram=%s ram_mb=%d swap=%s idle=%v/%dm applied=%s",
+			next.CPUMode, next.CPUPriority, next.CPUHardCores, next.RAMMode, next.RAMMB, next.SwapMode, next.IdleEnabled, next.IdleMinutes, applied),
+		remoteIP(r))
+	a.recordEvent(inst.ID, CatLifecycle, "limits_updated", SevInfo, "Resource limits updated ("+applied+")", nil)
+	view := a.limitsViewFor(inst)
+	writeJSON(w, 200, map[string]any{"ok": true, "applied": applied, "note": note, "limits": view})
+}
+
+// ----- host limits settings ----------------------------------------------
+
+type limitsSettings struct {
+	SafetyCeilingPercent int   `json:"safety_ceiling_percent"`
+	SwapDefaultMB        int64 `json:"swap_default_mb"`
+	HostRAMBytes         int64 `json:"host_ram_bytes,omitempty"`
+	SafetyCeilingMB      int64 `json:"safety_ceiling_mb,omitempty"`
+}
+
+func (a *App) limitsSettingsView() limitsSettings {
+	hostRAM, _ := monitoring.HostMemory()
+	v := limitsSettings{SafetyCeilingPercent: a.Cfg.LimitsSafetyCeilingPercent,
+		SwapDefaultMB: a.Cfg.LimitsSwapDefaultMB, HostRAMBytes: hostRAM}
+	if hostRAM > 0 {
+		v.SafetyCeilingMB = a.Cfg.SafetyCeilingBytes(hostRAM) >> 20
+	}
+	return v
+}
+
+func (a *App) handleLimitsSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, a.limitsSettingsView())
+}
+
+func (a *App) handleLimitsSettingsUpdate(w http.ResponseWriter, r *http.Request) {
+	var req limitsSettings
+	if err := readJSON(r, &req, 1<<14); err != nil {
+		writeErr(w, 400, errors.New("invalid request"))
+		return
+	}
+	next := *a.Cfg
+	next.LimitsSafetyCeilingPercent = req.SafetyCeilingPercent
+	next.LimitsSwapDefaultMB = req.SwapDefaultMB
+	if err := next.ValidateLimits(); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if err := config.Save(a.Home, &next); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	*a.Cfg = next
+	u := currentUser(r)
+	a.audit(u.ID, u.Username, "limits_settings_updated", "",
+		fmt.Sprintf("ceiling=%d%% swap_default_mb=%d", req.SafetyCeilingPercent, req.SwapDefaultMB), remoteIP(r))
+	writeJSON(w, 200, a.limitsSettingsView())
+}
+
+// ----- idle auto-stop loop -------------------------------------------------
+
+// idleLoop polls player state for idle-enabled servers regardless of UI
+// subscribers (the old subscriber-gated Java-only polling is unfit for
+// stopping servers). Unknown state resets the countdown; only a full
+// known-zero span stops the server, gracefully.
+func (a *App) idleLoop(ctx context.Context) {
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		instances, err := a.Instances.List()
+		if err != nil {
+			continue
+		}
+		for _, inst := range instances {
+			s := limits.Get(a.DB, inst.ID)
+			if !s.IdleEnabled || !idleSupported(inst) {
+				continue
+			}
+			r := a.RunnerFor(inst.ID)
+			if st, _ := r.State(); st != "running" {
+				a.idleMu.Lock()
+				delete(a.idleTrackers, inst.ID)
+				a.idleMu.Unlock()
+				continue
+			}
+			go a.idleObserve(inst, s)
+		}
+	}
+}
+
+func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
+	r := a.RunnerFor(inst.ID)
+	_, before := r.State()
+	msg, err := console.Request(a.Home, inst.ID, "player_list", "", "", 6*time.Second)
+	known := false
+	count := 0
+	var names []string
+	if err == nil {
+		count, names, known = minecraft.ParsePlayerList(msg.Line)
+	}
+	current, after := r.State()
+	if current != "running" || before == nil || after == nil || before.StartedAt != after.StartedAt {
+		return // server changed under us; state is unknown, never stop
+	}
+	if known {
+		a.reconcileOnline(inst.ID, names)
+	}
+	a.idleMu.Lock()
+	if a.idleTrackers == nil {
+		a.idleTrackers = map[int64]*limits.IdleTracker{}
+	}
+	tracker := a.idleTrackers[inst.ID]
+	if tracker == nil {
+		tracker = limits.NewIdleTracker(s.IdleMinutes)
+		a.idleTrackers[inst.ID] = tracker
+	}
+	tracker.SetMinutes(s.IdleMinutes)
+	stop := tracker.Observe(known, count, time.Now())
+	a.idleMu.Unlock()
+	if !stop {
+		return
+	}
+	// Final guard: re-check settings and state before the graceful stop.
+	if !limits.Get(a.DB, inst.ID).IdleEnabled {
+		return
+	}
+	a.recordEvent(inst.ID, CatLifecycle, "idle_stopped", SevInfo,
+		fmt.Sprintf("Idle auto-stop: no players for %d minutes", s.IdleMinutes), nil)
+	a.audit(0, "system", "idle_stopped", inst.Slug,
+		fmt.Sprintf("no players for %d minutes", s.IdleMinutes), "")
+	stopCtx, cancel := context.WithTimeout(context.Background(), time.Duration(a.Cfg.GracefulStopSeconds+40)*time.Second)
+	defer cancel()
+	if err := r.Stop(stopCtx); err != nil {
+		a.Logf("idle auto-stop %s: %v", inst.Slug, err)
+	}
+	a.idleMu.Lock()
+	delete(a.idleTrackers, inst.ID)
+	a.idleMu.Unlock()
+}
+
+// idleJoin cancels a countdown as soon as a join is observed in the log,
+// without waiting for the next poll.
+func (a *App) idleJoin(instID int64) {
+	a.idleMu.Lock()
+	if tr := a.idleTrackers[instID]; tr != nil {
+		tr.Join()
+	}
+	a.idleMu.Unlock()
+}

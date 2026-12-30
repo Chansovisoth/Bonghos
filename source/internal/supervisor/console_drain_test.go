@@ -48,7 +48,7 @@ func TestWaitKillsGroupHoldingConsole(t *testing.T) {
 	}
 	cmd := exec.Command("sh", "-c", "sleep 30 & echo started; exit 0")
 	host.Detach(cmd)
-	cleanup, err := prepareJob(cmd)
+	cleanup, err := prepareJob(cmd, New(Config{}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -474,9 +474,9 @@ func (r *Runner) pollPlayers() {
 	if current != "running" || before == nil || after == nil || before.StartedAt != after.StartedAt {
 		return
 	}
-	if event := minecraft.ParseLogLine(msg.Line); event != nil && event.Kind == "list" {
-		r.app.reconcileOnline(r.id, event.Online)
-		r.app.broadcastServer(r.id, "players", "list", map[string]any{"players": event.Online})
+	if _, names, ok := minecraft.ParsePlayerList(msg.Line); ok {
+		r.app.reconcileOnline(r.id, names)
+		r.app.broadcastServer(r.id, "players", "list", map[string]any{"players": names})
 	}
 }
 

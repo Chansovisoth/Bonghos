@@ -21,6 +21,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/host"
+	"github.com/Chansovisoth/Bonghos/internal/limits"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 )
 
@@ -44,6 +45,7 @@ const (
 	ClassRequestedRestart = "requested_restart"
 	ClassHytaleUpdate     = "hytale_update"
 	ClassCrash            = "crash"
+	ClassLimitKill        = "limit_kill"
 	ClassUnclean          = "unclean"
 )
 
@@ -60,6 +62,8 @@ type Config struct {
 	RestartDelaySeconds int
 	GracefulStopSeconds int
 	MaxCrashLoop        int // crashes within window triggering loop protection
+	Limits              limits.Settings
+	HostSwapDefaultMB   int64
 }
 
 // PersistedState is written atomically to system/runtime/supervisor-state.json.
@@ -82,6 +86,7 @@ type PersistedState struct {
 	HytaleUpdates   bool            `json:"hytale_updates,omitempty"`
 	ReloadsLaunch   bool            `json:"reloads_launch,omitempty"`
 	RestartCount    int             `json:"restart_count"`
+	LimitsStatus    *limits.Status  `json:"limits_status,omitempty"`
 	UpdatedAt       string          `json:"updated_at"`
 }
 
@@ -111,7 +116,10 @@ type Supervisor struct {
 	stopOnce     sync.Once
 	identity     string
 
-	crashTimes []time.Time
+	crashTimes    []time.Time
+	limitsStatus  limits.Status
+	limitsUnit    string
+	targetAlerted bool
 
 	// console fan-out
 	subMu       sync.Mutex
@@ -181,6 +189,10 @@ func (s *Supervisor) snapshotLocked() PersistedState {
 		ReloadsLaunch: s.cfg.PrepareLaunch != nil,
 		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
+	if s.limitsStatus.State != "" {
+		st := s.limitsStatus
+		ps.LimitsStatus = &st
+	}
 	ps.ScriptIdentity = processIdentity(ps.ScriptPID)
 	ps.JavaIdentity = processIdentity(ps.JavaPID)
 	if !s.startedAt.IsZero() {
@@ -245,6 +257,12 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		case exitCode == 0 && s.ready:
 			s.lastClass = ClassCleanStop
 			s.state = StateStopped
+		case intent == "" && s.limitKilledLocked(signal):
+			// A hard RAM cap kill is not a crash loop: never auto-restart
+			// into the same cap (no restart storm). The operator raises
+			// the cap or lowers the heap, then starts manually.
+			s.lastClass = ClassLimitKill
+			s.state = StateCrashed
 		default:
 			s.lastClass = ClassCrash
 			s.crashTimes = append(s.recentCrashes(10*time.Minute), time.Now())
@@ -362,6 +380,20 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	if len(args) == 0 {
 		return errors.New("server launch configuration is missing")
 	}
+	// Lax limits: on Linux the game runs in its own systemd scope so a
+	// MemoryMax kill can never take the supervisor with it; on Windows
+	// the Job Object already contains only the game. Unsupported
+	// platforms launch unlimited and say so (labelled, never silent).
+	wrapped, unit, limStatus := wrapLaunch(args, s)
+	args = wrapped
+	s.mu.Lock()
+	s.limitsUnit = unit
+	s.limitsStatus = limStatus
+	s.targetAlerted = false
+	s.mu.Unlock()
+	if limStatus.State == "ignored-unsupported" {
+		s.broadcast("[bonghos] resource limits are unsupported on this host and were ignored: " + limStatus.Note)
+	}
 	cmd := exec.Command(args[0], args[1:]...)
 	if launch.TerrariaConfig != "" {
 		// Inherit a private, unlinked config. Do not leave passwords in runtime
@@ -400,7 +432,7 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	}
 	cmd.Env = launch.Environment()
 	host.Detach(cmd)
-	cleanup, err := prepareJob(cmd)
+	cleanup, err := prepareJob(cmd, s)
 	if err != nil {
 		return err
 	}
@@ -422,6 +454,7 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	s.state = StateStarting
 	s.mu.Unlock()
 	s.persist()
+	go s.sampleLimits(done)
 
 	go func() {
 		defer close(done)
@@ -634,7 +667,7 @@ func (s *Supervisor) SendInternalCommand(cmd string) error {
 // ListPlayerLine returns a single typed Java response while keeping it out
 // of the visible history. At most one internal query is pending per game.
 func (s *Supervisor) ListPlayerLine() (string, error) {
-	if !s.cfg.Profile.MinecraftJava {
+	if !s.cfg.Profile.MinecraftJava && s.cfg.Profile.ID != game.Bedrock {
 		return "", errors.New("player polling is unavailable for this server type")
 	}
 	s.listMu.Lock()
@@ -973,4 +1006,95 @@ func Orphaned(ps *PersistedState) bool {
 
 func verifiedProcess(pid int, identity string) bool {
 	return pid > 0 && identity != "" && processIdentity(pid) == identity
+}
+
+// limitKilledLocked reports whether this exit looks like the hard RAM
+// cap killing the game: a SIGKILL with cgroup oom_kill events observed,
+// or peak usage at the cap. Caller holds s.mu.
+func (s *Supervisor) limitKilledLocked(signal string) bool {
+	cfg := s.cfg.Limits.Normalize()
+	if cfg.RAMMode != "hard" {
+		return false
+	}
+	if s.limitsStatus.MemoryOOMKills > 0 {
+		return true
+	}
+	cap := cfg.RAMMB << 20
+	peak := s.limitsStatus.MemoryPeakBytes
+	if peak == 0 {
+		peak = s.limitsStatus.MemoryCurrentBytes
+	}
+	return signal == "killed" && cap > 0 && peak >= cap*9/10
+}
+
+// sampleLimits refreshes observability (usage vs limit, throttling, PSI,
+// memory.events) while the game runs and persists it for the panel.
+func (s *Supervisor) sampleLimits(done chan struct{}) {
+	if !s.cfg.Limits.Active() {
+		return
+	}
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		st, ok := readLimitsStatus(s)
+		if !ok {
+			continue
+		}
+		s.mu.Lock()
+		// Keep the highest observed counters: the cgroup vanishes with
+		// the scope, and limit-kill classification reads these after exit.
+		if s.limitsStatus.MemoryOOMKills > st.MemoryOOMKills {
+			st.MemoryOOMKills = s.limitsStatus.MemoryOOMKills
+		}
+		if s.limitsStatus.MemoryPeakBytes > st.MemoryPeakBytes {
+			st.MemoryPeakBytes = s.limitsStatus.MemoryPeakBytes
+		}
+		cfg := s.cfg.Limits.Normalize()
+		st.TargetExceeded = cfg.RAMMode == "target" && st.MemoryCurrentBytes > cfg.RAMMB<<20
+		alert := st.TargetExceeded && !s.targetAlerted
+		if st.TargetExceeded {
+			s.targetAlerted = true
+		} else {
+			s.targetAlerted = false
+		}
+		s.limitsStatus = st
+		s.mu.Unlock()
+		if alert {
+			s.broadcast(fmt.Sprintf("[bonghos] memory target exceeded: using %d MiB over the %d MiB target (target is a squeeze/alert, not a hard cap)", st.MemoryCurrentBytes>>20, cfg.RAMMB))
+		}
+		s.persist()
+	}
+}
+
+// ApplyLimitsLive applies new limits to the running game where the
+// platform allows it and updates the supervisor's saved settings so a
+// restart inside this supervisor keeps them.
+func (s *Supervisor) ApplyLimitsLive(next limits.Settings) error {
+	if err := applyLimitsLive(s, next); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.cfg.Limits = next
+	if next.Active() && s.limitsStatus.State == "off" {
+		s.limitsStatus.State = "applied"
+	}
+	if !next.Active() {
+		s.limitsStatus.State = "off"
+		s.limitsStatus.Note = "limits disabled; effective values cleared"
+	}
+	s.mu.Unlock()
+	s.persist()
+	return nil
+}
+
+// LimitsStatus returns the current observability snapshot.
+func (s *Supervisor) LimitsStatus() limits.Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.limitsStatus
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/limits"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
@@ -505,6 +506,7 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		"java":         java, "has_java": p.Java, "has_eula": p.MinecraftJava, "eula": a.eulaAccepted(inst),
 		"game": p.Name, "configuration_path": configurationPath, "configuration_files": configurationFiles,
 		"list_command": p.List, "save_command": p.Save,
+		"limits": a.limitsViewFor(inst),
 	}
 	if p.MinecraftJava || p.ID == game.Bedrock {
 		a.fillServerVersions(inst)
@@ -662,6 +664,16 @@ func (a *App) handleConfigJVM(w http.ResponseWriter, r *http.Request) {
 	if !p.Java {
 		writeErr(w, 409, errors.New("this server does not use Java"))
 		return
+	}
+	// Heap cross-validation, other direction: a RAM target/hard limit
+	// must stay above -Xmx plus non-heap overhead.
+	if lim := limits.Get(a.DB, inst.ID); lim.RAMMode != "unrestricted" {
+		if xmx, err := minecraft.ParseMemoryBytes(req.Xmx); err == nil && xmx > 0 {
+			if lim.RAMMB<<20 <= xmx+limits.HeapOverheadBytes(xmx) {
+				writeErr(w, 400, fmt.Errorf("RAM %s limit %d MiB must exceed Java -Xmx (%d MiB) plus non-heap overhead; raise the limit in Resource limits or lower -Xmx", lim.RAMMode, lim.RAMMB, xmx>>20))
+				return
+			}
+		}
 	}
 	if p.ID == game.ModdedJava {
 		if err := a.applyJVMMemory(inst, req.Xms, req.Xmx); err != nil {

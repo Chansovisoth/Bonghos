@@ -27,6 +27,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/limits"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/playit"
@@ -94,6 +95,8 @@ type App struct {
 	playitRunID       uint64
 
 	admissionMu     sync.Mutex
+	idleMu          sync.Mutex
+	idleTrackers    map[int64]*limits.IdleTracker
 	admissions      map[int64]admissionReservation
 	passkeyMu       sync.Mutex
 	passkeyFlows    map[string]passkeyFlow
@@ -240,6 +243,7 @@ func (a *App) ServeReady(ctx context.Context, ready chan<- struct{}) error {
 	go a.metricsLoop(ctx)
 	go a.liveMetricsLoop(ctx)
 	go a.playerPollLoop(ctx)
+	go a.idleLoop(ctx)
 	go a.bootAutostart(ctx)
 	go a.watchRuntimes(ctx)
 	go a.watchLinkedDirectories(ctx)
@@ -574,7 +578,7 @@ func (a *App) playerPollLoop(ctx context.Context) {
 				}
 				r := a.RunnerFor(inst.ID)
 				if st, _ := r.State(); st == "running" {
-					if p, err := r.profile(); err == nil && p.MinecraftJava {
+					if p, err := r.profile(); err == nil && (p.MinecraftJava || p.ID == game.Bedrock) {
 						go r.pollPlayers()
 					}
 				}
@@ -587,6 +591,7 @@ func (a *App) recordPlayerJoin(instID int64, name string) {
 	if instID == 0 || name == "" {
 		return
 	}
+	a.idleJoin(instID)
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := a.DB.Exec(`
 		INSERT INTO players (instance_id, username, first_seen_at, last_seen_at, last_joined_at, current_session_started_at, is_online)
@@ -678,6 +683,10 @@ func (a *App) status(id int64) map[string]any {
 	}
 	if inst, err := a.Instances.ByID(id); err == nil {
 		payload["eula"] = a.eulaAccepted(inst)
+		payload["idle"] = a.idleStatusFor(inst)
+		if ps != nil && ps.LimitsStatus != nil {
+			payload["limits_status"] = ps.LimitsStatus
+		}
 		storageErr := a.checkStorage(inst)
 		if inst.ServerType == game.Terraria && storageErr == nil {
 			_, err := game.TerrariaWorld(inst.AbsoluteDir(a.Home))

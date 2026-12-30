@@ -33,6 +33,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/database"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/limits"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/playit"
 	"github.com/Chansovisoth/Bonghos/internal/portability"
@@ -334,6 +335,8 @@ func cmdSupervisor(home string, args []string) error {
 		PrepareLaunch: func(ctx context.Context) (game.Launch, func(), error) {
 			return app.PrepareSupervisorLaunch(ctx, home, db, inst, profile)
 		},
+		Limits:              limits.Get(db, instID),
+		HostSwapDefaultMB:   cfg.LimitsSwapDefaultMB,
 		RestartPolicy:       inst.RestartPolicy,
 		RestartDelaySeconds: inst.RestartDelaySeconds,
 		GracefulStopSeconds: cfg.GracefulStopSeconds,

@@ -1396,6 +1396,20 @@ async function demoUpdateTransfer(op, stage, total, signal) {
   }
 }
 
+function demoLimitsView() {
+  return {
+    settings: { cpu_mode: "priority", cpu_priority: 6, cpu_hard_cores: 2, ram_mode: "target", ram_mb: 8192,
+      swap_mode: "inherit", swap_mb: 0, idle_enabled: false, idle_minutes: 30 },
+    host_ram_bytes: 17179869184, host_cores: 8, safety_ceiling_mb: 14745, safety_ceiling_percent: 90,
+    swap_default_mb: -1, xmx_mb: 6144, heap_overhead_mb: 1536,
+    platform: "linux-systemd-scope",
+    platform_note: "Linux systemd scope: CPU priority is CPUWeight (bursts into idle capacity), hard cores are CPUQuota, RAM target is MemoryHigh (squeeze, no kill by itself), RAM hard is MemoryMax. The supervisor runs outside the game cgroup. Without a systemd user manager, limits are labelled ignored.",
+    idle_supported: true, idle: { enabled: false, state: "off", players: -1, supported: true },
+    status: { state: "applied", platform: "linux-systemd-scope", memory_current_bytes: 5368709120, memory_peak_bytes: 6442450944, cpu_throttled_count: 0 },
+    running: true,
+  };
+}
+
 async function demoApi(path, opts = {}) {
   await demoDelay();
   const method = opts.method || "GET";
@@ -1713,6 +1727,10 @@ async function demoApi(path, opts = {}) {
       Object.assign(demoBedrockConfig(serverId), preset.properties);
       return { ok: true, restart_required: true, preset: preset.id, properties: preset.properties };
     }
+    if (method === "POST" && clean === "/configuration/limits") {
+      return { ok: true, applied: "saved", note: "Limits saved (demo).", limits: demoLimitsView() };
+    }
+    if (method === "PUT" && clean === "/limits-settings") return { ...opts.json, host_ram_bytes: 17179869184, safety_ceiling_mb: 14745 };
     if (method === "POST" && clean === "/configuration/property") {
       const serverId = Number(query.get("server_id")) || demoOverviewServerId;
       const server = DEMO_SERVERS.find((entry) => entry.id === serverId);
@@ -2298,12 +2316,12 @@ async function demoApi(path, opts = {}) {
       const instance = DEMO_SERVERS.find((server) => server.id === Number(query.get("server_id"))) || DEMO_SERVERS[0];
       if (serverGameType(instance) === "terraria-vanilla") {
         const properties = { ...demoTerrariaConfig(instance.id) };
-        return { instance, eula: true, has_java: false, properties,
+        return { instance, eula: true, has_java: false, properties, limits: { ...demoLimitsView(), idle_supported: false, idle: { enabled: false, state: "off", players: -1, supported: false } },
           configuration_files: ["serverconfig.txt", "banlist.txt"],
           world_files: demoProjectFiles(instance.id).filter(({ path }) => path.endsWith(".wld")).map(({ path }) => path) };
       }
       if (serverGameType(instance) === "minecraft-bedrock-vanilla") {
-        return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id),
+        return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id), limits: demoLimitsView(),
           editor_fields: demoEditorFields(true), world_exists: true,
           locked_keys: ["level-name", "level-seed"],
           bedrock_allowlist: { enabled: true, count: 1, names: ["DemoPlayer"], empty_warning: false,
@@ -2322,14 +2340,14 @@ async function demoApi(path, opts = {}) {
       }
       if (serverGameType(instance) === "hytale") {
         return {
-          instance, eula: true, has_java: true,
+          instance, eula: true, has_java: true, limits: { ...demoLimitsView(), idle_supported: false, idle: { enabled: false, state: "off", players: -1, supported: false } },
           java: [{ path: "/usr/lib/jvm/temurin-25-jdk-amd64/bin/java", version: "25" }],
           configuration_files: ["Server/config.json", "hytale-network.properties", "Server/universe/worlds/default/config.json"],
         };
       }
       return {
         eula: true,
-        instance,
+        instance, limits: demoLimitsView(),
         jvm: { xms: "2G", xmx: "6G", source_file: "user_jvm_args.txt", source_kind: "jvm_args_file", editable: true },
         scripts: [{ path: "run.sh", modloader: "forge", score: 98 }],
         java: [{ path: "/usr/lib/jvm/java-21-openjdk/bin/java", version: "21" }],
@@ -2389,6 +2407,7 @@ async function demoApi(path, opts = {}) {
     case "/security/turnstile": return { enabled: false, site_key: "", secret_configured: false };
     case "/admission": return { warn_percent: 85, confirm_percent: 100, bedrock_mb: 1536,
       terraria_mb: 1024, hytale_mb: 4096, modded_mb: 4096, host_bytes: 17179869184 };
+    case "/limits-settings": return { safety_ceiling_percent: 90, swap_default_mb: -1, host_ram_bytes: 17179869184, safety_ceiling_mb: 14745 };
     default: return {};
   }
 }
@@ -7702,6 +7721,95 @@ async function pageConfiguration(main) {
         el("div", { class: "field-row" }, el("label", {}, "Boot delay (seconds)", delay)),
         el("div", { class: "field-row" }, el("label", { class: "check-row" }, "Resume after power loss", recover)))));
 
+
+  // Resource limits + idle auto-stop (Phase 4). Lax by design: priority
+  // bursts into idle capacity, target squeezes/alerts, only hard caps.
+  const lim = d.limits || {};
+  const limSettings = lim.settings || {};
+  const cpuMode = el("select", {},
+    el("option", { value: "unrestricted" }, "Unrestricted"),
+    el("option", { value: "priority" }, "Priority (relative weight)"),
+    el("option", { value: "hard" }, "Hard cap (cores)"));
+  cpuMode.value = limSettings.cpu_mode || "unrestricted";
+  const cpuPriority = el("select", {}, ...[1,2,3,4,5,6,7,8,9].map((n) =>
+    el("option", { value: String(n) }, n === 1 ? "1 — lowest" : n === 5 ? "5 — normal" : n === 9 ? "9 — highest" : String(n))));
+  cpuPriority.value = String(limSettings.cpu_priority || 5);
+  const cpuHardCores = el("input", { type: "number", min: "0.1", max: String(lim.host_cores || 1024), step: "0.25", value: String(limSettings.cpu_hard_cores || 2), inputmode: "decimal" });
+  const ramMode = el("select", {},
+    el("option", { value: "unrestricted" }, "Unrestricted"),
+    el("option", { value: "target" }, "Target (squeeze / alert)"),
+    el("option", { value: "hard" }, "Hard cap (kill / fail)"));
+  ramMode.value = limSettings.ram_mode || "unrestricted";
+  const ramMB = el("input", { type: "number", min: "256", max: "1048576", step: "256", value: String(limSettings.ram_mb || 4096), inputmode: "numeric" });
+  const swapMode = el("select", {},
+    el("option", { value: "inherit" }, "Host default"),
+    el("option", { value: "none" }, "No swap"),
+    el("option", { value: "cap" }, "Cap (MiB)"));
+  swapMode.value = limSettings.swap_mode || "inherit";
+  const swapMB = el("input", { type: "number", min: "0", max: "1048576", step: "256", value: String(limSettings.swap_mb || 0), inputmode: "numeric" });
+  const idleEnabled = el("input", { type: "checkbox" });
+  idleEnabled.checked = !!limSettings.idle_enabled;
+  idleEnabled.disabled = !lim.idle_supported;
+  const idleMinutes = el("input", { type: "number", min: "1", max: "10080", step: "1", value: String(limSettings.idle_minutes || 30), inputmode: "numeric" });
+  const limRow = (label, control, hint) => el("div", { class: "field-row" },
+    el("label", {}, label, control), hint ? el("span", { class: "hint" }, hint) : null);
+  const cpuPriorityRow = limRow("CPU priority (1–9)", cpuPriority, "Relative weight under contention; bursts when capacity is idle.");
+  const cpuHardRow = limRow("Hard CPU cap (cores)", cpuHardCores, lim.host_cores ? `This host has ${lim.host_cores} cores.` : "");
+  const ramMBRow = limRow("RAM limit (MiB)", ramMB,
+    `Visible safety ceiling: ${lim.safety_ceiling_mb ? lim.safety_ceiling_mb + " MiB (" + lim.safety_ceiling_percent + "% of host RAM)" : "unknown host RAM"} — above it needs explicit confirmation, never a hidden clamp.` +
+    (lim.xmx_mb ? ` Must exceed -Xmx ${lim.xmx_mb} MiB + ${lim.heap_overhead_mb} MiB non-heap overhead.` : ""));
+  const swapMBRow = limRow("Swap cap (MiB)", swapMB, "");
+  const idleMinutesRow = limRow("Stop after empty for (minutes)", idleMinutes,
+    lim.idle_supported
+      ? "Opt-in. Only a known-empty span stops the server: unknown player count never counts as zero, and a join cancels the countdown. Wake-on-join is not available — start the server manually."
+      : "Idle auto-stop is unsupported for this server type (player detection exists for Minecraft Java and Bedrock); the setting is ignored.");
+  const limStatus = lim.status;
+  const limStatusText = limStatus
+    ? `Effective: ${limStatus.state}${limStatus.platform ? " (" + limStatus.platform + ")" : ""}` +
+      (limStatus.memory_current_bytes ? ` · memory ${(limStatus.memory_current_bytes / 1048576).toFixed(0)} MiB` : "") +
+      (limStatus.memory_peak_bytes ? ` · peak ${(limStatus.memory_peak_bytes / 1048576).toFixed(0)} MiB` : "") +
+      (limStatus.cpu_throttled_count ? ` · CPU throttled ${limStatus.cpu_throttled_count}× (${(limStatus.cpu_throttled_usec / 1000).toFixed(0)} ms)` : "") +
+      (limStatus.cpu_pressure_some_avg10 ? ` · CPU PSI ${limStatus.cpu_pressure_some_avg10}` : "") +
+      (limStatus.memory_pressure_some_avg10 ? ` · memory PSI ${limStatus.memory_pressure_some_avg10}` : "") +
+      (limStatus.memory_high_events ? ` · MemoryHigh events ${limStatus.memory_high_events}` : "") +
+      (limStatus.memory_oom_kills ? ` · limit OOM kills ${limStatus.memory_oom_kills}` : "") +
+      (limStatus.target_exceeded ? " · RAM target exceeded" : "") +
+      (limStatus.note ? ` — ${limStatus.note}` : "")
+    : (lim.running ? "Effective state will appear once the supervisor samples the running server." : "Limits apply on next start; changing them while running applies live where the platform allows.");
+  const idleState = lim.idle || {};
+  const idleStateText = idleState.enabled
+    ? `Idle auto-stop: ${idleState.state}${idleState.players >= 0 ? ` (${idleState.players} players)` : ""}${idleState.stops_at ? ` — stops at ${new Date(idleState.stops_at).toLocaleTimeString()}` : ""}.`
+    : "Idle auto-stop is off (default).";
+  const limitsCard = el("div", { class: "card server-properties-card configuration-limits-card" },
+    el("section", { class: "flow-section config-group" },
+      el("p", { class: "muted" }, lim.platform_note || ""),
+      el("div", { class: "server-properties-fields" },
+        limRow("CPU", cpuMode, ""),
+        cpuPriorityRow,
+        cpuHardRow,
+        limRow("RAM", ramMode, ""),
+        ramMBRow,
+        limRow("Swap", swapMode, lim.swap_default_mb >= 0 ? `Host default: ${lim.swap_default_mb} MiB (Settings → Resource limits).` : "Host default: unlimited / host-managed (Settings → Resource limits)."),
+        swapMBRow,
+        el("div", { class: "field-row" }, el("label", { class: "check-row" }, "Idle auto-stop (opt-in)", idleEnabled)),
+        idleMinutesRow),
+      el("p", { class: "hint" }, limStatusText),
+      el("p", { class: "hint" }, idleStateText)));
+  const syncLimitsVisibility = () => {
+    cpuPriorityRow.style.display = cpuMode.value === "priority" ? "" : "none";
+    cpuHardRow.style.display = cpuMode.value === "hard" ? "" : "none";
+    ramMBRow.style.display = ramMode.value !== "unrestricted" ? "" : "none";
+    swapMBRow.style.display = swapMode.value === "cap" ? "" : "none";
+    idleMinutesRow.style.display = idleEnabled.checked ? "" : "none";
+    idleMinutes.disabled = !idleEnabled.checked || !lim.idle_supported;
+  };
+  const limitsState = () => ({
+    cpu_mode: cpuMode.value, cpu_priority: Number(cpuPriority.value), cpu_hard_cores: Number(cpuHardCores.value),
+    ram_mode: ramMode.value, ram_mb: Number(ramMB.value),
+    swap_mode: swapMode.value, swap_mb: Number(swapMB.value),
+    idle_enabled: idleEnabled.checked, idle_minutes: Number(idleMinutes.value),
+  });
+
   let pendingIcon = null;
   let iconChangeVersion = 0;
   const iconCard = serverIconConfigurationCard(inst, (pending) => {
@@ -7722,6 +7830,7 @@ async function pageConfiguration(main) {
     recoverAfterUncleanShutdown: recover.checked,
     bootDelaySeconds: delay.value,
     restartPolicy: policy.value,
+    limits: limitsState(),
     iconChangeVersion,
   });
   let baseline = currentState();
@@ -7761,6 +7870,16 @@ async function pageConfiguration(main) {
     recover.checked = baseline.recoverAfterUncleanShutdown;
     delay.value = baseline.bootDelaySeconds;
     policy.value = baseline.restartPolicy;
+    cpuMode.value = baseline.limits.cpu_mode;
+    cpuPriority.value = String(baseline.limits.cpu_priority);
+    cpuHardCores.value = String(baseline.limits.cpu_hard_cores);
+    ramMode.value = baseline.limits.ram_mode;
+    ramMB.value = String(baseline.limits.ram_mb);
+    swapMode.value = baseline.limits.swap_mode;
+    swapMB.value = String(baseline.limits.swap_mb);
+    idleEnabled.checked = baseline.limits.idle_enabled;
+    idleMinutes.value = String(baseline.limits.idle_minutes);
+    syncLimitsVisibility();
     pendingIcon = null;
     iconChangeVersion = baseline.iconChangeVersion;
     iconCard.resetPreview();
@@ -7865,6 +7984,28 @@ async function pageConfiguration(main) {
         await api(`/servers/${inst.id}`, { method: "PATCH", json: instanceChanges });
       }
 
+      if (JSON.stringify(next.limits) !== JSON.stringify(baseline.limits)) {
+        const postLimits = (extra) => api(configPath("/limits"), { method: "POST", json: { ...next.limits, ...extra } });
+        try {
+          const result = await postLimits({});
+          if (result?.note) toast(result.note, "ok");
+          if (result?.applied === "restart-required") restartRequired = true;
+        } catch (error) {
+          if (error.code === "limits_ceiling_confirm_required" || error.code === "limits_lowering_confirm_required") {
+            const flag = error.code === "limits_ceiling_confirm_required" ? "confirm_above_ceiling" : "confirm_lowering";
+            const confirmed = await new Promise((resolve) => {
+              modal("Resource limits", [el("p", {}, error.message)], [
+                ["Cancel", "ghost", (close) => { close(); resolve(false); }],
+                ["Apply anyway", "primary", (close) => { close(); resolve(true); }],
+              ]);
+            });
+            if (!confirmed) throw new Error("Resource limits not saved — confirmation cancelled.");
+            const result = await postLimits({ [flag]: true });
+            if (result?.note) toast(result.note, "ok");
+          } else throw error;
+        }
+      }
+
       const changedProperties = Object.entries(next.properties).filter(([key, value]) => value !== baseline.properties[key]);
       if (terraria && changedProperties.length) {
         await api(configPath("/property"), { method: "POST", json: { properties: Object.fromEntries(changedProperties) } });
@@ -7918,12 +8059,13 @@ async function pageConfiguration(main) {
   const bottomSave = actionButton("Save changes", "primary", saveChanges, saveButtons);
   bottomActions.append(bottomDiscard, bottomSave);
 
-  const controls = [xms, xmx, scriptSel, javaSel, auto, recover, delay, policy, ...Object.values(propInputs),
+  const controls = [xms, xmx, scriptSel, javaSel, auto, recover, delay, policy, cpuMode, cpuPriority, cpuHardCores, ramMode, ramMB, swapMode, swapMB, idleEnabled, idleMinutes, ...Object.values(propInputs),
     ...hytaleControls.map(({ input }) => input)];
   controls.forEach((control) => {
-    control.addEventListener("input", () => { control.setCustomValidity(""); updateActions(); });
-    control.addEventListener("change", updateActions);
+    control.addEventListener("input", () => { control.setCustomValidity(""); syncLimitsVisibility(); updateActions(); });
+    control.addEventListener("change", () => { syncLimitsVisibility(); updateActions(); });
   });
+  syncLimitsVisibility();
 
   const openConfigurationFile = (path) => {
     if (!isDirty()) return openFileInEditor(path);
@@ -8205,6 +8347,8 @@ async function pageConfiguration(main) {
     ...(gamerulesCard ? [el("h2", {}, "Game rules"), gamerulesCard] : []),
     ...(bedrockScaleCard ? [el("h2", {}, "Scale"), bedrockScaleCard] : []),
     ...(bedrockPacksCard ? [el("h2", {}, "Packs"), bedrockPacksCard] : []),
+    el("h2", {}, "Resource limits"),
+    limitsCard,
     el("h2", {}, "Automation"),
     automationCard,
     bottomActions);
@@ -14518,6 +14662,35 @@ function admissionSettingsSection(config) {
         save)));
 }
 
+
+function limitsSettingsSection(config) {
+  const ceiling = el("input", { type: "number", value: String(config.safety_ceiling_percent ?? 90), min: "10", max: "200", step: "1", inputmode: "numeric", required: "" });
+  const swap = el("input", { type: "number", value: String(config.swap_default_mb ?? -1), min: "-1", max: "1048576", step: "256", inputmode: "numeric", required: "" });
+  const save = el("button", { class: "btn primary", type: "button", onclick: async () => {
+    const invalid = [ceiling, swap].find((input) => !input.checkValidity());
+    if (invalid) { invalid.reportValidity(); invalid.focus(); return; }
+    save.disabled = true;
+    try {
+      await api("/limits-settings", { method: "PUT", json: {
+        safety_ceiling_percent: Number(ceiling.value), swap_default_mb: Number(swap.value) } });
+      toast("Resource limits settings saved", "ok");
+    } catch (error) { toast(error.message, "err"); }
+    finally { save.disabled = false; }
+  } }, "Save limits settings");
+  const hostNote = config.host_ram_bytes
+    ? ` Host RAM: ${(config.host_ram_bytes / 1073741824).toFixed(1)} GiB; current ceiling ${config.safety_ceiling_mb} MiB.` : "";
+  return el("section", { class: "settings-section" },
+    settingsSectionHeading("settings-limits", "Resource limits",
+      "Per-server lax CPU/RAM limits live in each server's Configuration. The safety ceiling is shown next to the RAM control; " +
+      "a limit above it needs explicit confirmation — it is never a hidden clamp. The swap default applies to RAM-limited servers that inherit it (-1 = host default/unlimited)." + hostNote),
+    el("div", { class: "card server-properties-card" },
+      el("section", { class: "flow-section config-group" },
+        el("div", { class: "server-properties-fields" },
+          el("div", { class: "field-row" }, el("label", {}, "Safety ceiling (% of host RAM)", ceiling)),
+          el("div", { class: "field-row" }, el("label", {}, "Swap default (MiB, -1 = host)", swap))),
+        save)));
+}
+
 function playitHostPath(path = "") {
   return `/playit${path}?scope=host`;
 }
@@ -15581,7 +15754,7 @@ function lifecycleSection() {
 
 async function pageSettings(main) {
   const canViewHost = can("host.view");
-  const [version, rawPlayit, rawBots, host, turnstile, updateInfo, admission] = await Promise.all([
+  const [version, rawPlayit, rawBots, host, turnstile, updateInfo, admission, limitsSettings] = await Promise.all([
     api("/version").catch(() => null),
     can("playit.manage") ? api(playitHostPath()).catch(() => null) : Promise.resolve(null),
     can("bots.manage") ? api("/bots") : Promise.resolve([]),
@@ -15590,6 +15763,7 @@ async function pageSettings(main) {
     S.me?.role === "owner" && can("host.manage") && (!DEMO_MODE || SCREENSHOT_MODE)
       ? api("/system/update").catch(() => null) : Promise.resolve(null),
     can("host.manage") ? api("/admission").catch(() => null) : Promise.resolve(null),
+    can("host.manage") ? api("/limits-settings").catch(() => null) : Promise.resolve(null),
   ]);
   if (!main.isConnected || S.page !== "settings") return;
   const bots = Array.isArray(rawBots) ? rawBots : [];
@@ -15599,6 +15773,7 @@ async function pageSettings(main) {
     ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
     ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
     ...(admission ? [admissionSettingsSection(admission)] : []),
+    ...(limitsSettings ? [limitsSettingsSection(limitsSettings)] : []),
     ...(S.me?.role === "owner" && can("host.manage") && !DEMO_MODE ? [lifecycleSection()] : []),
     aboutSettingsSection(version, host, canViewHost, updateInfo));
 }

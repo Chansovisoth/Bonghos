@@ -121,7 +121,7 @@ func TestCombineRuntimeAndSettingsMigrationHistories(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if version, err := Version(db); err != nil || version != 43 {
+			if version, err := Version(db); err != nil || version != 44 {
 				t.Fatalf("combined schema version = %d, %v", version, err)
 			}
 			if err := IntegrityCheck(db); err != nil {
