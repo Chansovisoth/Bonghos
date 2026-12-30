@@ -2144,6 +2144,7 @@ async function demoApi(path, opts = {}) {
       if (["ops.json", "whitelist.json"].includes(query.get("path"))) return { content: "[]\n" };
       return { content: "motd=Welcome to Bio Survival\nserver-port=25565\nmax-players=20\n" };
     }
+    case "/configuration/secrets": return { secrets: { "rcon.password": "demo-rcon-secret" } };
     case "/configuration": {
       const instance = DEMO_SERVERS.find((server) => server.id === Number(query.get("server_id"))) || DEMO_SERVERS[0];
       if (serverGameType(instance) === "terraria-vanilla") {
@@ -2168,11 +2169,13 @@ async function demoApi(path, opts = {}) {
         jvm: { xms: "2G", xmx: "6G", source_file: "user_jvm_args.txt", source_kind: "jvm_args_file", editable: true },
         scripts: [{ path: "run.sh", modloader: "forge", score: 98 }],
         java: [{ path: "/usr/lib/jvm/java-21-openjdk/bin/java", version: "21" }],
-        properties: { motd: (SCREENSHOT_MODE ? "Welcome to Bio Survival" : "A precise Bonghos local demo"), "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true" },
+        properties: { motd: (SCREENSHOT_MODE ? "Welcome to Bio Survival" : "A precise Bonghos local demo"), "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true", "rcon.password": "••••••••" },
+        secret_keys: ["rcon.password"], minecraft_version: "1.21.8",
+        capabilities: { pvp_property: { state: "supported" }, whitelist: { state: "supported" }, transport: { state: "unsupported" } },
       };
     }
     case "/backups": return [
-      { backup_id: SCREENSHOT_MODE ? "bio-survival-full-20261229-0331" : "demo-full-20260803-1900", backup_type: "full_server", consistency_mode: "online", trigger_type: "manual", compressed_size: 4620000000, verification_status: "verified", created_at: new Date(Date.now() - 5 * 3600000).toISOString(), protected: true },
+      { backup_id: SCREENSHOT_MODE ? "bio-survival-full-20261229-0331" : "demo-full-20260803-1900", backup_type: "full_server", consistency_mode: "online", trigger_type: "manual", compressed_size: 4620000000, verification_status: "verified", created_at: new Date(Date.now() - 5 * 3600000).toISOString(), protected: true, secret_bearing: true },
       { backup_id: SCREENSHOT_MODE ? "bio-survival-world-20261228-0331" : "demo-world-20260802-0400", backup_type: "world_and_player_data", consistency_mode: "offline", trigger_type: "schedule", compressed_size: 2110000000, verification_status: "verified", created_at: new Date(Date.now() - 29 * 3600000).toISOString(), protected: false },
     ];
     case "/backups/storage": return { path: (SCREENSHOT_MODE ? "/home/klaude/bonghos/backups" : "/home/demo/bonghos/backups"), external: false, included_in_bonghos_size: true };
