@@ -9823,7 +9823,10 @@ function overflowActionsMenu(label, items, className = "", triggerChildren = nul
     : (Array.isArray(triggerChildren) ? triggerChildren : [triggerChildren]);
   const labelled = triggerContent.some((child) => typeof child === "string" && child.trim());
   const trigger = el("button", {
-    class: labelled ? "btn ghost small action-menu-trigger labelled-menu-trigger" : "btn ghost small icon-button action-menu-trigger",
+    // Icon-only triggers are NOT .small: .btn.small.icon-button is 32px
+    // tall while every neighbour they sit beside is 38px, and the card
+    // row's flex-basis stretched the width to 38px — a 38x32 rectangle.
+    class: labelled ? "btn ghost small action-menu-trigger labelled-menu-trigger" : "btn ghost icon-button action-menu-trigger",
     type: "button",
     title: label,
     "aria-label": label,

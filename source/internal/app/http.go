@@ -178,16 +178,30 @@ func (a *App) spaHandler() http.Handler {
 		})
 	}
 	fileServer := http.FileServer(http.FS(a.WebFS))
+	index := versionedIndex(a.WebFS)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Embedded assets change with the binary; never let a browser
-		// heuristically cache a stale UI across an update.
+		// heuristically cache a stale UI across an update. Origin
+		// no-cache alone is not enough behind a CDN that rewrites it to
+		// a multi-hour max-age (Cloudflare did), so index.html references
+		// assets by content hash: a new binary means new URLs.
 		w.Header().Set("Cache-Control", "no-cache")
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		if p == "" {
 			p = "index.html"
 		}
+		if p == "index.html" && index != nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(index)
+			return
+		}
 		if _, err := fs.Stat(a.WebFS, p); err != nil {
 			// SPA fallback
+			if index != nil {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write(index)
+				return
+			}
 			r2 := new(http.Request)
 			*r2 = *r
 			r2.URL.Path = "/"
@@ -305,4 +319,25 @@ func (a *App) requestInstance(r *http.Request) (*instance.Instance, error) {
 		return a.Instances.ByID(id)
 	}
 	return a.activeInstance()
+}
+
+// versionedIndex returns index.html with its script/style references
+// rewritten to content-hashed URLs ("/style.css?v=<sha256[:12]>"), or nil
+// if the index cannot be read. Assets themselves are served unchanged;
+// the query string is ignored by the file server.
+func versionedIndex(webFS fs.FS) []byte {
+	raw, err := fs.ReadFile(webFS, "index.html")
+	if err != nil {
+		return nil
+	}
+	html := string(raw)
+	for _, asset := range []string{"theme-init.js", "style.css", "highlight.min.js", "editor.js", "app.js"} {
+		data, err := fs.ReadFile(webFS, asset)
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(data)
+		html = strings.ReplaceAll(html, `"/`+asset+`"`, `"/`+asset+`?v=`+hex.EncodeToString(sum[:6])+`"`)
+	}
+	return []byte(html)
 }
