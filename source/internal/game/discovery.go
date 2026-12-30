@@ -21,8 +21,12 @@ func DetectServerType(dir string) string {
 			if hasModdedJavaMarkers(dir) {
 				matches = append(matches, profile.ID)
 			}
+		case PaperJava:
+			if hasPaperMarkers(dir) {
+				matches = append(matches, profile.ID)
+			}
 		case VanillaJava:
-			if hasVanillaJavaMarkers(dir) {
+			if hasVanillaJavaMarkers(dir) && !hasPaperMarkers(dir) {
 				matches = append(matches, profile.ID)
 			}
 		default:
@@ -193,4 +197,19 @@ func hasVanillaJavaMarkers(dir string) bool {
 		}
 	}
 	return main && versions && nestedServer
+}
+
+// hasPaperMarkers reports Paper-specific files. A Paper jar alone is a
+// bundler like Vanilla's, so detection needs Paper config or the
+// Bonghos pin lock instead of guessing from server.jar.
+func hasPaperMarkers(dir string) bool {
+	for _, name := range []string{"config/paper-global.yml", "config/paper-world-defaults.yml",
+		"paper.yml", "paper-global.yml", ".bonghos/paper-lock.json"} {
+		if _, err := regular(dir, name); err == nil {
+			if _, err := regular(dir, "server.jar"); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }

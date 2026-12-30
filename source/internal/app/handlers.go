@@ -646,7 +646,16 @@ func (a *App) fillServerVersions(inst *instance.Instance) {
 			inst.VersionConfidence = string(minecraft.ConfidenceConfirmed)
 			inst.VersionSource = "stored version"
 		}
-	case game.VanillaJava:
+	case game.VanillaJava, game.PaperJava:
+		if inst.ServerType == game.PaperJava {
+			if lock, ok := readPaperLock(dir); ok {
+				inst.MinecraftVersion = lock.MinecraftVersion
+				inst.Modloader, inst.ModloaderVersion = "paper", paperBuildLabel(lock.Build)
+				inst.VersionConfidence = string(minecraft.ConfidenceConfirmed)
+				inst.VersionSource = "Paper pin (.bonghos/paper-lock.json)"
+				break
+			}
+		}
 		if inst.MinecraftVersion == "" {
 			detected := minecraft.DetectVanillaVersion(dir)
 			inst.MinecraftVersion = detected.Version

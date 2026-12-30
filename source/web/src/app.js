@@ -924,6 +924,7 @@ const DEMO_SERVERS = [
   { id: 1, slug: "bio1", display_name: "Bio1 Survival - Long Local Demo Server Name", provider: "curseforge", modloader: "neoforge", modloader_version: "21.1.228", minecraft_version: "1.21.1", source_type: "direct-url", server_directory: "servers/minecraft-java/modded/bio1", external_directory: false, startup_script: "run.sh", restart_policy: "on-failure", autostart_enabled: true, created_at: new Date(Date.now() - 30 * 86400000).toISOString(), updated_at: new Date(Date.now() - 2 * 3600000).toISOString(), demo_icon: "demo-server-bio1.png" },
   { id: 2, slug: "creative-lab", display_name: "Creative Lab", provider: "modrinth", modloader: "fabric", modloader_version: "0.16.10", minecraft_version: "1.21.1", source_type: "archive-upload", server_directory: "servers/minecraft-java/modded/creative-lab", external_directory: false, created_at: new Date(Date.now() - 12 * 86400000).toISOString(), updated_at: new Date(Date.now() - 86400000).toISOString(), demo_icon: "demo-server-creative-lab.png" },
   { id: 3, slug: "vanilla-survival", display_name: "Vanilla Survival", server_type: "minecraft-java-vanilla", minecraft_version: "1.21.8", server_directory: "servers/minecraft-java/vanilla/vanilla-survival", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 3 * 86400000).toISOString() },
+  { id: 9, slug: "paper-plugins", display_name: "Paper Plugins", server_type: "minecraft-java-paper", modloader: "paper", modloader_version: "60", minecraft_version: "1.21.8", server_directory: "servers/minecraft-java/paper/paper-plugins", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 2 * 86400000).toISOString() },
   { id: 4, slug: "bedrock-friends", display_name: "Bedrock Friends", server_type: "minecraft-bedrock-vanilla", minecraft_version: "1.26.66.1", server_directory: "servers/minecraft-bedrock-vanilla/bedrock-friends", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 5 * 86400000).toISOString() },
   { id: 5, slug: "hytale-adventure", display_name: "Hytale Adventure", server_type: "hytale", server_directory: "servers/hytale/hytale-adventure", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 6 * 86400000).toISOString() },
   { id: 6, slug: "terraria-world", display_name: "Terraria World", game_version: "1.4.6.2", server_type: "terraria-vanilla", server_directory: "servers/terraria/vanilla/terraria-world", demo_icon: "server-placeholder.png", updated_at: new Date(Date.now() - 7 * 86400000).toISOString() },
@@ -1529,13 +1530,15 @@ async function demoApi(path, opts = {}) {
   if (method === "GET" && clean === "/game-types") return [
     { id: "minecraft-java-modded", name: "Minecraft Java Modded" },
     { id: "minecraft-java-vanilla", name: "Minecraft Java Vanilla" },
+    { id: "minecraft-java-paper", name: "Paper Minecraft Java" },
     { id: "minecraft-bedrock-vanilla", name: "Minecraft Bedrock" },
     { id: "terraria-vanilla", name: "Terraria" }, { id: "hytale", name: "Hytale" },
   ];
   if (method === "GET" && clean === "/official-versions") {
     const versions = query.get("server_type") === "terraria-vanilla" ? ["1.4.6.2"] : query.get("server_type") === "minecraft-bedrock-vanilla"
       ? ["1.26.66.1", "1.26.63.1"] : ["1.21.11", "1.21.8", "1.21.1"];
-    return { latest: versions[0], recommended: versions[0], versions: versions.map((id) => ({ id, channel: "release" })) };
+    const channel = query.get("server_type") === "minecraft-java-paper" ? "stable" : "release";
+    return { latest: versions[0], recommended: versions[0], versions: versions.map((id) => ({ id, channel })) };
   }
   if (method === "GET" && clean === "/java" && query.get("server_type") === "hytale") {
     return [{ path: "/usr/lib/jvm/temurin-25-jdk-amd64/bin/java", version: "25" }];
@@ -2298,6 +2301,8 @@ async function demoApi(path, opts = {}) {
         editor_fields: demoEditorFields(false), world_exists: true,
         locked_keys: ["level-name", "level-seed", "level-type", "generator-settings", "hardcore", "generate-structures"],
         secret_keys: ["rcon.password"], minecraft_version: "1.20.1",
+        ...(serverGameType(instance) === "minecraft-java-paper" ? { paper: { build: 60, channel: "STABLE", minecraft_version: "1.21.8",
+          note: "Pinned stable Paper build 60, SHA-256 verified. Plugins are jars in plugins/; Paper YAML (config/paper-global.yml, bukkit.yml, spigot.yml) is edited in Files — there is no separate YAML editor." } } : {}),
         java_requirement: { state: "supported", major: 17, minecraft_version: "1.20.1",
           note: "Automatic uses Java 17 for Minecraft 1.20.1. An explicit selection below is preserved." },
         capabilities: { pvp_property: { state: "supported" }, whitelist: { state: "supported" }, transport: { state: "unsupported" } },
@@ -7561,6 +7566,7 @@ async function pageConfiguration(main) {
   if (bedrock && d.bedrock_allowlist?.empty_warning && d.bedrock_allowlist.warning) {
     capabilityNotes.push(d.bedrock_allowlist.warning);
   }
+  if (d.paper?.note) capabilityNotes.push(d.paper.note);
   if (bedrock) {
     // Endpoint fields are always shown above with an unknown state;
     // the policy notes explain deployment/version handling and that
@@ -10049,6 +10055,7 @@ function serverCardIcon(server, { fallbackOnly = false } = {}) {
   const gameArt = {
     "minecraft-java-modded": "/minecraft-java-modded-placeholder.webp",
     "minecraft-java-vanilla": "/minecraft-java-placeholder.webp",
+    "minecraft-java-paper": "/minecraft-java-placeholder.webp",
     "minecraft-bedrock-vanilla": "/minecraft-bedrock-placeholder.webp",
     hytale: "/hytale-placeholder.webp",
     "terraria-vanilla": "/terraria-placeholder.webp",
@@ -10545,7 +10552,8 @@ function showHytaleUpdate(id, progress, reveal = false) {
 function updateProject(server) {
   const terraria = serverGameType(server) === "terraria-vanilla";
   const bedrock = serverGameType(server) === "minecraft-bedrock-vanilla";
-  const gameName = terraria ? "Terraria" : bedrock ? "Bedrock" : "Minecraft";
+  const paper = serverGameType(server) === "minecraft-java-paper";
+  const gameName = terraria ? "Terraria" : bedrock ? "Bedrock" : paper ? "Paper" : "Minecraft";
   const path = `/servers/${server.id}/update`;
   const modded = serverGameType(server) === "minecraft-java-modded";
   const content = el("div", { class: "server-update-content" });
@@ -10557,6 +10565,7 @@ function updateProject(server) {
     vanilla: !modded, onFile: () => sourceChanged(),
   });
   if (terraria) method.replaceChildren(el("option", { value: "official" }, "Download from Terraria"));
+  if (paper) method.replaceChildren(el("option", { value: "official" }, "Download from PaperMC (pinned stable build)"));
   const releaseRow = el("div", { class: "field-row" }, el("label", {}, "Target release", versions));
   const sourceHint = el("span", { class: "hint" });
   const startAfter = el("input", { type: "checkbox" });
@@ -10594,6 +10603,7 @@ function updateProject(server) {
     } else {
       sourceHint.textContent = folder ? "Bonghos copies server.jar from this folder and verifies it with Mojang."
         : bedrock ? "Use an official Bedrock Dedicated Server ZIP or folder. Worlds, allowlist, permissions, keys, config and packs stay in place."
+        : paper ? "Bonghos pins the newest stable Paper build for the selected version and verifies its SHA-256. Only server.jar is replaced; plugins, Paper config and world folders stay in place."
         : method.value === "official" ? "" : "Use an official Vanilla JAR or an archive containing server.jar. Bonghos verifies the release with Mojang.";
     }
     sourceHint.hidden = !sourceHint.textContent;
@@ -10652,7 +10662,7 @@ function updateProject(server) {
           el("p", { class: "muted" }, [target.minecraft_version, [target.modloader, target.modloader_version].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || "Version details are unavailable for this pack."),
           el("p", { class: "muted" }, "The update replaces the installed mods, scripts, and pack files. Bonghos carries forward the configured world, server settings, access lists, icon, and user JVM arguments."),
           el("label", { class: "check-row" }, keepConfig, " Keep the existing config folder"),
-        ] : [el("p", { class: "muted" }, terraria ? "The server files will be updated. Worlds, settings and bans stay in place." : "Bonghos replaces the server JAR and keeps your world and settings.")]),
+        ] : [el("p", { class: "muted" }, terraria ? "The server files will be updated. Worlds, settings and bans stay in place." : paper ? "Bonghos replaces only server.jar and keeps plugins, Paper config, settings and all world folders (including Nether/End siblings)." : "Bonghos replaces the server JAR and keeps your world and settings.")]),
         el("p", { class: "muted" }, "Bonghos stops the server if it is running and creates a protected backup before applying the update."),
         ...(stopLabel ? [stopLabel] : [])),
       ...[diffSection("Mods added", review.added_mods), diffSection("Mods removed", review.removed_mods)].filter(Boolean),
@@ -10748,6 +10758,7 @@ function updateProject(server) {
 
 function defaultServerStoragePath(serverType) {
   if (serverType === "minecraft-java-vanilla") return "servers/minecraft-java/vanilla";
+  if (serverType === "minecraft-java-paper") return "servers/minecraft-java/paper";
   if (serverType === "terraria-vanilla") return "servers/terraria/vanilla";
   return serverType === "minecraft-java-modded" || !serverType
     ? "servers/minecraft-java/modded" : `servers/${serverType}`;
@@ -11221,6 +11232,7 @@ function resetWorld(server) {
 const SERVER_TYPES = [
   { id: "minecraft-java-modded", name: "Minecraft Java Modded", logo: "/minecraft-java-edition-logo.png", theme: "modded", badge: "Modded" },
   { id: "minecraft-java-vanilla", name: "Minecraft Java Vanilla", logo: "/minecraft-java-edition-logo.png", theme: "vanilla" },
+  { id: "minecraft-java-paper", name: "Paper Minecraft Java", logo: "/minecraft-java-edition-logo.png", theme: "vanilla", badge: "Paper" },
   { id: "minecraft-bedrock-vanilla", name: "Minecraft Bedrock", logo: "/minecraft-bedrock-edition-logo.png", theme: "bedrock" },
   { id: "hytale", name: "Hytale", logo: "/hytale-logo.png", theme: "hytale" },
   { id: "terraria-vanilla", name: "Terraria", logo: "/terraria-logo.png", theme: "terraria" },
@@ -11816,7 +11828,7 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
     const serverID = next.instance_id || op.instance_id;
     const server = serverID ? S.servers.find((entry) => entry.id === serverID) : null;
     const kinds = { "install-hytale": "Hytale", "install-vanilla-java": "Minecraft Java", "install-bedrock": "Minecraft Bedrock", "install-terraria": "Terraria", "import-url": "Server archive" };
-    const gameTypes = { "install-hytale": "hytale", "install-vanilla-java": "minecraft-java-vanilla", "install-bedrock": "minecraft-bedrock-vanilla", "install-terraria": "terraria-vanilla" };
+    const gameTypes = { "install-hytale": "hytale", "install-vanilla-java": "minecraft-java-vanilla", "install-paper": "minecraft-java-paper", "install-modded-loader": "minecraft-java-modded", "install-bedrock": "minecraft-bedrock-vanilla", "install-terraria": "terraria-vanilla" };
     const fallbackType = next.detail?.server_type || op.detail?.server_type || gameTypes[next.kind] || "other";
     const nextIconSource = server
       ? `${server.id}:${server.icon_revision}:${server.demo_icon}:${serverGameType(server)}`
@@ -12077,7 +12089,7 @@ function serverSourceFields({ create = false, vanilla = false, onFile }) {
   const url = el("input", { placeholder: vanilla ? "https://…/server.jar" : "https://…/server-pack.zip" });
   const localPath = el("input", { placeholder: vanilla ? pathHint("/home/user/Downloads/server.jar", "D:\\Downloads\\server.jar") : pathHint("/home/user/Downloads/pack.tar.gz", "D:\\Downloads\\pack.zip") });
   const dirPath = el("input", { placeholder: pathHint("/home/user/existing-server", "D:\\Servers\\existing-server") });
-  const accept = ".zip,.tar,.gz,.tgz,.xz,.zst,.7z,.rar" + (vanilla ? ",.jar" : "");
+  const accept = ".zip,.mrpack,.tar,.gz,.tgz,.xz,.zst,.7z,.rar" + (vanilla ? ",.jar" : "");
   const fileInput = el("input", { type: "file", accept, hidden: "" });
   const chosen = el("div", { class: "hint mono", role: "status" });
   const prompt = vanilla ? "Drag a server JAR or archive here" : "Drag a server-pack archive here";
@@ -12193,6 +12205,8 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     el("div", { class: "grid cols-2" },
       el("label", {}, "Game port", moddedPort), el("label", {}, "Max players", moddedPlayers)));
   const javaID = "minecraft-java-vanilla";
+  const paperID = "minecraft-java-paper";
+  const moddedID = "minecraft-java-modded";
   const bedrockID = "minecraft-bedrock-vanilla";
   const terrariaID = "terraria-vanilla";
   const hytaleID = "hytale";
@@ -12236,6 +12250,17 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     "Whitelist off: anyone who can reach this server can join.");
   const bedrockCreationWarning = el("span", { class: "hint hidden", role: "status" },
     "Bedrock world name (level-name) and seed are creation settings: choose them before the first start. Changing level-name later points the server at a different world folder, and level-seed only affects newly generated worlds.");
+  // Phase 2: Paper pinned build note, mod loader adapter choice, and
+  // pack guidance (mrpack / CurseForge server pack / Velocity defer).
+  const loader = el("select", {},
+    el("option", { value: "fabric" }, "Fabric"),
+    el("option", { value: "forge" }, "Forge"),
+    el("option", { value: "neoforge" }, "NeoForge"));
+  const loaderVersion = el("input", { maxlength: "64", placeholder: "Latest stable" });
+  const paperHint = el("span", { class: "hint hidden", role: "status" },
+    "Paper: Bonghos pins the newest stable build for the selected Minecraft version and verifies its SHA-256. Plugins are jars in plugins/; Paper YAML is edited in Files (no separate YAML editor).");
+  const packHint = el("span", { class: "hint hidden", role: "status" },
+    "Modded: install a loader here, or import a pack — a Modrinth .mrpack (server files only, hash-verified) or a CurseForge server pack (Additional Files, not the client pack). Pack scripts are never run during import. Velocity proxies are deferred (unsupported for now).");
   const license = el("input", { type: "checkbox" });
   const versionRow = el("label", {}, "Minecraft version", version);
   const terrariaChoice = (items) => el("select", {}, items.map(([value, title]) => el("option", { value }, title)));
@@ -12254,13 +12279,15 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       el("label", {}, "Seed", worldSeed), el("label", {}, "World evil", worldEvil), el("label", {}, "Server password", joinPassword),
       el("label", {}, "Seed", mcSeed), el("label", {}, "Level type", levelType),
       el("label", {}, "Generator settings", generatorSettings),
+      el("label", {}, "Mod loader", loader),
+      el("label", {}, "Loader version (blank = latest stable)", loaderVersion),
       el("label", {}, "Default player permission", defaultPermission),
       el("label", {}, "Game port", port), ipv6Row,
       el("label", {}, "Max players", players)),
     el("label", { class: "inline-option check-row" }, hardcore, "Hardcore (Java: survival, hard difficulty, one life)"),
     el("label", { class: "inline-option check-row" }, allowCheats, "Allow cheats (Bedrock)"),
     el("label", { class: "inline-option check-row" }, allowList, "Require an allowlist (recommended)"),
-    allowListWarning, bedrockCreationWarning,
+    allowListWarning, bedrockCreationWarning, paperHint, packHint,
     el("label", { class: "inline-option check-row" }, license, el("span", {},
       "I accept the ", el("a", { href: "https://www.minecraft.net/eula", target: "_blank", rel: "noopener noreferrer" }, "Minecraft EULA"),
       " and have read the ", el("a", { href: "https://privacy.microsoft.com/privacystatement", target: "_blank", rel: "noopener noreferrer" }, "Microsoft Privacy Statement"), ".")));
@@ -12334,9 +12361,9 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       if (request !== catalogRequest) return;
       catalogs.set(edition, catalog);
       const entries = catalog.versions || [];
-      const ordered = edition === javaID ? entries.filter((entry) => entry.channel === "release") : entries;
+      const ordered = [javaID, moddedID].includes(edition) ? entries.filter((entry) => entry.channel === "release") : entries;
       version.replaceChildren(...ordered.map(({ id, channel }) => el("option", { value: id },
-        id + (id === catalog.latest ? " (latest release)" : channel === "release" ? "" : ` (${channel})`))));
+        id + (id === catalog.latest ? " (latest)" : ["release", "stable"].includes(channel) ? "" : ` (${channel})`))));
       if (edition === bedrockID) version.append(el("option", { value: "older" }, "Specific Bedrock release…"));
       if (catalog.latest) version.value = catalog.recommended || catalog.latest;
       version.disabled = ordered.length === 0;
@@ -12352,17 +12379,24 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     defaultServerPath = defaultServerStoragePath(game.value);
     if (useDefaultPath) serverPath.value = defaultServerPath;
     const java = game.value === javaID;
+    const paper = game.value === paperID;
+    const modded = game.value === moddedID;
+    const javaLike = java || paper || modded;
     const bedrock = game.value === bedrockID;
     const hytale = game.value === hytaleID;
     const terraria = game.value === terrariaID;
-    const hasOfficialDownload = java || bedrock || terraria;
-    officialChoice.textContent = terraria ? "Download from Terraria" : "Download from Minecraft";
+    const hasOfficialDownload = javaLike || bedrock || terraria;
+    officialChoice.textContent = terraria ? "Download from Terraria"
+      : paper ? "Download from PaperMC" : modded ? "Install mod loader" : "Download from Minecraft";
     versionRow.firstChild.nodeValue = terraria ? "Terraria version" : "Minecraft version";
     for (const input of [mode, difficulty, allowList, license]) input.closest("label").hidden = terraria;
     for (const input of [worldSize, worldDifficulty, worldSeed, worldEvil, joinPassword]) input.closest("label").hidden = !terraria;
-    for (const input of [levelType, generatorSettings, hardcore]) input.closest("label").hidden = !java;
+    for (const input of [levelType, generatorSettings, hardcore]) input.closest("label").hidden = !javaLike;
+    for (const input of [loader, loaderVersion]) input.closest("label").hidden = !modded;
+    paperHint.classList.toggle("hidden", !paper);
+    packHint.classList.toggle("hidden", !modded);
     for (const input of [allowCheats, defaultPermission]) input.closest("label").hidden = !bedrock;
-    mcSeed.closest("label").hidden = !(java || bedrock);
+    mcSeed.closest("label").hidden = !(javaLike || bedrock);
     port.closest("label").firstChild.nodeValue = terraria ? "Game port (TCP)" : "Game port";
     players.max = terraria ? "255" : "10000";
     message.placeholder = terraria ? "Optional" : "Uses the server folder name by default";
@@ -12385,14 +12419,14 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     // Bedrock player is added from Players, so the allowlist default
     // does not lock the owner out.
     bedrockCreationWarning.classList.toggle("hidden", !bedrock);
-    allowList.checked = java || bedrock;
-    allowListWarning.classList.toggle("hidden", !(java || bedrock) || allowList.checked);
-    mode.querySelector('[value="spectator"]').hidden = !java;
-    if (!java && mode.value === "spectator") mode.value = "survival";
+    allowList.checked = javaLike || bedrock;
+    allowListWarning.classList.toggle("hidden", !(javaLike || bedrock) || allowList.checked);
+    mode.querySelector('[value="spectator"]').hidden = !javaLike;
+    if (!javaLike && mode.value === "spectator") mode.value = "survival";
     method.dispatchEvent(new Event("change"));
   };
   allowList.addEventListener("change", () => {
-    allowListWarning.classList.toggle("hidden", ![javaID, bedrockID].includes(game.value) || allowList.checked);
+    allowListWarning.classList.toggle("hidden", ![javaID, paperID, moddedID, bedrockID].includes(game.value) || allowList.checked);
   });
   game.addEventListener("change", syncGame);
   method.addEventListener("change", () => {
@@ -12400,7 +12434,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     const local = method.value === "bedrock-zip";
     serverPathRow.classList.toggle("hidden", game.value === hytaleID || (!DEMO_MODE && !official && !local));
     rowVersion.classList.toggle("hidden", !official && !local);
-    moddedSettings.classList.toggle("hidden", game.value !== "minecraft-java-modded");
+    moddedSettings.classList.toggle("hidden", game.value !== "minecraft-java-modded" || official);
     versionRow.hidden = local;
     zipRow.hidden = !local;
     olderRow.hidden = !local;
@@ -12491,7 +12525,8 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
                 ? { world_size: worldSize.value, difficulty: worldDifficulty.value, seed: worldSeed.value, world_evil: worldEvil.value, password: joinPassword.value }
                 : { game_mode: mode.value, difficulty: difficulty.value, ipv6_port: Number(ipv6Port.value), allow_list: allowList.checked, accept_eula: true,
                     seed: mcSeed.value.trim(),
-                    ...(game.value === javaID ? { level_type: levelType.value, generator_settings: generatorSettings.value.trim(), hardcore: hardcore.checked } : {}),
+                    ...([javaID, paperID, moddedID].includes(game.value) ? { level_type: levelType.value, generator_settings: generatorSettings.value.trim(), hardcore: hardcore.checked } : {}),
+                    ...(game.value === moddedID ? { loader: loader.value, loader_version: loaderVersion.value.trim() } : {}),
                     ...(game.value === bedrockID ? { allow_cheats: allowCheats.checked, default_permission: defaultPermission.value } : {}) }),
               ...(local ? { archive_path: zipPath.value.trim() } : {}),
             }});
@@ -12549,7 +12584,7 @@ function importWizard() {
     el("option", { value: "copy" }, "Copy into Bonghos (source untouched)"),
     el("option", { value: "move" }, "Move into Bonghos"),
     el("option", { value: "link" }, "Link in place (advanced — excluded from Bonghos migration)"));
-  const fileInput = el("input", { type: "file", accept: ".zip,.tar,.gz,.tgz,.zst", style: "display:none" });
+  const fileInput = el("input", { type: "file", accept: ".zip,.mrpack,.tar,.gz,.tgz,.zst", style: "display:none" });
   const chosen = el("div", { class: "hint mono" }, "");
   const dropzone = el("div", { class: "dropzone", tabindex: "0", role: "button",
     "aria-label": "Drag a server-pack archive here, or choose one" },
@@ -12586,7 +12621,7 @@ function importWizard() {
     setChosen(f);
   });
   const rowUpload = el("div", { class: "field-row" },
-    el("label", {}, "Archive (.zip, .tar, .tar.gz, .tar.zst)", dropzone), fileInput);
+    el("label", {}, "Archive (.zip, .mrpack, .tar, .tar.gz, .tar.zst)", dropzone), fileInput);
   const rowURL = el("div", { class: "field-row hidden" }, el("label", {}, "URL", url));
   const rowLocal = el("div", { class: "field-row hidden" }, el("label", {}, "Absolute path to archive", localPath));
   const rowDir = el("div", { class: "field-row hidden" }, el("label", {}, "Absolute path to directory", dirPath), el("label", {}, "Mode", dirMode));

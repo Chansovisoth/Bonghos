@@ -520,7 +520,20 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		response["bedrock_permissions"] = minecraft.ReadBedrockPermissions(dir)
 		response["bedrock_network"] = game.BedrockNetworkPolicy(inst.MinecraftVersion, props)
 	}
-	if p.ID == game.ModdedJava {
+	if p.ID == game.PaperJava {
+		if lock, ok := readPaperLock(dir); ok {
+			response["paper"] = map[string]any{
+				"build": lock.Build, "channel": lock.Channel, "sha256": lock.SHA256,
+				"minecraft_version": lock.MinecraftVersion,
+				"note":              "Pinned stable Paper build, SHA-256 verified. Plugins are jars in plugins/; Paper YAML (config/paper-global.yml, bukkit.yml, spigot.yml) is edited in Files — there is no separate YAML editor.",
+			}
+		} else {
+			response["paper"] = map[string]any{
+				"note": "No Bonghos Paper pin found (imported server). Plugins are jars in plugins/; Paper YAML is edited in Files. Official updates pin and SHA-256 verify the next stable build.",
+			}
+		}
+	}
+	if p.ID == game.ModdedJava || p.ID == game.PaperJava {
 		if major, known := minecraft.RequiredJavaForMinecraft(inst.MinecraftVersion); known {
 			response["java_requirement"] = map[string]any{
 				"state": "supported", "major": major, "minecraft_version": inst.MinecraftVersion,

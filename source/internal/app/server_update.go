@@ -43,6 +43,8 @@ type serverUpdateMetadata struct {
 	ModloaderVersion string `json:"modloader_version,omitempty"`
 	StartupScript    string `json:"startup_script,omitempty"`
 	JavaSelection    string `json:"java_selection,omitempty"`
+	PaperBuild       int    `json:"paper_build,omitempty"`
+	PaperSHA256      string `json:"paper_sha256,omitempty"`
 	JVMSource        string `json:"jvm_configuration_source,omitempty"`
 }
 
@@ -88,7 +90,7 @@ func (a *App) updateStage(id string) string {
 }
 
 func (a *App) checkUpdateStorage(inst *instance.Instance) error {
-	if inst.ServerType != game.VanillaJava && inst.ServerType != game.ModdedJava && inst.ServerType != game.Terraria && inst.ServerType != game.Bedrock {
+	if inst.ServerType != game.VanillaJava && inst.ServerType != game.PaperJava && inst.ServerType != game.ModdedJava && inst.ServerType != game.Terraria && inst.ServerType != game.Bedrock {
 		return errors.New("this server type does not support package updates")
 	}
 	if err := a.checkStorage(inst); err != nil {
@@ -201,6 +203,14 @@ func (a *App) handleServerUpdateOptions(w http.ResponseWriter, r *http.Request) 
 		} else if newerBedrockVersion(inst.MinecraftVersion, catalog.Latest) {
 			response.Releases = []string{catalog.Latest}
 		}
+	} else if inst.ServerType == game.PaperJava {
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		options, err := a.paperUpdateReleases(ctx, inst.MinecraftVersion, inst.AbsoluteDir(a.Home))
+		if err != nil {
+			response.CatalogError = "Could not load Paper releases: " + err.Error()
+		}
+		response.updateVersions = options
 	} else if inst.ServerType == game.VanillaJava {
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
@@ -458,6 +468,53 @@ func (a *App) receiveUpdateUpload(ctx context.Context, p *preparedServerUpdate, 
 	}
 	a.Operations.Progress(id, written, written)
 	return nil
+}
+
+// preparePaperUpdate pins the newest stable Paper build for the
+// selected Minecraft version (or a newer build of the same version)
+// and downloads it SHA-256 verified. Applying swaps only server.jar,
+// so plugins, Paper config and world siblings are preserved; the
+// existing transaction creates the protected pre-update backup.
+func (a *App) preparePaperUpdate(ctx context.Context, p *preparedServerUpdate, inst *instance.Instance, version string) error {
+	id := p.Review.OperationID
+	root := inst.AbsoluteDir(a.Home)
+	installed := inst.MinecraftVersion
+	if installed == "" {
+		if lock, ok := readPaperLock(root); ok {
+			installed = lock.MinecraftVersion
+		}
+	}
+	if installed == "" {
+		installed = vanillaJarVersion(filepath.Join(root, "server.jar"))
+	}
+	if installed == "" {
+		return errors.New("Bonghos could not identify the installed Paper version")
+	}
+	if minecraft.CompareVersions(version, installed) < 0 {
+		return errors.New("select the installed Paper version (newer build) or a newer Minecraft version; downgrades are refused")
+	}
+	a.Operations.SetStage(id, operations.StageResolvingSource, "Checking Paper stable builds")
+	artifact, err := resolvePaperArtifact(ctx, version, a.Cfg.MaxArchiveBytes)
+	if err != nil {
+		return err
+	}
+	if version == installed {
+		if lock, ok := readPaperLock(root); ok && artifact.Build <= lock.Build {
+			return fmt.Errorf("Paper build %d is already installed for Minecraft %s; no newer stable build is published", lock.Build, version)
+		}
+	}
+	p.Review.JavaMajor = artifact.JavaMajor
+	p.Review.Target.MinecraftVersion = artifact.Version
+	p.Review.Target.Modloader = "paper"
+	p.Review.Target.ModloaderVersion = paperBuildLabel(artifact.Build)
+	p.Review.Target.PaperBuild = artifact.Build
+	p.Review.Target.PaperSHA256 = artifact.SHA256
+	p.Review.Target.JavaSelection = fmt.Sprintf("java-%d", artifact.JavaMajor)
+	if _, err := minecraft.ResolveJava(p.Review.Target.JavaSelection); err != nil {
+		return fmt.Errorf("install Java %d on the host before updating: %w", artifact.JavaMajor, err)
+	}
+	dest := filepath.Join(a.updateStage(id), "server.jar")
+	return a.downloadOfficial(ctx, id, artifact, dest)
 }
 
 func (a *App) prepareModdedUpdate(ctx context.Context, p *preparedServerUpdate, inst *instance.Instance, root string) error {
@@ -788,7 +845,7 @@ func (a *App) preflightServerUpdate(inst *instance.Instance, p preparedServerUpd
 	if inst.ServerType == game.Terraria || inst.ServerType == game.Bedrock {
 		return files.CheckSpace(root, files.DirSize(root)+files.DirSize(filepath.Join(stage, p.PackRoot)), reserve)
 	}
-	if inst.ServerType == game.VanillaJava {
+	if inst.ServerType == game.VanillaJava || inst.ServerType == game.PaperJava {
 		if _, err := updateIdentity(filepath.Join(root, "server.jar")); err != nil {
 			return err
 		}
@@ -887,7 +944,7 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 		return nil, fmt.Errorf("pre-update backup verification failed: %w", err)
 	}
 	target := root
-	jarOnly := restore == nil && inst.ServerType == game.VanillaJava
+	jarOnly := restore == nil && (inst.ServerType == game.VanillaJava || inst.ServerType == game.PaperJava)
 	if jarOnly {
 		target = filepath.Join(root, "server.jar")
 	}
@@ -966,6 +1023,15 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 	}
 	published = true
 	p.Review.Target.apply(inst)
+	if restore == nil && inst.ServerType == game.PaperJava && p.Review.Target.PaperBuild > 0 {
+		if err := writePaperLock(root, paperLock{
+			MinecraftVersion: p.Review.Target.MinecraftVersion, Build: p.Review.Target.PaperBuild,
+			Channel: "STABLE", SHA256: p.Review.Target.PaperSHA256, DownloadHost: "fill-data.papermc.io",
+		}); err != nil {
+			a.Logf("paper lock update: %v", err)
+		}
+		inst.Modloader, inst.ModloaderVersion = "paper", paperBuildLabel(p.Review.Target.PaperBuild)
+	}
 	return record, nil
 }
 

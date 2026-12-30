@@ -128,3 +128,18 @@ func SortedVersionNames(names []string) []string {
 	sort.Strings(names)
 	return names
 }
+
+// CompareVersions compares dotted numeric versions (1.21.8, 26.3.1).
+// Non-numeric suffixes are ignored for ordering; callers validate the
+// version shape first and never treat this as capability evidence.
+func CompareVersions(a, b string) int {
+	parse := func(v string) []int {
+		parts := strings.Split(strings.SplitN(v, "-", 2)[0], ".")
+		nums := make([]int, 3)
+		for i := 0; i < len(parts) && i < 3; i++ {
+			nums[i] = atoi(parts[i])
+		}
+		return nums
+	}
+	return compareParts(parse(a), parse(b))
+}

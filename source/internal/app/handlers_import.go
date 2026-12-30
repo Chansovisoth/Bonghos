@@ -558,6 +558,22 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Client-pack sniff (names only; nothing is executed): refuse
+	// CurseForge client packs, client instances and Velocity proxies
+	// with the actionable alternative instead of importing a server
+	// that can never start.
+	if req.ServerType != game.Hytale && req.ServerType != game.Terraria && req.ServerType != game.Bedrock {
+		inspection := minecraft.InspectPackDir(resolved)
+		if inspection.Refuse {
+			writeErr(w, 400, errors.New(inspection.Reason))
+			return
+		}
+		if inspection.Kind == minecraft.PackModrinth {
+			writeErr(w, 400, errors.New("this folder is an unpacked Modrinth pack (modrinth.index.json), not an installed server; import the original .mrpack archive as Modded Java and Bonghos will install the server files"))
+			return
+		}
+	}
+
 	// A live server writing into this directory while it is copied, moved or
 	// adopted would produce a corrupt world. Refuse rather than adopting or
 	// killing a process Bonghos did not start.
@@ -714,6 +730,27 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 	}
 	defer os.RemoveAll(staging)
 
+	// Client-pack sniff from the zip central directory only. Pack
+	// scripts/installers are never run during inspection or import.
+	inspection, isZip := minecraft.InspectZipPack(archivePath)
+	if isZip && inst.ServerType != game.Hytale && inst.ServerType != game.Terraria && inst.ServerType != game.Bedrock {
+		for _, warning := range inspection.Warnings {
+			a.opLog(opID, "pack inspection: %s", warning)
+		}
+		if inspection.Refuse {
+			fail(errors.New(inspection.Reason))
+			return
+		}
+		if inspection.Kind == minecraft.PackModrinth {
+			if inst.ServerType != game.ModdedJava {
+				fail(errors.New("a Modrinth .mrpack installs as a Modded Java server; choose Minecraft Java Modded and import it again"))
+				return
+			}
+			a.installMrpackArchive(ctx, opID, inst, archivePath, staging, inspection, settings, fail)
+			return
+		}
+	}
+
 	a.Operations.SetStage(opID, "extracting", "Extracting archive")
 	limits := files.Limits{
 		MaxBytes:         a.Cfg.MaxArchiveBytes,
@@ -734,6 +771,20 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 	a.Operations.SetStage(opID, "detecting_server_root", "Locating server root")
 	p, _ := game.Lookup(inst.ServerType)
 	root := p.Root(staging)
+	if p.ID != game.Hytale && p.ID != game.Terraria && p.ID != game.Bedrock {
+		inspection := minecraft.InspectPackDir(root)
+		for _, warning := range inspection.Warnings {
+			a.opLog(opID, "pack inspection: %s", warning)
+		}
+		if inspection.Refuse {
+			fail(errors.New(inspection.Reason))
+			return
+		}
+		if inspection.Kind == minecraft.PackModrinth {
+			fail(errors.New("this archive contains an unpacked Modrinth pack; import the original .mrpack file as Modded Java instead"))
+			return
+		}
+	}
 	if p.ID == game.Hytale {
 		if err := game.ValidateHytaleInstall(root); err != nil {
 			fail(err)
@@ -759,6 +810,13 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 		}
 	}
 
+	a.publishImportedRoot(ctx, opID, inst, root, settings, fail)
+}
+
+// publishImportedRoot validates and moves a staged server root into
+// its destination, then finishes the install.
+func (a *App) publishImportedRoot(ctx context.Context, opID string, inst *instance.Instance,
+	root string, settings importSettings, fail func(error)) {
 	if err := files.ValidateTree(root); err != nil {
 		fail(err)
 		return
@@ -766,7 +824,6 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 	a.Operations.SetStage(opID, "validating_installation", "Validating destination")
 	dest := inst.AbsoluteDir(a.Home)
 	if _, err := os.Stat(dest); err == nil {
-		// The project shell may exist (created empty); allow only if empty.
 		entries, _ := os.ReadDir(dest)
 		if len(entries) > 0 {
 			fail(errors.New("destination already contains files; refusing to overwrite"))
@@ -778,7 +835,6 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 		fail(err)
 		return
 	}
-
 	if err := ctx.Err(); err != nil {
 		fail(err)
 		return
@@ -791,6 +847,55 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 		}
 	}
 	a.finishInstall(opID, inst, settings)
+}
+
+// installMrpackArchive installs a .mrpack as a Modded Java server:
+// server files only (env.server), hash-verified, overrides then
+// server-overrides, loader adapter, pack lock manifest.
+func (a *App) installMrpackArchive(ctx context.Context, opID string, inst *instance.Instance,
+	archivePath, staging string, inspection minecraft.PackInspection,
+	settings importSettings, fail func(error)) {
+	packDir := filepath.Join(staging, "pack")
+	limits := files.Limits{
+		MaxBytes: a.Cfg.MaxArchiveBytes, MaxFiles: a.Cfg.MaxArchiveFiles,
+		FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20,
+	}
+	a.Operations.SetStage(opID, "extracting", "Reading Modrinth pack")
+	if err := files.ExtractContext(ctx, archivePath, packDir, limits, nil); err != nil {
+		fail(fmt.Errorf("extraction failed: %w", err))
+		return
+	}
+	root := filepath.Join(staging, "server")
+	lock, err := a.installMrpackInto(ctx, opID, packDir, root, inspection)
+	if err != nil {
+		fail(err)
+		return
+	}
+	for _, warning := range lock.Warnings {
+		a.opLog(opID, "mrpack: %s", warning)
+	}
+	inst.MinecraftVersion = lock.MinecraftVersion
+	inst.Modloader, inst.ModloaderVersion = lock.Loader, lock.LoaderVersion
+	inst.VersionConfidence = string(minecraft.ConfidenceConfirmed)
+	inst.VersionSource = ".mrpack dependencies"
+	if candidates, _ := minecraft.DetectStartupScripts(root, 3); len(candidates) > 0 {
+		for _, candidate := range candidates {
+			if candidate.Path == "run.sh" || candidate.Path == "run.bat" {
+				inst.StartupScript = candidate.Path
+				break
+			}
+		}
+		if inst.StartupScript == "" {
+			inst.StartupScript = candidates[0].Path
+		}
+	}
+	if jvm, err := minecraft.DetectJVMConfig(root, inst.StartupScript); err == nil && jvm != nil {
+		inst.JVMConfigurationSource, inst.JVMXms, inst.JVMXmx = jvm.SourceFile, jvm.Xms, jvm.Xmx
+	}
+	if major, known := minecraft.RequiredJavaForMinecraft(lock.MinecraftVersion); known {
+		inst.JavaSelection = fmt.Sprintf("java-%d", major)
+	}
+	a.publishImportedRoot(ctx, opID, inst, root, settings, fail)
 }
 
 func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...importSettings) {

@@ -52,7 +52,7 @@ func (a *App) handlePlayerAvatar(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body, err = a.hytaleAvatars.get(r.Context(), username)
-	case "", game.VanillaJava, game.ModdedJava:
+	case "", game.VanillaJava, game.PaperJava, game.ModdedJava:
 		if username == "" {
 			username = "MHF_Steve"
 		}

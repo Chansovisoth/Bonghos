@@ -25,6 +25,7 @@ import (
 const (
 	ModdedJava  = "minecraft-java-modded"
 	VanillaJava = "minecraft-java-vanilla"
+	PaperJava   = "minecraft-java-paper"
 	Bedrock     = "minecraft-bedrock-vanilla"
 	Terraria    = "terraria-vanilla"
 	Hytale      = "hytale"
@@ -40,6 +41,7 @@ func Profiles() []Profile {
 	return []Profile{
 		{ModdedJava, "Modded Minecraft Java", true, true, "stop", "save-all flush", "list", "say"},
 		{VanillaJava, "Vanilla Minecraft Java", true, true, "stop", "save-all flush", "list", "say"},
+		{PaperJava, "Paper Minecraft Java", true, true, "stop", "save-all flush", "list", "say"},
 		{Bedrock, "Minecraft Bedrock", false, false, "stop", "", "list", "say"},
 		{Terraria, "Terraria", false, false, "exit", "save", "playing", "say"},
 		{Hytale, "Hytale", true, false, "stop", "world save --all --confirm", "", "say"},
@@ -234,7 +236,7 @@ func (p Profile) ConfigurationPath(root string) string {
 
 func (p Profile) hasFiles(dir string) bool {
 	switch p.ID {
-	case VanillaJava:
+	case VanillaJava, PaperJava:
 		_, err := regular(dir, "server.jar")
 		return err == nil
 	case Bedrock:
@@ -410,7 +412,7 @@ func (p Profile) LaunchForVersion(dir, script, java, min, max, minecraftVersion 
 	javaPath := ""
 	if p.Java {
 		var err error
-		if p.ID == ModdedJava && (java == "" || java == "auto") {
+		if (p.ID == ModdedJava || p.ID == PaperJava) && (java == "" || java == "auto") {
 			javaPath, err = minecraft.ResolveJavaForMinecraft(minecraftVersion)
 		} else if p.ID == Hytale && (java == "" || java == "auto") {
 			// Current builds need Java 25; Update 9 needs Java 27. Detect
@@ -453,9 +455,9 @@ func (p Profile) LaunchForVersion(dir, script, java, min, max, minecraftVersion 
 			"JAVA=" + javaPath, "JAVA_HOME=" + filepath.Dir(filepath.Dir(javaPath)),
 			"PATH=" + filepath.Dir(javaPath) + ":" + runtimePath,
 		}}, nil
-	case VanillaJava, Hytale:
+	case VanillaJava, PaperJava, Hytale:
 		jar := hytaleBinary
-		if p.ID == VanillaJava {
+		if p.ID == VanillaJava || p.ID == PaperJava {
 			var err error
 			jar, err = regular(dir, "server.jar")
 			if err != nil {
@@ -477,7 +479,7 @@ func (p Profile) LaunchForVersion(dir, script, java, min, max, minecraftVersion 
 		}
 		args = append(args, "-jar", jar)
 		var endpoints []Endpoint
-		if p.ID == VanillaJava {
+		if p.ID == VanillaJava || p.ID == PaperJava {
 			args = append(args, "nogui")
 		} else {
 			var err error
@@ -734,6 +736,13 @@ func (p Profile) Prepare(dir string) error {
 		}
 		_, err = file.WriteString("port=5520\nbind-address=0.0.0.0\n")
 		return errors.Join(err, file.Close())
+	case PaperJava:
+		// Plugins are plain jars in plugins/; Paper YAML config is
+		// edited through Files, not a bespoke YAML editor.
+		if err := os.MkdirAll(filepath.Join(dir, "plugins"), 0o750); err != nil {
+			return fmt.Errorf("create Paper plugins directory: %w", err)
+		}
+		return nil
 	default:
 		return nil
 	}

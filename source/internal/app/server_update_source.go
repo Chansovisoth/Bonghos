@@ -47,7 +47,7 @@ func readUpdateSource(r *http.Request, edition string) (updateSource, error) {
 	}
 	switch source.Method {
 	case "official":
-		if (edition != game.VanillaJava && edition != game.Terraria && edition != game.Bedrock) || source.Version == "" || source.URL != "" || source.Path != "" {
+		if (edition != game.VanillaJava && edition != game.PaperJava && edition != game.Terraria && edition != game.Bedrock) || source.Version == "" || source.URL != "" || source.Path != "" {
 			return source, errors.New("select a published server release")
 		}
 	case "url":
@@ -102,6 +102,9 @@ func (a *App) prepareUpdateSource(ctx context.Context, p *preparedServerUpdate, 
 			p.Review.Target.GameVersion = artifact.Version
 			break
 		}
+		if inst.ServerType == game.PaperJava {
+			return a.preparePaperUpdate(ctx, p, inst, source.Version)
+		}
 		return a.prepareVanillaUpdate(ctx, p, inst, source.Version, "")
 	case "upload":
 		if err := a.receiveUpdateUpload(ctx, p, archive, w, r); err != nil {
@@ -143,6 +146,14 @@ func (a *App) prepareUpdateSource(ctx context.Context, p *preparedServerUpdate, 
 	}
 
 	if source.Method != "dir" {
+		if inspection, isZip := minecraft.InspectZipPack(archive); isZip {
+			if inspection.Refuse {
+				return errors.New(inspection.Reason)
+			}
+			if inspection.Kind == minecraft.PackModrinth {
+				return errors.New("a .mrpack cannot be applied as an in-place update yet (labelled unsupported); create a new Modded server from the .mrpack, or update with a server-pack archive")
+			}
+		}
 		if inst.ServerType == game.VanillaJava && vanillaJarVersion(archive) != "" {
 			return a.prepareVanillaUpdate(ctx, p, inst, "", archive)
 		}
@@ -180,11 +191,19 @@ func (a *App) prepareUpdateSource(ctx context.Context, p *preparedServerUpdate, 
 	if err != nil {
 		return err
 	}
+	if inspection := minecraft.InspectPackDir(root); inspection.Refuse {
+		return errors.New(inspection.Reason)
+	} else if inspection.Kind == minecraft.PackModrinth {
+		return errors.New("a .mrpack cannot be applied as an in-place update yet (labelled unsupported); create a new Modded server from the .mrpack, or update with a server-pack archive")
+	}
 	if err := files.ValidateTree(root); err != nil {
 		return err
 	}
 	if inst.ServerType == game.VanillaJava {
 		return a.prepareVanillaUpdate(ctx, p, inst, "", filepath.Join(root, "server.jar"))
+	}
+	if inst.ServerType == game.PaperJava {
+		return errors.New("update Paper with the official Paper release option so the build is pinned and SHA-256 verified; archive updates are not accepted for Paper")
 	}
 	if inst.ServerType == game.Bedrock {
 		version, err := bedrockPackVersion(root)

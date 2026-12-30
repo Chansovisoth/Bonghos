@@ -575,7 +575,7 @@ func (r *Runner) recoverConsoleHistory(lines []string) {
 			r.recoverHytaleSessions(inst.AbsoluteDir(r.app.Home))
 			r.publishHytaleAuth(r.hytaleAuthForRun(ps))
 		}
-	case game.VanillaJava, game.ModdedJava, game.Terraria:
+	case game.VanillaJava, game.PaperJava, game.ModdedJava, game.Terraria:
 		profile, _ := game.Lookup(inst.ServerType)
 		r.recoverPlayerPresence(profile, lines)
 	}

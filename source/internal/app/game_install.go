@@ -209,8 +209,16 @@ func loadOfficialCatalog(ctx context.Context, edition string) (officialCatalog, 
 		}
 		return result, nil
 	}
+	if edition == game.PaperJava {
+		return loadPaperCatalog(ctx)
+	}
+	if edition == game.ModdedJava {
+		// Loader creation picks a Minecraft release; the loader build
+		// itself is resolved by its own adapter at install time.
+		return loadOfficialCatalog(ctx, game.VanillaJava)
+	}
 	if edition != game.Bedrock {
-		return officialCatalog{}, errors.New("choose Minecraft Vanilla Java, Bedrock or Terraria")
+		return officialCatalog{}, errors.New("choose Minecraft Vanilla Java, Paper, Modded Java, Bedrock or Terraria")
 	}
 	if runtime.GOARCH != "amd64" {
 		return officialCatalog{}, errors.New("official Bedrock requires an x86-64 host")
@@ -248,8 +256,8 @@ func loadOfficialCatalog(ctx context.Context, edition string) (officialCatalog, 
 
 func (a *App) handleOfficialVersions(w http.ResponseWriter, r *http.Request) {
 	edition := r.URL.Query().Get("server_type")
-	if edition != game.VanillaJava && edition != game.Bedrock && edition != game.Terraria {
-		writeErr(w, 400, errors.New("choose Minecraft Vanilla Java, Bedrock or Terraria"))
+	if edition != game.VanillaJava && edition != game.PaperJava && edition != game.ModdedJava && edition != game.Bedrock && edition != game.Terraria {
+		writeErr(w, 400, errors.New("choose Minecraft Vanilla Java, Paper, Modded Java, Bedrock or Terraria"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -303,6 +311,10 @@ type officialSetup struct {
 	DefaultPermission string `json:"default_permission"`
 	AcceptEULA        bool   `json:"accept_eula"`
 	ArchivePath       string `json:"archive_path"`
+	// Phase 2 modded creation: loader adapter + optional pinned build
+	// (blank = latest stable for the Minecraft version).
+	Loader        string `json:"loader"`
+	LoaderVersion string `json:"loader_version"`
 }
 
 func (setup officialSetup) terrariaSettings() map[string]string {
@@ -315,7 +327,7 @@ func (setup officialSetup) allowList() bool {
 	if setup.AllowList != nil {
 		return *setup.AllowList
 	}
-	return setup.ServerType == game.VanillaJava || setup.ServerType == game.Bedrock
+	return setup.ServerType != game.Terraria
 }
 
 func (setup *officialSetup) defaults() error {
@@ -324,8 +336,23 @@ func (setup *officialSetup) defaults() error {
 	setup.World = strings.TrimSpace(setup.World)
 	setup.Message = strings.TrimSpace(setup.Message)
 	setup.Version = strings.TrimSpace(setup.Version)
-	if setup.ServerType != game.VanillaJava && setup.ServerType != game.Bedrock && setup.ServerType != game.Terraria {
-		return errors.New("choose Minecraft Vanilla Java, Bedrock or Terraria")
+	if setup.ServerType != game.VanillaJava && setup.ServerType != game.PaperJava && setup.ServerType != game.ModdedJava && setup.ServerType != game.Bedrock && setup.ServerType != game.Terraria {
+		return errors.New("choose Minecraft Vanilla Java, Paper, Modded Java, Bedrock or Terraria")
+	}
+	setup.Loader = strings.ToLower(strings.TrimSpace(setup.Loader))
+	setup.LoaderVersion = strings.TrimSpace(setup.LoaderVersion)
+	if setup.ServerType == game.ModdedJava {
+		if _, err := minecraft.LoaderAdapterFor(setup.Loader); err != nil {
+			return err
+		}
+		if setup.LoaderVersion != "" && !minecraft.ValidLoaderVersion(setup.LoaderVersion) {
+			return errors.New("enter a valid loader version, or leave it blank for the latest stable build")
+		}
+		if setup.Version == "" {
+			return errors.New("choose a Minecraft version for the mod loader")
+		}
+	} else if setup.Loader != "" || setup.LoaderVersion != "" {
+		return errors.New("loader options are for Modded Java creation")
 	}
 	if len(setup.DisplayName) == 0 || len(setup.DisplayName) > 100 || len(setup.ServerPath) > 4096 || len(setup.Message) > 160 || len(setup.Version) > 42 ||
 		strings.ContainsAny(setup.DisplayName+setup.ServerPath+setup.Message+setup.Version, "\r\n\x00") {
@@ -364,7 +391,7 @@ func (setup *officialSetup) defaults() error {
 		setup.Mode = "survival"
 	}
 	if setup.Mode != "survival" && setup.Mode != "creative" && setup.Mode != "adventure" &&
-		!(setup.ServerType == game.VanillaJava && setup.Mode == "spectator") {
+		!((setup.ServerType == game.VanillaJava || setup.ServerType == game.PaperJava || setup.ServerType == game.ModdedJava) && setup.Mode == "spectator") {
 		return errors.New("choose a game mode supported by this edition")
 	}
 	if setup.Difficulty == "" {
@@ -382,7 +409,7 @@ func (setup *officialSetup) defaults() error {
 	if len(setup.Seed) > 256 || strings.ContainsAny(setup.Seed, "\r\n\x00") {
 		return errors.New("enter a seed up to 256 characters")
 	}
-	if setup.ServerType == game.VanillaJava {
+	if setup.ServerType == game.VanillaJava || setup.ServerType == game.PaperJava || setup.ServerType == game.ModdedJava {
 		if setup.AllowCheats != nil || setup.DefaultPermission != "" {
 			return errors.New("allow-cheats and default permission are Bedrock options")
 		}
@@ -392,7 +419,7 @@ func (setup *officialSetup) defaults() error {
 			return errors.New("choose a level type: normal, flat, large biomes, amplified or single biome")
 		}
 		if setup.GeneratorSettings != "" {
-			if err := game.ValidateEditorPropertyForVersion(game.VanillaJava,
+			if err := game.ValidateEditorPropertyForVersion(setup.ServerType,
 				"generator-settings", setup.GeneratorSettings, true, setup.Version, nil); err != nil {
 				return err
 			}
@@ -434,9 +461,11 @@ func (setup *officialSetup) defaults() error {
 
 type officialArtifact struct {
 	URL, SHA1 string
+	SHA256    string
 	Size      int64
 	JavaMajor int
 	Version   string
+	Build     int // Paper build number, when pinned from Fill
 }
 
 func loadJavaArtifact(ctx context.Context, entry officialVersion, maximum int64) (officialArtifact, error) {
@@ -487,6 +516,38 @@ func recommendJavaRelease(ctx context.Context, catalog *officialCatalog, install
 }
 
 func resolveOfficialArtifact(ctx context.Context, setup officialSetup, legacy bool, maximum int64) (officialArtifact, error) {
+	if setup.ServerType == game.PaperJava {
+		version := setup.Version
+		if version == "" {
+			catalog, err := loadPaperCatalog(ctx)
+			if err != nil {
+				return officialArtifact{}, err
+			}
+			version = catalog.Latest
+		}
+		artifact, err := resolvePaperArtifact(ctx, version, maximum)
+		if err != nil {
+			return officialArtifact{}, err
+		}
+		if !legacy {
+			if _, err := minecraft.ResolveJava(fmt.Sprintf("java-%d", artifact.JavaMajor)); err != nil {
+				return officialArtifact{}, fmt.Errorf("Paper %s requires Java %d on this host: %w", version, artifact.JavaMajor, err)
+			}
+		}
+		return artifact, nil
+	}
+	if setup.ServerType == game.ModdedJava {
+		javaMajor, known := minecraft.RequiredJavaForMinecraft(setup.Version)
+		if !known {
+			return officialArtifact{}, fmt.Errorf("Bonghos does not know which Java Minecraft %s requires, so it will not guess; choose a known release", setup.Version)
+		}
+		if !legacy {
+			if _, err := minecraft.ResolveJava(fmt.Sprintf("java-%d", javaMajor)); err != nil {
+				return officialArtifact{}, fmt.Errorf("Minecraft %s requires Java %d on this host: %w", setup.Version, javaMajor, err)
+			}
+		}
+		return officialArtifact{Version: setup.Version, JavaMajor: javaMajor}, nil
+	}
 	catalog, err := loadOfficialCatalog(ctx, setup.ServerType)
 	if err != nil {
 		return officialArtifact{}, err
@@ -558,6 +619,10 @@ func (a *App) queueOfficialInstall(w http.ResponseWriter, r *http.Request, legac
 		host, kind = "www.minecraft.net", "install-bedrock"
 	} else if setup.ServerType == game.Terraria {
 		host, kind = "terraria.org", "install-terraria"
+	} else if setup.ServerType == game.PaperJava {
+		host, kind = "fill.papermc.io", "install-paper"
+	} else if setup.ServerType == game.ModdedJava {
+		host, kind = "", "install-modded-loader"
 	}
 	if setup.ArchivePath != "" {
 		artifact, err = a.localBedrockArtifact(&setup)
@@ -712,7 +777,17 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 	if p.ID == game.Bedrock || p.ID == game.Terraria {
 		filename = filepath.Join(staging, "server.zip")
 	}
-	if setup.ArchivePath != "" {
+	if p.ID == game.ModdedJava {
+		// Loader adapter install (Fabric/Forge/NeoForge separately):
+		// official installer, SHA-256 verified, run only for this
+		// explicit creation in the staging folder.
+		loaderVersion, script, err := a.installLoader(ctx, opID, root, setup.Loader, setup.Version, setup.LoaderVersion, artifact.JavaMajor)
+		if err != nil {
+			return err
+		}
+		inst.Modloader, inst.ModloaderVersion, inst.StartupScript = setup.Loader, loaderVersion, script
+		inst.JVMConfigurationSource = "user_jvm_args.txt"
+	} else if setup.ArchivePath != "" {
 		a.Operations.SetStage(opID, "receiving_upload", "Copying the server ZIP")
 		if err := copyFileProgress(ctx, setup.ArchivePath, filename, a.Cfg.MaxArchiveBytes, a.Cfg.FreeSpaceReserveMB<<20, func(done, total int64) {
 			a.Operations.Progress(opID, done, total)
@@ -736,13 +811,24 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 			return errors.New("Terraria version does not match the selected release")
 		}
 	}
-	if err := p.Prepare(root); err != nil {
-		return err
+	if p.ID != game.ModdedJava {
+		if err := p.Prepare(root); err != nil {
+			return err
+		}
+	}
+	if p.ID == game.PaperJava {
+		if err := writePaperLock(root, paperLock{
+			MinecraftVersion: artifact.Version, Build: artifact.Build, Channel: "STABLE",
+			SHA256: artifact.SHA256, DownloadHost: "fill-data.papermc.io",
+		}); err != nil {
+			return err
+		}
+		inst.Modloader, inst.ModloaderVersion = "paper", paperBuildLabel(artifact.Build)
 	}
 	if err := writeOfficialSettings(root, setup); err != nil {
 		return err
 	}
-	if p.ID == game.VanillaJava {
+	if p.ID == game.VanillaJava || p.ID == game.PaperJava || p.ID == game.ModdedJava {
 		if _, err := os.Lstat(filepath.Join(root, setup.World)); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("the world name conflicts with an installed file")
 		}
@@ -799,6 +885,10 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 	fetch, provider := fetchMojang, "Minecraft"
 	if strings.HasPrefix(artifact.URL, terrariaAPI) {
 		fetch, provider = fetchTerraria, "Terraria"
+	}
+	if strings.HasPrefix(artifact.URL, "https://fill-data.papermc.io/") ||
+		strings.HasPrefix(artifact.URL, "https://fill.papermc.io/") {
+		fetch, provider = fetchPaper, "Paper"
 	}
 	a.Operations.SetStage(opID, operations.StageConnecting, "Connecting to "+provider)
 	response, err := fetch(ctx, artifact.URL)
@@ -862,7 +952,9 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 			return readErr
 		}
 	}
-	if received == 0 || (artifact.Size > 0 && (received != artifact.Size || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), artifact.SHA1))) {
+	if received == 0 || (artifact.Size > 0 && received != artifact.Size) ||
+		(artifact.SHA1 != "" && !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), artifact.SHA1)) ||
+		(artifact.SHA256 != "" && !strings.EqualFold(hex.EncodeToString(sha256Hash.Sum(nil)), artifact.SHA256)) {
 		return errors.New("the official download failed its size or checksum check")
 	}
 	if officialDigestURL(artifact.URL) {

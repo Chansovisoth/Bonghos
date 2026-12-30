@@ -118,6 +118,8 @@ func DirectoryFor(serverType, slug string) string {
 		return RelativeDirFor(slug)
 	case "minecraft-java-vanilla":
 		return path.Join(config.ServersJavaVanilla, slug)
+	case "minecraft-java-paper":
+		return path.Join(config.DirServers, "minecraft-java", "paper", slug)
 	case "terraria-vanilla":
 		return path.Join(config.ServersTerrariaVanilla, slug)
 	default:
