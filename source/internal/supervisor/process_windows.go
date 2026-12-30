@@ -150,18 +150,20 @@ func setJobLimits(job windows.Handle, plan limits.WindowsPlan) error {
 		info.JobMemoryLimit = uintptr(plan.JobMemoryLimit)
 	}
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
-		return err
+		return fmt.Errorf("job extended limits: %w", err)
 	}
-	var rate jobCPURateControl
+	// Windows rejects a zero ControlFlags ("parameter is incorrect",
+	// proven on windows-2025 CI), so clearing rate control sets the
+	// normal weight 5 — the unrestricted default — instead.
+	rate := jobCPURateControl{ControlFlags: jobCPURateEnable | jobCPURateWeightBased, Value: 5}
 	switch {
 	case plan.Weight > 0:
-		rate = jobCPURateControl{ControlFlags: jobCPURateEnable | jobCPURateWeightBased, Value: uint32(plan.Weight)}
+		rate.Value = uint32(plan.Weight)
 	case plan.HardCapRate > 0:
 		rate = jobCPURateControl{ControlFlags: jobCPURateEnable | jobCPURateHardCap, Value: plan.HardCapRate}
 	}
-	// Zero ControlFlags clears any previous rate control (disable path).
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectCpuRateControlInformation, uintptr(unsafe.Pointer(&rate)), uint32(unsafe.Sizeof(rate))); err != nil {
-		return err
+		return fmt.Errorf("job cpu rate control: %w", err)
 	}
 	return nil
 }
