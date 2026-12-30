@@ -506,6 +506,12 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		"game": p.Name, "configuration_path": configurationPath, "configuration_files": configurationFiles,
 		"list_command": p.List, "save_command": p.Save,
 	}
+	if p.MinecraftJava || p.ID == game.Bedrock {
+		a.fillServerVersions(inst)
+		response["gamerules"] = a.gameRuleStates(inst)
+		response["version_confidence"] = inst.VersionConfidence
+		response["version_source"] = inst.VersionSource
+	}
 	if p.ID == game.Bedrock {
 		response["bedrock_allowlist"] = minecraft.ReadBedrockAllowlist(dir)
 		response["bedrock_network"] = game.BedrockNetworkPolicy(inst.MinecraftVersion, props)
@@ -718,7 +724,7 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
-		if err := minecraft.WriteProperty(inst.AbsoluteDir(a.Home), req.Key, req.Value); err != nil {
+		if err := minecraft.WritePropertyEdition(inst.AbsoluteDir(a.Home), profile.Edition(), req.Key, req.Value); err != nil {
 			writeErr(w, 400, err)
 			return
 		}

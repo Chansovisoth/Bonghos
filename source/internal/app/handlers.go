@@ -211,6 +211,9 @@ func (a *App) routes() http.Handler {
 	a.serverRoute(mux, "POST", "/api/configuration/startup-script", "configuration/startup-script", authorization.PermConfigManage, a.handleConfigStartup)
 	a.serverRoute(mux, "POST", "/api/configuration/property", "configuration/property", authorization.PermConfigManage, a.handleConfigProperty)
 	a.serverRoute(mux, "POST", "/api/configuration/eula", "configuration/eula", authorization.PermConfigManage, a.handleConfigEULA)
+	a.serverRoute(mux, "GET", "/api/configuration/gamerules", "configuration/gamerules", authorization.PermConfigManage, a.handleGameRulesGet)
+	a.serverRoute(mux, "POST", "/api/configuration/gamerules", "configuration/gamerules", authorization.PermConfigManage, a.handleGameRuleDesired)
+	a.serverRoute(mux, "POST", "/api/configuration/gamerules/apply", "configuration/gamerules/apply", authorization.PermConfigManage, a.handleGameRuleApply)
 	mux.HandleFunc("GET /api/java", a.requirePerm(authorization.PermConfigManage, a.handleJavaList))
 
 	// --- backups ------------------------------------------------------------
@@ -629,13 +632,43 @@ func (a *App) cachedFolderSize(inst *instance.Instance) *int64 {
 }
 
 func (a *App) fillServerVersions(inst *instance.Instance) {
-	if inst.ServerType == game.ModdedJava && (inst.MinecraftVersion == "" || inst.ModloaderVersion == "") && a.checkStorage(inst) == nil {
-		a.fillModpackVersions(inst)
+	if a.checkStorage(inst) != nil {
+		return
 	}
-	if inst.ServerType == game.Hytale && a.checkStorage(inst) == nil {
-		inst.GameVersion = game.HytaleVersion(inst.AbsoluteDir(a.Home))
-	} else if inst.ServerType == game.Terraria && a.checkStorage(inst) == nil {
-		inst.GameVersion = game.TerrariaVersion(inst.AbsoluteDir(a.Home))
+	dir := inst.AbsoluteDir(a.Home)
+	switch inst.ServerType {
+	case game.ModdedJava:
+		if inst.MinecraftVersion == "" || inst.ModloaderVersion == "" {
+			a.fillModpackVersions(inst)
+		} else if inst.VersionConfidence == "" {
+			inst.VersionConfidence = string(minecraft.ConfidenceConfirmed)
+			inst.VersionSource = "stored version"
+		}
+	case game.VanillaJava:
+		if inst.MinecraftVersion == "" {
+			detected := minecraft.DetectVanillaVersion(dir)
+			inst.MinecraftVersion = detected.Version
+			inst.VersionConfidence = string(detected.Confidence)
+			inst.VersionSource = detected.Source
+		} else if inst.VersionConfidence == "" {
+			inst.VersionConfidence = string(minecraft.ConfidenceConfirmed)
+			inst.VersionSource = "stored version"
+		}
+	case game.Bedrock:
+		if inst.MinecraftVersion == "" {
+			detected := minecraft.DetectBedrockVersion(dir)
+			inst.MinecraftVersion = detected.Version
+			inst.GameVersion = detected.Version
+			inst.VersionConfidence = string(detected.Confidence)
+			inst.VersionSource = detected.Source
+		} else if inst.VersionConfidence == "" {
+			inst.VersionConfidence = string(minecraft.ConfidenceConfirmed)
+			inst.VersionSource = "stored version"
+		}
+	case game.Hytale:
+		inst.GameVersion = game.HytaleVersion(dir)
+	case game.Terraria:
+		inst.GameVersion = game.TerrariaVersion(dir)
 	}
 }
 

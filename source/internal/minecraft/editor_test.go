@@ -3,7 +3,6 @@ package minecraft
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -33,7 +32,7 @@ func TestPropertyLines(t *testing.T) {
 	if err := os.WriteFile(path, []byte("motd=original\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"bad\nline", "bad\r", "bad\x00", "bad\t", "bad\\"} {
+	for _, s := range []string{"bad\nline", "bad\r", "bad\x00"} {
 		if WriteProperty(root, "motd", s) == nil || WriteProperty(root, s, "x") == nil {
 			t.Fatal(s)
 		}
@@ -43,10 +42,13 @@ func TestPropertyLines(t *testing.T) {
 			t.Fatal(key)
 		}
 	}
-	if err := WriteProperty(root, "motd", "A=B"); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(path); !strings.HasPrefix(string(b), "motd=A=B\n") {
-		t.Fatal(string(b))
+	for _, value := range []string{"A=B", "bad\t", "bad\\"} {
+		if err := WriteProperty(root, "motd", value); err != nil {
+			t.Fatal(err)
+		}
+		props, err := ReadProperties(root)
+		if err != nil || props["motd"] != value {
+			t.Fatalf("motd %q read back as %q (%v)", value, props["motd"], err)
+		}
 	}
 }

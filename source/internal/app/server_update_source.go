@@ -47,7 +47,7 @@ func readUpdateSource(r *http.Request, edition string) (updateSource, error) {
 	}
 	switch source.Method {
 	case "official":
-		if (edition != game.VanillaJava && edition != game.Terraria) || source.Version == "" || source.URL != "" || source.Path != "" {
+		if (edition != game.VanillaJava && edition != game.Terraria && edition != game.Bedrock) || source.Version == "" || source.URL != "" || source.Path != "" {
 			return source, errors.New("select a published server release")
 		}
 	case "url":
@@ -73,6 +73,21 @@ func (a *App) prepareUpdateSource(ctx context.Context, p *preparedServerUpdate, 
 	limits := files.Limits{MaxBytes: a.Cfg.MaxArchiveBytes, MaxFiles: a.Cfg.MaxArchiveFiles, FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20}
 	switch source.Method {
 	case "official":
+		if inst.ServerType == game.Bedrock {
+			if !newerBedrockVersion(inst.MinecraftVersion, source.Version) {
+				return errors.New("select a newer Bedrock release")
+			}
+			artifact, err := resolveOfficialArtifact(ctx, officialSetup{ServerType: game.Bedrock, Version: source.Version}, false, limits.MaxBytes)
+			if err != nil {
+				return err
+			}
+			if err := a.downloadOfficial(ctx, id, artifact, archive); err != nil {
+				return err
+			}
+			p.Review.Target.MinecraftVersion = artifact.Version
+			p.Review.Target.GameVersion = artifact.Version
+			break
+		}
 		if inst.ServerType == game.Terraria {
 			if !newerTerrariaVersion(inst.GameVersion, source.Version) {
 				return errors.New("select a newer Terraria PC release")
@@ -171,6 +186,19 @@ func (a *App) prepareUpdateSource(ctx context.Context, p *preparedServerUpdate, 
 	if inst.ServerType == game.VanillaJava {
 		return a.prepareVanillaUpdate(ctx, p, inst, "", filepath.Join(root, "server.jar"))
 	}
+	if inst.ServerType == game.Bedrock {
+		version, err := bedrockPackVersion(root)
+		if err != nil {
+			return err
+		}
+		if version != "" && source.Method != "official" {
+			p.Review.Target.MinecraftVersion = version
+			p.Review.Target.GameVersion = version
+		}
+		rel, err := filepath.Rel(stage, root)
+		p.PackRoot = rel
+		return err
+	}
 	return a.prepareModdedUpdate(ctx, p, inst, root)
 }
 
@@ -191,6 +219,9 @@ func (a *App) stageUpdateFolder(ctx context.Context, inst *instance.Instance, id
 		return errors.New("stop the server in the source folder before copying it")
 	}
 	a.Operations.SetStage(id, "copying_update_source", "Copying the update folder")
+	if inst.ServerType == game.Bedrock {
+		return files.StageDirectory(ctx, src, dest, limits, a.updateByteProgress(id, files.DirSize(src)))
+	}
 	if inst.ServerType == game.VanillaJava {
 		if err := os.Mkdir(dest, 0o700); err != nil {
 			return err

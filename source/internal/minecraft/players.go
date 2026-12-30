@@ -214,37 +214,45 @@ func readJSON(root, name string, out any) {
 
 // ----- server.properties -----------------------------------------------------
 
-// ReadProperties parses server.properties into an ordered map view.
+// ReadProperties parses server.properties with Java semantics.
 func ReadProperties(serverDir string) (map[string]string, error) {
+	return ReadPropertiesEdition(serverDir, EditionJava)
+}
+
+// ReadPropertiesEdition parses server.properties in the edition's own
+// dialect (see properties.go): Bedrock values are literal, Java values
+// use java.util.Properties escapes and continuation.
+func ReadPropertiesEdition(serverDir string, edition Edition) (map[string]string, error) {
 	data, err := security.ReadRegular(serverDir, "server.properties", 2<<20)
 	if err != nil {
 		return nil, err
 	}
-	props := map[string]string{}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if k, v, ok := strings.Cut(line, "="); ok {
-			props[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
-	}
-	return props, nil
+	return ParseProperties(data, edition).Map(), nil
 }
 
 // WriteProperty updates one key in server.properties preserving order,
-// comments and unrelated formatting; writes atomically.
+// comments, duplicates and unrelated formatting; writes atomically.
 func WriteProperty(serverDir, key, value string) error {
-	return WritePropertyFile(serverDir, "server.properties", key, value)
+	return WritePropertyEdition(serverDir, EditionJava, key, value)
+}
+
+// WritePropertyEdition is WriteProperty in the edition's dialect, so a
+// Bedrock value containing a backslash is never escape-processed and a
+// Java MOTD is encoded so the game reads back the same text.
+func WritePropertyEdition(serverDir string, edition Edition, key, value string) error {
+	return writePropertyFile(serverDir, "server.properties", edition, key, value)
 }
 
 var propertyName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
-// WritePropertyFile updates a property in a file at the server root.
+// WritePropertyFile updates a property in a file at the server root
+// using Java semantics (Hytale network properties).
 func WritePropertyFile(serverDir, filename, key, value string) error {
-	// An odd trailing backslash continues the following line in a Java properties file.
-	if !propertyName.MatchString(key) || !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.ContainsAny(value, "\u2028\u2029") || (len(value)-len(strings.TrimRight(value, "\\")))%2 != 0 {
+	return writePropertyFile(serverDir, filename, EditionJava, key, value)
+}
+
+func writePropertyFile(serverDir, filename string, edition Edition, key, value string) error {
+	if !propertyName.MatchString(key) || !utf8.ValidString(value) || strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) && r != 9 }) >= 0 || strings.ContainsAny(value, "\u2028\u2029") {
 		return errors.New("expected a property name and a single-line value")
 	}
 	path := filepath.Join(serverDir, filename)
@@ -252,20 +260,9 @@ func WritePropertyFile(serverDir, filename, key, value string) error {
 	if err != nil {
 		return err
 	}
-	lines := strings.Split(string(data), "\n")
-	replaced := false
-	for i, line := range lines {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "#") {
-			continue
-		}
-		if k, _, ok := strings.Cut(t, "="); ok && strings.TrimSpace(k) == key {
-			lines[i] = key + "=" + value
-			replaced = true
-		}
-	}
-	if !replaced {
-		lines = append(lines, key+"="+value)
+	file := ParseProperties(data, edition)
+	if err := file.Set(key, value); err != nil {
+		return err
 	}
 	tmp, err := os.CreateTemp(serverDir, ".bonghos-props-*")
 	if err != nil {
@@ -273,7 +270,7 @@ func WritePropertyFile(serverDir, filename, key, value string) error {
 	}
 	name := tmp.Name()
 	defer os.Remove(name)
-	if _, err := tmp.WriteString(strings.Join(lines, "\n")); err != nil {
+	if _, err := tmp.Write(file.Bytes()); err != nil {
 		tmp.Close()
 		return err
 	}

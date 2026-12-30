@@ -21,7 +21,7 @@ type BedrockNetwork struct {
 	Notes           []string        `json:"notes,omitempty"`
 }
 
-const bedrockPlayitUnsupported = "Managed Playit tunnels are unsupported for Bedrock (NetherNet needs TCP signaling plus UDP gameplay). Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT."
+const bedrockPlayitUnsupported = "Managed Playit tunnels are unsupported for Bedrock: playit's NetherNet tunnel is experimental and Bedrock Dedicated Server cannot attach to it directly (playit requires a WaterdogPE proxy in front of BDS), so Bonghos does not fake a TCP+UDP endpoint. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT."
 
 // BedrockNetworkPolicy resolves the endpoint fields from the current
 // properties without rewriting any of them.

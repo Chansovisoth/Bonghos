@@ -88,7 +88,7 @@ func (a *App) updateStage(id string) string {
 }
 
 func (a *App) checkUpdateStorage(inst *instance.Instance) error {
-	if inst.ServerType != game.VanillaJava && inst.ServerType != game.ModdedJava && inst.ServerType != game.Terraria {
+	if inst.ServerType != game.VanillaJava && inst.ServerType != game.ModdedJava && inst.ServerType != game.Terraria && inst.ServerType != game.Bedrock {
 		return errors.New("this server type does not support package updates")
 	}
 	if err := a.checkStorage(inst); err != nil {
@@ -103,11 +103,7 @@ func (a *App) resolveUpdateServer(inst *instance.Instance) error {
 	if err := a.checkUpdateStorage(inst); err != nil {
 		return err
 	}
-	if inst.ServerType == game.Terraria {
-		a.fillServerVersions(inst)
-	} else {
-		a.fillModpackVersions(inst)
-	}
+	a.fillServerVersions(inst)
 	return nil
 }
 
@@ -193,6 +189,16 @@ func (a *App) handleServerUpdateOptions(w http.ResponseWriter, r *http.Request) 
 		} else if inst.GameVersion == "" {
 			response.CatalogError = "Could not identify the installed Terraria version. Check changelog.txt."
 		} else if newerTerrariaVersion(inst.GameVersion, catalog.Latest) {
+			response.Releases = []string{catalog.Latest}
+		}
+	} else if inst.ServerType == game.Bedrock {
+		response.Installed = inst.MinecraftVersion
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		catalog, err := loadOfficialCatalog(ctx, game.Bedrock)
+		if err != nil {
+			response.CatalogError = "Could not load Bedrock releases. " + err.Error()
+		} else if newerBedrockVersion(inst.MinecraftVersion, catalog.Latest) {
 			response.Releases = []string{catalog.Latest}
 		}
 	} else if inst.ServerType == game.VanillaJava {
@@ -706,13 +712,13 @@ func (a *App) runServerUpdate(id string, inst *instance.Instance, p preparedServ
 			return
 		}
 	}
-	err := a.applyServerUpdate(ctx, id, inst, p, req, restore, actor)
+	rollbackRecord, err := a.applyServerUpdate(ctx, id, inst, p, req, restore, actor)
 	if err != nil {
 		a.Operations.Finish(id, operations.StageFailed, err.Error())
 		return
 	}
 	version := inst.MinecraftVersion
-	if inst.ServerType == game.Terraria {
+	if inst.ServerType == game.Terraria || inst.ServerType == game.Bedrock {
 		version = inst.GameVersion
 	}
 	a.audit(0, "system", "server_update_applied", inst.Slug, version, "")
@@ -720,6 +726,14 @@ func (a *App) runServerUpdate(id string, inst *instance.Instance, p preparedServ
 	if req.StartAfter {
 		a.Operations.SetStage(id, "starting_after_update", "Starting the updated server")
 		if err := runner.startInstanceLocked(ctx, inst); err != nil {
+			if restore == nil && rollbackRecord != nil {
+				a.Operations.SetStage(id, "rolling_back_update", "Startup failed; restoring the pre-update backup")
+				inst, _ = a.Instances.ByID(inst.ID)
+				if _, rbErr := a.applyServerUpdate(ctx, id, inst, preparedServerUpdate{}, req, rollbackRecord, actor); rbErr == nil {
+					a.Operations.Finish(id, operations.StageFailed, "Startup failed, so the update was rolled back to the protected pre-update backup: "+err.Error())
+					return
+				}
+			}
 			a.Operations.Finish(id, operations.StageFailed, "Files were applied, but startup failed: "+err.Error())
 			return
 		}
@@ -728,6 +742,21 @@ func (a *App) runServerUpdate(id string, inst *instance.Instance, p preparedServ
 		unlock()
 		unlock = nil
 		if started == nil || !runner.waitForUpdateReady(ctx, started.StartedAt) {
+			// Health check failed: roll the whole state back to the
+			// protected pre-update snapshot instead of leaving a
+			// broken candidate in place.
+			if restore == nil && rollbackRecord != nil {
+				a.Operations.SetStage(id, "rolling_back_update", "Startup failed; restoring the pre-update backup")
+				_ = runner.stopLocked(ctx)
+				inst, _ = a.Instances.ByID(inst.ID)
+				if _, rbErr := a.applyServerUpdate(ctx, id, inst, preparedServerUpdate{}, req, rollbackRecord, actor); rbErr == nil {
+					a.Operations.Finish(id, operations.StageFailed, "Startup could not be confirmed, so the update was rolled back to the protected pre-update backup. Check the server console.")
+					return
+				} else {
+					a.Operations.Finish(id, operations.StageFailed, "Startup could not be confirmed and automatic rollback failed: "+rbErr.Error()+". Roll back manually from the protected backup.")
+					return
+				}
+			}
 			a.Operations.Finish(id, operations.StageFailed, "Files were applied, but startup could not be confirmed. Check the server console.")
 			return
 		}
@@ -756,7 +785,7 @@ func (a *App) preflightServerUpdate(inst *instance.Instance, p preparedServerUpd
 		return a.Backups.Verify(restore.BackupID)
 	}
 	stage := a.updateStage(p.Review.OperationID)
-	if inst.ServerType == game.Terraria {
+	if inst.ServerType == game.Terraria || inst.ServerType == game.Bedrock {
 		return files.CheckSpace(root, files.DirSize(root)+files.DirSize(filepath.Join(stage, p.PackRoot)), reserve)
 	}
 	if inst.ServerType == game.VanillaJava {
@@ -783,8 +812,10 @@ func (a *App) preflightServerUpdate(inst *instance.Instance, p preparedServerUpd
 	return files.CheckSpace(root, size, reserve)
 }
 
+var updateHealthTimeout = 10 * time.Minute
+
 func (r *Runner) waitForUpdateReady(ctx context.Context, run string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, updateHealthTimeout)
 	defer cancel()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -814,25 +845,25 @@ func (a *App) updateByteProgress(id string, total int64) func(int64) {
 	}
 }
 
-func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.Instance, p preparedServerUpdate, req serverUpdateRequest, restore *serverUpdateRollback, actor int64) error {
+func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.Instance, p preparedServerUpdate, req serverUpdateRequest, restore *serverUpdateRollback, actor int64) (*serverUpdateRollback, error) {
 	offline, err := a.lockOffline(inst.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer offline()
 	if err := a.checkUpdateStorage(inst); err != nil {
-		return err
+		return nil, err
 	}
 	root := inst.AbsoluteDir(a.Home)
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil || root != real {
-		return errors.New("the server folder must use its real path before updating")
+		return nil, errors.New("the server folder must use its real path before updating")
 	}
 	if len(minecraft.FindRunningJavaIn(root)) != 0 {
-		return errors.New("stop the Java process using this server folder before updating")
+		return nil, errors.New("stop the Java process using this server folder before updating")
 	}
 	if err := checkMoveMounts(root); err != nil {
-		return fmt.Errorf("server update cannot replace files on a nested mount: %w", err)
+		return nil, fmt.Errorf("server update cannot replace files on a nested mount: %w", err)
 	}
 	if restore != nil {
 		p.Review.Target = restore.Previous
@@ -847,13 +878,13 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 			a.Operations.Progress(id, done, total)
 		})
 	if err != nil {
-		return fmt.Errorf("backup failed: %w", err)
+		return nil, fmt.Errorf("backup failed: %w", err)
 	}
 	if err := a.Backups.SetProtected(rec.BackupID, true); err != nil {
-		return fmt.Errorf("could not protect the pre-update backup: %w", err)
+		return nil, fmt.Errorf("could not protect the pre-update backup: %w", err)
 	}
 	if err := a.Backups.Verify(rec.BackupID); err != nil {
-		return fmt.Errorf("pre-update backup verification failed: %w", err)
+		return nil, fmt.Errorf("pre-update backup verification failed: %w", err)
 	}
 	target := root
 	jarOnly := restore == nil && inst.ServerType == game.VanillaJava
@@ -862,7 +893,7 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 	}
 	record := &serverUpdateRollback{BackupID: rec.BackupID, CreatedAt: rec.CreatedAt,
 		Previous: previous, InstalledVersion: p.Review.Target.MinecraftVersion}
-	if inst.ServerType == game.Terraria {
+	if inst.ServerType == game.Terraria || inst.ServerType == game.Bedrock {
 		record.InstalledVersion = p.Review.Target.GameVersion
 	}
 	if restore != nil {
@@ -870,7 +901,7 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 	}
 	txn, err := a.beginServerUpdateSwap(id, inst, target, p.Review.Target, record)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Before publication this cleans a rejected candidate. After publication
 	// recovery commits the corresponding metadata before lifting the lock.
@@ -888,23 +919,27 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 	switch {
 	case restore != nil:
 		if err := a.extractUpdateBackup(ctx, id, restore.BackupID, inst.ID, candidate); err != nil {
-			return err
+			return nil, err
 		}
 	case inst.ServerType == game.Terraria:
 		if err := a.stageTerrariaUpdate(id, root, filepath.Join(a.updateStage(id), p.PackRoot), candidate, p.Review.Target.GameVersion); err != nil {
-			return err
+			return nil, err
+		}
+	case inst.ServerType == game.Bedrock:
+		if err := a.stageBedrockUpdate(id, root, filepath.Join(a.updateStage(id), p.PackRoot), candidate); err != nil {
+			return nil, err
 		}
 	case jarOnly:
 		jar := filepath.Join(a.updateStage(id), "server.jar")
 		if err := copyFileProgress(ctx, jar, candidate, a.Cfg.MaxArchiveBytes, a.Cfg.FreeSpaceReserveMB<<20, func(done, total int64) {
 			a.Operations.Progress(id, done, total)
 		}); err != nil {
-			return err
+			return nil, err
 		}
 	default:
 		pack := filepath.Join(a.updateStage(id), p.PackRoot)
 		if err := a.stageModdedUpdate(id, root, pack, candidate, req.KeepConfig); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	a.Operations.SetStage(id, "finalizing_update", "Checking and installing the replacement files")
@@ -917,21 +952,21 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 	}
 	if restore == nil {
 		if _, err := profile.LaunchForVersion(checkRoot, updated.StartupScript, updated.JavaSelection, updated.JVMXms, updated.JVMXmx, updated.MinecraftVersion); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := profile.Endpoints(checkRoot); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := a.publishServerUpdateSwap(inst, txn); err != nil {
-		return err
+		return nil, err
 	}
 	published = true
 	p.Review.Target.apply(inst)
-	return nil
+	return record, nil
 }
 
 func (a *App) extractUpdateBackup(ctx context.Context, id, backupID string, serverID int64, dest string) error {

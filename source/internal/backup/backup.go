@@ -157,7 +157,9 @@ func selectPaths(serverDir string, t Type, includes, excludes []string, profile 
 		candidates := append([]string{
 			"server.properties", "eula.txt", "user_jvm_args.txt",
 			"run.bat", "start.bat", "run.cmd", "start.cmd", "run.sh", "start.sh", "startserver.sh", "server-start.sh", "start-server.sh",
-			"config", "defaultconfigs", "kubejs", "scripts",
+			"config", "defaultconfigs", "kubejs", "scripts", "plugins",
+			"bukkit.yml", "spigot.yml", "paper-global.yml", "paper-world-defaults.yml",
+			"purpur.yml", "pufferfish.yml", "commands.yml", "help.yml", "permissions.yml",
 			"whitelist.json", "ops.json", "banned-players.json", "banned-ips.json",
 			"server-icon.png", "variables.txt",
 		}, includes...)
@@ -717,12 +719,14 @@ func scopeWants(scope, name string, worlds []string) bool {
 		switch name {
 		case "server.properties", "eula.txt", "ops.json", "whitelist.json",
 			"banned-players.json", "banned-ips.json", "server-icon.png",
-			"user_jvm_args.txt", "config", "defaultconfigs", "kubejs", "scripts":
+			"user_jvm_args.txt", "config", "defaultconfigs", "kubejs", "scripts", "plugins":
 			return true
 		}
-		// Startup scripts are configuration too.
+		// Startup scripts and YAML server/plugin configuration are
+		// configuration too (bukkit.yml, spigot.yml, paper-*.yml, ...).
 		return strings.HasSuffix(name, ".bat") || strings.HasSuffix(name, ".cmd") || strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".txt") ||
-			strings.HasSuffix(name, ".cfg") || strings.HasSuffix(name, ".toml")
+			strings.HasSuffix(name, ".cfg") || strings.HasSuffix(name, ".toml") ||
+			strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")
 	default: // ScopeFull
 		return true
 	}

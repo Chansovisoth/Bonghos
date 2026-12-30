@@ -46,6 +46,14 @@ func Profiles() []Profile {
 	}
 }
 
+// Edition returns the server.properties dialect for this profile.
+func (p Profile) Edition() minecraft.Edition {
+	if p.ID == Bedrock {
+		return minecraft.EditionBedrock
+	}
+	return minecraft.EditionJava
+}
+
 func Lookup(id string) (Profile, error) {
 	if id == "" {
 		id = ModdedJava
@@ -512,7 +520,7 @@ func ReadSettings(dir string, p Profile) (map[string]string, error) {
 	case Hytale:
 		name = "hytale-network.properties"
 	default:
-		return minecraft.ReadProperties(dir)
+		return minecraft.ReadPropertiesEdition(dir, p.Edition())
 	}
 	data, err := security.ReadRegular(dir, name, 2<<20)
 	out := map[string]string{}
@@ -532,11 +540,19 @@ func ReadSettings(dir string, p Profile) (map[string]string, error) {
 	return out, nil
 }
 
+// Endpoint is one listener. Address/Port are the bind side players
+// ultimately reach through forwarding; AdvertisedAddress/AdvertisedPort
+// are what clients are told to connect to (Bedrock server-public-ip),
+// which differs behind NAT. Role is bind, advertised or discovery.
+// Advertised values are never used for local conflict checks.
 type Endpoint struct {
-	Protocol string `json:"protocol"`
-	Address  string `json:"address"`
-	Port     int    `json:"port"`
-	EndPort  int    `json:"end_port,omitempty"`
+	Protocol          string `json:"protocol"`
+	Address           string `json:"address"`
+	Port              int    `json:"port"`
+	EndPort           int    `json:"end_port,omitempty"`
+	Role              string `json:"role,omitempty"`
+	AdvertisedAddress string `json:"advertised_address,omitempty"`
+	AdvertisedPort    int    `json:"advertised_port,omitempty"`
 }
 
 func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
@@ -584,7 +600,7 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 			if lanVisible {
 				result = append(result, Endpoint{Protocol: "udp", Address: "0.0.0.0", Port: 7551})
 			}
-			return result, nil
+			return applyAdvertised(props, result)
 		}
 		if transport == "" {
 			// Unknown transport is not assumed to be RakNet. Reserve
@@ -601,7 +617,7 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 			if lanVisible {
 				result = append(result, Endpoint{Protocol: "udp", Address: "0.0.0.0", Port: 7551})
 			}
-			return result, nil
+			return applyAdvertised(props, result)
 		}
 		// Explicit RakNet.
 		if err = add("udp", "0.0.0.0", "server-port", 19132); err != nil {
@@ -635,7 +651,43 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 			err = add("tcp", props["server-ip"], "rcon.port", 25575)
 		}
 	}
+	if p.ID == Bedrock && err == nil {
+		return applyAdvertised(props, result)
+	}
 	return result, err
+}
+
+// applyAdvertised fills the advertised side of Bedrock endpoints from
+// server-public-ip. Bind fields are untouched; discovery (7551) is
+// never advertised.
+func applyAdvertised(props map[string]string, result []Endpoint) ([]Endpoint, error) {
+	advertised := strings.TrimSpace(props["server-public-ip"])
+	if advertised == "" {
+		return result, nil
+	}
+	host, port := advertised, 0
+	if h, portText, splitErr := net.SplitHostPort(advertised); splitErr == nil {
+		host = h
+		parsed, err := strconv.Atoi(portText)
+		if err != nil || parsed < 1 || parsed > 65535 {
+			return nil, fmt.Errorf("server-public-ip port must be between 1 and 65535")
+		}
+		port = parsed
+	}
+	for i := range result {
+		if result[i].Port == 7551 && result[i].Protocol == "udp" {
+			result[i].Role = "discovery"
+			continue
+		}
+		result[i].Role = "bind"
+		result[i].AdvertisedAddress = host
+		if port != 0 {
+			result[i].AdvertisedPort = port
+		} else {
+			result[i].AdvertisedPort = result[i].Port
+		}
+	}
+	return result, nil
 }
 
 // Prepare checks installed artifacts and enables execution of known native

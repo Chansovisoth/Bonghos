@@ -2198,7 +2198,7 @@ async function demoApi(path, opts = {}) {
           bedrock_allowlist: { enabled: true, count: 1, names: ["DemoPlayer"], empty_warning: false },
           bedrock_network: { transport: "", transport_state: "unknown", server_udp_ports: "", udp_state: "unknown",
             server_public_ip: "", public_ip_state: "unknown", deployment: "unknown", playit_supported: false,
-            playit_note: "Managed Playit tunnels are unsupported for Bedrock (NetherNet needs TCP signaling plus UDP gameplay). Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.",
+            playit_note: "Managed Playit tunnels are unsupported for Bedrock: playit's NetherNet tunnel is experimental and Bedrock Dedicated Server cannot attach to it directly (playit requires a WaterdogPE proxy in front of BDS), so Bonghos does not fake a TCP+UDP endpoint. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.",
             notes: ["transport is not set: the server default for its version applies and Bonghos preserves it as-is. Set transport explicitly (nethernet or raknet) to change it.",
               "server-udp-ports is not set: unset semantics depend on the Bedrock version, so Bonghos does not pin it unconditionally. Set it only for a fixed port mapping.",
               "server-public-ip is not set: set it to the advertised address when the server sits behind NAT or port forwarding."] } };
@@ -2221,6 +2221,11 @@ async function demoApi(path, opts = {}) {
         java_requirement: { state: "supported", major: 17, minecraft_version: "1.20.1",
           note: "Automatic uses Java 17 for Minecraft 1.20.1. An explicit selection below is preserved." },
         capabilities: { pvp_property: { state: "supported" }, whitelist: { state: "supported" }, transport: { state: "unsupported" } },
+        gamerules: [
+          { id: "keep_inventory", kind: "bool", default: "false", desired: "true", actual: "false", actual_known: true, drift: true },
+          { id: "mob_griefing", kind: "bool", default: "true", actual: "true", actual_known: true },
+          { id: "random_tick_speed", kind: "int", default: "3", min: 0, max: 10000, actual_known: false },
+        ], version_confidence: "confirmed",
       };
     }
     case "/backups": return [
@@ -7330,6 +7335,11 @@ async function pageConfiguration(main) {
     }
     if (pvpCap.note) capabilityNotes.push(pvpCap.note);
   }
+  if (d.version_confidence && d.version_confidence !== "confirmed") {
+    capabilityNotes.push(d.version_confidence === "inferred"
+      ? `Minecraft version ${d.minecraft_version || ""} is inferred from ${d.version_source || "server files"}, not confirmed. Version-gated settings preserve existing values until the version is confirmed.`
+      : "Minecraft version is unknown: version-gated settings preserve existing values instead of guessing.");
+  }
   const whitelistCap = capabilities.whitelist;
   if (whitelistCap?.state === "unknown" && (propInputs["white-list"] || propInputs["allow-list"]) && whitelistCap.note) {
     capabilityNotes.push(whitelistCap.note);
@@ -7724,6 +7734,42 @@ async function pageConfiguration(main) {
           ? el("div", { class: "server-properties-fields" }, ...propRows, ...secretRows)
           : el("p", { class: "muted config-empty-note" }, "No server.properties found yet (it is created on first start).")));
 
+  const gamerulesCard = Array.isArray(d.gamerules) && d.gamerules.length ? (() => {
+    const rows = d.gamerules.map((rule) => {
+      const desired = rule.kind === "bool"
+        ? el("select", { "aria-label": `${rule.id} desired value` },
+          el("option", { value: "" }, "Not set"),
+          el("option", { value: "true" }, "true"),
+          el("option", { value: "false" }, "false"))
+        : el("input", { type: "number", min: String(rule.min ?? 0), max: String(rule.max ?? ""), placeholder: "Not set", "aria-label": `${rule.id} desired value` });
+      desired.value = rule.desired || "";
+      desired.addEventListener("change", async () => {
+        try {
+          await api(configPath("/gamerules"), { method: "POST", json: { rule: rule.id, value: desired.value } });
+          toast(desired.value ? `Desired ${rule.id} saved in Bonghos. The world is unchanged until you apply.` : `Desired ${rule.id} cleared.`);
+        } catch (error) { toast(error.message, "err"); desired.value = rule.desired || ""; }
+      });
+      const actual = rule.actual_known ? rule.actual : "unknown";
+      return el("div", { class: "field-row" },
+        el("label", {}, rule.id, desired),
+        el("span", { class: "hint" }, `World: ${actual}${rule.drift ? " (differs from desired)" : ""}`));
+    });
+    const apply = el("button", { class: "btn", type: "button", onclick: async () => {
+      apply.disabled = true;
+      try {
+        const result = await api(configPath("/gamerules/apply"), { method: "POST", json: {} });
+        toast(result.applied?.length ? `Applied ${result.applied.length} gamerule(s) to the running server.` : "No desired gamerules to apply.");
+      } catch (error) { toast(error.message, "err"); }
+      finally { apply.disabled = false; }
+    } }, "Apply desired gamerules");
+    return el("div", { class: "card server-properties-card" },
+      el("section", { class: "flow-section config-group" },
+        el("h3", {}, "Game rules"),
+        el("p", { class: "muted" }, "Desired values are stored in Bonghos and never overwrite the world. Apply sends them to the running server; the world value is read from the world itself (unknown until it has saved one)."),
+        el("div", { class: "server-properties-fields" }, rows),
+        apply));
+  })() : null;
+
   const notice = eulaNotice(d.eula, inst.id);
   main.append(
     pageHeader("Configuration", projectContextSubtitle("Editing", inst, inst.id === S.activeId, false), [headerDiscard, headerSave], managedPageBackButton(), "mobile-header-action-row"),
@@ -7745,6 +7791,7 @@ async function pageConfiguration(main) {
     hytale ? el("div", { class: "grid cols-2 hytale-images" }, iconCard, hytaleDiscoveryCard(inst, d.discovery_configured)) : iconCard,
     el("h2", {}, "Server settings"),
     serverPropertiesCard,
+    ...(gamerulesCard ? [el("h2", {}, "Game rules"), gamerulesCard] : []),
     el("h2", {}, "Automation"),
     automationCard,
     bottomActions);
@@ -10283,7 +10330,8 @@ function showHytaleUpdate(id, progress, reveal = false) {
 
 function updateProject(server) {
   const terraria = serverGameType(server) === "terraria-vanilla";
-  const gameName = terraria ? "Terraria" : "Minecraft";
+  const bedrock = serverGameType(server) === "minecraft-bedrock-vanilla";
+  const gameName = terraria ? "Terraria" : bedrock ? "Bedrock" : "Minecraft";
   const path = `/servers/${server.id}/update`;
   const modded = serverGameType(server) === "minecraft-java-modded";
   const content = el("div", { class: "server-update-content" });
@@ -10306,7 +10354,7 @@ function updateProject(server) {
   let request = null;
   let primary;
   const sourceReady = () => {
-    if (!options || (!modded && !options.versions.length)) return false;
+    if (!options) return false;
     switch (method.value) {
       case "official": return !!versions.value;
       case "url": return !!url.value.trim();
@@ -10331,10 +10379,11 @@ function updateProject(server) {
         : "Use the dedicated server archive for the new release of this pack.";
     } else {
       sourceHint.textContent = folder ? "Bonghos copies server.jar from this folder and verifies it with Mojang."
+        : bedrock ? "Use an official Bedrock Dedicated Server ZIP or folder. Worlds, allowlist, permissions, keys, config and packs stay in place."
         : method.value === "official" ? "" : "Use an official Vanilla JAR or an archive containing server.jar. Bonghos verifies the release with Mojang.";
     }
     sourceHint.hidden = !sourceHint.textContent;
-    message.textContent = !modded && !options.versions.length
+    message.textContent = !modded && method.value === "official" && !options.versions.length
       ? options.catalog_error || "No newer stable release is available." : "";
     sync();
   };
@@ -14595,7 +14644,7 @@ function playitSettingsSection(initialConfig) {
     section.replaceChildren(settingsSectionHeading(
       "playit-settings-title", "Playit.gg", "Public game-server access without router port forwarding."),
     hasBedrockServer ? el("p", { class: "notice", role: "status" },
-      "Bedrock tunnels are unsupported in managed Playit (NetherNet needs TCP signaling plus UDP gameplay), so Bedrock servers are not offered as tunnel targets. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.") : null,
+      "Bedrock tunnels are unsupported in managed Playit: playit's NetherNet tunnel is experimental and Bedrock Dedicated Server cannot attach to it directly (playit requires a WaterdogPE proxy in front of BDS), so Bedrock servers are not offered as tunnel targets. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.") : null,
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "settings-row" },
         el("div", {}, el("h3", {}, "Connection"), el("p", { class: "muted" }, playitState(config))),

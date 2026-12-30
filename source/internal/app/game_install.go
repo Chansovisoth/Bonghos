@@ -855,7 +855,7 @@ func writeOfficialSettings(root string, setup officialSetup) error {
 		if err := os.WriteFile(filepath.Join(root, "server.properties"), nil, 0o640); err != nil {
 			return err
 		}
-		properties["motd"] = strings.ReplaceAll(setup.Message, `\`, `\\`)
+		properties["motd"] = setup.Message
 		properties["white-list"] = strconv.FormatBool(setup.allowList())
 		properties["enforce-whitelist"] = strconv.FormatBool(setup.allowList())
 		if setup.AcceptEULA {
@@ -864,8 +864,9 @@ func writeOfficialSettings(root string, setup officialSetup) error {
 			}
 		}
 	}
+	profile, _ := game.Lookup(setup.ServerType)
 	for key, value := range properties {
-		if err := minecraft.WriteProperty(root, key, value); err != nil {
+		if err := minecraft.WritePropertyEdition(root, profile.Edition(), key, value); err != nil {
 			return err
 		}
 	}

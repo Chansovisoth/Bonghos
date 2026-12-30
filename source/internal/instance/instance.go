@@ -21,14 +21,19 @@ var (
 )
 
 type Instance struct {
-	ID                          int64  `json:"id"`
-	Slug                        string `json:"slug"`
-	DisplayName                 string `json:"display_name"`
-	ServerType                  string `json:"server_type"`
-	SourceType                  string `json:"source_type"`
-	SourceURLHost               string `json:"source_url_host"`
-	MinecraftVersion            string `json:"minecraft_version"`
-	GameVersion                 string `json:"game_version,omitempty"`
+	ID               int64  `json:"id"`
+	Slug             string `json:"slug"`
+	DisplayName      string `json:"display_name"`
+	ServerType       string `json:"server_type"`
+	SourceType       string `json:"source_type"`
+	SourceURLHost    string `json:"source_url_host"`
+	MinecraftVersion string `json:"minecraft_version"`
+	GameVersion      string `json:"game_version,omitempty"`
+	// VersionConfidence/Source describe evidence for the displayed
+	// version (confirmed|inferred|unknown). Transient: filled on read,
+	// never stored, so a stale guess cannot harden into fact.
+	VersionConfidence           string `json:"version_confidence,omitempty"`
+	VersionSource               string `json:"version_source,omitempty"`
 	Modloader                   string `json:"modloader"`
 	ModloaderVersion            string `json:"modloader_version"`
 	ServerDirectory             string `json:"server_directory"` // relative unless external

@@ -24,6 +24,10 @@ type ModpackMetadata struct {
 	MinecraftVersion string
 	Modloader        string
 	ModloaderVersion string
+	// Confidence is confirmed for literal assignments and launcher
+	// argument files, inferred when the Minecraft version is derived
+	// from a NeoForge version, and unknown when nothing was found.
+	Confidence Confidence
 }
 
 func DetectModpackVersions(root, startupScript, loader string) (minecraft, modloader string) {
@@ -62,15 +66,24 @@ func DetectModpackMetadata(root, startupScript, loader string) ModpackMetadata {
 		}
 	}
 	pack.MinecraftVersion = cmp.Or(versions["MINECRAFT_VERSION"], versions["MC_VERSION"])
+	if pack.MinecraftVersion != "" {
+		pack.Confidence = ConfidenceConfirmed
+	}
 	pack.ModloaderVersion = cmp.Or(versions["MODLOADER_VERSION"], versions["MOD_LOADER_VERSION"], versions[loaderVersionKey[pack.Modloader]])
 	if pack.MinecraftVersion == "" && pack.Modloader == "neoforge" {
 		pack.MinecraftVersion = minecraftVersionFromNeoForge(pack.ModloaderVersion)
+		if pack.MinecraftVersion != "" {
+			pack.Confidence = ConfidenceInferred
+		}
+	}
+	if pack.Confidence == "" {
+		pack.Confidence = ConfidenceUnknown
 	}
 	return pack
 }
 
 func forgeLaunchMetadata(root, path, artifact, version string) ModpackMetadata {
-	pack := ModpackMetadata{Modloader: "neoforge", ModloaderVersion: version}
+	pack := ModpackMetadata{Modloader: "neoforge", ModloaderVersion: version, Confidence: ConfidenceUnknown}
 	if artifact == "minecraftforge/forge" {
 		pack.Modloader = "forge"
 		if mc, forge, ok := strings.Cut(version, "-"); ok {
@@ -90,6 +103,11 @@ func forgeLaunchMetadata(root, path, artifact, version string) ModpackMetadata {
 	}
 	if pack.MinecraftVersion == "" && pack.Modloader == "neoforge" {
 		pack.MinecraftVersion = minecraftVersionFromNeoForge(pack.ModloaderVersion)
+		if pack.MinecraftVersion != "" {
+			pack.Confidence = ConfidenceInferred
+		}
+	} else if pack.MinecraftVersion != "" {
+		pack.Confidence = ConfidenceConfirmed
 	}
 	return pack
 }

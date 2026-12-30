@@ -31,25 +31,25 @@ func TestDetectModpackLaunchMetadata(t *testing.T) {
 			"variables.txt": "MODLOADER=Forge\nMINECRAFT_VERSION=1.20.1\n",
 			neo:             "--launchTarget forgeserver\n--fml.neoForgeVersion 21.1.224\n--fml.mcVersion 1.21.1\n",
 			forge:           "--fml.mcVersion 1.20.1\n",
-		}, ModpackMetadata{"1.21.1", "neoforge", "21.1.224"}},
+		}, ModpackMetadata{"1.21.1", "neoforge", "21.1.224", ConfidenceConfirmed}},
 		{"explicit launch flags take precedence", map[string]string{
 			"run.sh": "java \"@./" + forge + "\" nogui\r\n",
 			forge:    "--fml.forgeVersion=47.4.4 --fml.mcVersion 1.20.2\r\n",
-		}, ModpackMetadata{"1.20.2", "forge", "47.4.4"}},
+		}, ModpackMetadata{"1.20.2", "forge", "47.4.4", ConfidenceConfirmed}},
 		{"Forge server pack before first launch", map[string]string{
 			"run.sh": "java @" + forge + " nogui",
-		}, ModpackMetadata{"1.20.1", "forge", "47.4.0"}},
+		}, ModpackMetadata{"1.20.1", "forge", "47.4.0", ConfidenceConfirmed}},
 		{"NeoForge base release", map[string]string{
 			"run.sh": "java @libraries/net/neoforged/neoforge/21.0.12-beta/unix_args.txt",
-		}, ModpackMetadata{"1.21", "neoforge", "21.0.12-beta"}},
+		}, ModpackMetadata{"1.21", "neoforge", "21.0.12-beta", ConfidenceInferred}},
 		{"explicit loader in generated pack", map[string]string{
 			"run.sh":        "# Supports NeoForge, Forge and Fabric\nsource variables.txt\n",
 			"variables.txt": "MINECRAFT_VERSION=1.20.1\r\nMODLOADER=\"Fabric\"\r\nMODLOADER_VERSION=0.16.14\r\n",
-		}, ModpackMetadata{"1.20.1", "fabric", "0.16.14"}},
+		}, ModpackMetadata{"1.20.1", "fabric", "0.16.14", ConfidenceConfirmed}},
 		{"unreferenced libraries", map[string]string{
 			"run.sh": "java @user_jvm_args.txt # @" + neo + "\n",
 			neo:      "--fml.mcVersion 1.21.1\n",
-		}, ModpackMetadata{Modloader: "neoforge"}},
+		}, ModpackMetadata{Modloader: "neoforge", Confidence: ConfidenceUnknown}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := DetectModpackMetadata(writeServer(t, tc.files), "run.sh", "neoforge")

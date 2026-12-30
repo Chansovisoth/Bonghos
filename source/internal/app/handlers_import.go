@@ -109,8 +109,7 @@ func (s importSettings) apply(dir string) error {
 		{"motd", s.MOTD}, {"server-port", s.Port}, {"max-players", s.MaxPlayers},
 	} {
 		if property.value != "" {
-			value := strings.ReplaceAll(property.value, `\`, `\\`)
-			if err := minecraft.WriteProperty(dir, property.key, value); err != nil {
+			if err := minecraft.WriteProperty(dir, property.key, property.value); err != nil {
 				return err
 			}
 		}
@@ -854,6 +853,8 @@ func (a *App) fillModpackVersions(inst *instance.Instance) {
 	pack := minecraft.DetectModpackMetadata(inst.AbsoluteDir(a.Home), inst.StartupScript, inst.Modloader)
 	if inst.MinecraftVersion == "" {
 		inst.MinecraftVersion = pack.MinecraftVersion
+		inst.VersionConfidence = string(pack.Confidence)
+		inst.VersionSource = "modpack metadata"
 	}
 	if inst.ModloaderVersion == "" {
 		inst.Modloader = pack.Modloader
