@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.3.1-rc.6](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.6)
 
 - Pagination never wraps: at most nine square buttons in one row on PC and mobile, with two ellipses for long lists (for example `‹ 1 … 12 13 … 17 ›`). Tapping an ellipsis opens a go-to-page prompt with a numeric keypad; invalid or out-of-range page numbers are rejected in place.
 - Minecraft secret protection: secret values (RCON/management secrets, Terraria password, Bedrock keys/config secrets) are masked in Configuration for everyone, revealed only by the Owner through an audited action, and refused to non-owner roles in Files, secret-bearing backup downloads, and whole-server downloads. Backups containing secrets are flagged. Console, logs, audit details and portable exports redact secret values; the properties writer never downgrades file permissions.
@@ -8,6 +8,8 @@
 - New Minecraft Java servers are private by default (whitelist and enforce-whitelist on), with a warning when disabling the whitelist. Existing servers are untouched.
 - Configuration is version-aware: the `pvp` property is only offered where it still exists (before 1.21.9; newer versions use the `pvp` gamerule), unknown versions preserve existing values, Bedrock transport shows an explicit unknown state instead of assuming RakNet, and view/simulation distance are clamped to the range Java accepts (3–32).
 - Bedrock config backups include `keys/`, `config/` and development packs. The unused JVM extra-args field was removed.
+- Known limitation: Terraria player appearances stay dormant (initials fallback) until TShock supports Terraria 1.4.6.
+- Back up your Bonghos home and external game folders before upgrading.
 
 ## [0.3.1-rc.5](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.5)
 
