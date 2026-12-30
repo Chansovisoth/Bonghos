@@ -561,7 +561,9 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 	}
 	switch p.ID {
 	case Bedrock:
-		if strings.EqualFold(props["transport"], "nethernet") {
+		transport := strings.ToLower(strings.TrimSpace(props["transport"]))
+		lanVisible := !strings.EqualFold(props["enable-lan-visibility"], "false")
+		if transport == "nethernet" {
 			bind := props["server-ip"]
 			if err := add("tcp", bind, "server-port", 19132); err != nil {
 				return nil, err
@@ -577,15 +579,38 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 				}
 				result = append(result, udp)
 			}
+			// Unset server-udp-ports stays unknown (version-dependent
+			// default); it is not pinned or invented here.
+			if lanVisible {
+				result = append(result, Endpoint{Protocol: "udp", Address: "0.0.0.0", Port: 7551})
+			}
 			return result, nil
 		}
+		if transport == "" {
+			// Unknown transport is not assumed to be RakNet. Reserve
+			// both possible listeners on the game port (NetherNet TCP
+			// signaling + UDP gameplay) plus LAN discovery, so port
+			// conflicts are caught either way without rewriting config.
+			bind := props["server-ip"]
+			if err := add("tcp", bind, "server-port", 19132); err != nil {
+				return nil, err
+			}
+			if err := add("udp", bind, "server-port", 19132); err != nil {
+				return nil, err
+			}
+			if lanVisible {
+				result = append(result, Endpoint{Protocol: "udp", Address: "0.0.0.0", Port: 7551})
+			}
+			return result, nil
+		}
+		// Explicit RakNet.
 		if err = add("udp", "0.0.0.0", "server-port", 19132); err != nil {
 			return nil, err
 		}
 		if err = add("udp", "::", "server-portv6", 19133); err != nil {
 			return nil, err
 		}
-		if !strings.EqualFold(props["enable-lan-visibility"], "false") {
+		if lanVisible {
 			if result[0].Port != 19132 {
 				result = append(result, Endpoint{Protocol: "udp", Address: "0.0.0.0", Port: 19132})
 			}

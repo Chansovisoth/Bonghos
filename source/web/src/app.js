@@ -2195,7 +2195,13 @@ async function demoApi(path, opts = {}) {
       }
       if (serverGameType(instance) === "minecraft-bedrock-vanilla") {
         return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id),
-          bedrock_allowlist: { enabled: true, count: 1, names: ["DemoPlayer"], empty_warning: false } };
+          bedrock_allowlist: { enabled: true, count: 1, names: ["DemoPlayer"], empty_warning: false },
+          bedrock_network: { transport: "", transport_state: "unknown", server_udp_ports: "", udp_state: "unknown",
+            server_public_ip: "", public_ip_state: "unknown", deployment: "unknown", playit_supported: false,
+            playit_note: "Managed Playit tunnels are unsupported for Bedrock (NetherNet needs TCP signaling plus UDP gameplay). Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.",
+            notes: ["transport is not set: the server default for its version applies and Bonghos preserves it as-is. Set transport explicitly (nethernet or raknet) to change it.",
+              "server-udp-ports is not set: unset semantics depend on the Bedrock version, so Bonghos does not pin it unconditionally. Set it only for a fixed port mapping.",
+              "server-public-ip is not set: set it to the advertised address when the server sits behind NAT or port forwarding."] } };
       }
       if (serverGameType(instance) === "hytale") {
         return {
@@ -7242,7 +7248,7 @@ async function pageConfiguration(main) {
   const commonProps = hytale ? [] : terraria ? Object.keys(terra.values) : bedrock ? [
     "server-name", "level-name", "level-seed", "gamemode", "force-gamemode", "difficulty",
     "allow-cheats", "max-players", "allow-list", "online-mode", "default-player-permission-level",
-    "server-port", "server-portv6", "enable-lan-visibility", "transport", "server-udp-ports",
+    "server-port", "server-portv6", "enable-lan-visibility", "transport", "server-udp-ports", "server-public-ip",
     "view-distance", "tick-distance", "player-idle-timeout", "max-threads", "texturepack-required",
   ] : ["motd", "server-port", "max-players", "difficulty", "gamemode", "white-list", "pvp", "view-distance", "simulation-distance", "online-mode"];
   const numericPropertyRules = {
@@ -7261,6 +7267,7 @@ async function pageConfiguration(main) {
     gamemode: [["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"], ...(!bedrock ? [["spectator", "Spectator"]] : [])],
     "default-player-permission-level": [["visitor", "Visitor"], ["member", "Member"], ["operator", "Operator"]],
     "white-list": [["true", "True"], ["false", "False"]],
+    transport: [["", "Unknown (not set — preserved as-is)"], ["nethernet", "nethernet"], ["raknet", "raknet"]],
     pvp: [["true", "True"], ["false", "False"]],
     "online-mode": [["true", "True"], ["false", "False"]],
     ...terra?.options,
@@ -7269,8 +7276,10 @@ async function pageConfiguration(main) {
     propertyOptions[key] = propertyOptions["online-mode"];
   }
   const propInputs = {};
-  const ownerProperties = new Set(["online-mode", "level-name", "default-player-permission-level", "enable-lan-visibility", "transport", "server-udp-ports"]);
-  const propRows = commonProps.filter((k) => k in props && (!ownerProperties.has(k) || S.me?.role === "owner")).map((k) => {
+  const ownerProperties = new Set(["online-mode", "level-name", "default-player-permission-level", "enable-lan-visibility", "transport", "server-udp-ports", "server-public-ip"]);
+  const bedrockEndpointKeys = ["transport", "server-udp-ports", "server-public-ip"];
+  const propRows = commonProps.filter((k) => (k in props || (bedrock && bedrockEndpointKeys.includes(k))) &&
+    (!ownerProperties.has(k) || S.me?.role === "owner" || bedrockEndpointKeys.includes(k))).map((k) => {
     const current = asText(configurationValue(props[k]));
     let v;
     if (propertyOptions[k]) {
@@ -7285,6 +7294,11 @@ async function pageConfiguration(main) {
       });
     } else {
       v = el("input", { value: current, ...(k === "password" ? { type: "password", autocomplete: "new-password" } : {}) });
+    }
+    if (bedrock && bedrockEndpointKeys.includes(k)) {
+      if (k === "server-udp-ports") v.placeholder = "Unknown (not set)";
+      if (k === "server-public-ip") v.placeholder = "Unknown (not set — advertised address behind NAT)";
+      if (S.me?.role !== "owner") { v.disabled = true; v.title = "Owner only"; }
     }
     propInputs[k] = v;
     if (terraria && d.terraria_world_exists && ["autocreate", "difficulty", "worldname", "seed", "worldevil"].includes(k)) {
@@ -7323,12 +7337,13 @@ async function pageConfiguration(main) {
   if (bedrock && d.bedrock_allowlist?.empty_warning && d.bedrock_allowlist.warning) {
     capabilityNotes.push(d.bedrock_allowlist.warning);
   }
-  const transportCap = capabilities.transport;
-  if (bedrock && transportCap?.state === "unknown" && !("transport" in props)) {
-    const unknownTransport = el("select", { disabled: "" },
-      el("option", { value: "" }, "Unknown (not set — preserved as-is)"));
-    propRows.push(el("div", { class: "field-row" }, el("label", {}, "transport", unknownTransport)));
-    if (transportCap.note) capabilityNotes.push(transportCap.note);
+  if (bedrock) {
+    // Endpoint fields are always shown above with an unknown state;
+    // the policy notes explain deployment/version handling and that
+    // managed Playit tunnels are unsupported for Bedrock.
+    for (const note of d.bedrock_network?.notes || []) capabilityNotes.push(note);
+    if (d.bedrock_network?.playit_note) capabilityNotes.push(d.bedrock_network.playit_note);
+    capabilityNotes.push("level-name and level-seed are creation settings: changing level-name points the server at a different world folder, and level-seed only affects newly generated worlds. Back up before changing them.");
   }
   // Secret values arrive masked. The owner can reveal them (audited);
   // other roles only see that a secret is configured.
@@ -11933,6 +11948,8 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   const allowList = el("input", { type: "checkbox", checked: "" });
   const allowListWarning = el("span", { class: "hint hidden", role: "status" },
     "Whitelist off: anyone who can reach this server can join.");
+  const bedrockCreationWarning = el("span", { class: "hint hidden", role: "status" },
+    "Bedrock world name (level-name) and seed are creation settings: choose them before the first start. Changing level-name later points the server at a different world folder, and level-seed only affects newly generated worlds.");
   const license = el("input", { type: "checkbox" });
   const versionRow = el("label", {}, "Minecraft version", version);
   const terrariaChoice = (items) => el("select", {}, items.map(([value, title]) => el("option", { value }, title)));
@@ -11952,7 +11969,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       el("label", {}, "Game port", port), ipv6Row,
       el("label", {}, "Max players", players)),
     el("label", { class: "inline-option check-row" }, allowList, "Require an allowlist (recommended)"),
-    allowListWarning,
+    allowListWarning, bedrockCreationWarning,
     el("label", { class: "inline-option check-row" }, license, el("span", {},
       "I accept the ", el("a", { href: "https://www.minecraft.net/eula", target: "_blank", rel: "noopener noreferrer" }, "Minecraft EULA"),
       " and have read the ", el("a", { href: "https://privacy.microsoft.com/privacystatement", target: "_blank", rel: "noopener noreferrer" }, "Microsoft Privacy Statement"), ".")));
@@ -12073,6 +12090,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     // New Java and Bedrock servers are private by default. The first
     // Bedrock player is added from Players, so the allowlist default
     // does not lock the owner out.
+    bedrockCreationWarning.classList.toggle("hidden", !bedrock);
     allowList.checked = java || bedrock;
     allowListWarning.classList.toggle("hidden", !(java || bedrock) || allowList.checked);
     mode.querySelector('[value="spectator"]').hidden = !java;
@@ -14572,8 +14590,12 @@ function playitSettingsSection(initialConfig) {
   }
 
   function render() {
+    const hasBedrockServer = (config.servers || []).some((server) =>
+      serverGameType(S.servers.find((item) => item.id === server.id) || server) === "minecraft-bedrock-vanilla");
     section.replaceChildren(settingsSectionHeading(
       "playit-settings-title", "Playit.gg", "Public game-server access without router port forwarding."),
+    hasBedrockServer ? el("p", { class: "notice", role: "status" },
+      "Bedrock tunnels are unsupported in managed Playit (NetherNet needs TCP signaling plus UDP gameplay), so Bedrock servers are not offered as tunnel targets. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.") : null,
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "settings-row" },
         el("div", {}, el("h3", {}, "Connection"), el("p", { class: "muted" }, playitState(config))),

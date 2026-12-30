@@ -14,14 +14,14 @@ func TestBedrockLANPortsAndCustomIPv6(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "server.properties")
 	p, _ := Lookup(Bedrock)
-	if err := os.WriteFile(cfg, []byte("server-port=20000\nserver-portv6=20001\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte("transport=raknet\nserver-port=20000\nserver-portv6=20001\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ports, err := p.Endpoints(dir)
 	if err != nil || len(ports) != 4 || ports[2].Port != 19132 || ports[3].Port != 19133 {
 		t.Fatalf("LAN ports: %+v %v", ports, err)
 	}
-	if err := os.WriteFile(cfg, []byte("server-port=20000\nserver-portv6=20001\nenable-lan-visibility=false\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte("transport=raknet\nserver-port=20000\nserver-portv6=20001\nenable-lan-visibility=false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ports, err = p.Endpoints(dir)
@@ -64,9 +64,10 @@ func TestNetherNetDeclaresSeparateTCPAndUDPRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	ports, err := p.Endpoints(dir)
-	if err != nil || len(ports) != 2 ||
+	if err != nil || len(ports) != 3 ||
 		ports[0] != (Endpoint{Protocol: "tcp", Address: "127.0.0.1", Port: 23001}) ||
-		ports[1] != (Endpoint{Protocol: "udp", Address: "127.0.0.1", Port: 24001, EndPort: 24003}) {
+		ports[1] != (Endpoint{Protocol: "udp", Address: "127.0.0.1", Port: 24001, EndPort: 24003}) ||
+		ports[2] != (Endpoint{Protocol: "udp", Address: "0.0.0.0", Port: 7551}) {
 		t.Fatalf("NetherNet endpoints: %+v %v", ports, err)
 	}
 	if _, _, err := netherNetPorts("24001-24003:30001-30005"); err == nil {

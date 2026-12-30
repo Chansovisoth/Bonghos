@@ -508,6 +508,7 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.ID == game.Bedrock {
 		response["bedrock_allowlist"] = minecraft.ReadBedrockAllowlist(dir)
+		response["bedrock_network"] = game.BedrockNetworkPolicy(inst.MinecraftVersion, props)
 	}
 	if p.ID == game.ModdedJava {
 		if major, known := minecraft.RequiredJavaForMinecraft(inst.MinecraftVersion); known {
@@ -719,6 +720,13 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := minecraft.WriteProperty(inst.AbsoluteDir(a.Home), req.Key, req.Value); err != nil {
 			writeErr(w, 400, err)
+			return
+		}
+		if inst.ServerType == game.Bedrock && (req.Key == "level-name" || req.Key == "level-seed") &&
+			current[req.Key] != req.Value {
+			a.auditServer(inst.ID, u.ID, u.Username, "property_updated", inst.Slug, req.Key, remoteIP(r))
+			writeJSON(w, 200, map[string]any{"ok": true, "restart_required": true,
+				"warning": "level-name and level-seed are creation settings: changing level-name points the server at a different world folder, and level-seed only affects newly generated worlds. Back up before changing them."})
 			return
 		}
 		// Disabling the whitelist opens the server to anyone who can

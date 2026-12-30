@@ -2,6 +2,7 @@ package game
 
 import (
 	"errors"
+	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -81,6 +82,8 @@ func ValidateEditorPropertyForVersion(id, key, value string, owner bool, version
 		ok = bed && number(1, 65535)
 	case "transport":
 		ok = bed && owner && (strings.EqualFold(value, "raknet") || strings.EqualFold(value, "nethernet"))
+	case "server-public-ip":
+		ok = bed && owner && (value == "" || net.ParseIP(value) != nil)
 	case "server-udp-ports":
 		_, _, err := netherNetPorts(value)
 		ok = bed && owner && (value == "" || err == nil)

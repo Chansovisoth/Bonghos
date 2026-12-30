@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bedrock networking is deployment- and version-aware: Configuration always shows transport, server-udp-ports and server-public-ip with an explicit unknown state when unset, absent transport is no longer assumed to be RakNet (both possible listeners plus LAN discovery are reserved), UDP ports are not pinned unconditionally, and managed Playit tunnels are labelled unsupported for Bedrock instead of faking an endpoint. level-name/level-seed creation warnings appear at creation and in Configuration.
 - Modded Automatic Java now maps a known Minecraft version to its exact required Java (Forge 1.20.1 launches Java 17 even when Java 25 is also installed) and refuses to guess for unknown versions, prompting for a manual selection in Configuration instead of silently using the newest install. Explicit and imported Java selections are preserved.
 - Bedrock servers are private by default: new servers start with the allowlist on, the first player is added from Players → Manage player (console command while running, `allowlist.json` while stopped), and an enabled-but-empty allowlist warns in Players and Configuration instead of silently locking everyone out. Existing and imported servers keep their current setting; imported empty allowlists warn.
 
