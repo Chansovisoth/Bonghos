@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Bedrock servers are private by default: new servers start with the allowlist on, the first player is added from Players → Manage player (console command while running, `allowlist.json` while stopped), and an enabled-but-empty allowlist warns in Players and Configuration instead of silently locking everyone out. Existing and imported servers keep their current setting; imported empty allowlists warn.
+
 ## [0.3.1-rc.6](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.6)
 
 - Pagination never wraps: at most nine square buttons in one row on PC and mobile, with two ellipses for long lists (for example `‹ 1 … 12 13 … 17 ›`). Tapping an ellipsis opens a go-to-page prompt with a numeric keypad; invalid or out-of-range page numbers are rejected in place.

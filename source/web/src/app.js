@@ -2194,7 +2194,8 @@ async function demoApi(path, opts = {}) {
           world_files: demoProjectFiles(instance.id).filter(({ path }) => path.endsWith(".wld")).map(({ path }) => path) };
       }
       if (serverGameType(instance) === "minecraft-bedrock-vanilla") {
-        return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id) };
+        return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id),
+          bedrock_allowlist: { enabled: true, count: 1, names: ["DemoPlayer"], empty_warning: false } };
       }
       if (serverGameType(instance) === "hytale") {
         return {
@@ -4798,7 +4799,8 @@ async function pagePlayers(main) {
   const server = S.servers.find((entry) => entry.id === serverId);
   const hytale = server && serverGameType(server) === "hytale";
   const terraria = server && serverGameType(server) === "terraria-vanilla";
-  const manageByUsername = server && (hytale || serverGameType(server).startsWith("minecraft-java-")) && can("server.players.manage");
+  const bedrock = server && serverGameType(server) === "minecraft-bedrock-vanilla";
+  const manageByUsername = server && (hytale || bedrock || serverGameType(server).startsWith("minecraft-java-")) && can("server.players.manage");
   let players = [];
   const counts = el("div", { class: "toolbar" });
   const warning = el("p", { class: "muted", role: "status" });
@@ -4824,6 +4826,7 @@ async function pagePlayers(main) {
   };
   if (!DEMO_MODE) setTimeout(refreshWhileVisible, 8000);
   const afterAction = (result) => {
+    if (bedrock) return refresh();
     if (!hytale && !terraria) return draw();
     // A running Hytale server persists commands asynchronously. Only show
     // badges reported by the server, including when profile lookup fails.
@@ -4906,10 +4909,13 @@ async function pagePlayers(main) {
 
 function playerUsernameAction(server, afterAction) {
   const hytale = serverGameType(server) === "hytale";
-  const actions = { ban: "Ban", whitelist_add: "Whitelist", op: "OP" };
-  const icons = { ban: "lock-keyhole-linear", whitelist_add: "shield-check-linear", op: "key-linear" };
+  const bedrock = serverGameType(server) === "minecraft-bedrock-vanilla";
+  const actions = bedrock
+    ? { whitelist_add: "Add to allowlist", whitelist_remove: "Remove from allowlist" }
+    : { ban: "Ban", whitelist_add: "Whitelist", op: "OP" };
+  const icons = { ban: "lock-keyhole-linear", whitelist_add: "shield-check-linear", whitelist_remove: "shield-cross-bold", op: "key-linear" };
   const username = el("input", { type: "text", required: "",
-    pattern: hytale ? "[A-Za-z0-9_]{1,32}|[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}" : "[A-Za-z0-9_]{1,16}",
+    pattern: bedrock ? "[A-Za-z0-9 _\-.#]{1,64}" : hytale ? "[A-Za-z0-9_]{1,32}|[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}" : "[A-Za-z0-9_]{1,16}",
     autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
   const reason = el("input", { type: "text", placeholder: "Optional" });
   const reasonRow = el("div", { class: "field-row hidden" }, el("label", {}, "Ban reason", reason));
@@ -4931,10 +4937,12 @@ function playerUsernameAction(server, afterAction) {
     }, solarIcon(icons[value]), label)));
 
   modal("Manage player", [
-    el("p", { class: "muted" }, `Manage player access for ${server.display_name}. ` + (hytale
+    el("p", { class: "muted" }, `Manage player access for ${server.display_name}. ` + (bedrock
+      ? "Add the first player here so the allowlist does not lock everyone out. Changes made while the server is stopped take effect on its next start."
+      : hytale
       ? "For someone who hasn't joined yet, use their UUID when granting OP or while the server is stopped."
       : "Changes made while the server is stopped take effect on its next start.")),
-    el("div", { class: "field-row" }, el("label", {}, hytale ? "Hytale username or UUID" : "Minecraft username", username)),
+    el("div", { class: "field-row" }, el("label", {}, bedrock ? "Bedrock gamertag" : hytale ? "Hytale username or UUID" : "Minecraft username", username)),
     el("div", { class: "field-row" }, el("span", {}, "Action"), actionButtons),
     reasonRow,
   ], [
@@ -4952,7 +4960,7 @@ function playerUsernameAction(server, afterAction) {
           username: name, action: command, reason: command === "ban" ? reason.value.trim() : "",
         } });
         if (button.isConnected) close();
-        if (hytale) afterAction(result);
+        if (hytale || bedrock) afterAction(result);
         toast(result.saved_for_next_start ? `${actions[command]} saved for ${name}` : `${actions[command]} sent for ${name}`, "ok");
       } catch (error) { toast(error.message, "err"); }
       finally { button.disabled = false; }
@@ -5262,6 +5270,7 @@ function playerFaceImage(username, hytale, fallback, displaySize, className = ""
 
 function playerActions(p, server, hytale, onUpdated) {
   const terraria = p.terraria || (server && serverGameType(server) === "terraria-vanilla");
+  const bedrock = server && serverGameType(server) === "minecraft-bedrock-vanilla";
   if (terraria && !p.online) return null;
   const act = (label, apiAction, needsReason, onSuccess = null, buttonStyle = "danger") => () => {
     const reason = el("input", { placeholder: "Reason (optional)" });
@@ -5273,13 +5282,21 @@ function playerActions(p, server, hytale, onUpdated) {
          try {
            const path = server ? `/servers/${server.id}/players/action` : "/players/action";
            const result = await api(path, { method: "POST", json: { action: apiAction, username: hytale && p.uuid ? p.uuid : p.username, reason: reason.value || "" } });
-           if (hytale || terraria) onUpdated(result);
+           if (hytale || terraria || bedrock) onUpdated(result);
            else if (onSuccess) onSuccess();
            toast(result.saved_for_next_start ? `${label} saved for ${p.username}` : `${label} sent for ${p.username}`, "ok");
          } catch (e) { toast(e.message, "err"); }
        }]]);
   };
-  const actions = terraria ? [
+  const actions = bedrock ? [
+    {
+      slot: "whitelist",
+      label: p.whitelisted ? "Remove from allowlist" : "Add to allowlist",
+      icon: p.whitelisted ? "shield-cross-bold" : "shield-check-linear",
+      run: act(p.whitelisted ? "Remove from allowlist" : "Add to allowlist",
+        p.whitelisted ? "whitelist_remove" : "whitelist_add", false, null, "primary"),
+    },
+  ] : terraria ? [
     { slot: "kick", label: "Kick", icon: "sport-shoe-bold", danger: true, run: act("Kick", "kick", false) },
     { slot: "ban", label: "Ban", icon: "sledgehammer-bold", danger: true, run: act("Ban", "ban", false) },
   ] : [
@@ -5314,7 +5331,7 @@ function playerActions(p, server, hytale, onUpdated) {
       }, p.op ? "danger" : "primary"),
     },
   ];
-  const desktop = el("div", { class: terraria ? "desktop-row-actions" : "desktop-row-actions player-action-grid" },
+  const desktop = el("div", { class: terraria || bedrock ? "desktop-row-actions" : "desktop-row-actions player-action-grid" },
     ...actions.map((action) => action
       ? el("button", { class: `btn ghost player-action-${action.slot}`, onclick: action.run },
         action.slot === "whitelist" ? solarIcon(action.icon) : null, action.label)
@@ -7300,6 +7317,9 @@ async function pageConfiguration(main) {
   const whitelistCap = capabilities.whitelist;
   if (whitelistCap?.state === "unknown" && (propInputs["white-list"] || propInputs["allow-list"]) && whitelistCap.note) {
     capabilityNotes.push(whitelistCap.note);
+  }
+  if (bedrock && d.bedrock_allowlist?.empty_warning && d.bedrock_allowlist.warning) {
+    capabilityNotes.push(d.bedrock_allowlist.warning);
   }
   const transportCap = capabilities.transport;
   if (bedrock && transportCap?.state === "unknown" && !("transport" in props)) {
@@ -12042,16 +12062,17 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     port.value = terraria ? "7777" : bedrock ? "19132" : "25565";
     players.value = terraria ? "8" : bedrock ? "10" : "20";
     ipv6Row.hidden = !bedrock;
-    // New Java servers are private by default; Bedrock allowlist
-    // onboarding is separate, so it stays opt-in there.
-    allowList.checked = java;
-    allowListWarning.classList.toggle("hidden", !java || allowList.checked);
+    // New Java and Bedrock servers are private by default. The first
+    // Bedrock player is added from Players, so the allowlist default
+    // does not lock the owner out.
+    allowList.checked = java || bedrock;
+    allowListWarning.classList.toggle("hidden", !(java || bedrock) || allowList.checked);
     mode.querySelector('[value="spectator"]').hidden = !java;
     if (!java && mode.value === "spectator") mode.value = "survival";
     method.dispatchEvent(new Event("change"));
   };
   allowList.addEventListener("change", () => {
-    allowListWarning.classList.toggle("hidden", game.value !== javaID || allowList.checked);
+    allowListWarning.classList.toggle("hidden", ![javaID, bedrockID].includes(game.value) || allowList.checked);
   });
   game.addEventListener("change", syncGame);
   method.addEventListener("change", () => {

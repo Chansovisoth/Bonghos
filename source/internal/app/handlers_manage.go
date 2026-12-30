@@ -506,6 +506,9 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		"game": p.Name, "configuration_path": configurationPath, "configuration_files": configurationFiles,
 		"list_command": p.List, "save_command": p.Save,
 	}
+	if p.ID == game.Bedrock {
+		response["bedrock_allowlist"] = minecraft.ReadBedrockAllowlist(dir)
+	}
 	if p.ID == game.Hytale {
 		response["discovery_configured"] = discovery
 		response["mods_path"] = filepath.ToSlash(filepath.Join(filepath.Dir(configurationPath), "mods"))
@@ -1386,6 +1389,15 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	}
 	hytale := inst.ServerType == game.Hytale
 	terraria := inst.ServerType == game.Terraria
+	bedrock := inst.ServerType == game.Bedrock
+	var bedrockAllowlist minecraft.BedrockAllowlistState
+	bedrockNames := map[string]bool{}
+	if bedrock {
+		bedrockAllowlist = minecraft.ReadBedrockAllowlist(inst.AbsoluteDir(a.Home))
+		for _, name := range bedrockAllowlist.Names {
+			bedrockNames[strings.ToLower(name)] = true
+		}
+	}
 	var access map[string]game.HytaleAccess
 	var accessErr error
 	var appearances map[string]storedTerrariaAppearance
@@ -1463,6 +1475,10 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 			p.HytaleAccess = access[p.UUID]
 			delete(access, p.UUID)
 		}
+		if bedrock && bedrockNames[strings.ToLower(p.Username)] {
+			p.Whitelisted = true
+			delete(bedrockNames, strings.ToLower(p.Username))
+		}
 		if hytale || p.Terraria {
 			if started, err := time.Parse(time.RFC3339, p.SessionStart); err == nil && p.Online {
 				p.ObservedPlaytime += max(0, int64(time.Since(started).Seconds()))
@@ -1484,6 +1500,20 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(unseen)
 	for _, id := range unseen {
 		out = append(out, player{Username: id, UUID: id, Hytale: true, HytaleAccess: access[id]})
+	}
+	// Bedrock allowlist entries added before the first join stay listed
+	// so they can be removed from the panel.
+	if bedrock {
+		var unseenBedrock []string
+		for _, name := range bedrockAllowlist.Names {
+			if bedrockNames[strings.ToLower(name)] {
+				unseenBedrock = append(unseenBedrock, name)
+			}
+		}
+		slices.Sort(unseenBedrock)
+		for _, name := range unseenBedrock {
+			out = append(out, player{Username: name, HytaleAccess: game.HytaleAccess{Whitelisted: true}})
+		}
 	}
 	// The plugin can report a player Bonghos never saw join (panel was down,
 	// or the file came with an imported server). List them offline with
@@ -1513,6 +1543,12 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	if accessErr != nil {
 		result["access_warning"] = accessErr.Error()
 	}
+	if bedrock {
+		result["bedrock_allowlist"] = bedrockAllowlist
+		if bedrockAllowlist.EmptyWarning {
+			result["access_warning"] = bedrockAllowlist.Warning
+		}
+	}
 	if appearanceErr != nil {
 		result["appearance_warning"] = appearanceErr.Error()
 	}
@@ -1528,7 +1564,7 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
 	p, _ := runner.profile()
-	if !p.MinecraftJava && p.ID != game.Hytale && p.ID != game.Terraria {
+	if !p.MinecraftJava && p.ID != game.Hytale && p.ID != game.Terraria && p.ID != game.Bedrock {
 		writeErr(w, 409, errors.New("use the game console for player actions on this server"))
 		return
 	}
@@ -1558,7 +1594,8 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 
 	var cmd string
 	state, _ := runner.State()
-	savedOffline := !runtimeOnline(state) && (req.Action == "ban" || req.Action == "whitelist_add" || req.Action == "op")
+	savedOffline := !runtimeOnline(state) && (req.Action == "ban" || req.Action == "whitelist_add" || req.Action == "op" ||
+		(p.ID == game.Bedrock && req.Action == "whitelist_remove"))
 	if p.ID == game.Terraria {
 		if req.Action != "kick" && req.Action != "ban" || extra != "" {
 			writeErr(w, 400, errors.New("Terraria supports kick and ban for connected players"))
@@ -1570,6 +1607,10 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cmd = req.Action + " " + target
+	} else if p.ID == game.Bedrock {
+		// Minimal Bedrock onboarding: allowlist add/remove only, via the
+		// BDS console while running and allowlist.json while stopped.
+		cmd, err = minecraft.BedrockAllowlistCommand(req.Action, target)
 	} else if p.ID == game.Hytale {
 		if runtimeOnline(state) && state != "running" {
 			writeErr(w, 409, errors.New("wait for the Hytale server to finish starting or stopping"))
@@ -1627,6 +1668,9 @@ func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instan
 	}
 	if inst.ServerType == game.Hytale {
 		return game.SaveHytaleAccess(inst.AbsoluteDir(a.Home), action, username, reason)
+	}
+	if inst.ServerType == game.Bedrock {
+		return minecraft.SaveBedrockAllowlist(inst.AbsoluteDir(a.Home), action, username)
 	}
 	return minecraft.SaveOfflinePlayerAction(ctx, inst.AbsoluteDir(a.Home), action, username, reason)
 }

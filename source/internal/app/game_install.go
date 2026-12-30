@@ -287,9 +287,10 @@ type officialSetup struct {
 	Port        int    `json:"port"`
 	IPv6Port    int    `json:"ipv6_port"`
 	MaxPlayers  int    `json:"max_players"`
-	// AllowList is tri-state: nil means "not chosen". New Java servers
-	// default to whitelist-on (private); Bedrock stays opt-in until the
-	// allowlist onboarding lands (Phase 0a-ii).
+	// AllowList is tri-state: nil means "not chosen". New Java and
+	// Bedrock servers default to whitelist/allowlist-on (private); the
+	// first Bedrock player is added from Players, so nobody is locked
+	// out by the default.
 	AllowList   *bool  `json:"allow_list"`
 	AcceptEULA  bool   `json:"accept_eula"`
 	ArchivePath string `json:"archive_path"`
@@ -300,12 +301,12 @@ func (setup officialSetup) terrariaSettings() map[string]string {
 }
 
 // allowList resolves the creation default: explicit choice wins, new
-// Java servers are private by default, Bedrock is unchanged for now.
+// Java and Bedrock servers are private by default.
 func (setup officialSetup) allowList() bool {
 	if setup.AllowList != nil {
 		return *setup.AllowList
 	}
-	return setup.ServerType == game.VanillaJava
+	return setup.ServerType == game.VanillaJava || setup.ServerType == game.Bedrock
 }
 
 func (setup *officialSetup) defaults() error {
