@@ -916,7 +916,7 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 		checkRoot = root
 	}
 	if restore == nil {
-		if _, err := profile.Launch(checkRoot, updated.StartupScript, updated.JavaSelection, updated.JVMXms, updated.JVMXmx); err != nil {
+		if _, err := profile.LaunchForVersion(checkRoot, updated.StartupScript, updated.JavaSelection, updated.JVMXms, updated.JVMXmx, updated.MinecraftVersion); err != nil {
 			return err
 		}
 		if _, err := profile.Endpoints(checkRoot); err != nil {

@@ -509,6 +509,19 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	if p.ID == game.Bedrock {
 		response["bedrock_allowlist"] = minecraft.ReadBedrockAllowlist(dir)
 	}
+	if p.ID == game.ModdedJava {
+		if major, known := minecraft.RequiredJavaForMinecraft(inst.MinecraftVersion); known {
+			response["java_requirement"] = map[string]any{
+				"state": "supported", "major": major, "minecraft_version": inst.MinecraftVersion,
+				"note": fmt.Sprintf("Automatic uses Java %d for Minecraft %s. An explicit selection below is preserved.", major, inst.MinecraftVersion),
+			}
+		} else {
+			response["java_requirement"] = map[string]any{
+				"state": "unknown", "minecraft_version": inst.MinecraftVersion,
+				"note": "Minecraft version unknown: Automatic will not guess a Java version. Select a Java installation manually below.",
+			}
+		}
+	}
 	if p.ID == game.Hytale {
 		response["discovery_configured"] = discovery
 		response["mods_path"] = filepath.ToSlash(filepath.Join(filepath.Dir(configurationPath), "mods"))

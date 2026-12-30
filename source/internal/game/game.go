@@ -378,6 +378,16 @@ func hytaleEarlyPlugins(runtimeDir string) bool {
 }
 
 func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
+	return p.LaunchForVersion(dir, script, java, min, max, "")
+}
+
+// LaunchForVersion additionally knows the detected/confirmed Minecraft
+// version. For modded servers on Automatic Java, a known version maps
+// to its exact required Java major (Forge 1.20.1 -> Java 17 even when
+// Java 25 is also installed); an unknown version prompts for a manual
+// selection instead of guessing the newest install. An explicit or
+// imported Java selection is always preserved as-is.
+func (p Profile) LaunchForVersion(dir, script, java, min, max, minecraftVersion string) (Launch, error) {
 	if err := checkPlatformFiles(p.ID, dir, runtime.GOOS); err != nil {
 		return Launch{}, err
 	}
@@ -392,7 +402,9 @@ func (p Profile) Launch(dir, script, java, min, max string) (Launch, error) {
 	javaPath := ""
 	if p.Java {
 		var err error
-		if p.ID == Hytale && (java == "" || java == "auto") {
+		if p.ID == ModdedJava && (java == "" || java == "auto") {
+			javaPath, err = minecraft.ResolveJavaForMinecraft(minecraftVersion)
+		} else if p.ID == Hytale && (java == "" || java == "auto") {
 			// Current builds need Java 25; Update 9 needs Java 27. Detect
 			// the requirement from the installed jar instead of pinning a
 			// version that a future build will outgrow.

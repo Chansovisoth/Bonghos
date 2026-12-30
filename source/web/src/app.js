@@ -2211,7 +2211,9 @@ async function demoApi(path, opts = {}) {
         scripts: [{ path: "run.sh", modloader: "forge", score: 98 }],
         java: [{ path: "/usr/lib/jvm/java-21-openjdk/bin/java", version: "21" }],
         properties: { motd: (SCREENSHOT_MODE ? "Welcome to Bio Survival" : "A precise Bonghos local demo"), "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true", "rcon.password": "••••••••" },
-        secret_keys: ["rcon.password"], minecraft_version: "1.21.8",
+        secret_keys: ["rcon.password"], minecraft_version: "1.20.1",
+        java_requirement: { state: "supported", major: 17, minecraft_version: "1.20.1",
+          note: "Automatic uses Java 17 for Minecraft 1.20.1. An explicit selection below is preserved." },
         capabilities: { pvp_property: { state: "supported" }, whitelist: { state: "supported" }, transport: { state: "unsupported" } },
       };
     }
@@ -7748,7 +7750,12 @@ async function pageConfiguration(main) {
     return el("option", { value: script.path }, `${script.path} (${loader}${score})`);
   });
   if (!scriptOptions.some((option) => option.value === startupScript)) scriptOptions.unshift(scriptSel.options[0]);
-  const javaOptions = [el("option", { value: "auto" }, hytale ? "Automatic (Java 25 or newer)" : "Automatic"),
+  const javaRequirement = d.java_requirement;
+  const autoLabel = hytale ? "Automatic (Java 25 or newer)"
+    : javaRequirement?.state === "supported" ? `Automatic (Java ${javaRequirement.major} for Minecraft ${javaRequirement.minecraft_version})`
+    : javaRequirement?.state === "unknown" ? "Automatic (version unknown — select Java manually)"
+    : "Automatic";
+  const javaOptions = [el("option", { value: "auto" }, autoLabel),
     ...(java || []).filter((install) => configurationValue(install?.path) && (!hytale || Number(install.version) >= 25))
       .map((install) => {
         const version = configurationValue(install.version);
@@ -7762,6 +7769,7 @@ async function pageConfiguration(main) {
   scriptSel.disabled = !availableScripts.length;
   javaSel.disabled = false;
   if (hytale && javaOptions.length === 1) discoveryStatus.textContent = "Install Java 25 or newer on the host before starting the server.";
+  else if (javaRequirement?.note) discoveryStatus.textContent = javaRequirement.note;
   else discoveryStatus.remove();
 }
 

@@ -180,7 +180,7 @@ func (r *Runner) validateStartable(ctx context.Context, inst *instance.Instance,
 	if err != nil {
 		return err
 	}
-	if _, err := profile.Launch(dir, inst.StartupScript, inst.JavaSelection, inst.JVMXms, inst.JVMXmx); err != nil {
+	if _, err := profile.LaunchForVersion(dir, inst.StartupScript, inst.JavaSelection, inst.JVMXms, inst.JVMXmx, inst.MinecraftVersion); err != nil {
 		return err
 	}
 	if err := profile.CheckPrerequisites(); err != nil {

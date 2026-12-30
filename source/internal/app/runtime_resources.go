@@ -374,7 +374,7 @@ func PrepareSupervisorLaunch(ctx context.Context, home string, db *sql.DB, origi
 	if profile.MinecraftJava && !a.eulaAccepted(inst) {
 		return game.Launch{}, nil, errors.New("the Minecraft EULA has not been accepted (eula.txt must contain eula=true)")
 	}
-	launch, err := profile.Launch(inst.AbsoluteDir(home), inst.StartupScript, inst.JavaSelection, inst.JVMXms, inst.JVMXmx)
+	launch, err := profile.LaunchForVersion(inst.AbsoluteDir(home), inst.StartupScript, inst.JavaSelection, inst.JVMXms, inst.JVMXmx, inst.MinecraftVersion)
 	if err != nil {
 		return game.Launch{}, nil, err
 	}
