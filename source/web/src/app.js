@@ -299,22 +299,61 @@ function recordMatchesSearch(record, query, ...formattedValues) {
 }
 
 // Numbered pagination shared by every paged list: previous arrow, page
-// numbers with an ellipsis for skipped ranges, next arrow. Every item —
-// arrows, numbers, and the ellipsis — is a button; the ellipsis is disabled.
-// `page` is 0-based. Returns the buttons to place inside a .pagination-row.
+// numbers with ellipses for skipped ranges, next arrow. At most 9 buttons
+// total (arrows included) and never wrapping, so mobile shows e.g.
+// [<][1][...][12][13][...][17][>]. The ellipsis is a button: it opens a
+// go-to-page prompt. `page` is 0-based.
+function paginationItems(page, pages) {
+  if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1);
+  const current = page + 1;
+  if (current <= 4) return [1, 2, 3, 4, "…", pages];
+  if (current >= pages - 3) return [1, "…", pages - 3, pages - 2, pages - 1, pages];
+  return [1, "…", current - 1, current, "…", pages];
+}
+
+function paginationGoToPage(pages, onPage) {
+  const error = el("p", { class: "form-error pagination-goto-error", role: "alert", hidden: "" });
+  const input = el("input", {
+    class: "pagination-goto-input", type: "number", inputmode: "numeric",
+    min: "1", max: String(pages), step: "1", placeholder: `1–${pages}`,
+    "aria-label": `Page number, 1 to ${pages}`, autocomplete: "off",
+  });
+  const submit = (close) => {
+    const raw = input.value.trim();
+    const target = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isInteger(target) || target < 1 || target > pages) {
+      error.textContent = `Enter a whole page number between 1 and ${pages}.`;
+      error.hidden = false;
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+      input.select();
+      return;
+    }
+    close();
+    onPage(target - 1);
+  };
+  input.addEventListener("input", () => {
+    error.hidden = true;
+    input.removeAttribute("aria-invalid");
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      submit(closeDialog);
+    }
+  });
+  const closeDialog = modal("Go to page", [
+    el("p", { class: "muted" }, `Enter a page number between 1 and ${pages}.`),
+    input,
+    error,
+  ], [
+    ["Cancel", "ghost", (close) => close()],
+    ["Go", "primary", (close) => submit(close)],
+  ], null, "pagination-goto-modal");
+}
+
 function paginationButtons(page, pages, onPage) {
-  const items = [];
-  if (pages <= 7) {
-    for (let n = 1; n <= pages; n++) items.push(n);
-  } else {
-    const current = page + 1;
-    const windowPages = current <= 3 ? [1, 2, 3]
-      : current >= pages - 2 ? [pages - 2, pages - 1, pages]
-      : [current - 1, current, current + 1];
-    if (windowPages[0] > 1) items.push(1, "…");
-    items.push(...windowPages);
-    if (windowPages.at(-1) < pages) items.push("…", pages);
-  }
+  const items = paginationItems(page, pages);
   const button = (content, label, target, extra = {}) => el("button", {
     class: "btn ghost pagination-button", type: "button",
     "aria-label": label, title: label,
@@ -327,7 +366,8 @@ function paginationButtons(page, pages, onPage) {
     ...items.map((item) => item === "…"
       ? el("button", {
           class: "btn ghost pagination-button pagination-ellipsis", type: "button",
-          disabled: "", "aria-hidden": "true", tabindex: "-1",
+          "aria-label": "Go to page", title: "Go to page",
+          onclick: () => paginationGoToPage(pages, onPage),
         }, "…")
       : button(String(item), `Page ${item}`, item - 1, item - 1 === page
           ? { class: "btn primary pagination-button is-current", "aria-current": "page" }

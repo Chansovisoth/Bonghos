@@ -237,6 +237,9 @@ jobs:
       - name: Test local notification development relay
         run: node scripts/dev-web.test.js
 
+      - name: Test pagination
+        run: node scripts/pagination.test.js
+
       - name: Repository URL is consistent
         run: |
           for f in README.md Tutorial.txt setup.sh; do

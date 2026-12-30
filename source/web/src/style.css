@@ -2122,12 +2122,15 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   .performance-memory-card .performance-chart-empty{ min-height: 240px}
 }
 
-.pagination-row{display:flex;align-items:center;gap:var(--space-2);justify-content:center;flex-wrap:wrap;padding:var(--space-3) 0}
+.pagination-row{display:flex;align-items:center;gap:var(--space-2);justify-content:center;flex-wrap:nowrap;padding:var(--space-3) 0}
 /* Pagination buttons are single-icon squares: arrows, numbers and the
    ellipsis all 38x38 on desktop, 44x44 on touch (invariant below). */
 .pagination-button{width:38px;min-width:38px;max-width:38px;height:38px;min-height:38px;max-height:38px;flex:0 0 38px;aspect-ratio:1;padding:0;font-variant-numeric:tabular-nums}
 .pagination-button .icon{width:16px;height:16px}
-.pagination-ellipsis:disabled{opacity:1;color:var(--muted);cursor:default}
+.pagination-ellipsis{color:var(--muted);cursor:pointer}
+.pagination-ellipsis:hover{color:var(--text)}
+.pagination-goto-input{width:100%}
+.pagination-goto-error{margin:var(--space-2) 0 0}
 
 /* UI overhaul (audit 28/12/2026): restrained shadcn-style polish on top of
    the existing Bonghos branding — soft radius, subtle card shadow, calmer
@@ -2773,3 +2776,22 @@ textarea{ min-height: 140px}
 .secret-reveal-row{display:flex;gap:var(--space-2);align-items:stretch}
 .secret-reveal-row input{flex:1;min-width:0}
 .secret-reveal-row .btn{flex:none}
+
+
+/* Pagination never wraps: at most 9 square buttons share one row and
+   shrink together on narrow screens instead of wrapping or squeezing
+   one axis. Caps keep the desktop/comfortable (38px) and compact (32px)
+   sizes; below that every button is the same square. Last so it wins
+   over the touch/UI-size square invariants above. */
+:root[data-ui-size] .pagination-row .pagination-button{
+  flex:0 1 38px !important; width:38px !important; min-width:0 !important;
+  max-width:38px !important; height:auto !important; min-height:0 !important;
+  max-height:38px !important; aspect-ratio:1; padding:0 !important;
+}
+:root[data-ui-size="compact"] .pagination-row .pagination-button{
+  flex-basis:32px !important; width:32px !important;
+  max-width:32px !important; max-height:32px !important;
+}
+@media (max-width: 600px){
+  .pagination-row{ gap:4px }
+}

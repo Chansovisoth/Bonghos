@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pagination never wraps: at most nine square buttons in one row on PC and mobile, with two ellipses for long lists (for example `‹ 1 … 12 13 … 17 ›`). Tapping an ellipsis opens a go-to-page prompt with a numeric keypad; invalid or out-of-range page numbers are rejected in place.
 - Minecraft secret protection: secret values (RCON/management secrets, Terraria password, Bedrock keys/config secrets) are masked in Configuration for everyone, revealed only by the Owner through an audited action, and refused to non-owner roles in Files, secret-bearing backup downloads, and whole-server downloads. Backups containing secrets are flagged. Console, logs, audit details and portable exports redact secret values; the properties writer never downgrades file permissions.
 - Minecraft world scope: world backup, reset, download and replacement-restore now cover the full resolved scope — the level-name world, exact Paper Nether/End siblings and bukkit.yml custom worlds — so old dimensions no longer resurrect after a reset or restore. `session.lock` is never archived. Restore names its mode: Replacement (default, removes files absent from the backup) or Merge (keeps them). The emergency pre-restore backup is verified and protected.
 - New Minecraft Java servers are private by default (whitelist and enforce-whitelist on), with a warning when disabling the whitelist. Existing servers are untouched.
