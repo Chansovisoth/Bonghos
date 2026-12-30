@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## [0.3.1-rc.5](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.5)
 
 - Terraria: special seeds (including Skyblock) fold into the formatted seed bitmask so they no longer override the chosen world evil, and lock once the world exists. Advanced settings gain process priority (default 1) and server language. Configuration notes cover 1.4.6 crossplay and the TShock 1.4.6 gap.
 - Hytale: automatic backups run every 30 minutes into the private backup directory, the AOT cache is used when present, early plugins are accepted when installed, and the required Java version is detected from the installed build (Java 25 today, 27 for Update 9). Maximum view radius defaults to the recommended 12 with a warning above it, and per-world PvP/fall damage/NPC settings are editable in Configuration.
 - Overview's server menu gains a Schedule shortcut to that server's Schedules page.
+- UI fixes: labelled menu buttons (including Backup) keep their natural width on mobile instead of collapsing to a single-icon square, heading back buttons are square at the same height as neighbouring controls, Role Permissions modal contents are rounded, and server card menu buttons match the height of the controls beside them. The panel no longer serves a stale cached UI after an update.
+- Docs: the guide and its screenshots now match the current panel, with full-page PC screenshots, natural server names, and real player faces.
+- Known limitation: Terraria player appearances stay dormant (initials fallback) until TShock supports Terraria 1.4.6.
+- Back up your Bonghos home and external game folders before upgrading.
 
 ## [0.3.1-rc.4](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.4)
 

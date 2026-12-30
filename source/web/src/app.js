@@ -1999,7 +1999,7 @@ async function demoApi(path, opts = {}) {
     case "/bots/options": return { servers: demoRouteServerOptions() };
     case "/playit": return demoPlayitConfig();
     case "/health": return {ok:true};
-    case "/version": return SCREENSHOT_MODE ? { version: "0.3.1-rc.4" } : { version: "0.3.1-rc.4-demo" };
+    case "/version": return SCREENSHOT_MODE ? { version: "0.3.1-rc.5" } : { version: "0.3.1-rc.5-demo" };
     case "/servers": return { servers: DEMO_SERVERS.filter((s) => !s.server_directory_id || DEMO_DIRECTORIES.some((dir) => dir.id === s.server_directory_id && dir.linked)), directories: DEMO_DIRECTORIES.filter((dir) => dir.linked || (!dir.dismissed && Date.parse(dir.unlinked_at) + 86400000 > Date.now())), active_id: 1,
       states: Object.fromEntries(DEMO_SERVERS.map(({ id }) => [id, { server_id: id, state: demoServerState[id] || "stopped",
         ...(id === 5 ? { hytale_update: demoHytaleUpdate } : {}),
@@ -2008,7 +2008,7 @@ async function demoApi(path, opts = {}) {
     case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
     case "/overview": return {
       state: demoServerState[demoOverviewServerId] || "stopped",
-      version: (SCREENSHOT_MODE ? "0.3.1-rc.4" : "0.3.1-rc.4-demo"),
+      version: (SCREENSHOT_MODE ? "0.3.1-rc.5" : "0.3.1-rc.5-demo"),
       instance: [...DEMO_SERVERS, ...DEMO_RECENT_SERVERS].find((server) => server.id === demoOverviewServerId) || DEMO_SERVERS[0],
       motd: (SCREENSHOT_MODE ? "Welcome to Bio Survival" : "A precise Bonghos local demo"),
       playit_address: DEMO_PLAYIT.enabled ? demoPlayitConfig().connections.find((row) => row.server_id === demoOverviewServerId)?.public_address : "",
@@ -2033,10 +2033,10 @@ async function demoApi(path, opts = {}) {
       disk_total: 512 * 1024 * 1024 * 1024, disk_free: 186 * 1024 * 1024 * 1024,
       load1: 0.82, systemd: true, service_bonghos_name: "bonghos.service", service_bonghos_state: "active",
       running_servers: Object.values(demoServerState).filter((state) => state === "running").length,
-      version: (SCREENSHOT_MODE ? "0.3.1-rc.4" : "0.3.1-rc.4-demo"),
+      version: (SCREENSHOT_MODE ? "0.3.1-rc.5" : "0.3.1-rc.5-demo"),
       note: "Demo data only. Local listening does not prove public accessibility.",
     };
-    case "/system/update": return { current: "0.3.1-rc.4", channel: "prerelease" };
+    case "/system/update": return { current: "0.3.1-rc.5", channel: "prerelease" };
     case "/events": return { events: [
       { occurred_at: new Date(Date.now() - 9 * 60000).toISOString(), severity: "info", message: "Server reached ready state" },
       { occurred_at: new Date(Date.now() - 22 * 60000).toISOString(), severity: "warning", message: "Backup verification took longer than usual" },
