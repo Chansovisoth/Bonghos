@@ -110,8 +110,13 @@ func TestPhase1BedrockPermissionActionAPI(t *testing.T) {
 		map[string]any{"username": "Nobody", "action": "permission_set", "permission": "member"}, nil); n == 200 {
 		t.Error("permission for unknown gamertag without XUID accepted")
 	}
+	// Removing the last operator needs explicit lockout confirmation.
 	if n, b := owner.do("POST", prefix+"/players/action",
-		map[string]any{"username": "123456789", "action": "permission_remove"}, nil); n != 200 {
+		map[string]any{"username": "123456789", "action": "permission_remove"}, nil); n != 409 {
+		t.Errorf("last operator removal without confirmation: %d %s", n, b)
+	}
+	if n, b := owner.do("POST", prefix+"/players/action",
+		map[string]any{"username": "123456789", "action": "permission_remove", "confirm_lockout": true}, nil); n != 200 {
 		t.Fatalf("permission_remove: %d %s", n, b)
 	}
 }

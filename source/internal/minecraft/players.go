@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -251,18 +252,36 @@ func WritePropertyFile(serverDir, filename, key, value string) error {
 	return writePropertyFile(serverDir, filename, EditionJava, key, value)
 }
 
+// WritePropertiesEdition updates several keys in one atomic write, so
+// a preset never lands half-applied. Keys are applied in sorted order
+// for a deterministic file.
+func WritePropertiesEdition(serverDir string, edition Edition, values map[string]string) error {
+	return writePropertiesFile(serverDir, "server.properties", edition, values)
+}
+
 func writePropertyFile(serverDir, filename string, edition Edition, key, value string) error {
-	if !propertyName.MatchString(key) || !utf8.ValidString(value) || strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) && r != 9 }) >= 0 || strings.ContainsAny(value, "\u2028\u2029") {
-		return errors.New("expected a property name and a single-line value")
+	return writePropertiesFile(serverDir, filename, edition, map[string]string{key: value})
+}
+
+func writePropertiesFile(serverDir, filename string, edition Edition, values map[string]string) error {
+	keys := make([]string, 0, len(values))
+	for key, value := range values {
+		if !propertyName.MatchString(key) || !utf8.ValidString(value) || strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) && r != 9 }) >= 0 || strings.ContainsAny(value, "\u2028\u2029") {
+			return errors.New("expected a property name and a single-line value")
+		}
+		keys = append(keys, key)
 	}
+	sort.Strings(keys)
 	path := filepath.Join(serverDir, filename)
 	data, err := security.ReadRegular(serverDir, filename, 2<<20)
 	if err != nil {
 		return err
 	}
 	file := ParseProperties(data, edition)
-	if err := file.Set(key, value); err != nil {
-		return err
+	for _, key := range keys {
+		if err := file.Set(key, values[key]); err != nil {
+			return err
+		}
 	}
 	tmp, err := os.CreateTemp(serverDir, ".bonghos-props-*")
 	if err != nil {

@@ -973,6 +973,22 @@ const demoBedrockProperties = {
   "disable-persona": "false", "emit-server-telemetry": "false",
 };
 const demoBedrockSettings = new Map();
+const demoBedrockPacks = {
+  level_name: "Bedrock level", world_exists: true, system_count: 57, warnings: [],
+  packs: [
+    { kind: "behavior", name: "Cool Behaviour", description: "Does things", uuid: "bbbbbbbb-0000-0000-0000-000000000001", version: "1.2.3", path: "behavior_packs/cool_behaviour", source: "server", active: true, active_order: 1 },
+    { kind: "resource", name: "Cool Textures", uuid: "cccccccc-0000-0000-0000-000000000001", version: "1.0.0", path: "resource_packs/cool_textures", source: "server", active: false },
+    { kind: "resource", name: "Dev Textures", uuid: "dddddddd-0000-0000-0000-000000000001", version: "2.0.0", path: "development_resource_packs/dev_textures", source: "development", active: false },
+  ],
+};
+const demoBedrockScalePresets = [
+  { id: "small", label: "Small group", description: "Up to 10 players on a modest host. Shortest view distance, cheapest compression.",
+    properties: { "view-distance": "10", "tick-distance": "4", "max-players": "10", "compression-threshold": "256", "compression-algorithm": "snappy" } },
+  { id: "friends", label: "Friends", description: "Up to 20 players. Balanced view distance for a typical home server.",
+    properties: { "view-distance": "12", "tick-distance": "4", "max-players": "20", "compression-threshold": "128", "compression-algorithm": "zlib" } },
+  { id: "large", label: "Large group", description: "Up to 50 players on a strong host. Wider view and simulation radius; watch CPU.",
+    properties: { "view-distance": "16", "tick-distance": "6", "max-players": "50", "compression-threshold": "1", "compression-algorithm": "zlib" } },
+];
 const demoHytaleFileContents = new Map();
 const demoTerrariaSettings = new Map();
 
@@ -1681,6 +1697,22 @@ async function demoApi(path, opts = {}) {
     return developmentBotApi(path, opts);
   }
   if (method !== "GET") {
+    if (method === "POST" && clean === "/configuration/bedrock-packs") {
+      const pack = demoBedrockPacks.packs.find((entry) => entry.path === opts.json.path);
+      if (!pack) throw new Error("pack not found; refresh Configuration and try again");
+      if (opts.json.action === "activate" || opts.json.action === "deactivate") {
+        pack.active = opts.json.action === "activate";
+        pack.active_order = pack.active ? demoBedrockPacks.packs.filter((e) => e.kind === pack.kind && e.active).length : 0;
+      }
+      return { ok: true, restart_required: true, bedrock_packs: demoBedrockPacks };
+    }
+    if (method === "POST" && clean === "/configuration/bedrock-scale") {
+      const preset = demoBedrockScalePresets.find((entry) => entry.id === opts.json.preset);
+      if (!preset) throw new Error("unknown scale preset");
+      const serverId = Number(query.get("server_id")) || demoOverviewServerId;
+      Object.assign(demoBedrockConfig(serverId), preset.properties);
+      return { ok: true, restart_required: true, preset: preset.id, properties: preset.properties };
+    }
     if (method === "POST" && clean === "/configuration/property") {
       const serverId = Number(query.get("server_id")) || demoOverviewServerId;
       const server = DEMO_SERVERS.find((entry) => entry.id === serverId);
@@ -2277,6 +2309,10 @@ async function demoApi(path, opts = {}) {
           bedrock_allowlist: { enabled: true, count: 1, names: ["DemoPlayer"], empty_warning: false,
             entries: [{ name: "DemoPlayer", xuid: "123456789", ignores_player_limit: false }] },
           bedrock_permissions: [{ xuid: "123456789", permission: "member" }],
+          bedrock_packs: demoBedrockPacks,
+          bedrock_scale_presets: demoBedrockScalePresets,
+          bedrock_scale_current: demoBedrockScalePresets.find((preset) =>
+            Object.entries(preset.properties).every(([k, v]) => demoBedrockConfig(instance.id)[k] === v))?.id || "",
           bedrock_network: { transport: "", transport_state: "unknown", server_udp_ports: "", udp_state: "unknown",
             server_public_ip: "", public_ip_state: "unknown", deployment: "unknown", playit_supported: false,
             playit_note: "Managed Playit tunnels are unsupported for Bedrock: playit's NetherNet tunnel is experimental and Bedrock Dedicated Server cannot attach to it directly (playit requires a WaterdogPE proxy in front of BDS), so Bonghos does not fake a TCP+UDP endpoint. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.",
@@ -4947,8 +4983,23 @@ async function pagePlayers(main) {
       const result = await api(`/servers/${server.id}/players/action`, { method: "POST", json });
       toast(result.saved_for_next_start ? label + " saved for next start" : label + " applied", "ok");
       await refresh();
-    } catch (error) { toast(error.message, "err"); }
+    } catch (error) {
+      // Lockout guard: removing the last allowlist entry or demoting
+      // the last operator needs an explicit confirmation, never a
+      // silent apply.
+      if (!json.confirm_lockout && /last (player|operator)/.test(error.message || "")) {
+        confirmModal("Confirm lockout", error.message, "Do it anyway",
+          () => bedrockAction({ ...json, confirm_lockout: true }, label));
+        await refresh();
+        return;
+      }
+      toast(error.message, "err");
+      await refresh();
+    }
   };
+  let bedrockAddName = "";
+  let bedrockPermName = "";
+  let bedrockPermLevel = "member";
   const drawBedrockAccess = (data) => {
     if (!bedrockAccess) return;
     const allowlist = data.bedrock_allowlist || {};
@@ -4957,6 +5008,27 @@ async function pagePlayers(main) {
     const canManage = can("server.players.manage");
     const nameForXuid = (xuid) => entries.find((e) => e.xuid === xuid)?.name ||
       players.find((pl) => pl.xuid === xuid)?.username || xuid;
+    const allowToggle = el("input", { type: "checkbox", "aria-label": "Require allowlist" });
+    allowToggle.checked = !!allowlist.enabled;
+    allowToggle.disabled = !canManage || !can("server.configuration.manage");
+    allowToggle.addEventListener("change", async () => {
+      try {
+        const result = await api(`/configuration/property?server_id=${encodeURIComponent(server.id)}`,
+          { method: "POST", json: { key: "allow-list", value: String(allowToggle.checked) } });
+        toast(result.warning || (allowToggle.checked
+          ? "Allowlist on. Restart the server to apply."
+          : "Allowlist off. Restart the server to apply."), result.warning ? "err" : "ok");
+      } catch (error) { toast(error.message, "err"); }
+      await refresh();
+    });
+    const addName = el("input", { type: "text", placeholder: "Gamertag", "aria-label": "Gamertag to add to allowlist", value: bedrockAddName });
+    addName.addEventListener("input", () => { bedrockAddName = addName.value; });
+    const addButton = el("button", { class: "btn", type: "button", onclick: () => {
+      const name = addName.value.trim();
+      if (!name) { toast("Enter a gamertag first.", "err"); return; }
+      bedrockAddName = "";
+      bedrockAction({ username: name, action: "whitelist_add" }, `Add ${name} to allowlist`);
+    } }, "Add player");
     const allowRows = entries.length ? entries.map((entry) => {
       const ignores = el("input", { type: "checkbox", "aria-label": `Ignore player limit for ${entry.name}` });
       ignores.checked = !!entry.ignores_player_limit;
@@ -4968,12 +5040,25 @@ async function pagePlayers(main) {
         el("span", {}, el("strong", {}, entry.name),
           entry.xuid ? el("span", { class: "hint mono" }, " XUID " + entry.xuid) : null),
         el("label", { class: "check-row" }, "Ignores player limit", ignores),
-        canManage ? el("button", { class: "btn ghost small", type: "button",
+        canManage ? el("button", { class: "btn ghost", type: "button",
           onclick: () => bedrockAction({ username: entry.name, action: "whitelist_remove" },
             `Remove ${entry.name} from allowlist`) }, "Remove") : null);
     }) : [el("p", { class: "muted" }, allowlist.enabled
-      ? "Allowlist is on but empty: nobody can join yet. Add the first player with Manage player."
+      ? "Allowlist is on but empty: nobody can join yet. Add the first player below."
       : "Allowlist is empty.")];
+    const permName = el("input", { type: "text", placeholder: "Gamertag or XUID", "aria-label": "Gamertag or XUID for permission", value: bedrockPermName });
+    permName.addEventListener("input", () => { bedrockPermName = permName.value; });
+    const permLevel = el("select", { "aria-label": "Permission level to set" },
+      ...["visitor", "member", "operator"].map((v) =>
+        el("option", { value: v, selected: v === bedrockPermLevel ? "" : null }, capitalizeFirst(v))));
+    permLevel.addEventListener("change", () => { bedrockPermLevel = permLevel.value; });
+    const permButton = el("button", { class: "btn", type: "button", onclick: () => {
+      const name = permName.value.trim();
+      if (!name) { toast("Enter a gamertag or XUID first.", "err"); return; }
+      bedrockPermName = "";
+      bedrockAction({ username: name, action: "permission_set", permission: permLevel.value },
+        `Permission for ${name}`);
+    } }, "Set permission");
     const permRows = permissions.length ? permissions.map((perm) => {
       const level = el("select", { "aria-label": `Permission for ${nameForXuid(perm.xuid)}` },
         ...["visitor", "member", "operator"].map((v) =>
@@ -4986,7 +5071,7 @@ async function pagePlayers(main) {
         el("span", {}, el("strong", {}, nameForXuid(perm.xuid)),
           el("span", { class: "hint mono" }, " XUID " + perm.xuid)),
         level,
-        canManage ? el("button", { class: "btn ghost small", type: "button",
+        canManage ? el("button", { class: "btn ghost", type: "button",
           onclick: () => bedrockAction({ username: perm.xuid, action: "permission_remove" },
             `Remove permission for ${nameForXuid(perm.xuid)}`) }, "Remove") : null);
     }) : [el("p", { class: "muted" }, "No per-player permissions set; the default player permission level applies.")];
@@ -4994,13 +5079,17 @@ async function pagePlayers(main) {
       el("section", { class: "flow-section config-group" },
         el("h3", {}, "Bedrock allowlist"),
         el("p", { class: "muted" }, allowlist.enabled
-          ? "Allowlist is on. Changes apply immediately while running, or on next start while stopped."
-          : "Allowlist is off; anyone who can reach the server can join."),
-        el("div", { class: "server-properties-fields" }, allowRows)),
+          ? "Allowlist is on. Changes apply immediately while running, or on next start while stopped. Removing the last player asks first so nobody is locked out by accident."
+          : "Allowlist is off; anyone who can reach the server can join. Add players first, then turn it on."),
+        el("div", { class: "field-row bedrock-access-row" },
+          el("label", { class: "check-row" }, "Require allowlist (restart to apply)", allowToggle)),
+        el("div", { class: "server-properties-fields" }, allowRows),
+        canManage ? el("div", { class: "field-row bedrock-add-row" }, addName, addButton) : null),
       el("section", { class: "flow-section config-group" },
         el("h3", {}, "Bedrock permissions"),
-        el("p", { class: "muted" }, "Per-player permission levels (permissions.json, keyed by XUID). Set one from Manage player by gamertag or XUID."),
-        el("div", { class: "server-properties-fields" }, permRows)));
+        el("p", { class: "muted" }, "Per-player permission levels (permissions.json, keyed by XUID). Set one by gamertag or XUID; demoting the last operator asks first."),
+        el("div", { class: "server-properties-fields" }, permRows),
+        canManage ? el("div", { class: "field-row bedrock-add-row" }, permName, permLevel, permButton) : null));
   };
   const update = (data) => {
     players = data.players || [];
@@ -7990,6 +8079,108 @@ async function pageConfiguration(main) {
         apply));
   })() : null;
 
+  const bedrockPacksCard = bedrock && d.bedrock_packs ? (() => {
+    let packsState = d.bedrock_packs;
+    const card = el("div", { class: "card server-properties-card bedrock-packs-card" });
+    const packAction = async (pack, action, label) => {
+      try {
+        const result = await api(configPath("/bedrock-packs"), { method: "POST", json: { path: pack.path, action } });
+        if (result.bedrock_packs) packsState = result.bedrock_packs;
+        toast(label + " Restart the server to apply.", "ok");
+      } catch (error) { toast(error.message, "err"); }
+      draw();
+    };
+    const draw = () => {
+      const packs = packsState.packs || [];
+      const section = (kind, title) => {
+        const rows = packs.filter((pack) => pack.kind === kind).map((pack) => {
+          const toggle = el("input", { type: "checkbox", "aria-label": `Activate ${pack.name}` });
+          toggle.checked = !!pack.active;
+          toggle.disabled = !!pack.error;
+          toggle.addEventListener("change", () => packAction(pack,
+            toggle.checked ? "activate" : "deactivate",
+            `${pack.name} ${toggle.checked ? "activated" : "deactivated"}.`));
+          const move = (direction, label, icon) => el("button", {
+            class: "btn ghost icon-button", type: "button", "aria-label": label, title: label,
+            disabled: pack.active ? null : "",
+            onclick: () => packAction(pack, direction, `${pack.name} moved.`),
+          }, solarIcon(icon));
+          const notes = [
+            pack.version ? "v" + pack.version : "",
+            pack.source === "development" ? "development" : pack.source === "world" ? "world only" : "",
+            pack.active ? "active #" + (pack.active_order || "") : "inactive",
+          ].filter(Boolean).join(" · ");
+          return el("div", { class: "field-row bedrock-access-row bedrock-pack-row" },
+            el("span", {}, el("strong", {}, pack.name),
+              el("span", { class: "hint" }, " " + notes),
+              pack.description ? el("span", { class: "hint" }, " — " + pack.description) : null,
+              pack.error ? el("span", { class: "hint error" }, " " + pack.error) : null,
+              pack.warning ? el("span", { class: "hint error" }, " " + pack.warning) : null,
+              pack.missing_dependencies?.length
+                ? el("span", { class: "hint error" }, " Missing dependencies: " + pack.missing_dependencies.join(", ")) : null),
+            el("span", { class: "bedrock-pack-controls" },
+              move("move_up", `Move ${pack.name} earlier in stack`, "alt-arrow-up-bold"),
+              move("move_down", `Move ${pack.name} later in stack`, "alt-arrow-down-bold"),
+              el("label", { class: "check-row" }, "Active", toggle)));
+        });
+        return el("section", { class: "flow-section config-group" },
+          el("h3", {}, title),
+          rows.length ? el("div", { class: "server-properties-fields" }, rows)
+            : el("p", { class: "muted" }, `No custom ${kind} packs found. Unpack a pack folder (with manifest.json) into ${kind}_packs/ or development_${kind}_packs/ in Files, then activate it here — copying alone does nothing.`));
+      };
+      card.replaceChildren(
+        section("behavior", "Behavior packs"),
+        section("resource", "Resource packs"),
+        el("section", { class: "flow-section config-group" },
+          el("p", { class: "muted" },
+            `Activation edits worlds/${packsState.level_name || "Bedrock level"}/world_behavior_packs.json and world_resource_packs.json and takes effect on restart. ` +
+            `${packsState.system_count || 0} pack(s) shipped with Bedrock Dedicated Server (vanilla/chemistry/experimental layers) are managed by the server and not listed. ` +
+            "Resource packs are downloaded by joining clients; set texturepack-required above to force them."),
+          (packsState.warnings || []).map((warning) => el("p", { class: "notice", role: "status" }, warning))));
+    };
+    draw();
+    return card;
+  })() : null;
+
+  const bedrockScaleCard = bedrock && Array.isArray(d.bedrock_scale_presets) ? (() => {
+    let current = d.bedrock_scale_current || "";
+    const card = el("div", { class: "card server-properties-card bedrock-scale-card" });
+    const draw = () => {
+      const rows = d.bedrock_scale_presets.map((preset) => {
+        const summary = Object.entries(preset.properties)
+          .map(([key, value]) => `${key}=${value}`).join(", ");
+        const apply = el("button", { class: "btn", type: "button",
+          disabled: current === preset.id ? "" : "",
+          onclick: () => confirmModal(`Apply ${preset.label} preset`,
+            `${preset.description} This sets ${summary} in server.properties. Nothing else changes; restart to apply. Lowering max-players does not kick anyone, and players who ignore the player limit still bypass it.`,
+            "Apply preset", async () => {
+              try {
+                await api(configPath("/bedrock-scale"), { method: "POST", json: { preset: preset.id } });
+                current = preset.id;
+                for (const [key, value] of Object.entries(preset.properties)) {
+                  if (propInputs[key]) propInputs[key].value = value;
+                  props[key] = value;
+                }
+                toast(`${preset.label} preset applied. Restart the server to apply.`, "ok");
+              } catch (error) { toast(error.message, "err"); }
+              draw();
+            }, false) },
+          current === preset.id ? "Current" : "Apply");
+        return el("div", { class: "field-row bedrock-access-row" },
+          el("span", {}, el("strong", {}, preset.label),
+            el("span", { class: "hint" }, " — " + preset.description),
+            el("span", { class: "hint mono" }, " " + summary)),
+          apply);
+      });
+      card.replaceChildren(el("section", { class: "flow-section config-group" },
+        el("h3", {}, "Scale preset"),
+        el("p", { class: "muted" }, "View distance is the biggest Bedrock performance lever (the shipped default 32 loads thousands of chunks per player). A preset sets view/tick distance, max players and compression together; max-threads is left alone because its automatic setting is version-dependent."),
+        el("div", { class: "server-properties-fields" }, rows)));
+    };
+    draw();
+    return card;
+  })() : null;
+
   const notice = eulaNotice(d.eula, inst.id);
   main.append(
     pageHeader("Configuration", projectContextSubtitle("Editing", inst, inst.id === S.activeId, false), [headerDiscard, headerSave], managedPageBackButton(), "mobile-header-action-row"),
@@ -8012,6 +8203,8 @@ async function pageConfiguration(main) {
     el("h2", {}, "Server settings"),
     serverPropertiesCard,
     ...(gamerulesCard ? [el("h2", {}, "Game rules"), gamerulesCard] : []),
+    ...(bedrockScaleCard ? [el("h2", {}, "Scale"), bedrockScaleCard] : []),
+    ...(bedrockPacksCard ? [el("h2", {}, "Packs"), bedrockPacksCard] : []),
     el("h2", {}, "Automation"),
     automationCard,
     bottomActions);
@@ -8249,14 +8442,16 @@ async function pageBackups(main) {
       onclick: () => {
         closeActionMenus();
         trigger.focus({ preventScroll: true });
-        if (!java && game !== "hytale" && serverIsOnline(server)) {
+        if (!java && game !== "hytale" && game !== "minecraft-bedrock-vanilla" && serverIsOnline(server)) {
           toast("Stop the server before creating a backup.", "err");
           return;
         }
         confirmArchive({
           title: label, previewPath: `/servers/${server.id}/backups/preview?type=${type}`,
           label: "Create", icon: "archive-linear",
-          message: java ? "Online backups briefly pause world saving."
+          message: java && serverIsOnline(server) ? "Online backups briefly pause world saving."
+            : game === "minecraft-bedrock-vanilla" && serverIsOnline(server) && type !== "configuration"
+              ? "Bedrock hot backup: Bonghos runs save hold, copies exactly the files save query lists (truncated to the listed lengths), then always resumes saving — players stay connected. If anything fails, saving is resumed and no partial backup is kept."
             : game === "hytale" && serverIsOnline(server) && type !== "configuration" ? "Hytale will save all worlds and take a snapshot while players stay connected." : "",
           run: () => createBackup(server, type, label),
         });
@@ -8366,8 +8561,11 @@ async function pageBackups(main) {
   }, solarIcon("question-circle-filled")), "Backup tips");
   const progressHost = el("div", { id: "backup-progress", "aria-label": "Backups in progress" });
   main.append(
-    pageHeader("Backups", scopedServer && !serverGameType(scopedServer).startsWith("minecraft-java-")
-      ? "Stop the server before creating a backup." : "Create and manage server backups.", [
+    pageHeader("Backups", scopedServer && serverGameType(scopedServer) === "terraria-vanilla"
+      ? "Stop the server before creating a backup."
+      : scopedServer && serverGameType(scopedServer) === "minecraft-bedrock-vanilla"
+        ? "Create and manage server backups. Bedrock world backups can run hot while players stay connected."
+        : "Create and manage server backups.", [
       el("div", { class: "page-search-filter-controls" }, search, filter, tipsButton),
     ], scopedServer ? el("button", {
       class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",

@@ -100,10 +100,35 @@ func ReadBedrockAllowlist(dir string) BedrockAllowlistState {
 	return state
 }
 
+// ErrBedrockLockout marks a change that would lock everyone (or the
+// last operator) out. The panel asks for explicit confirmation and
+// retries with confirm=true; it is never applied silently.
+var ErrBedrockLockout = errors.New("bedrock lockout guard")
+
+// BedrockAllowlistLockout reports whether removing name would empty
+// an enabled allowlist. Used for the running-server console path too.
+func BedrockAllowlistLockout(dir, name string) bool {
+	state := ReadBedrockAllowlist(dir)
+	if !state.Enabled || state.Count != 1 {
+		return false
+	}
+	return strings.EqualFold(state.Names[0], strings.TrimSpace(name))
+}
+
 // SaveBedrockAllowlist edits allowlist.json while the server is stopped,
 // preserving unrelated entries and fields. A malformed file is refused
 // rather than replaced.
 func SaveBedrockAllowlist(dir, action, name string) error {
+	return SaveBedrockAllowlistConfirmed(dir, action, name, false)
+}
+
+// SaveBedrockAllowlistConfirmed is SaveBedrockAllowlist with the
+// lockout guard: removing the last entry of an enabled allowlist
+// needs confirm=true (the owner is never locked out by accident).
+func SaveBedrockAllowlistConfirmed(dir, action, name string, confirm bool) error {
+	if action == "whitelist_remove" && !confirm && BedrockAllowlistLockout(dir, name) {
+		return fmt.Errorf("%w: %s is the last player on the enabled allowlist; removing them locks everyone out. Add another player first, turn the allowlist off, or confirm the lockout", ErrBedrockLockout, strings.TrimSpace(name))
+	}
 	name = strings.TrimSpace(name)
 	if !validBedrockGamertag(name) {
 		return errors.New("enter a valid Bedrock gamertag")

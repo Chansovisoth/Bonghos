@@ -519,6 +519,9 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		response["bedrock_allowlist"] = minecraft.ReadBedrockAllowlist(dir)
 		response["bedrock_permissions"] = minecraft.ReadBedrockPermissions(dir)
 		response["bedrock_network"] = game.BedrockNetworkPolicy(inst.MinecraftVersion, props)
+		response["bedrock_packs"] = minecraft.ReadBedrockPacks(dir)
+		response["bedrock_scale_presets"] = minecraft.BedrockScalePresets()
+		response["bedrock_scale_current"] = minecraft.CurrentBedrockScalePreset(dir)
 	}
 	if p.ID == game.PaperJava {
 		if lock, ok := readPaperLock(dir); ok {
@@ -748,6 +751,30 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 			u.Role == authorization.RoleOwner, inst.MinecraftVersion, current); err != nil {
 			writeErr(w, 400, err)
 			return
+		}
+		if inst.ServerType == game.Bedrock {
+			// Owner-lockout guards: BDS refuses to start with an
+			// allowlist but no online authentication, and enabling
+			// an empty allowlist locks every player out.
+			allowList := current["allow-list"]
+			onlineMode := current["online-mode"]
+			if req.Key == "allow-list" {
+				allowList = req.Value
+			}
+			if req.Key == "online-mode" {
+				onlineMode = req.Value
+			}
+			if allowList == "true" && onlineMode == "false" &&
+				(req.Key == "allow-list" || req.Key == "online-mode") &&
+				current[req.Key] != req.Value {
+				writeErr(w, 409, errors.New("Bedrock Dedicated Server refuses to start with allow-list=true and online-mode=false. Turn the allowlist off first, or keep online-mode on"))
+				return
+			}
+			if req.Key == "allow-list" && req.Value == "true" && current["allow-list"] != "true" &&
+				minecraft.ReadBedrockAllowlist(inst.AbsoluteDir(a.Home)).Count == 0 {
+				writeErr(w, 409, errors.New("the allowlist is empty: enabling it now would lock everyone out. Add the first player in Players first, then enable it"))
+				return
+			}
 		}
 		if err := minecraft.WritePropertyEdition(inst.AbsoluteDir(a.Home), profile.Edition(), req.Key, req.Value); err != nil {
 			writeErr(w, 400, err)
@@ -1007,6 +1034,20 @@ func (a *App) runBackupLockedWithProgress(ctx context.Context, inst *instance.In
 				return nil, err
 			}
 			defer resume()
+		} else if p.ID == game.Bedrock {
+			// Save-hold hot backup: world/full snapshot the world
+			// through save hold/query with truncated copies and
+			// always resume; config scope has no world files and
+			// can be read live.
+			if t != backup.TypeConfig {
+				updateProgress("save_hold", 0, 0)
+				snapshot, cleanup, err := a.bedrockHotSnapshot(ctx, runner, inst)
+				if err != nil {
+					return nil, err
+				}
+				defer cleanup()
+				manager.BedrockSnapshot = snapshot
+			}
 		} else {
 			return nil, errors.New("stop this game server before making a consistent backup")
 		}
@@ -1065,7 +1106,7 @@ func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, errHytaleBackupSupervisor)
 			return
 		}
-		if profile, err := game.Lookup(inst.ServerType); err != nil || (!profile.MinecraftJava && profile.ID != game.Hytale) {
+		if profile, err := game.Lookup(inst.ServerType); err != nil || (!profile.MinecraftJava && profile.ID != game.Hytale && profile.ID != game.Bedrock) {
 			writeErr(w, 409, errors.New("stop this game server before making a consistent backup"))
 			return
 		}
@@ -1656,6 +1697,9 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		// ignoresPlayerLimit flag for whitelist_ignores.
 		Permission         string `json:"permission"`
 		IgnoresPlayerLimit *bool  `json:"ignores_player_limit"`
+		// ConfirmLockout explicitly accepts removing the last
+		// allowlist entry or demoting the last operator.
+		ConfirmLockout bool `json:"confirm_lockout"`
 	}
 	if err := readJSON(r, &req, 1<<14); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
@@ -1694,6 +1738,11 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		// while running), keyed by XUID resolved from the gamertag.
 		switch req.Action {
 		case "whitelist_add", "whitelist_remove":
+			if req.Action == "whitelist_remove" && !req.ConfirmLockout &&
+				minecraft.BedrockAllowlistLockout(inst.AbsoluteDir(a.Home), target) {
+				err = fmt.Errorf("%w: %s is the last player on the enabled allowlist; removing them locks everyone out. Add another player first, turn the allowlist off, or confirm the lockout", minecraft.ErrBedrockLockout, target)
+				break
+			}
 			cmd, err = minecraft.BedrockAllowlistCommand(req.Action, target)
 		case "whitelist_ignores":
 			if req.IgnoresPlayerLimit == nil {
@@ -1742,12 +1791,16 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		cmd, err = minecraft.PlayerCommand(req.Action, target, extra)
 	}
 	if err != nil {
-		writeErr(w, 400, err)
+		status := 400
+		if errors.Is(err, minecraft.ErrBedrockLockout) {
+			status = http.StatusConflict
+		}
+		writeErr(w, status, err)
 		return
 	}
 	if bedrockFileAction && !savedOffline {
 		// Running: write permissions.json, then ask BDS to reload it.
-		if err := a.saveBedrockPlayerFile(r.Context(), inst, req.Action, target, req.Permission, req.IgnoresPlayerLimit); err != nil {
+		if err := a.saveBedrockPlayerFile(r.Context(), inst, req.Action, target, req.Permission, req.IgnoresPlayerLimit, req.ConfirmLockout); err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
@@ -1756,7 +1809,7 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if savedOffline {
-		if err := a.saveOfflinePlayerAction(r.Context(), inst, req.Action, target, extra, req.Permission, req.IgnoresPlayerLimit); err != nil {
+		if err := a.saveOfflinePlayerAction(r.Context(), inst, req.Action, target, extra, req.Permission, req.IgnoresPlayerLimit, req.ConfirmLockout); err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
@@ -1794,7 +1847,7 @@ func (a *App) resolveBedrockXUID(inst *instance.Instance, target string) (string
 
 // saveBedrockPlayerFile edits allowlist.json/permissions.json under the
 // per-server lock.
-func (a *App) saveBedrockPlayerFile(ctx context.Context, inst *instance.Instance, action, target, permission string, ignores *bool) error {
+func (a *App) saveBedrockPlayerFile(ctx context.Context, inst *instance.Instance, action, target, permission string, ignores *bool, confirmLockout bool) error {
 	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
 		return err
@@ -1806,20 +1859,20 @@ func (a *App) saveBedrockPlayerFile(ctx context.Context, inst *instance.Instance
 	dir := inst.AbsoluteDir(a.Home)
 	switch action {
 	case "permission_set":
-		return minecraft.SaveBedrockPermission(dir, target, permission)
+		return minecraft.SaveBedrockPermissionConfirmed(dir, target, permission, confirmLockout)
 	case "permission_remove":
-		return minecraft.SaveBedrockPermission(dir, target, "")
+		return minecraft.SaveBedrockPermissionConfirmed(dir, target, "", confirmLockout)
 	case "whitelist_ignores":
 		if ignores == nil {
 			return errors.New("choose whether the player ignores the player limit")
 		}
 		return minecraft.SetBedrockAllowlistIgnoresLimit(dir, target, *ignores)
 	default:
-		return minecraft.SaveBedrockAllowlist(dir, action, target)
+		return minecraft.SaveBedrockAllowlistConfirmed(dir, action, target, confirmLockout)
 	}
 }
 
-func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instance, action, username, reason, permission string, ignores *bool) error {
+func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instance, action, username, reason, permission string, ignores *bool, confirmLockout bool) error {
 	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
 		return err
@@ -1840,16 +1893,16 @@ func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instan
 		dir := inst.AbsoluteDir(a.Home)
 		switch action {
 		case "permission_set":
-			return minecraft.SaveBedrockPermission(dir, username, permission)
+			return minecraft.SaveBedrockPermissionConfirmed(dir, username, permission, confirmLockout)
 		case "permission_remove":
-			return minecraft.SaveBedrockPermission(dir, username, "")
+			return minecraft.SaveBedrockPermissionConfirmed(dir, username, "", confirmLockout)
 		case "whitelist_ignores":
 			if ignores == nil {
 				return errors.New("choose whether the player ignores the player limit")
 			}
 			return minecraft.SetBedrockAllowlistIgnoresLimit(dir, username, *ignores)
 		default:
-			return minecraft.SaveBedrockAllowlist(dir, action, username)
+			return minecraft.SaveBedrockAllowlistConfirmed(dir, action, username, confirmLockout)
 		}
 	}
 	return minecraft.SaveOfflinePlayerAction(ctx, inst.AbsoluteDir(a.Home), action, username, reason)

@@ -49,7 +49,11 @@ func TestBedrockAllowlistOfflineSaveAndState(t *testing.T) {
 	if !strings.Contains(string(data), `"name": "Alex Smith"`) || !strings.Contains(string(data), `"ignoresPlayerLimit": false`) {
 		t.Fatalf("allowlist.json: %s", data)
 	}
-	if err := SaveBedrockAllowlist(dir, "whitelist_remove", "ALEX SMITH"); err != nil {
+	// Last entry of an enabled allowlist: removal needs confirmation.
+	if err := SaveBedrockAllowlist(dir, "whitelist_remove", "ALEX SMITH"); err == nil {
+		t.Error("last allowlist removal without confirmation accepted")
+	}
+	if err := SaveBedrockAllowlistConfirmed(dir, "whitelist_remove", "ALEX SMITH", true); err != nil {
 		t.Fatal(err)
 	}
 	if state = ReadBedrockAllowlist(dir); state.Count != 0 || !state.EmptyWarning {

@@ -90,11 +90,44 @@ func ReadBedrockPermissions(dir string) []BedrockPermission {
 	return out
 }
 
+// BedrockPermissionLockout reports whether setting xuid to level
+// would leave the server with no operator: the target is the only
+// operator and the default player permission is not operator.
+func BedrockPermissionLockout(dir, xuid, level string) bool {
+	if level == "operator" {
+		return false
+	}
+	props, _ := ReadPropertiesEdition(dir, EditionBedrock)
+	if strings.EqualFold(strings.TrimSpace(props["default-player-permission-level"]), "operator") {
+		return false
+	}
+	operators := 0
+	targetIsOperator := false
+	for _, perm := range ReadBedrockPermissions(dir) {
+		if perm.Permission == "operator" {
+			operators++
+			if perm.XUID == strings.TrimSpace(xuid) {
+				targetIsOperator = true
+			}
+		}
+	}
+	return targetIsOperator && operators == 1
+}
+
 // SaveBedrockPermission sets (level visitor/member/operator) or removes
 // (level "") one XUID in permissions.json, preserving unrelated entries
 // and fields. While the server runs the caller sends "permission
 // reload" afterwards; while stopped it applies on next start.
 func SaveBedrockPermission(dir, xuid, level string) error {
+	return SaveBedrockPermissionConfirmed(dir, xuid, level, false)
+}
+
+// SaveBedrockPermissionConfirmed adds the last-operator guard:
+// demoting or removing the only operator needs confirm=true.
+func SaveBedrockPermissionConfirmed(dir, xuid, level string, confirm bool) error {
+	if !confirm && BedrockPermissionLockout(dir, xuid, level) {
+		return fmt.Errorf("%w: that is the last operator; demoting or removing them leaves nobody able to run operator commands in game. Promote another player first, set the default player permission to operator, or confirm the lockout", ErrBedrockLockout)
+	}
 	xuid = strings.TrimSpace(xuid)
 	if !ValidBedrockXUID(xuid) {
 		return errors.New("enter a valid Bedrock XUID (digits only)")

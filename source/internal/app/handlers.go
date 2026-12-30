@@ -216,6 +216,8 @@ func (a *App) routes() http.Handler {
 	a.serverRoute(mux, "GET", "/api/configuration/gamerules", "configuration/gamerules", authorization.PermConfigManage, a.handleGameRulesGet)
 	a.serverRoute(mux, "POST", "/api/configuration/gamerules", "configuration/gamerules", authorization.PermConfigManage, a.handleGameRuleDesired)
 	a.serverRoute(mux, "POST", "/api/configuration/gamerules/apply", "configuration/gamerules/apply", authorization.PermConfigManage, a.handleGameRuleApply)
+	a.serverRoute(mux, "POST", "/api/configuration/bedrock-packs", "configuration/bedrock-packs", authorization.PermConfigManage, a.handleBedrockPacks)
+	a.serverRoute(mux, "POST", "/api/configuration/bedrock-scale", "configuration/bedrock-scale", authorization.PermConfigManage, a.handleBedrockScale)
 	mux.HandleFunc("GET /api/java", a.requirePerm(authorization.PermConfigManage, a.handleJavaList))
 
 	// --- backups ------------------------------------------------------------

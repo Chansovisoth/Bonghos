@@ -500,6 +500,12 @@ func (r *Runner) request(kind, cmd, match string, timeout time.Duration) error {
 	return err
 }
 
+// requestMessage is request for kinds that return console lines
+// (Bedrock save hold/query/resume capture).
+func (r *Runner) requestMessage(kind, cmd, match string, timeout time.Duration) (*console.Message, error) {
+	return console.Request(r.app.Home, r.id, kind, cmd, match, timeout)
+}
+
 // attachConsole maintains a persistent console client that fans supervisor
 // output into the websocket hub and log parser.
 func (r *Runner) attachConsole() {

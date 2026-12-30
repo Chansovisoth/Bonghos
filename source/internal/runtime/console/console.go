@@ -489,6 +489,13 @@ func (s *Server) request(conn net.Conn) {
 		} else {
 			err = s.waitCommand(m.Command, m.Match)
 		}
+	case "command_wait":
+		// Plain substring confirmation for games whose console lines
+		// are not Java-formatted (Bedrock save hold/resume). The
+		// command is still a fixed Bonghos verb, never user input.
+		result.Line, err = s.waitPlain(m.Command, m.Match)
+	case "bedrock_save_query":
+		result.Lines, err = s.bedrockSaveQuery()
 	case "internal_command":
 		err = s.Sup.SendInternalCommand(m.Command)
 	case "player_list":
@@ -545,6 +552,74 @@ func (s *Server) waitCommand(command, match string) error {
 			}
 			if minecraft.JavaServerMessage(line) == match {
 				return nil
+			}
+		}
+	}
+}
+
+// waitPlain sends a fixed command and waits for a console line
+// containing match (Bedrock lines carry a timestamp prefix, so exact
+// Java-style matching cannot work).
+func (s *Server) waitPlain(command, match string) (string, error) {
+	if match == "" {
+		return "", errors.New("command_wait requires a match")
+	}
+	_, lines, cancel := s.Sup.Subscribe()
+	defer cancel()
+	if err := s.Sup.SendCommand(command); err != nil {
+		return "", err
+	}
+	timer := time.NewTimer(45 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+			return "", fmt.Errorf("game did not confirm %q", command)
+		case line, ok := <-lines:
+			if !ok {
+				return "", errors.New("server console disconnected")
+			}
+			if strings.Contains(line, match) {
+				return line, nil
+			}
+		}
+	}
+}
+
+// bedrockSaveQuery sends `save query` and captures the answer: either
+// "A previous save has not been completed." or the ready line plus the
+// following file-list line. Subscribing before sending means a stale
+// answer from an earlier backup can never be mistaken for this one.
+func (s *Server) bedrockSaveQuery() ([]string, error) {
+	_, lines, cancel := s.Sup.Subscribe()
+	defer cancel()
+	if err := s.Sup.SendCommand("save query"); err != nil {
+		return nil, err
+	}
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	var captured []string
+	ready := false
+	for {
+		select {
+		case <-timer.C:
+			return nil, errors.New("Bedrock did not answer save query")
+		case line, ok := <-lines:
+			if !ok {
+				return nil, errors.New("server console disconnected")
+			}
+			if ready {
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				return append(captured, line), nil
+			}
+			if strings.Contains(line, "A previous save has not been completed.") {
+				return []string{line}, nil
+			}
+			if strings.Contains(line, "Data saved. Files are now ready to be copied.") {
+				captured = append(captured, line)
+				ready = true
 			}
 		}
 	}

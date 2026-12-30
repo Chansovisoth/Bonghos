@@ -2800,3 +2800,8 @@ textarea{ min-height: 140px}
 .bedrock-access-row{justify-content:space-between;gap:var(--space-3);flex-wrap:wrap}
 .bedrock-access-row select{width:auto;min-width:140px}
 .bedrock-access-row .check-row{gap:var(--space-2)}
+.bedrock-add-row{display:flex;gap:var(--space-3);flex-wrap:wrap;align-items:center}
+.bedrock-add-row input[type="text"]{flex:1;min-width:160px}
+.bedrock-add-row select{width:auto;min-width:140px}
+.bedrock-pack-controls{display:inline-flex;gap:var(--space-2);align-items:center;flex-wrap:wrap}
+.bedrock-pack-row .hint.error{color:var(--danger)}

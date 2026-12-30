@@ -74,6 +74,10 @@ type Manager struct {
 	MaxBytes, MaxFiles int64
 	// HytaleSnapshot replaces the live universe for one online backup.
 	HytaleSnapshot string
+	// BedrockSnapshot is a save-hold snapshot root (containing
+	// worlds/<level>/ truncated copies) that replaces the live
+	// worlds/ tree for one online Bedrock world/full backup.
+	BedrockSnapshot string
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
@@ -340,6 +344,17 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 	}
 	var entries []files.ArchiveEntry
 	world := ""
+	snapshot := m.HytaleSnapshot
+	if m.BedrockSnapshot != "" {
+		if p.ID != game.Bedrock || mode != "online" || (t != TypeFull && t != TypeWorld) {
+			return nil, errors.New("invalid Bedrock snapshot scope: save-hold snapshots are for online world or full backups")
+		}
+		if info, err := os.Stat(filepath.Join(m.BedrockSnapshot, "worlds")); err != nil || !info.IsDir() {
+			return nil, errors.New("Bedrock save-hold snapshot is missing its worlds directory")
+		}
+		world = "worlds"
+		snapshot = filepath.Join(m.BedrockSnapshot, "worlds")
+	}
 	if m.HytaleSnapshot != "" {
 		if p.ID != game.Hytale || mode != "online" || (t != TypeFull && t != TypeWorld) {
 			return nil, errors.New("invalid universe snapshot scope")
@@ -353,7 +368,7 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 			return nil, err
 		}
 	}
-	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, &entries, progress, world, m.HytaleSnapshot, m.archiveLimits())
+	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, &entries, progress, world, snapshot, m.archiveLimits())
 	if err != nil {
 		m.DB.Exec(`UPDATE backups SET verification_status='failed' WHERE backup_id=?`, backupID)
 		return nil, err
@@ -494,7 +509,7 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, tota
 				rel := filepath.Join(prefix, suffix)
 				if snapshot != "" && root != snapshot && rel == world {
 					if !info.IsDir() {
-						return errors.New("Hytale universe changed during backup")
+						return errors.New("world directory changed during backup")
 					}
 					if err := walk(snapshot, world); err != nil {
 						return err
@@ -575,7 +590,7 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, tota
 		}
 	}
 	if snapshot != "" && !replaced {
-		return 0, 0, errors.New("Hytale snapshot was not included")
+		return 0, 0, errors.New("snapshot was not included in the backup")
 	}
 	if err := tw.Close(); err != nil {
 		return 0, 0, err

@@ -34,7 +34,11 @@ func TestBedrockPermissionsRoundTrip(t *testing.T) {
 	if !strings.Contains(string(data), `"extra":"keep"`) && !strings.Contains(string(data), `"extra": "keep"`) {
 		t.Errorf("unrelated permission fields dropped: %s", data)
 	}
-	if err := SaveBedrockPermission(dir, "222", ""); err != nil {
+	// 222 is the last operator: removal needs lockout confirmation.
+	if err := SaveBedrockPermission(dir, "222", ""); err == nil {
+		t.Error("last operator removal without confirmation accepted")
+	}
+	if err := SaveBedrockPermissionConfirmed(dir, "222", "", true); err != nil {
 		t.Fatal(err)
 	}
 	if perms = ReadBedrockPermissions(dir); len(perms) != 1 || perms[0].XUID != "111" {
