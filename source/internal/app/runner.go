@@ -133,6 +133,19 @@ func runtimeOnline(state string) bool {
 	}
 }
 
+type admissionContextKey struct{}
+
+// WithAdmissionConfirmed marks a start the user explicitly confirmed
+// past the admission confirm threshold.
+func WithAdmissionConfirmed(ctx context.Context) context.Context {
+	return context.WithValue(ctx, admissionContextKey{}, true)
+}
+
+func admissionConfirmed(ctx context.Context) bool {
+	v, _ := ctx.Value(admissionContextKey{}).(bool)
+	return v
+}
+
 // Start launches the supervisor for this server.
 func (r *Runner) Start(ctx context.Context) error {
 	release, err := r.acquireWait(ctx)
@@ -162,7 +175,7 @@ func (r *Runner) startAtBoot(ctx context.Context, queued *instance.Instance, pre
 		persisted.StartedAt != previousStart {
 		return false, nil
 	}
-	if err := r.startInstanceLocked(ctx, inst); err != nil {
+	if err := r.startInstanceLocked(WithAdmissionConfirmed(ctx), inst); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -350,6 +363,17 @@ func (r *Runner) startInstanceLocked(ctx context.Context, inst *instance.Instanc
 		return err
 	}
 	defer release()
+	admissionRelease, decision, err := r.app.reserveAdmission(inst, admissionConfirmed(ctx), 0)
+	if err != nil {
+		return err
+	}
+	defer admissionRelease()
+	if decision.OverWarn {
+		r.app.recordEvent(inst.ID, CatLifecycle, "admission_warning", SevWarning,
+			fmt.Sprintf("Estimated memory %s of %s host RAM (%d%%, %s)",
+				fmtBytes(decision.TotalBytes), fmtBytes(decision.HostBytes),
+				decision.Percent, decision.Source), nil)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

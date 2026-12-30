@@ -93,6 +93,8 @@ type App struct {
 	playitDone        chan struct{}
 	playitRunID       uint64
 
+	admissionMu     sync.Mutex
+	admissions      map[int64]admissionReservation
 	passkeyMu       sync.Mutex
 	passkeyFlows    map[string]passkeyFlow
 	accountMu       sync.Mutex

@@ -19,11 +19,19 @@ import (
 // lockout case: the allowlist is on but nobody is on it, so no player
 // can join until the first gamertag is added from the panel.
 type BedrockAllowlistState struct {
-	Enabled      bool     `json:"enabled"`
-	Count        int      `json:"count"`
-	Names        []string `json:"names,omitempty"`
-	EmptyWarning bool     `json:"empty_warning"`
-	Warning      string   `json:"warning,omitempty"`
+	Enabled      bool                    `json:"enabled"`
+	Count        int                     `json:"count"`
+	Names        []string                `json:"names,omitempty"`
+	Entries      []BedrockAllowlistEntry `json:"entries,omitempty"`
+	EmptyWarning bool                    `json:"empty_warning"`
+	Warning      string                  `json:"warning,omitempty"`
+}
+
+// BedrockAllowlistEntry is one allowlist.json row as shown in Players.
+type BedrockAllowlistEntry struct {
+	Name               string `json:"name"`
+	XUID               string `json:"xuid,omitempty"`
+	IgnoresPlayerLimit bool   `json:"ignores_player_limit"`
 }
 
 const bedrockAllowlistEmptyWarning = "Allowlist is on but empty: nobody can join yet. Add the first player from Players → Manage player."
@@ -79,6 +87,9 @@ func ReadBedrockAllowlist(dir string) BedrockAllowlistState {
 	for _, entry := range entries {
 		if strings.TrimSpace(entry.Name) != "" {
 			state.Names = append(state.Names, entry.Name)
+			state.Entries = append(state.Entries, BedrockAllowlistEntry{
+				Name: entry.Name, XUID: entry.XUID,
+				IgnoresPlayerLimit: entry.IgnoresPlayerLimit})
 		}
 	}
 	state.Count = len(state.Names)

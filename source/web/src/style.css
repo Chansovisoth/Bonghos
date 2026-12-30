@@ -2795,3 +2795,8 @@ textarea{ min-height: 140px}
 @media (max-width: 600px){
   .pagination-row{ gap:4px }
 }
+
+/* Bedrock allowlist/permissions rows (Players) */
+.bedrock-access-row{justify-content:space-between;gap:var(--space-3);flex-wrap:wrap}
+.bedrock-access-row select{width:auto;min-width:140px}
+.bedrock-access-row .check-row{gap:var(--space-2)}

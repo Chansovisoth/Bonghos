@@ -180,22 +180,38 @@ type Config struct {
 	FreeSpaceReserveMB   int64
 	LogLevel             string
 	UpdateChannel        string
+	// Admission (Phase 1): starting a server warns when the summed
+	// estimate of running + starting servers passes WarnPercent of host
+	// RAM and requires explicit confirmation past ConfirmPercent.
+	// Native presets (MiB) estimate non-Java servers, which have no Xmx.
+	AdmissionWarnPercent    int
+	AdmissionConfirmPercent int
+	AdmissionBedrockMB      int64
+	AdmissionTerrariaMB     int64
+	AdmissionHytaleMB       int64
+	AdmissionModdedMB       int64
 }
 
 func Default() *Config {
 	return &Config{
-		BindAddress:          "127.0.0.1",
-		Port:                 8080,
-		AllowInsecureHTTPURL: false,
-		MaxUploadBytes:       32 << 30,
-		MaxArchiveBytes:      64 << 30,
-		MaxArchiveFiles:      1000000,
-		GracefulStopSeconds:  120,
-		MetricsIntervalSec:   10,
-		MetricsRetentionDays: 14,
-		SessionHours:         72,
-		FreeSpaceReserveMB:   1024,
-		LogLevel:             "info",
+		BindAddress:             "127.0.0.1",
+		Port:                    8080,
+		AllowInsecureHTTPURL:    false,
+		MaxUploadBytes:          32 << 30,
+		MaxArchiveBytes:         64 << 30,
+		MaxArchiveFiles:         1000000,
+		GracefulStopSeconds:     120,
+		MetricsIntervalSec:      10,
+		MetricsRetentionDays:    14,
+		SessionHours:            72,
+		FreeSpaceReserveMB:      1024,
+		LogLevel:                "info",
+		AdmissionWarnPercent:    85,
+		AdmissionConfirmPercent: 100,
+		AdmissionBedrockMB:      1536,
+		AdmissionTerrariaMB:     1024,
+		AdmissionHytaleMB:       4096,
+		AdmissionModdedMB:       4096,
 	}
 }
 
@@ -290,12 +306,27 @@ func Load(home string) (*Config, error) {
 			}
 		case "log_level":
 			c.LogLevel = v
+		case "admission_warn_percent":
+			c.AdmissionWarnPercent = atoi(v, -1)
+		case "admission_confirm_percent":
+			c.AdmissionConfirmPercent = atoi(v, -1)
+		case "admission_bedrock_mb":
+			c.AdmissionBedrockMB = atoi64(v, -1)
+		case "admission_terraria_mb":
+			c.AdmissionTerrariaMB = atoi64(v, -1)
+		case "admission_hytale_mb":
+			c.AdmissionHytaleMB = atoi64(v, -1)
+		case "admission_modded_mb":
+			c.AdmissionModdedMB = atoi64(v, -1)
 		case "update_channel":
 			if v != "stable" && v != "prerelease" {
 				return nil, errors.New("update_channel must be \"stable\" or \"prerelease\"")
 			}
 			c.UpdateChannel = v
 		}
+	}
+	if err := c.ValidateAdmission(); err != nil {
+		return nil, err
 	}
 	lanIP, _ := netip.ParseAddr(c.LANBindAddress)
 	if c.LANBindAddress != "" {
@@ -317,6 +348,20 @@ func Load(home string) (*Config, error) {
 		}
 	}
 	return c, c.ValidateProxy()
+}
+
+// ValidateAdmission checks the admission thresholds and native presets.
+func (c *Config) ValidateAdmission() error {
+	if c.AdmissionWarnPercent < 1 || c.AdmissionWarnPercent > 1000 ||
+		c.AdmissionConfirmPercent < c.AdmissionWarnPercent || c.AdmissionConfirmPercent > 1000 {
+		return errors.New("admission_warn_percent must be 1-1000 and admission_confirm_percent at least the warn percent")
+	}
+	for _, mb := range []int64{c.AdmissionBedrockMB, c.AdmissionTerrariaMB, c.AdmissionHytaleMB, c.AdmissionModdedMB} {
+		if mb < 64 || mb > 1<<20 {
+			return errors.New("admission native presets must be 64-1048576 MiB")
+		}
+	}
+	return nil
 }
 
 // Save writes bonghos.toml atomically.
@@ -357,6 +402,13 @@ func Save(home string, c *Config) error {
 	if c.UpdateChannel != "" {
 		fmt.Fprintf(&b, "[updates]\nupdate_channel = %q\n\n", c.UpdateChannel)
 	}
+	b.WriteString("[admission]\n")
+	fmt.Fprintf(&b, "admission_warn_percent = %d\n", c.AdmissionWarnPercent)
+	fmt.Fprintf(&b, "admission_confirm_percent = %d\n", c.AdmissionConfirmPercent)
+	fmt.Fprintf(&b, "admission_bedrock_mb = %d\n", c.AdmissionBedrockMB)
+	fmt.Fprintf(&b, "admission_terraria_mb = %d\n", c.AdmissionTerrariaMB)
+	fmt.Fprintf(&b, "admission_hytale_mb = %d\n", c.AdmissionHytaleMB)
+	fmt.Fprintf(&b, "admission_modded_mb = %d\n\n", c.AdmissionModdedMB)
 	b.WriteString("[logging]\n")
 	fmt.Fprintf(&b, "log_level = %q\n", c.LogLevel)
 	return AtomicWrite(filepath.Join(home, FileConfig), []byte(b.String()), 0o600)

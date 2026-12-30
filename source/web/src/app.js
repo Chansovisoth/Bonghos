@@ -647,6 +647,20 @@ function modal(title, bodyNodes, actions, onClose = null, modalClass = "") {
   return close;
 }
 
+// Admission: a start past the confirm threshold returns a structured
+// 409; show the estimate and retry once with explicit confirmation.
+function admissionConfirmRetry(error, retry) {
+  if (error?.code !== "admission_confirm_required") return false;
+  const a = error.data?.admission || {};
+  const gib = (n) => (Number(n || 0) / 1073741824).toFixed(1) + " GiB";
+  confirmModal("Memory admission",
+    `Estimated memory for running + starting servers would reach ${a.percent ?? "?"}% of host RAM ` +
+    `(${gib(a.total_bytes)} of ${gib(a.host_bytes)}; this server ${gib(a.estimate_bytes)}, ${a.source || "estimate"}). ` +
+    `Warn at ${a.warn_percent ?? 85}%, confirm at ${a.confirm_percent ?? 100}%. Start anyway?`,
+    "Start anyway", retry, false);
+  return true;
+}
+
 function confirmModal(title, message, confirmLabel, onConfirm, danger = true, icon = null) {
   modal(title, [el("p", {}, message)], [
     ["Cancel", "ghost", (c) => c()],
@@ -953,10 +967,63 @@ const demoBedrockProperties = {
   "default-player-permission-level": "member", "server-port": "19132", "server-portv6": "19133",
   "enable-lan-visibility": "false", "view-distance": "32", "tick-distance": "4",
   "player-idle-timeout": "30", "max-threads": "8", "texturepack-required": "false",
+  "compression-threshold": "1", "compression-algorithm": "zlib",
+  "server-authoritative-movement": "server-auth-with-rewind",
+  "disable-persona": "false", "emit-server-telemetry": "false",
 };
 const demoBedrockSettings = new Map();
 const demoHytaleFileContents = new Map();
 const demoTerrariaSettings = new Map();
+
+function demoEditorFields(bedrock) {
+  const bool = (key, extra = {}) => ({ key, label: key, kind: "bool",
+    options: [{ value: "true", label: "True" }, { value: "false", label: "False" }],
+    capability: { state: "supported" }, ...extra });
+  const text = (key, extra = {}) => ({ key, label: key, kind: "text",
+    capability: { state: "supported" }, ...extra });
+  const int = (key, min, max, extra = {}) => ({ key, label: key, kind: "int", min, max,
+    capability: { state: "supported" }, ...extra });
+  const en = (key, values, extra = {}) => ({ key, label: key, kind: "enum",
+    options: values.map((v) => ({ value: v, label: v })),
+    capability: { state: "supported" }, ...extra });
+  if (bedrock) return [
+    text("server-name"), text("level-name", { owner_only: true, locked_after_world: true }),
+    text("level-seed", { locked_after_world: true }),
+    en("gamemode", ["survival", "creative", "adventure"]), bool("force-gamemode"),
+    en("difficulty", ["peaceful", "easy", "normal", "hard"]), bool("allow-cheats"),
+    int("max-players", 1, 10000), bool("allow-list"), bool("online-mode", { owner_only: true }),
+    en("default-player-permission-level", ["visitor", "member", "operator"], { owner_only: true }),
+    int("server-port", 1, 65535), int("server-portv6", 1, 65535),
+    bool("enable-lan-visibility", { owner_only: true }),
+    { key: "transport", label: "transport", kind: "enum", owner_only: true,
+      options: [{ value: "", label: "Unknown (not set — preserved as-is)" },
+        { value: "nethernet", label: "nethernet" }, { value: "raknet", label: "raknet" }],
+      capability: { state: "unknown", note: "No transport key in server.properties; the server default applies and Bonghos preserves it as-is. Set transport explicitly to change it." } },
+    text("server-udp-ports", { owner_only: true }), text("server-public-ip", { owner_only: true }),
+    int("view-distance", 5, 96), int("tick-distance", 4, 12),
+    int("player-idle-timeout", 0, 2147483647), int("max-threads", 0, 1024),
+    bool("texturepack-required"), int("compression-threshold", 0, 65535),
+    en("compression-algorithm", ["zlib", "snappy"]),
+    en("server-authoritative-movement", ["server-auth", "client-auth", "server-auth-with-rewind"]),
+    bool("disable-persona"), bool("emit-server-telemetry"),
+  ];
+  return [
+    text("motd"), text("level-name", { owner_only: true, locked_after_world: true }),
+    text("level-seed", { locked_after_world: true }),
+    en("level-type", ["minecraft:normal", "minecraft:flat", "minecraft:large_biomes", "minecraft:amplified"], { locked_after_world: true }),
+    text("generator-settings", { locked_after_world: true }),
+    bool("hardcore", { locked_after_world: true }), bool("generate-structures", { locked_after_world: true }),
+    en("gamemode", ["survival", "creative", "adventure", "spectator"]), bool("force-gamemode"),
+    en("difficulty", ["peaceful", "easy", "normal", "hard"]), bool("pvp"),
+    bool("white-list"), bool("enforce-whitelist"), bool("online-mode", { owner_only: true }),
+    int("server-port", 1, 65535), int("max-players", 0, 10000),
+    int("view-distance", 3, 32), int("simulation-distance", 3, 32),
+    int("spawn-protection", 0, 1000000), int("max-world-size", 1, 29999984),
+    int("op-permission-level", 1, 4, { owner_only: true }),
+    bool("allow-flight"), bool("allow-nether"), bool("spawn-monsters"),
+    bool("enable-command-block"), bool("hide-online-players"),
+  ];
+}
 
 function demoBedrockConfig(serverId) {
   if (!demoBedrockSettings.has(serverId)) demoBedrockSettings.set(serverId, { ...demoBedrockProperties });
@@ -2117,7 +2184,14 @@ async function demoApi(path, opts = {}) {
         ],
       };
     }
-    case "/players": return { players: S.selectedServerId === 5 ? demoHytalePlayers.map((p, i) => ({
+    case "/players": return S.selectedServerId === 4 ? {
+      players: [
+        { username: "DemoPlayer", xuid: "123456789", bedrock_permission: "member", whitelisted: true, online: true, first_seen_at: new Date(Date.now() - 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 3600 },
+      ],
+      bedrock_allowlist: { enabled: true, count: 1, names: ["DemoPlayer"], empty_warning: false,
+        entries: [{ name: "DemoPlayer", xuid: "123456789", ignores_player_limit: false }] },
+      bedrock_permissions: [{ xuid: "123456789", permission: "member" }],
+    } : { players: S.selectedServerId === 5 ? demoHytalePlayers.map((p, i) => ({
       ...p, online: demoServerState[5] === "running" && (p.online ?? i === 0),
     })) : S.selectedServerId === 6 ? demoTerrariaPlayers.map((p) => ({ ...p })) : [
       { username: "iKlaude", uuid: "03c69a88-5438-4b03-952a-17efcbcfe6f7", online: true, op: true, whitelisted: true, first_seen_at: new Date(Date.now() - 12 * 86400000).toISOString(), last_seen_at: new Date().toISOString(), observed_playtime_seconds: 7342 },
@@ -2195,7 +2269,11 @@ async function demoApi(path, opts = {}) {
       }
       if (serverGameType(instance) === "minecraft-bedrock-vanilla") {
         return { instance, eula: true, has_java: false, properties: demoBedrockConfig(instance.id),
-          bedrock_allowlist: { enabled: true, count: 1, names: ["DemoPlayer"], empty_warning: false },
+          editor_fields: demoEditorFields(true), world_exists: true,
+          locked_keys: ["level-name", "level-seed"],
+          bedrock_allowlist: { enabled: true, count: 1, names: ["DemoPlayer"], empty_warning: false,
+            entries: [{ name: "DemoPlayer", xuid: "123456789", ignores_player_limit: false }] },
+          bedrock_permissions: [{ xuid: "123456789", permission: "member" }],
           bedrock_network: { transport: "", transport_state: "unknown", server_udp_ports: "", udp_state: "unknown",
             server_public_ip: "", public_ip_state: "unknown", deployment: "unknown", playit_supported: false,
             playit_note: "Managed Playit tunnels are unsupported for Bedrock: playit's NetherNet tunnel is experimental and Bedrock Dedicated Server cannot attach to it directly (playit requires a WaterdogPE proxy in front of BDS), so Bonghos does not fake a TCP+UDP endpoint. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.",
@@ -2216,7 +2294,9 @@ async function demoApi(path, opts = {}) {
         jvm: { xms: "2G", xmx: "6G", source_file: "user_jvm_args.txt", source_kind: "jvm_args_file", editable: true },
         scripts: [{ path: "run.sh", modloader: "forge", score: 98 }],
         java: [{ path: "/usr/lib/jvm/java-21-openjdk/bin/java", version: "21" }],
-        properties: { motd: (SCREENSHOT_MODE ? "Welcome to Bio Survival" : "A precise Bonghos local demo"), "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "white-list": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "online-mode": "true", "rcon.password": "••••••••" },
+        properties: { motd: (SCREENSHOT_MODE ? "Welcome to Bio Survival" : "A precise Bonghos local demo"), "level-name": "world", "level-seed": "12345", "level-type": "minecraft:normal", "generator-settings": "", hardcore: "false", "generate-structures": "true", "server-port": "25565", "max-players": "20", difficulty: "normal", gamemode: "survival", "force-gamemode": "false", "white-list": "false", "enforce-whitelist": "false", pvp: "true", "view-distance": "10", "simulation-distance": "10", "spawn-protection": "16", "max-world-size": "29999984", "op-permission-level": "4", "allow-flight": "false", "allow-nether": "true", "spawn-monsters": "true", "enable-command-block": "false", "hide-online-players": "false", "online-mode": "true", "rcon.password": "••••••••" },
+        editor_fields: demoEditorFields(false), world_exists: true,
+        locked_keys: ["level-name", "level-seed", "level-type", "generator-settings", "hardcore", "generate-structures"],
         secret_keys: ["rcon.password"], minecraft_version: "1.20.1",
         java_requirement: { state: "supported", major: 17, minecraft_version: "1.20.1",
           note: "Automatic uses Java 17 for Minecraft 1.20.1. An explicit selection below is preserved." },
@@ -2266,6 +2346,8 @@ async function demoApi(path, opts = {}) {
     case "/account/recovery-codes": return DEMO_RECOVERY_CODES.map((item) => ({ ...item }));
     case "/auth/turnstile": return { enabled: false };
     case "/security/turnstile": return { enabled: false, site_key: "", secret_configured: false };
+    case "/admission": return { warn_percent: 85, confirm_percent: 100, bedrock_mb: 1536,
+      terraria_mb: 1024, hytale_mb: 4096, modded_mb: 4096, host_bytes: 17179869184 };
     default: return {};
   }
 }
@@ -2354,6 +2436,8 @@ async function api(path, opts = {}) {
       || `Request failed (${res.status})`;
     const error = new Error(message);
     error.status = res.status;
+    error.code = data?.code || "";
+    error.data = data;
     throw error;
   }
   return data;
@@ -4469,7 +4553,7 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
     const request = S.lifecyclePending;
     if (button) showLoading(button);
     try {
-      await api(path, { method: "POST", json: {} });
+      await api(path, { method: "POST", json: act.confirmAdmission ? { confirm_admission: true } : {} });
       if (action === "start" && server) blockedServerStarts.delete(server.id);
       if (action === "start") startNotification(server);
       else if (action !== "stop") toast(label + " requested", "ok");
@@ -4483,6 +4567,12 @@ function lifecycleButtons(includeServers = false, managementSource = "overview")
         S.lifecyclePending = null;
       }
       if (server && action === "start" && isPortConflict(e)) blockedServerStarts.add(server.id);
+      if ((action === "start" || action === "restart") && !act.confirmAdmission &&
+          admissionConfirmRetry(e, async () => {
+            act.confirmAdmission = true;
+            try { await act(path, label, action, target, button); }
+            finally { act.confirmAdmission = false; }
+          })) return;
       toast(action === "start" || action === "restart" ? startupErrorMessage(e) : e.message, "err");
       if (S.page === "overview" || S.page === "console") renderPage();
     }
@@ -4846,8 +4936,70 @@ async function pagePlayers(main) {
     if (result.saved_for_next_start || DEMO_MODE) return refresh();
     for (const delay of [500, 2500]) setTimeout(refresh, delay);
   };
+  const bedrockAccess = bedrock ? el("div", { class: "card server-properties-card bedrock-access-card" }) : null;
+  const bedrockAction = async (json, label) => {
+    try {
+      const result = await api(`/servers/${server.id}/players/action`, { method: "POST", json });
+      toast(result.saved_for_next_start ? label + " saved for next start" : label + " applied", "ok");
+      await refresh();
+    } catch (error) { toast(error.message, "err"); }
+  };
+  const drawBedrockAccess = (data) => {
+    if (!bedrockAccess) return;
+    const allowlist = data.bedrock_allowlist || {};
+    const entries = allowlist.entries || (allowlist.names || []).map((name) => ({ name }));
+    const permissions = data.bedrock_permissions || [];
+    const canManage = can("server.players.manage");
+    const nameForXuid = (xuid) => entries.find((e) => e.xuid === xuid)?.name ||
+      players.find((pl) => pl.xuid === xuid)?.username || xuid;
+    const allowRows = entries.length ? entries.map((entry) => {
+      const ignores = el("input", { type: "checkbox", "aria-label": `Ignore player limit for ${entry.name}` });
+      ignores.checked = !!entry.ignores_player_limit;
+      ignores.disabled = !canManage;
+      ignores.addEventListener("change", () => bedrockAction(
+        { username: entry.name, action: "whitelist_ignores", ignores_player_limit: ignores.checked },
+        `Player-limit bypass for ${entry.name}`));
+      return el("div", { class: "field-row bedrock-access-row" },
+        el("span", {}, el("strong", {}, entry.name),
+          entry.xuid ? el("span", { class: "hint mono" }, " XUID " + entry.xuid) : null),
+        el("label", { class: "check-row" }, "Ignores player limit", ignores),
+        canManage ? el("button", { class: "btn ghost small", type: "button",
+          onclick: () => bedrockAction({ username: entry.name, action: "whitelist_remove" },
+            `Remove ${entry.name} from allowlist`) }, "Remove") : null);
+    }) : [el("p", { class: "muted" }, allowlist.enabled
+      ? "Allowlist is on but empty: nobody can join yet. Add the first player with Manage player."
+      : "Allowlist is empty.")];
+    const permRows = permissions.length ? permissions.map((perm) => {
+      const level = el("select", { "aria-label": `Permission for ${nameForXuid(perm.xuid)}` },
+        ...["visitor", "member", "operator"].map((v) =>
+          el("option", { value: v, selected: v === perm.permission ? "" : null }, capitalizeFirst(v))));
+      level.disabled = !canManage;
+      level.addEventListener("change", () => bedrockAction(
+        { username: perm.xuid, action: "permission_set", permission: level.value },
+        `Permission for ${nameForXuid(perm.xuid)}`));
+      return el("div", { class: "field-row bedrock-access-row" },
+        el("span", {}, el("strong", {}, nameForXuid(perm.xuid)),
+          el("span", { class: "hint mono" }, " XUID " + perm.xuid)),
+        level,
+        canManage ? el("button", { class: "btn ghost small", type: "button",
+          onclick: () => bedrockAction({ username: perm.xuid, action: "permission_remove" },
+            `Remove permission for ${nameForXuid(perm.xuid)}`) }, "Remove") : null);
+    }) : [el("p", { class: "muted" }, "No per-player permissions set; the default player permission level applies.")];
+    bedrockAccess.replaceChildren(
+      el("section", { class: "flow-section config-group" },
+        el("h3", {}, "Bedrock allowlist"),
+        el("p", { class: "muted" }, allowlist.enabled
+          ? "Allowlist is on. Changes apply immediately while running, or on next start while stopped."
+          : "Allowlist is off; anyone who can reach the server can join."),
+        el("div", { class: "server-properties-fields" }, allowRows)),
+      el("section", { class: "flow-section config-group" },
+        el("h3", {}, "Bedrock permissions"),
+        el("p", { class: "muted" }, "Per-player permission levels (permissions.json, keyed by XUID). Set one from Manage player by gamertag or XUID."),
+        el("div", { class: "server-properties-fields" }, permRows)));
+  };
   const update = (data) => {
     players = data.players || [];
+    drawBedrockAccess(data);
     setOnlinePlayerCount(players);
     counts.replaceChildren(
       serverStatusBadge("running", { label: `${players.filter((p) => p.online).length} Online` }),
@@ -4916,7 +5068,8 @@ async function pagePlayers(main) {
           el("th", {}, "Player"), el("th", {}, "Status"),
           el("th", { class: "mobile-hide" }, "First seen"), el("th", { class: "mobile-hide" }, "Last seen"),
           el("th", { class: "mobile-hide player-observed-playtime" }, "Playtime"), el("th", {}, ""))),
-        tbody)));
+        tbody)),
+    ...(bedrockAccess ? [el("h2", {}, "Bedrock access"), bedrockAccess] : []));
   update(d);
 }
 
@@ -4924,14 +5077,20 @@ function playerUsernameAction(server, afterAction) {
   const hytale = serverGameType(server) === "hytale";
   const bedrock = serverGameType(server) === "minecraft-bedrock-vanilla";
   const actions = bedrock
-    ? { whitelist_add: "Add to allowlist", whitelist_remove: "Remove from allowlist" }
+    ? { whitelist_add: "Add to allowlist", whitelist_remove: "Remove from allowlist",
+        permission_set: "Set permission", permission_remove: "Remove permission" }
     : { ban: "Ban", whitelist_add: "Whitelist", op: "OP" };
-  const icons = { ban: "lock-keyhole-linear", whitelist_add: "shield-check-linear", whitelist_remove: "shield-cross-bold", op: "key-linear" };
+  const icons = { ban: "lock-keyhole-linear", whitelist_add: "shield-check-linear", whitelist_remove: "shield-cross-bold", op: "key-linear", permission_set: "key-linear", permission_remove: "shield-cross-bold" };
   const username = el("input", { type: "text", required: "",
     pattern: bedrock ? "[A-Za-z0-9 _\-.#]{1,64}" : hytale ? "[A-Za-z0-9_]{1,32}|[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}" : "[A-Za-z0-9_]{1,16}",
     autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
   const reason = el("input", { type: "text", placeholder: "Optional" });
   const reasonRow = el("div", { class: "field-row hidden" }, el("label", {}, "Ban reason", reason));
+  const permissionLevel = el("select", { "aria-label": "Permission level" },
+    el("option", { value: "visitor" }, "Visitor"),
+    el("option", { value: "member", selected: "" }, "Member"),
+    el("option", { value: "operator" }, "Operator"));
+  const permissionRow = el("div", { class: "field-row hidden" }, el("label", {}, "Permission level", permissionLevel));
   let selectedAction = "";
   const actionButtons = el("div", { class: "row-actions player-username-actions", role: "group", "aria-label": "Action" },
     ...Object.entries(actions).map(([value, label]) => el("button", {
@@ -4946,6 +5105,7 @@ function playerUsernameAction(server, afterAction) {
           button.classList.toggle("primary", selected && value !== "ban");
         }
         reasonRow.classList.toggle("hidden", value !== "ban");
+        permissionRow.classList.toggle("hidden", value !== "permission_set");
       },
     }, solarIcon(icons[value]), label)));
 
@@ -4957,7 +5117,7 @@ function playerUsernameAction(server, afterAction) {
       : "Changes made while the server is stopped take effect on its next start.")),
     el("div", { class: "field-row" }, el("label", {}, bedrock ? "Bedrock gamertag" : hytale ? "Hytale username or UUID" : "Minecraft username", username)),
     el("div", { class: "field-row" }, el("span", {}, "Action"), actionButtons),
-    reasonRow,
+    reasonRow, permissionRow,
   ], [
     ["Cancel", "ghost", (close) => close()],
     ["Apply", "primary", async (close, event) => {
@@ -4971,6 +5131,7 @@ function playerUsernameAction(server, afterAction) {
       try {
         const result = await api(`/servers/${server.id}/players/action`, { method: "POST", json: {
           username: name, action: command, reason: command === "ban" ? reason.value.trim() : "",
+          ...(command === "permission_set" ? { permission: permissionLevel.value } : {}),
         } });
         if (button.isConnected) close();
         if (hytale || bedrock) afterAction(result);
@@ -7250,12 +7411,18 @@ async function pageConfiguration(main) {
 
   const terra = terraria ? terrariaConfiguration(d.properties) : null;
   const props = terra?.values || d.properties || {};
-  const commonProps = hytale ? [] : terraria ? Object.keys(terra.values) : bedrock ? [
+  // Curated editor catalog comes from the backend (single source for
+  // validation + UI). Demo/older payloads fall back to the key lists.
+  const editorFields = Array.isArray(d.editor_fields) ? d.editor_fields : null;
+  const fieldByKey = Object.fromEntries((editorFields || []).map((f) => [f.key, f]));
+  const fallbackProps = bedrock ? [
     "server-name", "level-name", "level-seed", "gamemode", "force-gamemode", "difficulty",
     "allow-cheats", "max-players", "allow-list", "online-mode", "default-player-permission-level",
     "server-port", "server-portv6", "enable-lan-visibility", "transport", "server-udp-ports", "server-public-ip",
     "view-distance", "tick-distance", "player-idle-timeout", "max-threads", "texturepack-required",
   ] : ["motd", "server-port", "max-players", "difficulty", "gamemode", "white-list", "pvp", "view-distance", "simulation-distance", "online-mode"];
+  const commonProps = hytale ? [] : terraria ? Object.keys(terra.values)
+    : editorFields ? editorFields.map((f) => f.key) : fallbackProps;
   const numericPropertyRules = {
     ...terra?.numbers,
     "server-port": { min: "1", max: "65535" },
@@ -7267,6 +7434,15 @@ async function pageConfiguration(main) {
     "max-threads": { min: "0" },
     "simulation-distance": { min: "3", max: "32" },
   };
+  for (const f of editorFields || []) {
+    if (f.kind === "int" || f.kind === "float") {
+      numericPropertyRules[f.key] = {
+        ...(f.min !== undefined && f.min !== null ? { min: String(f.min) } : {}),
+        ...(f.max !== undefined && f.max !== null ? { max: String(f.max) } : {}),
+        ...(f.kind === "float" ? { step: "any" } : {}),
+      };
+    }
+  }
   const propertyOptions = {
     difficulty: [["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]],
     gamemode: [["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"], ...(!bedrock ? [["spectator", "Spectator"]] : [])],
@@ -7280,9 +7456,18 @@ async function pageConfiguration(main) {
   for (const key of ["allow-list", "allow-cheats", "force-gamemode", "enable-lan-visibility", "texturepack-required"]) {
     propertyOptions[key] = propertyOptions["online-mode"];
   }
+  for (const f of editorFields || []) {
+    if ((f.kind === "bool" || f.kind === "enum") && f.options?.length) {
+      propertyOptions[f.key] = f.options.map((o) => [o.value, o.label || o.value]);
+    }
+  }
   const propInputs = {};
-  const ownerProperties = new Set(["online-mode", "level-name", "default-player-permission-level", "enable-lan-visibility", "transport", "server-udp-ports", "server-public-ip"]);
+  const ownerProperties = new Set(editorFields
+    ? editorFields.filter((f) => f.owner_only).map((f) => f.key)
+    : ["online-mode", "level-name", "default-player-permission-level", "enable-lan-visibility", "transport", "server-udp-ports", "server-public-ip"]);
   const bedrockEndpointKeys = ["transport", "server-udp-ports", "server-public-ip"];
+  const lockedKeys = new Set(d.locked_keys || (editorFields || []).filter((f) => f.locked_after_world).map((f) => f.key));
+  const worldExists = !!d.world_exists;
   const propRows = commonProps.filter((k) => (k in props || (bedrock && bedrockEndpointKeys.includes(k))) &&
     (!ownerProperties.has(k) || S.me?.role === "owner" || bedrockEndpointKeys.includes(k))).map((k) => {
     const current = asText(configurationValue(props[k]));
@@ -7293,9 +7478,12 @@ async function pageConfiguration(main) {
       v = el("select", {}, ...options.map(([value, label]) =>
         el("option", { value, selected: value === current ? "" : null }, label)));
     } else if (numericPropertyRules[k]) {
+      const rules = { ...numericPropertyRules[k] };
+      const step = rules.step || "1";
+      delete rules.step;
       v = el("input", {
-        type: "number", value: current, required: "", step: "1", inputmode: "numeric",
-        ...numericPropertyRules[k],
+        type: "number", value: current, required: "", step, inputmode: "numeric",
+        ...rules,
       });
     } else {
       v = el("input", { value: current, ...(k === "password" ? { type: "password", autocomplete: "new-password" } : {}) });
@@ -7304,6 +7492,21 @@ async function pageConfiguration(main) {
       if (k === "server-udp-ports") v.placeholder = "Unknown (not set)";
       if (k === "server-public-ip") v.placeholder = "Unknown (not set — advertised address behind NAT)";
       if (S.me?.role !== "owner") { v.disabled = true; v.title = "Owner only"; }
+    }
+    // Creation settings lock once the world exists (Terraria pattern).
+    if (!terraria && worldExists && lockedKeys.has(k)) {
+      v.disabled = true;
+      v.title = "Locked — fixed when the world was created. Create a new world to change this.";
+    }
+    // Capability-gated fields: unsupported hidden, unknown preserved.
+    const capability = fieldByKey[k]?.capability;
+    if (capability && capability.state !== "supported" && k !== "transport") {
+      if (capability.state === "unsupported") {
+        propInputs[k] = null;
+        return null;
+      }
+      v.disabled = true;
+      v.title = capability.note || "Version unknown; existing value preserved.";
     }
     propInputs[k] = v;
     if (terraria && d.terraria_world_exists && ["autocreate", "difficulty", "worldname", "seed", "worldevil"].includes(k)) {
@@ -7317,8 +7520,11 @@ async function pageConfiguration(main) {
       return el("div", { class: "field-row" }, el("label", {}, terra.labels[k], v),
         el("datalist", { id: "terraria-world-files" }, configurationPaths(d.world_files).map((path) => el("option", { value: path }))));
     }
-    return el("div", { class: "field-row" }, el("label", {}, terra?.labels[k] || k, v));
-  });
+    const lockedNote = !terraria && worldExists && lockedKeys.has(k)
+      ? el("span", { class: "hint" }, "Locked — fixed when the world was created.") : null;
+    return el("div", { class: "field-row" }, el("label", {}, terra?.labels[k] || fieldByKey[k]?.label || k, v), lockedNote);
+  }).filter(Boolean);
+  for (const k of Object.keys(propInputs)) if (!propInputs[k]) delete propInputs[k];
 
   // Capability-gated fields: dead keys are hidden with the gamerule
   // note, unknown versions preserve the existing value (disabled).
@@ -7339,6 +7545,14 @@ async function pageConfiguration(main) {
     capabilityNotes.push(d.version_confidence === "inferred"
       ? `Minecraft version ${d.minecraft_version || ""} is inferred from ${d.version_source || "server files"}, not confirmed. Version-gated settings preserve existing values until the version is confirmed.`
       : "Minecraft version is unknown: version-gated settings preserve existing values instead of guessing.");
+  }
+  for (const f of editorFields || []) {
+    if (f.capability && f.capability.state !== "supported" && f.capability.note && f.key !== "pvp" && f.key !== "transport") {
+      capabilityNotes.push(f.capability.note);
+    }
+  }
+  if (!terraria && worldExists && lockedKeys.size) {
+    capabilityNotes.push("Creation settings (seed, level type, generator, hardcore, world name) are locked because the world already exists. Create a new world to change them.");
   }
   const whitelistCap = capabilities.whitelist;
   if (whitelistCap?.state === "unknown" && (propInputs["white-list"] || propInputs["allow-list"]) && whitelistCap.note) {
@@ -11075,6 +11289,13 @@ async function pageServers(main, createServerIfEmpty = false) {
           await api(`/servers/${server.id}/${action}`, { method: "POST", json: {} });
           if (action === "start") { blockedServerStarts.delete(server.id); startNotification(server); }
         } catch (error) {
+          if (action === "start" && admissionConfirmRetry(error, async () => {
+            try {
+              await api(`/servers/${server.id}/start`, { method: "POST", json: { confirm_admission: true } });
+              blockedServerStarts.delete(server.id);
+              startNotification(server);
+            } catch (retryError) { toast(startupErrorMessage(retryError), "err"); }
+          })) return;
           if (action === "start" && isPortConflict(error)) blockedServerStarts.add(server.id);
           if (action === "stop") stopNotifications.delete(String(server.id));
           toast(action === "start" ? startupErrorMessage(error) : error.message, "err");
@@ -11994,6 +12215,22 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   const mode = options(["Survival", "Creative", "Adventure", "Spectator"]);
   const difficulty = options(["Peaceful", "Easy", "Normal", "Hard"]);
   difficulty.value = "easy";
+  // Phase 1 creation options: Java seed/type/generator/hardcore,
+  // Bedrock seed/allow-cheats/default permission (not a Java copy).
+  const mcSeed = el("input", { maxlength: "256", placeholder: "Random" });
+  const levelType = el("select", {},
+    el("option", { value: "normal" }, "Normal"),
+    el("option", { value: "flat" }, "Flat"),
+    el("option", { value: "large_biomes" }, "Large biomes"),
+    el("option", { value: "amplified" }, "Amplified"),
+    el("option", { value: "single_biome_surface" }, "Single biome"));
+  const generatorSettings = el("input", { maxlength: "8192", placeholder: "Optional JSON, e.g. flat layers" });
+  const hardcore = el("input", { type: "checkbox" });
+  const allowCheats = el("input", { type: "checkbox" });
+  const defaultPermission = el("select", {},
+    el("option", { value: "visitor" }, "Visitor"),
+    el("option", { value: "member", selected: "" }, "Member"),
+    el("option", { value: "operator" }, "Operator"));
   const allowList = el("input", { type: "checkbox", checked: "" });
   const allowListWarning = el("span", { class: "hint hidden", role: "status" },
     "Whitelist off: anyone who can reach this server can join.");
@@ -12015,8 +12252,13 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       el("label", {}, "Game mode", mode), el("label", {}, "Difficulty", difficulty),
       el("label", {}, "World size", worldSize), el("label", {}, "Difficulty", worldDifficulty),
       el("label", {}, "Seed", worldSeed), el("label", {}, "World evil", worldEvil), el("label", {}, "Server password", joinPassword),
+      el("label", {}, "Seed", mcSeed), el("label", {}, "Level type", levelType),
+      el("label", {}, "Generator settings", generatorSettings),
+      el("label", {}, "Default player permission", defaultPermission),
       el("label", {}, "Game port", port), ipv6Row,
       el("label", {}, "Max players", players)),
+    el("label", { class: "inline-option check-row" }, hardcore, "Hardcore (Java: survival, hard difficulty, one life)"),
+    el("label", { class: "inline-option check-row" }, allowCheats, "Allow cheats (Bedrock)"),
     el("label", { class: "inline-option check-row" }, allowList, "Require an allowlist (recommended)"),
     allowListWarning, bedrockCreationWarning,
     el("label", { class: "inline-option check-row" }, license, el("span", {},
@@ -12118,6 +12360,9 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     versionRow.firstChild.nodeValue = terraria ? "Terraria version" : "Minecraft version";
     for (const input of [mode, difficulty, allowList, license]) input.closest("label").hidden = terraria;
     for (const input of [worldSize, worldDifficulty, worldSeed, worldEvil, joinPassword]) input.closest("label").hidden = !terraria;
+    for (const input of [levelType, generatorSettings, hardcore]) input.closest("label").hidden = !java;
+    for (const input of [allowCheats, defaultPermission]) input.closest("label").hidden = !bedrock;
+    mcSeed.closest("label").hidden = !(java || bedrock);
     port.closest("label").firstChild.nodeValue = terraria ? "Game port (TCP)" : "Game port";
     players.max = terraria ? "255" : "10000";
     message.placeholder = terraria ? "Optional" : "Uses the server folder name by default";
@@ -12244,7 +12489,10 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
               world_name: world.value, server_message: message.value, port: Number(port.value), max_players: Number(players.value),
               ...(game.value === terrariaID
                 ? { world_size: worldSize.value, difficulty: worldDifficulty.value, seed: worldSeed.value, world_evil: worldEvil.value, password: joinPassword.value }
-                : { game_mode: mode.value, difficulty: difficulty.value, ipv6_port: Number(ipv6Port.value), allow_list: allowList.checked, accept_eula: true }),
+                : { game_mode: mode.value, difficulty: difficulty.value, ipv6_port: Number(ipv6Port.value), allow_list: allowList.checked, accept_eula: true,
+                    seed: mcSeed.value.trim(),
+                    ...(game.value === javaID ? { level_type: levelType.value, generator_settings: generatorSettings.value.trim(), hardcore: hardcore.checked } : {}),
+                    ...(game.value === bedrockID ? { allow_cheats: allowCheats.checked, default_permission: defaultPermission.value } : {}) }),
               ...(local ? { archive_path: zipPath.value.trim() } : {}),
             }});
           } finally { button.disabled = false; }
@@ -13988,6 +14236,55 @@ function settingsSectionHeading(id, title, subtitle, action = null) {
     action);
 }
 
+function admissionSettingsSection(config) {
+  const number = (value, min, max) => el("input", {
+    type: "number", value: String(value ?? ""), min: String(min), max: String(max),
+    step: "1", inputmode: "numeric", required: "",
+  });
+  const warn = number(config.warn_percent, 1, 1000);
+  const confirm = number(config.confirm_percent, 1, 1000);
+  const bedrock = number(config.bedrock_mb, 64, 1048576);
+  const terraria = number(config.terraria_mb, 64, 1048576);
+  const hytale = number(config.hytale_mb, 64, 1048576);
+  const modded = number(config.modded_mb, 64, 1048576);
+  const save = el("button", { class: "btn primary", type: "button", onclick: async () => {
+    const inputs = [warn, confirm, bedrock, terraria, hytale, modded];
+    const invalid = inputs.find((input) => !input.checkValidity());
+    if (invalid) { invalid.reportValidity(); invalid.focus(); return; }
+    if (Number(confirm.value) < Number(warn.value)) {
+      toast("Confirm percent must be at least the warn percent.", "err");
+      confirm.focus();
+      return;
+    }
+    save.disabled = true;
+    try {
+      await api("/admission", { method: "PUT", json: {
+        warn_percent: Number(warn.value), confirm_percent: Number(confirm.value),
+        bedrock_mb: Number(bedrock.value), terraria_mb: Number(terraria.value),
+        hytale_mb: Number(hytale.value), modded_mb: Number(modded.value),
+      } });
+      toast("Memory admission settings saved", "ok");
+    } catch (error) { toast(error.message, "err"); }
+    finally { save.disabled = false; }
+  } }, "Save admission settings");
+  const hostNote = config.host_bytes
+    ? ` Host RAM: ${(config.host_bytes / 1073741824).toFixed(1)} GiB.` : "";
+  return el("section", { class: "settings-section" },
+    settingsSectionHeading("settings-admission", "Memory admission",
+      "Starting a server sums the estimated memory of running + starting servers (Java Xmx re-detected for modded packs, native presets otherwise). " +
+      "Past the warn percent the start is flagged; past the confirm percent it needs explicit confirmation. Concurrent starts cannot both pass unconfirmed." + hostNote),
+    el("div", { class: "card server-properties-card" },
+      el("section", { class: "flow-section config-group" },
+        el("div", { class: "server-properties-fields" },
+          el("div", { class: "field-row" }, el("label", {}, "Warn at (% of host RAM)", warn)),
+          el("div", { class: "field-row" }, el("label", {}, "Confirm at (% of host RAM)", confirm)),
+          el("div", { class: "field-row" }, el("label", {}, "Bedrock preset (MiB)", bedrock)),
+          el("div", { class: "field-row" }, el("label", {}, "Terraria preset (MiB)", terraria)),
+          el("div", { class: "field-row" }, el("label", {}, "Hytale preset (MiB)", hytale)),
+          el("div", { class: "field-row" }, el("label", {}, "Modded fallback preset (MiB)", modded))),
+        save)));
+}
+
 function playitHostPath(path = "") {
   return `/playit${path}?scope=host`;
 }
@@ -15051,7 +15348,7 @@ function lifecycleSection() {
 
 async function pageSettings(main) {
   const canViewHost = can("host.view");
-  const [version, rawPlayit, rawBots, host, turnstile, updateInfo] = await Promise.all([
+  const [version, rawPlayit, rawBots, host, turnstile, updateInfo, admission] = await Promise.all([
     api("/version").catch(() => null),
     can("playit.manage") ? api(playitHostPath()).catch(() => null) : Promise.resolve(null),
     can("bots.manage") ? api("/bots") : Promise.resolve([]),
@@ -15059,6 +15356,7 @@ async function pageSettings(main) {
     can("security.manage") ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
     S.me?.role === "owner" && can("host.manage") && (!DEMO_MODE || SCREENSHOT_MODE)
       ? api("/system/update").catch(() => null) : Promise.resolve(null),
+    can("host.manage") ? api("/admission").catch(() => null) : Promise.resolve(null),
   ]);
   if (!main.isConnected || S.page !== "settings") return;
   const bots = Array.isArray(rawBots) ? rawBots : [];
@@ -15067,6 +15365,7 @@ async function pageSettings(main) {
     ...(can("playit.manage") && rawPlayit ? [playitSettingsSection(rawPlayit)] : []),
     ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
     ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
+    ...(admission ? [admissionSettingsSection(admission)] : []),
     ...(S.me?.role === "owner" && can("host.manage") && !DEMO_MODE ? [lifecycleSection()] : []),
     aboutSettingsSection(version, host, canViewHost, updateInfo));
 }

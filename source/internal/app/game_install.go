@@ -291,9 +291,18 @@ type officialSetup struct {
 	// Bedrock servers default to whitelist/allowlist-on (private); the
 	// first Bedrock player is added from Players, so nobody is locked
 	// out by the default.
-	AllowList   *bool  `json:"allow_list"`
-	AcceptEULA  bool   `json:"accept_eula"`
-	ArchivePath string `json:"archive_path"`
+	AllowList *bool `json:"allow_list"`
+	// Phase 1 creation options. Seed is shared (Terraria/Java/Bedrock);
+	// LevelType/GeneratorSettings/Hardcore are Java-only, AllowCheats
+	// and DefaultPermission are Bedrock-only. Cross-edition options are
+	// rejected instead of silently copied.
+	LevelType         string `json:"level_type"`
+	GeneratorSettings string `json:"generator_settings"`
+	Hardcore          bool   `json:"hardcore"`
+	AllowCheats       *bool  `json:"allow_cheats"`
+	DefaultPermission string `json:"default_permission"`
+	AcceptEULA        bool   `json:"accept_eula"`
+	ArchivePath       string `json:"archive_path"`
 }
 
 func (setup officialSetup) terrariaSettings() map[string]string {
@@ -365,6 +374,44 @@ func (setup *officialSetup) defaults() error {
 	case "peaceful", "easy", "normal", "hard":
 	default:
 		return errors.New("choose a valid difficulty")
+	}
+	setup.Seed = strings.TrimSpace(setup.Seed)
+	setup.LevelType = strings.TrimSpace(setup.LevelType)
+	setup.GeneratorSettings = strings.TrimSpace(setup.GeneratorSettings)
+	setup.DefaultPermission = strings.TrimSpace(setup.DefaultPermission)
+	if len(setup.Seed) > 256 || strings.ContainsAny(setup.Seed, "\r\n\x00") {
+		return errors.New("enter a seed up to 256 characters")
+	}
+	if setup.ServerType == game.VanillaJava {
+		if setup.AllowCheats != nil || setup.DefaultPermission != "" {
+			return errors.New("allow-cheats and default permission are Bedrock options")
+		}
+		switch setup.LevelType {
+		case "", "normal", "flat", "large_biomes", "amplified", "single_biome_surface":
+		default:
+			return errors.New("choose a level type: normal, flat, large biomes, amplified or single biome")
+		}
+		if setup.GeneratorSettings != "" {
+			if err := game.ValidateEditorPropertyForVersion(game.VanillaJava,
+				"generator-settings", setup.GeneratorSettings, true, setup.Version, nil); err != nil {
+				return err
+			}
+		}
+		if setup.Hardcore && setup.Mode != "survival" {
+			return errors.New("hardcore requires survival game mode")
+		}
+		if setup.Hardcore {
+			setup.Difficulty = "hard"
+		}
+	} else { // Bedrock
+		if setup.LevelType != "" || setup.GeneratorSettings != "" || setup.Hardcore {
+			return errors.New("level type, generator settings and hardcore are Java options; Bedrock uses seed, allow-cheats and default permission")
+		}
+		switch setup.DefaultPermission {
+		case "", "visitor", "member", "operator":
+		default:
+			return errors.New("choose a default player permission: visitor, member or operator")
+		}
 	}
 	if setup.MaxPlayers == 0 {
 		setup.MaxPlayers = 20
@@ -827,6 +874,28 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 	return file.Close()
 }
 
+// javaLevelTypeValue maps the canonical creation choice to the spelling
+// the selected version expects (namespaced from 1.19, legacy before).
+func javaLevelTypeValue(choice, version string) string {
+	if choice == "" {
+		return ""
+	}
+	modern := map[string]string{
+		"normal": "minecraft:normal", "flat": "minecraft:flat",
+		"large_biomes": "minecraft:large_biomes", "amplified": "minecraft:amplified",
+		"single_biome_surface": "minecraft:single_biome_surface",
+	}
+	legacy := map[string]string{
+		"normal": "DEFAULT", "flat": "FLAT",
+		"large_biomes": "LARGEBIOMES", "amplified": "AMPLIFIED",
+		"single_biome_surface": "FLAT",
+	}
+	if game.VersionAtLeast(version, "1.19") {
+		return modern[choice]
+	}
+	return legacy[choice]
+}
+
 func writeOfficialSettings(root string, setup officialSetup) error {
 	if setup.ServerType == game.Terraria {
 		if err := os.MkdirAll(filepath.Join(root, "Worlds"), 0750); err != nil {
@@ -838,7 +907,16 @@ func writeOfficialSettings(root string, setup officialSetup) error {
 		"level-name": setup.World, "gamemode": setup.Mode, "difficulty": setup.Difficulty,
 		"server-port": strconv.Itoa(setup.Port), "max-players": strconv.Itoa(setup.MaxPlayers), "online-mode": "true",
 	}
+	if setup.Seed != "" {
+		properties["level-seed"] = setup.Seed
+	}
 	if setup.ServerType == game.Bedrock {
+		if setup.AllowCheats != nil {
+			properties["allow-cheats"] = strconv.FormatBool(*setup.AllowCheats)
+		}
+		if setup.DefaultPermission != "" {
+			properties["default-player-permission-level"] = setup.DefaultPermission
+		}
 		properties["server-name"] = setup.Message
 		properties["allow-list"] = strconv.FormatBool(setup.allowList())
 		properties["server-portv6"] = strconv.Itoa(setup.IPv6Port)
@@ -854,6 +932,15 @@ func writeOfficialSettings(root string, setup officialSetup) error {
 	} else {
 		if err := os.WriteFile(filepath.Join(root, "server.properties"), nil, 0o640); err != nil {
 			return err
+		}
+		if value := javaLevelTypeValue(setup.LevelType, setup.Version); value != "" {
+			properties["level-type"] = value
+		}
+		if setup.GeneratorSettings != "" {
+			properties["generator-settings"] = setup.GeneratorSettings
+		}
+		if setup.Hardcore {
+			properties["hardcore"] = "true"
 		}
 		properties["motd"] = setup.Message
 		properties["white-list"] = strconv.FormatBool(setup.allowList())

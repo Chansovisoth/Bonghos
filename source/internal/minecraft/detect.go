@@ -504,6 +504,9 @@ func ValidateMemory(xms, xmx string, hostTotalBytes int64) error {
 	return nil
 }
 
+// ParseMemoryBytes parses a JVM memory value such as 512M or 6G.
+func ParseMemoryBytes(v string) (int64, error) { return parseMem(v) }
+
 func parseMem(v string) (int64, error) {
 	if !memValueRE.MatchString(v) {
 		return 0, errors.New("expected a positive integer with K, M or G")

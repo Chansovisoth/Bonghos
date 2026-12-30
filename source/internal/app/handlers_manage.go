@@ -508,12 +508,16 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.MinecraftJava || p.ID == game.Bedrock {
 		a.fillServerVersions(inst)
+		response["editor_fields"] = game.EditorFields(inst.ServerType, inst.MinecraftVersion, props)
+		response["world_exists"] = game.WorldExists(dir, inst.ServerType, props)
+		response["locked_keys"] = game.LockedEditorKeys(inst.ServerType)
 		response["gamerules"] = a.gameRuleStates(inst)
 		response["version_confidence"] = inst.VersionConfidence
 		response["version_source"] = inst.VersionSource
 	}
 	if p.ID == game.Bedrock {
 		response["bedrock_allowlist"] = minecraft.ReadBedrockAllowlist(dir)
+		response["bedrock_permissions"] = minecraft.ReadBedrockPermissions(dir)
 		response["bedrock_network"] = game.BedrockNetworkPolicy(inst.MinecraftVersion, props)
 	}
 	if p.ID == game.ModdedJava {
@@ -719,6 +723,14 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 	} else {
 		profile, _ := game.Lookup(inst.ServerType)
 		current, _ := game.ReadSettings(inst.AbsoluteDir(a.Home), profile)
+		if current[req.Key] != req.Value && game.WorldExists(inst.AbsoluteDir(a.Home), inst.ServerType, current) {
+			for _, locked := range game.LockedEditorKeys(inst.ServerType) {
+				if locked == req.Key {
+					writeErr(w, 409, errors.New(req.Key+" is locked: it was fixed when the world was created. Create a new world (or reset this one) to change it."))
+					return
+				}
+			}
+		}
 		if err := game.ValidateEditorPropertyForVersion(inst.ServerType, req.Key, req.Value,
 			u.Role == authorization.RoleOwner, inst.MinecraftVersion, current); err != nil {
 			writeErr(w, 400, err)
@@ -1418,11 +1430,23 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	terraria := inst.ServerType == game.Terraria
 	bedrock := inst.ServerType == game.Bedrock
 	var bedrockAllowlist minecraft.BedrockAllowlistState
+	var bedrockPermissions []minecraft.BedrockPermission
 	bedrockNames := map[string]bool{}
+	bedrockXUIDByName := map[string]string{}
+	bedrockPermByXUID := map[string]string{}
 	if bedrock {
 		bedrockAllowlist = minecraft.ReadBedrockAllowlist(inst.AbsoluteDir(a.Home))
 		for _, name := range bedrockAllowlist.Names {
 			bedrockNames[strings.ToLower(name)] = true
+		}
+		for _, entry := range bedrockAllowlist.Entries {
+			if entry.XUID != "" {
+				bedrockXUIDByName[strings.ToLower(entry.Name)] = entry.XUID
+			}
+		}
+		bedrockPermissions = minecraft.ReadBedrockPermissions(inst.AbsoluteDir(a.Home))
+		for _, perm := range bedrockPermissions {
+			bedrockPermByXUID[perm.XUID] = perm.Permission
 		}
 	}
 	var access map[string]game.HytaleAccess
@@ -1460,19 +1484,21 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	type player struct {
 		game.HytaleAccess
-		Hytale           bool                     `json:"hytale,omitempty"`
-		Terraria         bool                     `json:"terraria,omitempty"`
-		Username         string                   `json:"username"`
-		UUID             string                   `json:"uuid,omitempty"`
-		Online           bool                     `json:"online"`
-		FirstSeenAt      string                   `json:"first_seen_at"`
-		LastSeenAt       string                   `json:"last_seen_at"`
-		LastJoinedAt     string                   `json:"last_joined_at,omitempty"`
-		LastLeftAt       string                   `json:"last_left_at,omitempty"`
-		ObservedPlaytime int64                    `json:"observed_playtime_seconds"`
-		SessionStart     string                   `json:"current_session_started_at,omitempty"`
-		Appearance       *game.TerrariaAppearance `json:"appearance,omitempty"`
-		AppearanceAt     string                   `json:"appearance_updated_at,omitempty"`
+		Hytale            bool                     `json:"hytale,omitempty"`
+		Terraria          bool                     `json:"terraria,omitempty"`
+		Username          string                   `json:"username"`
+		UUID              string                   `json:"uuid,omitempty"`
+		Online            bool                     `json:"online"`
+		FirstSeenAt       string                   `json:"first_seen_at"`
+		LastSeenAt        string                   `json:"last_seen_at"`
+		LastJoinedAt      string                   `json:"last_joined_at,omitempty"`
+		LastLeftAt        string                   `json:"last_left_at,omitempty"`
+		ObservedPlaytime  int64                    `json:"observed_playtime_seconds"`
+		SessionStart      string                   `json:"current_session_started_at,omitempty"`
+		BedrockPermission string                   `json:"bedrock_permission,omitempty"`
+		XUID              string                   `json:"xuid,omitempty"`
+		Appearance        *game.TerrariaAppearance `json:"appearance,omitempty"`
+		AppearanceAt      string                   `json:"appearance_updated_at,omitempty"`
 	}
 	out := []player{}
 	for rows.Next() {
@@ -1505,6 +1531,13 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 		if bedrock && bedrockNames[strings.ToLower(p.Username)] {
 			p.Whitelisted = true
 			delete(bedrockNames, strings.ToLower(p.Username))
+		}
+		if bedrock {
+			p.XUID = bedrockXUIDByName[strings.ToLower(p.Username)]
+			if p.XUID == "" && minecraft.ValidBedrockXUID(p.UUID) {
+				p.XUID = p.UUID
+			}
+			p.BedrockPermission = bedrockPermByXUID[p.XUID]
 		}
 		if hytale || p.Terraria {
 			if started, err := time.Parse(time.RFC3339, p.SessionStart); err == nil && p.Online {
@@ -1572,6 +1605,7 @@ func (a *App) handlePlayerList(w http.ResponseWriter, r *http.Request) {
 	}
 	if bedrock {
 		result["bedrock_allowlist"] = bedrockAllowlist
+		result["bedrock_permissions"] = bedrockPermissions
 		if bedrockAllowlist.EmptyWarning {
 			result["access_warning"] = bedrockAllowlist.Warning
 		}
@@ -1605,6 +1639,10 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		Player   string `json:"player"`
 		Reason   string `json:"reason"`
 		Message  string `json:"message"`
+		// Bedrock: permission level for permission_set, and the
+		// ignoresPlayerLimit flag for whitelist_ignores.
+		Permission         string `json:"permission"`
+		IgnoresPlayerLimit *bool  `json:"ignores_player_limit"`
 	}
 	if err := readJSON(r, &req, 1<<14); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
@@ -1621,8 +1659,10 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 
 	var cmd string
 	state, _ := runner.State()
+	bedrockFileAction := false
 	savedOffline := !runtimeOnline(state) && (req.Action == "ban" || req.Action == "whitelist_add" || req.Action == "op" ||
-		(p.ID == game.Bedrock && req.Action == "whitelist_remove"))
+		(p.ID == game.Bedrock && (req.Action == "whitelist_remove" || req.Action == "whitelist_ignores" ||
+			req.Action == "permission_set" || req.Action == "permission_remove")))
 	if p.ID == game.Terraria {
 		if req.Action != "kick" && req.Action != "ban" || extra != "" {
 			writeErr(w, 400, errors.New("Terraria supports kick and ban for connected players"))
@@ -1635,9 +1675,35 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		}
 		cmd = req.Action + " " + target
 	} else if p.ID == game.Bedrock {
-		// Minimal Bedrock onboarding: allowlist add/remove only, via the
-		// BDS console while running and allowlist.json while stopped.
-		cmd, err = minecraft.BedrockAllowlistCommand(req.Action, target)
+		// Bedrock access: allowlist add/remove/ignores-limit via the BDS
+		// console while running and allowlist.json while stopped;
+		// permissions edit permissions.json (plus "permission reload"
+		// while running), keyed by XUID resolved from the gamertag.
+		switch req.Action {
+		case "whitelist_add", "whitelist_remove":
+			cmd, err = minecraft.BedrockAllowlistCommand(req.Action, target)
+		case "whitelist_ignores":
+			if req.IgnoresPlayerLimit == nil {
+				err = errors.New("choose whether the player ignores the player limit")
+			} else {
+				cmd, err = minecraft.BedrockAllowlistIgnoresCommand(target, *req.IgnoresPlayerLimit)
+			}
+		case "permission_set", "permission_remove":
+			if req.Action == "permission_set" && req.Permission != "visitor" &&
+				req.Permission != "member" && req.Permission != "operator" {
+				err = errors.New("permission must be visitor, member or operator")
+				break
+			}
+			var xuid string
+			xuid, err = a.resolveBedrockXUID(inst, target)
+			if err == nil {
+				target = xuid
+				bedrockFileAction = true
+				cmd = "permission reload"
+			}
+		default:
+			err = errors.New("Bedrock supports allowlist and permission actions from the panel")
+		}
 	} else if p.ID == game.Hytale {
 		if runtimeOnline(state) && state != "running" {
 			writeErr(w, 409, errors.New("wait for the Hytale server to finish starting or stopping"))
@@ -1666,8 +1732,18 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if savedOffline {
-		if err := a.saveOfflinePlayerAction(r.Context(), inst, req.Action, target, extra); err != nil {
+	if bedrockFileAction && !savedOffline {
+		// Running: write permissions.json, then ask BDS to reload it.
+		if err := a.saveBedrockPlayerFile(r.Context(), inst, req.Action, target, req.Permission, req.IgnoresPlayerLimit); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		if err := runner.SendCommand(cmd); err != nil {
+			writeErr(w, 409, errors.New("permission saved to permissions.json but the reload command failed; it applies on next start"))
+			return
+		}
+	} else if savedOffline {
+		if err := a.saveOfflinePlayerAction(r.Context(), inst, req.Action, target, extra, req.Permission, req.IgnoresPlayerLimit); err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
@@ -1675,11 +1751,62 @@ func (a *App) handlePlayerAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
-	a.auditServer(inst.ID, u.ID, u.Username, "player_"+req.Action, target, strings.TrimSpace(extra), remoteIP(r))
+	auditDetail := strings.TrimSpace(extra)
+	if req.Action == "permission_set" {
+		auditDetail = req.Permission
+	}
+	a.auditServer(inst.ID, u.ID, u.Username, "player_"+req.Action, target, auditDetail, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true, "saved_for_next_start": savedOffline})
 }
 
-func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instance, action, username, reason string) error {
+// resolveBedrockXUID maps a gamertag (or a raw XUID) to the XUID that
+// permissions.json is keyed by, via allowlist.json or the player record.
+func (a *App) resolveBedrockXUID(inst *instance.Instance, target string) (string, error) {
+	if minecraft.ValidBedrockXUID(target) {
+		return target, nil
+	}
+	for _, entry := range minecraft.ReadBedrockAllowlist(inst.AbsoluteDir(a.Home)).Entries {
+		if strings.EqualFold(entry.Name, target) && entry.XUID != "" {
+			return entry.XUID, nil
+		}
+	}
+	var uuid string
+	err := a.DB.QueryRow(`SELECT uuid FROM players WHERE instance_id=? AND username=? COLLATE NOCASE ORDER BY last_seen_at DESC LIMIT 1`,
+		inst.ID, target).Scan(&uuid)
+	if err == nil && minecraft.ValidBedrockXUID(uuid) {
+		return uuid, nil
+	}
+	return "", errors.New("no XUID known for that gamertag yet: add them to the allowlist and let them join once, or enter their XUID directly")
+}
+
+// saveBedrockPlayerFile edits allowlist.json/permissions.json under the
+// per-server lock.
+func (a *App) saveBedrockPlayerFile(ctx context.Context, inst *instance.Instance, action, target, permission string, ignores *bool) error {
+	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := a.checkStorage(inst); err != nil {
+		return err
+	}
+	dir := inst.AbsoluteDir(a.Home)
+	switch action {
+	case "permission_set":
+		return minecraft.SaveBedrockPermission(dir, target, permission)
+	case "permission_remove":
+		return minecraft.SaveBedrockPermission(dir, target, "")
+	case "whitelist_ignores":
+		if ignores == nil {
+			return errors.New("choose whether the player ignores the player limit")
+		}
+		return minecraft.SetBedrockAllowlistIgnoresLimit(dir, target, *ignores)
+	default:
+		return minecraft.SaveBedrockAllowlist(dir, action, target)
+	}
+}
+
+func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instance, action, username, reason, permission string, ignores *bool) error {
 	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
 		return err
@@ -1697,7 +1824,20 @@ func (a *App) saveOfflinePlayerAction(ctx context.Context, inst *instance.Instan
 		return game.SaveHytaleAccess(inst.AbsoluteDir(a.Home), action, username, reason)
 	}
 	if inst.ServerType == game.Bedrock {
-		return minecraft.SaveBedrockAllowlist(inst.AbsoluteDir(a.Home), action, username)
+		dir := inst.AbsoluteDir(a.Home)
+		switch action {
+		case "permission_set":
+			return minecraft.SaveBedrockPermission(dir, username, permission)
+		case "permission_remove":
+			return minecraft.SaveBedrockPermission(dir, username, "")
+		case "whitelist_ignores":
+			if ignores == nil {
+				return errors.New("choose whether the player ignores the player limit")
+			}
+			return minecraft.SetBedrockAllowlistIgnoresLimit(dir, username, *ignores)
+		default:
+			return minecraft.SaveBedrockAllowlist(dir, action, username)
+		}
 	}
 	return minecraft.SaveOfflinePlayerAction(ctx, inst.AbsoluteDir(a.Home), action, username, reason)
 }

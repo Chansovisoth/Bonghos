@@ -38,6 +38,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/turnstile", a.handleTurnstilePublic)
 	mux.HandleFunc("GET /api/security/turnstile", a.requirePerm(authorization.PermSecurityManage, a.handleTurnstileSettings))
 	mux.HandleFunc("PUT /api/security/turnstile", a.requirePerm(authorization.PermSecurityManage, a.handleTurnstileSettingsUpdate))
+	mux.HandleFunc("GET /api/admission", a.requirePerm(authorization.PermHostManage, a.handleAdmissionSettings))
+	mux.HandleFunc("PUT /api/admission", a.requirePerm(authorization.PermHostManage, a.handleAdmissionSettingsUpdate))
 	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
 	mux.HandleFunc("POST /api/auth/passkey/begin", a.handleTurnstilePasskeyLoginBegin)
 	mux.HandleFunc("POST /api/auth/passkey/finish", a.handlePasskeyLoginFinish)
@@ -974,6 +976,31 @@ func (a *App) handleServerDetect(w http.ResponseWriter, r *http.Request) {
 // lifecycle
 // ---------------------------------------------------------------------------
 
+// admissionRequestContext reads the optional confirm_admission flag.
+func admissionRequestContext(w http.ResponseWriter, r *http.Request) (context.Context, bool) {
+	var req struct {
+		ConfirmAdmission bool `json:"confirm_admission"`
+	}
+	// An empty body is a plain start; only a malformed one is refused.
+	_ = readJSON(r, &req, 1<<14)
+	if req.ConfirmAdmission {
+		return WithAdmissionConfirmed(r.Context()), true
+	}
+	return r.Context(), true
+}
+
+func writeAdmissionErr(w http.ResponseWriter, err error) bool {
+	var confirmErr *admissionConfirmError
+	if !errors.As(err, &confirmErr) {
+		return false
+	}
+	writeJSON(w, 409, map[string]any{
+		"error": err.Error(), "code": "admission_confirm_required",
+		"admission": confirmErr.decision,
+	})
+	return true
+}
+
 func (a *App) handleStart(w http.ResponseWriter, r *http.Request) {
 	inst, err := a.requestInstance(r)
 	if err != nil {
@@ -982,9 +1009,13 @@ func (a *App) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	base, _ := admissionRequestContext(w, r)
+	ctx, cancel := context.WithTimeout(base, 60*time.Second)
 	defer cancel()
 	if err := runner.Start(ctx); err != nil {
+		if writeAdmissionErr(w, err) {
+			return
+		}
 		writeErr(w, 409, err)
 		return
 	}
@@ -1018,9 +1049,13 @@ func (a *App) handleRestart(w http.ResponseWriter, r *http.Request) {
 	}
 	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(a.Cfg.GracefulStopSeconds+120)*time.Second)
+	base, _ := admissionRequestContext(w, r)
+	ctx, cancel := context.WithTimeout(base, time.Duration(a.Cfg.GracefulStopSeconds+120)*time.Second)
 	defer cancel()
 	if err := runner.Restart(ctx); err != nil {
+		if writeAdmissionErr(w, err) {
+			return
+		}
 		writeErr(w, 409, err)
 		return
 	}

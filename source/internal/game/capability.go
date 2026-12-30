@@ -62,9 +62,9 @@ func parseMinecraftVersion(version string) ([]int, bool) {
 	return out, true
 }
 
-// versionAtLeast reports whether version >= floor, comparing numeric
-// components. Both must parse.
-func versionAtLeast(version, floor string) bool {
+// VersionAtLeast reports whether version >= floor, comparing numeric
+// components. Both must parse; unparseable versions are never at least.
+func VersionAtLeast(version, floor string) bool {
 	v, ok := parseMinecraftVersion(version)
 	if !ok {
 		return false
@@ -102,7 +102,7 @@ func MinecraftCapabilities(id, version string, props map[string]string) Capabili
 	if profile.MinecraftJava {
 		if known {
 			caps.Whitelist = Capability{State: CapabilitySupported}
-			if versionAtLeast(version, "1.21.9") {
+			if VersionAtLeast(version, "1.21.9") {
 				caps.PvPProperty = Capability{State: CapabilityUnsupported,
 					Note: "Since Minecraft 1.21.9 PvP is the pvp gamerule, not a server.properties key. Use the console: gamerule pvp true/false."}
 			} else {
