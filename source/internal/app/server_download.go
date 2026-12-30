@@ -12,6 +12,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/files"
+	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
@@ -41,6 +42,12 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 			preview.Entries = append(preview.Entries, files.ArchiveEntry{Path: entry.Name(), IsDir: &isDir})
 		}
 		writeJSON(w, http.StatusOK, preview)
+		return
+	}
+	// A whole-server archive contains secret-bearing files
+	// (server.properties, Bedrock keys/config): owner-only then.
+	if !isOwnerRole(r) && serverContainsSecrets(inst.AbsoluteDir(a.Home)) {
+		writeErr(w, http.StatusForbidden, errors.New("this server contains secret files; the whole-server download is owner-only"))
 		return
 	}
 	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
@@ -95,67 +102,95 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, inst.Slug+"-server.zip", info.ModTime(), tmp)
 }
 
+// serverContainsSecrets shallow-scans the places credentials live:
+// the root, Bedrock keys/ and config/default/, Hytale discovery module.
+func serverContainsSecrets(root string) bool {
+	for _, rel := range []string{"server.properties", "serverconfig.txt", "keys",
+		"config/default/secrets.json", "mods/Hytale_DiscoveryModule/DiscoveryModule.json",
+		"Server/mods/Hytale_DiscoveryModule/DiscoveryModule.json", "forwarding.secret"} {
+		if _, err := os.Lstat(filepath.Join(root, rel)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+type zipRoot struct{ root, prefix string }
+
 func writeProjectZip(r *http.Request, dest *os.File, root, prefix string, limits files.Limits) error {
+	return writeZipRoots(r, dest, []zipRoot{{root, prefix}}, limits)
+}
+
+// writeZipRoots archives several directory roots (a world scope: main
+// world plus dimension siblings) into one zip, each under its own name.
+// session.lock is never archived.
+func writeZipRoots(r *http.Request, dest *os.File, roots []zipRoot, limits files.Limits) error {
 	budget := files.Budget{Limits: limits}
 	archive := zip.NewWriter(files.ReserveWriter(dest, limits.FreeSpaceReserve))
-	err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if err := r.Context().Err(); err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil || (rel == "." && info.IsDir()) {
-			return err
-		}
-		if prefix == "" && filepath.Dir(rel) == "." && backup.IsRestoreWorkspace(rel) {
-			if info.IsDir() {
-				return filepath.SkipDir
+	for _, zr := range roots {
+		root, prefix := zr.root, zr.prefix
+		err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
 			}
-			return nil
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("server contains a symbolic link: %s", rel)
-		}
-		if !info.IsDir() && !info.Mode().IsRegular() {
-			return fmt.Errorf("server contains an unsupported file: %s", rel)
-		}
-		var size int64
-		if !info.IsDir() {
-			size = info.Size()
-		}
-		if err := budget.Add(size); err != nil {
-			return err
-		}
-		header, err := zip.FileInfoHeader(info)
+			if err := r.Context().Err(); err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil || (rel == "." && info.IsDir()) {
+				return err
+			}
+			if !info.IsDir() && minecraft.IsSessionLock(rel) {
+				return nil
+			}
+			if prefix == "" && filepath.Dir(rel) == "." && backup.IsRestoreWorkspace(rel) {
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("server contains a symbolic link: %s", rel)
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() {
+				return fmt.Errorf("server contains an unsupported file: %s", rel)
+			}
+			var size int64
+			if !info.IsDir() {
+				size = info.Size()
+			}
+			if err := budget.Add(size); err != nil {
+				return err
+			}
+			header, err := zip.FileInfoHeader(info)
+			if err != nil {
+				return err
+			}
+			header.Name = filepath.ToSlash(filepath.Join(prefix, rel))
+			if info.IsDir() {
+				header.Name += "/"
+			} else {
+				header.Method = zip.Deflate
+			}
+			writer, err := archive.CreateHeader(header)
+			if err != nil || info.IsDir() {
+				return err
+			}
+			base := root
+			if rel == "." {
+				base, rel = filepath.Dir(root), filepath.Base(root)
+			}
+			file, err := security.OpenRegular(base, rel)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.CopyN(writer, file, size)
+			return errors.Join(copyErr, file.Close())
+		})
 		if err != nil {
+			_ = archive.Close()
 			return err
 		}
-		header.Name = filepath.ToSlash(filepath.Join(prefix, rel))
-		if info.IsDir() {
-			header.Name += "/"
-		} else {
-			header.Method = zip.Deflate
-		}
-		writer, err := archive.CreateHeader(header)
-		if err != nil || info.IsDir() {
-			return err
-		}
-		base := root
-		if rel == "." {
-			base, rel = filepath.Dir(root), filepath.Base(root)
-		}
-		file, err := security.OpenRegular(base, rel)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.CopyN(writer, file, size)
-		return errors.Join(copyErr, file.Close())
-	})
-	if err != nil {
-		_ = archive.Close()
-		return err
 	}
 	return archive.Close()
 }

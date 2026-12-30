@@ -430,9 +430,9 @@ journalctl --user -u bonghos.service -n 50 --no-pager</code></pre></div>
         </div>
         <div class="topic">
           <h2 id="backups-restore-a-previous-save">Restore a previous save</h2>
-          <p>Stop the target server and confirm the server name, archive date and backup type. Choose <strong>Restore</strong> and review the scope. A world-only restore replaces the world data. A full restore can also replace software and configuration.</p>
+          <p>Stop the target server and confirm the server name, archive date and backup type. Choose <strong>Restore</strong> and review the scope and mode. <strong>Replacement</strong> (the default) swaps the whole scope — files not in the backup are removed, including stale Paper Nether/End dimension folders. <strong>Merge</strong> overlays the backup and keeps files it does not contain; it is not a rollback. World backups include the full world scope (Paper dimension siblings and custom worlds) and never include <code>session.lock</code>. Backups that contain secret files are flagged <strong>Contains secrets</strong> and only the Owner can download them.</p>
           <figure class="screenshot-frame"><img src="screenshots/restore.png" alt="Restore confirmation" loading="lazy" width="1440" height="900"><figcaption>Check the archive and scope before restoring.</figcaption></figure>
-          <p>Bonghos creates an emergency backup before replacing files. Wait for completion, start the game and check that the expected world loads. For panel accounts, settings and secrets, follow <a href="#backup-and-recovery">Back up, move and recover</a>.</p>
+          <p>Bonghos creates a verified, protected emergency backup before replacing files. Wait for completion, start the game and check that the expected world loads. For panel accounts, settings and secrets, follow <a href="#backup-and-recovery">Back up, move and recover</a>.</p>
         </div>
       </article>
 

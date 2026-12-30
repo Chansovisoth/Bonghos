@@ -696,22 +696,50 @@ func Export(home string, opts ExportOptions) (string, error) {
 		if err != nil {
 			continue
 		}
+		// Exports are redacted by default: secret-bearing text config
+		// is written with values redacted, credential files (Bedrock
+		// keys/, private keys) are omitted. IncludeSecrets is the
+		// explicit owner opt-in and is recorded in the manifest.
+		var redacted []byte
+		if !opts.IncludeSecrets && security.IsSecretPath(rel) {
+			base := strings.ToLower(filepath.Base(rel))
+			textual := base == "server.properties" || base == "serverconfig.txt" ||
+				base == "secrets.json" || base == "discoverymodule.json" ||
+				strings.HasPrefix(base, ".env")
+			if !textual || st.Size() > 2<<20 {
+				continue
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			redacted = []byte(security.RedactText(string(data)))
+		}
 		f, err := os.Open(p)
 		if err != nil {
 			continue
 		}
 		h := sha256.New()
+		size := st.Size()
+		if redacted != nil {
+			size = int64(len(redacted))
+		}
 		hdr := &tar.Header{
 			Name:    "bonghos/" + rel,
 			Mode:    int64(st.Mode().Perm()),
-			Size:    st.Size(),
+			Size:    size,
 			ModTime: st.ModTime(),
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			f.Close()
 			return "", err
 		}
-		if _, err := io.Copy(io.MultiWriter(tw, h), f); err != nil {
+		if redacted != nil {
+			_, err = io.Copy(io.MultiWriter(tw, h), strings.NewReader(string(redacted)))
+		} else {
+			_, err = io.Copy(io.MultiWriter(tw, h), f)
+		}
+		if err != nil {
 			f.Close()
 			return "", err
 		}

@@ -206,6 +206,7 @@ func (a *App) routes() http.Handler {
 
 	// --- configuration ------------------------------------------------------
 	a.serverRoute(mux, "GET", "/api/configuration", "configuration", authorization.PermConfigManage, a.handleConfigGet)
+	a.serverRoute(mux, "GET", "/api/configuration/secrets", "configuration/secrets", authorization.PermConfigManage, a.handleConfigSecrets)
 	a.serverRoute(mux, "POST", "/api/configuration/jvm", "configuration/jvm", authorization.PermConfigManage, a.handleConfigJVM)
 	a.serverRoute(mux, "POST", "/api/configuration/startup-script", "configuration/startup-script", authorization.PermConfigManage, a.handleConfigStartup)
 	a.serverRoute(mux, "POST", "/api/configuration/property", "configuration/property", authorization.PermConfigManage, a.handleConfigProperty)
@@ -1510,10 +1511,8 @@ func (a *App) handleConsoleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	lines := msg.Lines
 	p, _ := game.Lookup(inst.ServerType)
-	if p.ID == game.Hytale {
-		for i, line := range lines {
-			lines[i] = p.RedactConsoleLine(line)
-		}
+	for i, line := range lines {
+		lines[i] = p.RedactConsoleLine(line)
 	}
 	if !a.hasPermission(currentUser(r).Role, authorization.PermConsoleUse) {
 		lines = make([]string, 0, len(msg.Lines))

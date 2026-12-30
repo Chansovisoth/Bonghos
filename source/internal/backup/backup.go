@@ -58,8 +58,12 @@ type Record struct {
 	Checksum           string `json:"checksum"`
 	VerificationStatus string `json:"verification_status"`
 	Protected          bool   `json:"protected"`
-	CreatedAt          string `json:"created_at"`
-	CompletedAt        string `json:"completed_at,omitempty"`
+	// SecretBearing flags archives whose scope may contain credentials
+	// (server.properties, Bedrock keys/config, ...). Downloading one is
+	// owner-only; the flag is derived from the recorded included paths.
+	SecretBearing bool   `json:"secret_bearing"`
+	CreatedAt     string `json:"created_at"`
+	CompletedAt   string `json:"completed_at,omitempty"`
 }
 
 // Manager coordinates backup operations for a Bonghos home.
@@ -138,10 +142,12 @@ func selectPaths(serverDir string, t Type, includes, excludes []string, profile 
 			out = append(out, e.Name())
 		}
 	case TypeWorld:
-		world := minecraft.WorldDir(serverDir)
-		candidates := append([]string{world, "server.properties",
+		// Full resolved world scope: level-name directory plus exact
+		// Paper dimension siblings and bukkit.yml custom worlds.
+		candidates := append(minecraft.WorldScope(serverDir), "server.properties",
 			"whitelist.json", "ops.json", "banned-players.json", "banned-ips.json",
-			"usercache.json"}, includes...)
+			"usercache.json")
+		candidates = append(candidates, includes...)
 		for _, c := range candidates {
 			if _, err := os.Stat(filepath.Join(serverDir, c)); err == nil && !excluded(c) {
 				out = append(out, c)
@@ -301,7 +307,8 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 		TriggerType: trigger, TriggeredBy: triggeredBy,
 		ArchivePath: filepath.ToSlash(relPath), ArchiveFormat: "tar.zst",
 		ChecksumAlgorithm: "sha256", VerificationStatus: "unverified",
-		CreatedAt: now(),
+		SecretBearing: security.SecretBearingPaths(paths),
+		CreatedAt:     now(),
 	}
 	if _, err := m.DB.Exec(`INSERT INTO backups (backup_id, instance_id, instance_slug,
 		display_name, backup_type, consistency_mode, trigger_type, triggered_by,
@@ -496,6 +503,11 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, tota
 				if snapshot != "" && (rel == "Server/logs" || rel == "Server/.cache") && info.IsDir() {
 					return filepath.SkipDir
 				}
+				if !info.IsDir() && minecraft.IsSessionLock(rel) {
+					// Never archive a session lock: restoring one can
+					// make the world look owned by a dead process.
+					return nil
+				}
 				if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 					return nil
 				}
@@ -671,6 +683,12 @@ func worldNames(stagingDir, destServerDir string) []string {
 	add(minecraft.WorldDir(stagingDir)) // what the archive calls it
 	add(minecraft.WorldDir(destServerDir))
 	add("world") // the Minecraft default, in case neither file was readable
+	for _, name := range minecraft.WorldScope(stagingDir) {
+		add(name)
+	}
+	for _, name := range minecraft.WorldScope(destServerDir) {
+		add(name)
+	}
 	return out
 }
 
@@ -683,7 +701,9 @@ func scopeWants(scope, name string, worlds []string) bool {
 		// (world_nether, world_the_end) and the player data a world is
 		// meaningless without.
 		for _, w := range worlds {
-			if name == w || strings.HasPrefix(name, w+"_") {
+			// Exact names only: a <world>_* prefix would swallow
+			// unrelated folders such as world_backup_old.
+			if name == w || name == w+"_nether" || name == w+"_the_end" {
 				return true
 			}
 		}
@@ -734,11 +754,38 @@ func NormalizeScope(scope string) (string, error) {
 	}
 }
 
+// Restore modes name the semantics explicitly. Replacement (the default,
+// and the only mode used for rollback/update recovery) swaps the whole
+// resolved scope: entries absent from the archive are removed, so stale
+// dimension siblings cannot resurrect. Merge overlays the archive onto
+// the existing scope: files absent from the archive remain. Merge is
+// never presented as a rollback.
+const (
+	ModeReplacement = "replacement"
+	ModeMerge       = "merge"
+)
+
+// NormalizeMode maps accepted mode names; empty means replacement.
+func NormalizeMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", ModeReplacement, "replace":
+		return ModeReplacement, nil
+	case ModeMerge:
+		return ModeMerge, nil
+	default:
+		return "", fmt.Errorf("unknown restore mode %q (use replacement or merge)", mode)
+	}
+}
+
 // RestoreResult describes what a restore actually did, so callers can report
 // it rather than guessing.
 type RestoreResult struct {
-	Scope        string `json:"scope"`
-	EntriesTaken int    `json:"entries_restored"`
+	Scope string `json:"scope"`
+	Mode  string `json:"mode"`
+	// RemovedEntries counts live scope entries a replacement-restore
+	// removed because the archive did not contain them.
+	RemovedEntries int `json:"removed_entries,omitempty"`
+	EntriesTaken   int `json:"entries_restored"`
 	// WorldName is the world directory the server will use after the restore.
 	WorldName string `json:"world_name,omitempty"`
 	// LevelNameUpdated is true when server.properties was repointed at the
@@ -750,8 +797,17 @@ type RestoreResult struct {
 // Restore extracts a verified backup into staging, validates paths, then
 // replaces the target. The caller guarantees the server is stopped and has
 // created an emergency pre-restore backup unless explicitly disabled.
-func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Instance, scope string) (_ *RestoreResult, resultErr error) {
+func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Instance, scope string) (*RestoreResult, error) {
+	return m.RestoreMode(ctx, rec, target, scope, ModeReplacement)
+}
+
+// RestoreMode is Restore with explicit merge/replacement semantics.
+func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance.Instance, scope, mode string) (_ *RestoreResult, resultErr error) {
 	scope, err := NormalizeScope(scope)
+	if err != nil {
+		return nil, err
+	}
+	mode, err = NormalizeMode(mode)
 	if err != nil {
 		return nil, err
 	}
@@ -836,7 +892,7 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 	if len(names) == 0 {
 		return nil, fmt.Errorf("nothing in this backup matched the %s scope; no files were changed", scope)
 	}
-	result := &RestoreResult{Scope: scope, EntriesTaken: len(names)}
+	result := &RestoreResult{Scope: scope, Mode: mode, EntriesTaken: len(names)}
 	if scope == ScopeWorld && profile.MinecraftJava {
 		archiveWorld, current := minecraft.WorldDir(stagingDir), minecraft.WorldDir(root)
 		result.WorldName = archiveWorld
@@ -845,7 +901,7 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 			if err != nil {
 				return nil, err
 			}
-			if err := config.AtomicWrite(filepath.Join(stagingDir, "server.properties"), data, 0o644); err != nil {
+			if err := config.AtomicWrite(filepath.Join(stagingDir, "server.properties"), data, 0o640); err != nil {
 				return nil, err
 			}
 			if err := minecraft.WriteProperty(stagingDir, "level-name", archiveWorld); err != nil {
@@ -855,6 +911,15 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 			result.LevelNameUpdated = true
 			result.PreviousLevel = current
 		}
+	}
+	var stale []string
+	if mode == ModeMerge {
+		if err := mergeLiveIntoStaging(root, stagingDir, names); err != nil {
+			return nil, err
+		}
+	} else {
+		stale = staleScopeEntries(root, stagingDir, profile, scope, names)
+		result.RemovedEntries = len(stale)
 	}
 	for _, name := range names {
 		if err := ensureRestoreParent(root, name, profile.ID == game.Terraria); err != nil {
@@ -868,6 +933,15 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 			return nil, err
 		}
 		journal.Entries = append(journal.Entries, restoreEntry{Name: name, HadOriginal: err == nil})
+	}
+	for _, name := range stale {
+		if err := ensureRestoreParent(root, name, profile.ID == game.Terraria); err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(filepath.Join(work, "original", filepath.Dir(name)), 0o700); err != nil {
+			return nil, err
+		}
+		journal.Entries = append(journal.Entries, restoreEntry{Name: name, HadOriginal: true, RemoveOnly: true})
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -892,6 +966,9 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 				return nil, err
 			}
 		}
+		if entry.RemoveOnly {
+			continue // replacement-restore: absent from archive, stays removed
+		}
 		if err := os.Rename(filepath.Join(stagingDir, entry.Name), dest); err != nil {
 			return nil, err
 		}
@@ -906,6 +983,108 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 		return nil, err
 	}
 	return result, syncDirectory(filepath.Dir(journalPath))
+}
+
+// staleScopeEntries lists live entries inside the restore scope that the
+// archive does not contain. Replacement-restore removes exactly these;
+// merge-restore keeps them. Runtime by-products (logs, caches) are never
+// scope entries, even for a full restore.
+func staleScopeEntries(root, stagingDir string, profile game.Profile, scope string, names []string) []string {
+	taken := map[string]bool{}
+	for _, name := range names {
+		taken[name] = true
+	}
+	var live []string
+	if profile.MinecraftJava {
+		worlds := worldNames(stagingDir, root)
+		if entries, err := os.ReadDir(root); err == nil {
+			for _, entry := range entries {
+				if scopeWants(scope, entry.Name(), worlds) {
+					live = append(live, entry.Name())
+				}
+			}
+		}
+	} else if scoped, err := gameScopePaths(root, profile, scope); err == nil {
+		live = scoped
+	}
+	var stale []string
+	for _, name := range live {
+		if taken[name] || IsRestoreWorkspace(name) {
+			continue
+		}
+		switch name {
+		case "logs", "crash-reports", "cache", ".bonghos-tmp":
+			continue
+		}
+		// Nested entries only for Terraria world files, whose scope is
+		// file-granular; other games replace at the top level.
+		if strings.ContainsRune(name, filepath.Separator) && profile.ID != game.Terraria {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(root, name)); err == nil {
+			stale = append(stale, name)
+		}
+	}
+	sort.Strings(stale)
+	return stale
+}
+
+// mergeLiveIntoStaging overlays live files that the archive does not
+// contain into the staged entries, so the journalled swap produces the
+// merged tree atomically. Hardlinks keep it cheap; session locks and
+// symlinks are never carried over.
+func mergeLiveIntoStaging(root, stagingDir string, names []string) error {
+	for _, name := range names {
+		live := filepath.Join(root, name)
+		staged := filepath.Join(stagingDir, name)
+		liveInfo, err := os.Lstat(live)
+		if err != nil || !liveInfo.IsDir() {
+			continue
+		}
+		if stagedInfo, err := os.Lstat(staged); err != nil || !stagedInfo.IsDir() {
+			continue
+		}
+		err = filepath.Walk(live, func(path string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(live, path)
+			if err != nil || rel == "." {
+				return err
+			}
+			if minecraft.IsSessionLock(rel) || info.Mode()&os.ModeSymlink != 0 {
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			target := filepath.Join(staged, rel)
+			if _, err := os.Lstat(target); err == nil {
+				return nil // archive wins
+			}
+			if info.IsDir() {
+				return os.MkdirAll(target, info.Mode().Perm())
+			}
+			if !info.Mode().IsRegular() {
+				return nil
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+				return err
+			}
+			if err := os.Link(path, target); err == nil {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(target, data, info.Mode().Perm())
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Restore individual .wld files and rollback copies, never an entire folder
@@ -1044,7 +1223,12 @@ func gameScope(p game.Profile, scope, name string) bool {
 			return name == "worlds"
 		}
 		return name == "server.properties" || name == "permissions.json" || name == "allowlist.json" ||
-			name == "behavior_packs" || name == "resource_packs"
+			name == "behavior_packs" || name == "resource_packs" ||
+			// Identity and pack configuration: keys/ and config/ (incl.
+			// config/default/secrets.json) are secret-bearing, and dev
+			// packs are part of the server's configuration.
+			name == "keys" || name == "config" ||
+			name == "development_behavior_packs" || name == "development_resource_packs"
 	case game.Terraria:
 		return name == "serverconfig.txt" || name == "server-icon.png"
 	case game.Hytale:
@@ -1146,7 +1330,40 @@ func (m *Manager) archivePath(rec *Record) (string, error) {
 }
 
 func (m *Manager) Get(backupID string) (*Record, error) {
-	return scanRec(m.DB.QueryRow(`SELECT `+recCols+` FROM backups WHERE backup_id=?`, backupID))
+	rec, err := scanRec(m.DB.QueryRow(`SELECT `+recCols+` FROM backups WHERE backup_id=?`, backupID))
+	if err != nil {
+		return nil, err
+	}
+	m.fillSecretBearing([]*Record{rec})
+	return rec, nil
+}
+
+// fillSecretBearing derives the secret-bearing flag from each backup's
+// recorded included paths, so archives created before the flag existed
+// are classified too. An unreadable manifest fails closed (flagged).
+func (m *Manager) fillSecretBearing(recs []*Record) {
+	for _, rec := range recs {
+		var manifest string
+		if err := m.DB.QueryRow("SELECT included_paths FROM backups WHERE backup_id=?", rec.BackupID).Scan(&manifest); err != nil {
+			rec.SecretBearing = true
+			continue
+		}
+		var entries []files.ArchiveEntry
+		if err := json.Unmarshal([]byte(manifest), &entries); err == nil {
+			paths := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				paths = append(paths, entry.Path)
+			}
+			rec.SecretBearing = security.SecretBearingPaths(paths)
+			continue
+		}
+		var paths []string
+		if err := json.Unmarshal([]byte(manifest), &paths); err != nil {
+			rec.SecretBearing = true
+			continue
+		}
+		rec.SecretBearing = security.SecretBearingPaths(paths)
+	}
 }
 
 // OpenArchive opens the stored archive without reading it into memory.
@@ -1204,7 +1421,11 @@ func (m *Manager) List(instanceID int64) ([]*Record, error) {
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	m.fillSecretBearing(out)
+	return out, nil
 }
 
 func (m *Manager) SetProtected(backupID string, protected bool) error {
@@ -1240,7 +1461,7 @@ func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

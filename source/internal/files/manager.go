@@ -351,11 +351,17 @@ func (m *Manager) replace(name string, r io.Reader, limit int64) (int64, error) 
 		return 0, err
 	}
 	mode := os.FileMode(0644)
+	if security.IsSecretPath(filepath.ToSlash(name)) {
+		mode = 0o640 // secret-bearing files are never world-readable
+	}
 	if info, err := root.Lstat(name); err == nil {
 		if !info.Mode().IsRegular() {
 			return 0, errors.New("destination must be a regular file")
 		}
 		mode = info.Mode().Perm()
+		if security.IsSecretPath(filepath.ToSlash(name)) {
+			mode &^= 0o027 // tighten, never downgrade
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return 0, err
 	}

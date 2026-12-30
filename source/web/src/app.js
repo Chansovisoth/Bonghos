@@ -7188,11 +7188,11 @@ async function pageConfiguration(main) {
     "server-port": { min: "1", max: "65535" },
     "server-portv6": { min: "1", max: "65535" },
     "max-players": { min: bedrock ? "1" : "0" },
-    "view-distance": { min: bedrock ? "5" : "0" },
+    "view-distance": { min: bedrock ? "5" : "3", max: bedrock ? "96" : "32" },
     "tick-distance": { min: "4", max: "12" },
     "player-idle-timeout": { min: "0" },
     "max-threads": { min: "0" },
-    "simulation-distance": { min: "0" },
+    "simulation-distance": { min: "3", max: "32" },
   };
   const propertyOptions = {
     difficulty: [["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]],
@@ -7237,6 +7237,52 @@ async function pageConfiguration(main) {
         el("datalist", { id: "terraria-world-files" }, configurationPaths(d.world_files).map((path) => el("option", { value: path }))));
     }
     return el("div", { class: "field-row" }, el("label", {}, terra?.labels[k] || k, v));
+  });
+
+  // Capability-gated fields: dead keys are hidden with the gamerule
+  // note, unknown versions preserve the existing value (disabled).
+  const capabilities = d.capabilities || {};
+  const capabilityNotes = [];
+  const pvpCap = capabilities.pvp_property;
+  if (propInputs.pvp && pvpCap && pvpCap.state !== "supported") {
+    if (pvpCap.state === "unsupported") {
+      propInputs.pvp.closest(".field-row")?.remove();
+      delete propInputs.pvp;
+    } else {
+      propInputs.pvp.disabled = true;
+      propInputs.pvp.title = pvpCap.note || "";
+    }
+    if (pvpCap.note) capabilityNotes.push(pvpCap.note);
+  }
+  const whitelistCap = capabilities.whitelist;
+  if (whitelistCap?.state === "unknown" && (propInputs["white-list"] || propInputs["allow-list"]) && whitelistCap.note) {
+    capabilityNotes.push(whitelistCap.note);
+  }
+  const transportCap = capabilities.transport;
+  if (bedrock && transportCap?.state === "unknown" && !("transport" in props)) {
+    const unknownTransport = el("select", { disabled: "" },
+      el("option", { value: "" }, "Unknown (not set — preserved as-is)"));
+    propRows.push(el("div", { class: "field-row" }, el("label", {}, "transport", unknownTransport)));
+    if (transportCap.note) capabilityNotes.push(transportCap.note);
+  }
+  // Secret values arrive masked. The owner can reveal them (audited);
+  // other roles only see that a secret is configured.
+  const secretRows = (d.secret_keys || []).filter((key) => !(key in propInputs)).map((key) => {
+    const value = el("input", { type: "password", value: props[key] || "", readonly: "", autocomplete: "off" });
+    const reveal = S.me?.role === "owner" ? el("button", {
+      class: "btn ghost small", type: "button",
+      onclick: async () => {
+        try {
+          const result = await api(configPath("/secrets"));
+          value.value = result.secrets?.[key] ?? "";
+          value.type = "text";
+          reveal.disabled = true;
+          reveal.textContent = "Revealed";
+        } catch (error) { toast(error.message, "err"); }
+      },
+    }, "Reveal") : el("span", { class: "hint" }, "Owner only");
+    return el("div", { class: "field-row" },
+      el("label", {}, key, el("span", { class: "secret-reveal-row" }, value, reveal)));
   });
 
   const auto = el("input", { type: "checkbox" }); auto.checked = !!inst.autostart_enabled;
@@ -7324,6 +7370,18 @@ async function pageConfiguration(main) {
 
   async function saveChanges() {
     if (saving || !isDirty()) return;
+    const nextProps = currentState().properties;
+    const disablingWhitelist = ["white-list", "allow-list"].some((key) =>
+      baseline.properties[key] === "true" && nextProps[key] === "false");
+    if (disablingWhitelist && !saveChanges.whitelistConfirmed) {
+      confirmModal("Disable whitelist?",
+        "Anyone who can reach this server will be able to join. Continue?",
+        "Disable whitelist", async () => {
+          saveChanges.whitelistConfirmed = true;
+          try { await saveChanges(); } finally { saveChanges.whitelistConfirmed = false; }
+        });
+      return;
+    }
     const bindInput = hytaleControls.find(({ key }) => key === "bind-address")?.input;
     bindInput?.setCustomValidity(validHytaleBindAddress(bindInput?.value.trim()) ? "" : "Enter an IPv4 or IPv6 address.");
     const invalidProperty = [...Object.values(propInputs), ...hytaleControls.map(({ input }) => input)].find((input) => !input.checkValidity());
@@ -7498,7 +7556,8 @@ async function pageConfiguration(main) {
   const serverPropertiesCard = el("div", { class: "card server-properties-card" },
     can("server.files.manage") && (configurationFiles.length || hytale)
       ? el("div", { class: "server-properties-card-actions" },
-        configurationFiles.map((path) => {
+        configurationFiles.filter((path) => S.me?.role === "owner" ||
+          !/(^|\/)(server\.properties|serverconfig\.txt|secrets\.json)$/i.test(path)).map((path) => {
           const worldName = /(?:^|\/)universe\/worlds\/([^/]+)\/config\.json$/.exec(path)?.[1];
           const button = el("button", { class: "btn ghost small", title: "Open " + path,
             onclick: () => openConfigurationFile(path) }, solarIcon("document-text-linear"),
@@ -7580,8 +7639,9 @@ async function pageConfiguration(main) {
     })
       : el("section", { class: "flow-section config-group" },
         el("h3", {}, "Server Properties"),
-        propRows.length
-          ? el("div", { class: "server-properties-fields" }, ...propRows)
+        capabilityNotes.map((note) => el("p", { class: "notice", role: "status" }, note)),
+        propRows.length || secretRows.length
+          ? el("div", { class: "server-properties-fields" }, ...propRows, ...secretRows)
           : el("p", { class: "muted config-empty-note" }, "No server.properties found yet (it is created on first start).")));
 
   const notice = eulaNotice(d.eula, inst.id);
@@ -7863,7 +7923,8 @@ async function pageBackups(main) {
         el("span", {}, b.backup_id),
         integrityIcon(b.verification_status)),
       el("span", { class: "mobile-only mobile-row-detail" }, `${backupTypeLabel(b.backup_type)} · ${fmtBytes(b.compressed_size)}`)),
-    el("td", {}, backupTypeLabel(b.backup_type)),
+    el("td", {}, backupTypeLabel(b.backup_type),
+      b.secret_bearing ? el("span", { class: "tag inline-offset", title: "Contains secret files; download is owner-only" }, "Contains secrets") : ""),
     el("td", { class: "mobile-hide" }, b.consistency_mode + " / " + b.trigger_type),
     el("td", {}, fmtBytes(b.compressed_size)),
     el("td", { class: "mobile-hide" }, fmtTime(b.created_at)),
@@ -8009,7 +8070,7 @@ function backupTypeLabel(type) {
 function backupActions(backup, server) {
   const backupPath = `/servers/${server.id}/backups/${encodeURIComponent(backup.backup_id)}`;
   const actions = [];
-  if (can("server.files.manage")) {
+  if (can("server.files.manage") && (!backup.secret_bearing || S.me?.role === "owner")) {
     const sample = DEMO_MODE && backup.backup_type === "world_and_player_data";
     const label = `Download ${backupTypeLabel(backup.backup_type).toLowerCase()}`;
     actions.push({
@@ -8108,12 +8169,18 @@ function restoreBackup(b, server) {
   const scopeSel = el("select", { class: "input" },
     ...scopes.filter(([scope]) => defaultScope === "full_server" || scope === defaultScope)
       .map(([value, label]) => el("option", { value, selected: value === defaultScope ? "" : null }, label)));
+  const modeSel = el("select", { class: "input" },
+    el("option", { value: "replacement", selected: "" },
+      "Replacement — swap the whole scope; files not in the backup are removed"),
+    el("option", { value: "merge" },
+      "Merge — overlay the backup; files not in the backup remain"));
 
   modal("Restore backup", [
     el("p", {}, `Restore ${b.backup_id} for ${server.display_name} (${backupTypeLabel(b.backup_type)}) created ${fmtTime(b.created_at)}.`),
     el("label", { class: "field" }, el("span", {}, "Restore scope"), scopeSel),
+    el("label", { class: "field" }, el("span", {}, "Restore mode"), modeSel),
     el("p", { class: "muted modal-control-note" },
-      "The server must be stopped. Bonghos creates a verified backup of the current server before replacing files in the selected scope.",
+      "The server must be stopped. Bonghos creates a verified, protected backup of the current server first. Replacement is the rollback-safe default; merge keeps files the backup does not contain.",
       serverGameType(server).startsWith("minecraft-java-")
         ? " A world-only restore updates level-name if needed so the server loads the restored world." : ""),
   ], [
@@ -8123,8 +8190,9 @@ function restoreBackup(b, server) {
       toast("Creating emergency pre-restore backup…", "ok");
       try {
         const r = await api(`/servers/${server.id}/backups/${encodeURIComponent(b.backup_id)}/restore`,
-          { method: "POST", json: { scope: scopeSel.value, confirm: true } });
-        let msg = "Restore complete (" + (r.scope || scopeSel.value).replace(/_/g, " ") + ")";
+          { method: "POST", json: { scope: scopeSel.value, mode: modeSel.value, confirm: true } });
+        let msg = "Restore complete (" + (r.scope || scopeSel.value).replace(/_/g, " ") +
+          ", " + (r.mode || modeSel.value) + ")";
         if (r.level_name_updated) {
           msg += ` — level-name now points at “${r.world_name}” (was “${r.previous_level}”)`;
         }
@@ -10792,7 +10860,7 @@ function duplicateProject(server) {
 
 function resetWorld(server) {
   confirmModal("Reset world",
-    `Reset the world for "${server.display_name}"? Bonghos creates a verified safety backup first, then removes the current world so Minecraft generates a new one on the next start. The server must be stopped.`,
+    `Reset the world for "${server.display_name}"? Bonghos creates a verified, protected safety backup of the full world scope first (including Paper Nether/End dimension folders), then removes it so Minecraft generates a new world on the next start. The server must be stopped.`,
     "Reset world", async () => {
       try {
         const result = await api(`/servers/${server.id}/world/reset`, { method: "POST", json: { confirm: true } });
@@ -11791,7 +11859,9 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   const mode = options(["Survival", "Creative", "Adventure", "Spectator"]);
   const difficulty = options(["Peaceful", "Easy", "Normal", "Hard"]);
   difficulty.value = "easy";
-  const allowList = el("input", { type: "checkbox" });
+  const allowList = el("input", { type: "checkbox", checked: "" });
+  const allowListWarning = el("span", { class: "hint hidden", role: "status" },
+    "Whitelist off: anyone who can reach this server can join.");
   const license = el("input", { type: "checkbox" });
   const versionRow = el("label", {}, "Minecraft version", version);
   const terrariaChoice = (items) => el("select", {}, items.map(([value, title]) => el("option", { value }, title)));
@@ -11810,7 +11880,8 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       el("label", {}, "Seed", worldSeed), el("label", {}, "World evil", worldEvil), el("label", {}, "Server password", joinPassword),
       el("label", {}, "Game port", port), ipv6Row,
       el("label", {}, "Max players", players)),
-    el("label", { class: "inline-option check-row" }, allowList, "Require an allowlist"),
+    el("label", { class: "inline-option check-row" }, allowList, "Require an allowlist (recommended)"),
+    allowListWarning,
     el("label", { class: "inline-option check-row" }, license, el("span", {},
       "I accept the ", el("a", { href: "https://www.minecraft.net/eula", target: "_blank", rel: "noopener noreferrer" }, "Minecraft EULA"),
       " and have read the ", el("a", { href: "https://privacy.microsoft.com/privacystatement", target: "_blank", rel: "noopener noreferrer" }, "Microsoft Privacy Statement"), ".")));
@@ -11928,10 +11999,17 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     port.value = terraria ? "7777" : bedrock ? "19132" : "25565";
     players.value = terraria ? "8" : bedrock ? "10" : "20";
     ipv6Row.hidden = !bedrock;
+    // New Java servers are private by default; Bedrock allowlist
+    // onboarding is separate, so it stays opt-in there.
+    allowList.checked = java;
+    allowListWarning.classList.toggle("hidden", !java || allowList.checked);
     mode.querySelector('[value="spectator"]').hidden = !java;
     if (!java && mode.value === "spectator") mode.value = "survival";
     method.dispatchEvent(new Event("change"));
   };
+  allowList.addEventListener("change", () => {
+    allowListWarning.classList.toggle("hidden", game.value !== javaID || allowList.checked);
+  });
   game.addEventListener("change", syncGame);
   method.addEventListener("change", () => {
     const official = method.value === "official";

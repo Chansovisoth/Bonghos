@@ -151,7 +151,7 @@ func New(home string, webFS fs.FS) (*App, error) {
 		accountActions:  make(map[string]accountAction),
 		totpEnrollments: make(map[string]totpEnrollment),
 		Logf: func(format string, args ...any) {
-			logger.Printf(format, args...)
+			logger.Print(security.RedactText(fmt.Sprintf(format, args...)))
 		},
 	}
 	a.Auth = &auth.Store{CanDelegate: a.canDelegate, DB: db, SecretKey: key, Idle: time.Duration(cfg.SessionIdleMinutes) * time.Minute, Sessions: time.Duration(cfg.SessionHours) * time.Hour}
@@ -655,7 +655,7 @@ func (a *App) recordPlayerJoinIfNew(instID int64, name string) {
 }
 
 func (a *App) audit(userID int64, username, action, target, detail, remote string) {
-	a.Auth.Audit(userID, username, action, target, detail, remote)
+	a.Auth.Audit(userID, username, action, target, security.RedactText(detail), remote)
 	a.Hub.Broadcast("activity", "event", map[string]any{
 		"username": username, "action": action, "target": viewerAuditTarget(action, target),
 		"at": time.Now().UTC().Format(time.RFC3339),
@@ -723,7 +723,7 @@ func (a *App) Handler() http.Handler { return a.routes() }
 func (a *App) auditServer(id, userID int64, username, action, target, detail, remote string) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, _ = a.DB.Exec(`INSERT INTO audit_log (occurred_at,user_id,username,action,target,detail,remote_addr,instance_id)
-		VALUES (?,?,?,?,?,?,?,?)`, now, userID, username, action, target, detail, remote, id)
+		VALUES (?,?,?,?,?,?,?,?)`, now, userID, username, action, target, security.RedactText(detail), remote, id)
 	a.broadcastServer(id, "activity", "event", map[string]any{"username": username, "action": action, "target": viewerAuditTarget(action, target), "at": now})
 }
 
@@ -736,7 +736,7 @@ func consoleAuditDetail(command string) string {
 	case "auth", "login", "password", "token", "discovery":
 		return "[redacted]"
 	}
-	return command
+	return security.RedactText(command)
 }
 
 func (a *App) runningServerCount() int {

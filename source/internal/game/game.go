@@ -80,10 +80,12 @@ func (p Profile) RedactConsoleLine(line string) string {
 	if p.ID == Terraria && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(line, ": ")), "password:") {
 		return "Password: [redacted]"
 	}
-	if p.ID != Hytale || !discoveryLink.MatchString(line) {
-		return line
+	if p.ID == Hytale && discoveryLink.MatchString(line) {
+		line = discoveryLink.ReplaceAllString(line, "${1}[redacted]")
 	}
-	return discoveryLink.ReplaceAllString(line, "${1}[redacted]")
+	// Every game: secret-classified key=value pairs never reach console
+	// viewers, history, or logs.
+	return security.RedactText(line)
 }
 
 // OperatorConsoleLine reports provider authorization material that should

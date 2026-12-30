@@ -24,6 +24,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
 	"github.com/Chansovisoth/Bonghos/internal/scheduler"
+	"github.com/Chansovisoth/Bonghos/internal/security"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
@@ -718,9 +719,9 @@ func (r *Runner) handleConsoleLine(line string, live bool) {
 				a.reconcileOnline(r.id, nil)
 			}
 		}
+		// A running supervisor may predate secret redaction.
+		line = p.RedactConsoleLine(line)
 		if p.ID == game.Hytale {
-			// A running supervisor may predate discovery token redaction.
-			line = p.RedactConsoleLine(line)
 			r.handleHytalePlayerLine(line, live)
 			r.observeHytaleAuth(line, live)
 			r.observeHytaleUpdate(line, live)
@@ -744,6 +745,7 @@ func (r *Runner) handleConsoleLine(line string, live bool) {
 		r.noteDiagnostic(line, d)
 	}
 	if live {
+		line = security.RedactText(line)
 		a.broadcastServer(r.id, "console", "line", map[string]any{
 			"line": line,
 			"at":   time.Now().UTC().Format(time.RFC3339),

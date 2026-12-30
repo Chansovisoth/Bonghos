@@ -277,7 +277,19 @@ func WritePropertyFile(serverDir, filename, key, value string) error {
 		tmp.Close()
 		return err
 	}
-	tmp.Chmod(0o644)
+	// Never downgrade permissions: server.properties can hold rcon and
+	// management secrets and is created 0640. Preserve a tighter existing
+	// mode, and cap any wider one at 0640.
+	mode := os.FileMode(0o640)
+	if info, err := os.Stat(path); err == nil {
+		if perm := info.Mode().Perm(); perm&^0o027 < mode {
+			mode = perm &^ 0o027
+		}
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}

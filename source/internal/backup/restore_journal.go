@@ -18,6 +18,10 @@ const restoreWorkDir = ".bonghos-restore"
 type restoreEntry struct {
 	Name        string
 	HadOriginal bool
+	// RemoveOnly marks a live scope entry a replacement-restore removes
+	// because the archive does not contain it. Rollback restores it from
+	// the original tree exactly like a replaced entry.
+	RemoveOnly bool
 }
 
 type restoreJournal struct {

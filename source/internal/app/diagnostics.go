@@ -8,6 +8,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
+	"github.com/Chansovisoth/Bonghos/internal/security"
 	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
@@ -54,7 +55,7 @@ func (r *Runner) noteDiagnostic(line string, d *minecraft.Diagnostic) {
 		return
 	}
 	r.diagnoses[d.Code] = true
-	line = supervisor.SanitizeLine(line)
+	line = security.RedactText(supervisor.SanitizeLine(line))
 	evidence := []rune(line)
 	if len(evidence) > 1500 {
 		line = string(evidence[:1500]) + "…"

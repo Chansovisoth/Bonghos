@@ -11,6 +11,14 @@ import (
 // ValidateEditorProperty covers the structured Minecraft editor. Creation and
 // restore have their own policies and share the line-safe file writer.
 func ValidateEditorProperty(id, key, value string, owner bool) error {
+	return ValidateEditorPropertyForVersion(id, key, value, owner, "", nil)
+}
+
+// ValidateEditorPropertyForVersion additionally gates version-dependent
+// keys through the capability seam: a dead key (pvp on Java >= 1.21.9)
+// is rejected with the gamerule guidance, and an unknown version
+// preserves the existing value instead of guessing.
+func ValidateEditorPropertyForVersion(id, key, value string, owner bool, version string, props map[string]string) error {
 	p, err := Lookup(id)
 	if err != nil || (!p.MinecraftJava && id != Bedrock) {
 		return errors.New("this game has no server.properties editor")
@@ -38,11 +46,23 @@ func ValidateEditorProperty(id, key, value string, owner bool) error {
 	case "max-players":
 		ok = number(1, 10000) || (!bed && value == "0")
 	case "view-distance":
-		ok = (!bed && number(0, 32)) || (bed && number(5, 96))
+		// Java accepts 3-32; outside that the server silently resets to
+		// 10, so the editor rejects instead of writing a dead value.
+		ok = (!bed && number(3, 32)) || (bed && number(5, 96))
 	case "simulation-distance":
-		ok = !bed && number(0, 32)
-	case "white-list", "pvp":
+		ok = !bed && number(3, 32)
+	case "white-list":
 		ok = !bed && boolean
+	case "pvp":
+		if bed || !boolean {
+			ok = false
+			break
+		}
+		capability := MinecraftCapabilities(id, version, props).PvPProperty
+		if capability.State != CapabilitySupported {
+			return errors.New(capability.Note)
+		}
+		ok = true
 	case "motd":
 		ok = !bed && utf8.RuneCountInString(value) <= 512
 	case "server-name":

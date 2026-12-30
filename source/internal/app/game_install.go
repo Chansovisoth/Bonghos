@@ -287,13 +287,25 @@ type officialSetup struct {
 	Port        int    `json:"port"`
 	IPv6Port    int    `json:"ipv6_port"`
 	MaxPlayers  int    `json:"max_players"`
-	AllowList   bool   `json:"allow_list"`
+	// AllowList is tri-state: nil means "not chosen". New Java servers
+	// default to whitelist-on (private); Bedrock stays opt-in until the
+	// allowlist onboarding lands (Phase 0a-ii).
+	AllowList   *bool  `json:"allow_list"`
 	AcceptEULA  bool   `json:"accept_eula"`
 	ArchivePath string `json:"archive_path"`
 }
 
 func (setup officialSetup) terrariaSettings() map[string]string {
 	return map[string]string{"world": "Worlds/" + setup.World + ".wld", "worldname": setup.World, "autocreate": setup.WorldSize, "difficulty": setup.Difficulty, "seed": game.ComposeTerrariaSeed(setup.WorldSize, setup.Difficulty, setup.WorldEvil, game.TerrariaSeedSpecial(setup.Seed), setup.Seed), "motd": setup.Message, "maxplayers": strconv.Itoa(setup.MaxPlayers), "password": setup.Password, "port": strconv.Itoa(setup.Port)}
+}
+
+// allowList resolves the creation default: explicit choice wins, new
+// Java servers are private by default, Bedrock is unchanged for now.
+func (setup officialSetup) allowList() bool {
+	if setup.AllowList != nil {
+		return *setup.AllowList
+	}
+	return setup.ServerType == game.VanillaJava
 }
 
 func (setup *officialSetup) defaults() error {
@@ -827,7 +839,7 @@ func writeOfficialSettings(root string, setup officialSetup) error {
 	}
 	if setup.ServerType == game.Bedrock {
 		properties["server-name"] = setup.Message
-		properties["allow-list"] = strconv.FormatBool(setup.AllowList)
+		properties["allow-list"] = strconv.FormatBool(setup.allowList())
 		properties["server-portv6"] = strconv.Itoa(setup.IPv6Port)
 		properties["enable-lan-visibility"] = "false"
 		p, _ := game.Lookup(setup.ServerType)
@@ -843,8 +855,8 @@ func writeOfficialSettings(root string, setup officialSetup) error {
 			return err
 		}
 		properties["motd"] = strings.ReplaceAll(setup.Message, `\`, `\\`)
-		properties["white-list"] = strconv.FormatBool(setup.AllowList)
-		properties["enforce-whitelist"] = strconv.FormatBool(setup.AllowList)
+		properties["white-list"] = strconv.FormatBool(setup.allowList())
+		properties["enforce-whitelist"] = strconv.FormatBool(setup.allowList())
 		if setup.AcceptEULA {
 			if err := os.WriteFile(filepath.Join(root, "eula.txt"), []byte("eula=true\n"), 0o640); err != nil {
 				return err

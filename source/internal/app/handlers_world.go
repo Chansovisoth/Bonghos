@@ -45,6 +45,36 @@ func (a *App) javaWorld(inst *instance.Instance) (string, error) {
 	return world, nil
 }
 
+// javaWorldScope resolves every directory in the world scope (main
+// world, exact Paper dimension siblings, bukkit.yml custom worlds),
+// each validated like javaWorld. Reset and download use the whole
+// scope so old dimensions cannot resurrect or be left behind.
+func (a *App) javaWorldScope(inst *instance.Instance) ([]string, error) {
+	if _, err := a.javaWorld(inst); err != nil {
+		return nil, err
+	}
+	server, err := filepath.EvalSymlinks(inst.AbsoluteDir(a.Home))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range minecraft.WorldScope(server) {
+		world := filepath.Join(server, name)
+		if world == server || !security.WithinRoot(server, world) {
+			return nil, errors.New("world path must be inside the server directory")
+		}
+		resolved, err := filepath.EvalSymlinks(world)
+		if err != nil || resolved != world {
+			return nil, errors.New("world directory is missing or uses a symbolic link")
+		}
+		out = append(out, world)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("world directory is missing")
+	}
+	return out, nil
+}
+
 func (a *App) handleWorldReset(w http.ResponseWriter, r *http.Request) {
 	inst, err := a.pathInstance(r)
 	if err != nil {
@@ -70,7 +100,7 @@ func (a *App) handleWorldReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer offline()
-	world, err := a.javaWorld(inst)
+	scope, err := a.javaWorldScope(inst)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -91,12 +121,16 @@ func (a *App) handleWorldReset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
-	if err := os.RemoveAll(world); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+	removed := make([]string, 0, len(scope))
+	for _, world := range scope {
+		if err := os.RemoveAll(world); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		removed = append(removed, filepath.Base(world))
 	}
 	a.auditServer(inst.ID, actor.ID, actor.Username, "world_reset", inst.Slug, "safety_backup="+backupRecord.BackupID, remoteIP(r))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backup_id": backupRecord.BackupID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backup_id": backupRecord.BackupID, "removed": removed})
 }
 
 func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +140,7 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("preview") == "true" {
-		world, err := a.worldDownloadDirectory(inst)
+		dirs, err := a.worldDownloadDirectories(inst)
 		if err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return
@@ -116,15 +150,18 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
-		path, err := filepath.Rel(root, world)
-		if err != nil || !security.WithinRoot(root, world) {
-			writeErr(w, http.StatusConflict, errors.New("world path must be inside the server directory"))
-			return
-		}
 		isDir := inst.ServerType != game.Terraria
-		writeJSON(w, http.StatusOK, files.ArchivePreview{
-			Root: inst.ServerDirectory, Entries: []files.ArchiveEntry{{Path: filepath.ToSlash(path), IsDir: &isDir}},
-		})
+		preview := files.ArchivePreview{Root: inst.ServerDirectory}
+		for _, world := range dirs {
+			path, err := filepath.Rel(root, world)
+			if err != nil || !security.WithinRoot(root, world) {
+				writeErr(w, http.StatusConflict, errors.New("world path must be inside the server directory"))
+				return
+			}
+			dir := isDir
+			preview.Entries = append(preview.Entries, files.ArchiveEntry{Path: filepath.ToSlash(path), IsDir: &dir})
+		}
+		writeJSON(w, http.StatusOK, preview)
 		return
 	}
 	archive, err := a.createWorldZIP(r, inst)
@@ -141,6 +178,20 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, filename, time.Time{}, archive)
+}
+
+// worldDownloadDirectories returns every directory in the download
+// scope: the full resolved world scope for Java, one directory for
+// Terraria/Hytale.
+func (a *App) worldDownloadDirectories(inst *instance.Instance) ([]string, error) {
+	if profile, err := game.Lookup(inst.ServerType); err == nil && profile.MinecraftJava {
+		return a.javaWorldScope(inst)
+	}
+	dir, err := a.worldDownloadDirectory(inst)
+	if err != nil {
+		return nil, err
+	}
+	return []string{dir}, nil
 }
 
 func (a *App) worldDownloadDirectory(inst *instance.Instance) (string, error) {
@@ -179,7 +230,7 @@ func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File
 	if inst.ServerType == game.Hytale && runtimeOnline(state) {
 		return nil, errors.New("stop the Hytale server before downloading its world")
 	}
-	world, err := a.worldDownloadDirectory(inst)
+	dirs, err := a.worldDownloadDirectories(inst)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +258,11 @@ func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File
 			os.Remove(archive.Name())
 		}
 	}()
-	if err := writeProjectZip(r, archive, world, filepath.Base(world), a.archiveLimits()); err != nil {
+	roots := make([]zipRoot, 0, len(dirs))
+	for _, dir := range dirs {
+		roots = append(roots, zipRoot{dir, filepath.Base(dir)})
+	}
+	if err := writeZipRoots(r, archive, roots, a.archiveLimits()); err != nil {
 		return nil, err
 	}
 	if err := a.checkStorage(inst); err != nil {

@@ -192,7 +192,7 @@ func (a *App) reserveDuplicate(source *instance.Instance, parent, name string) (
 			MinecraftVersion: source.MinecraftVersion, Modloader: source.Modloader, ModloaderVersion: source.ModloaderVersion,
 			ServerDirectory: filepath.Join(storedParent, slug), ExternalDirectory: source.ExternalDirectory,
 			ServerDirectoryID: source.ServerDirectoryID, StartupScript: source.StartupScript, JavaSelection: source.JavaSelection,
-			JVMConfigurationSource: source.JVMConfigurationSource, JVMXms: source.JVMXms, JVMXmx: source.JVMXmx, JVMExtraArgs: source.JVMExtraArgs,
+			JVMConfigurationSource: source.JVMConfigurationSource, JVMXms: source.JVMXms, JVMXmx: source.JVMXmx,
 			IconRevision: source.IconRevision, BootDelaySeconds: source.BootDelaySeconds,
 			RestartPolicy: source.RestartPolicy, RestartDelaySeconds: source.RestartDelaySeconds,
 		}

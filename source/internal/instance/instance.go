@@ -41,7 +41,6 @@ type Instance struct {
 	JVMConfigurationSource      string `json:"jvm_configuration_source"`
 	JVMXms                      string `json:"jvm_xms"`
 	JVMXmx                      string `json:"jvm_xmx"`
-	JVMExtraArgs                string `json:"jvm_extra_args"`
 	IconRevision                int64  `json:"icon_revision"`
 	AutostartEnabled            bool   `json:"autostart_enabled"`
 	BootDelaySeconds            int    `json:"boot_delay_seconds"`
@@ -139,11 +138,15 @@ func BackupDirFor(slug string) string {
 
 type Store struct{ DB *sql.DB }
 
+// Note: the legacy jvm_extra_args column remains in the schema for
+// compatibility but is no longer read or written; it never reached the
+// launch command.
+
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
 const cols = `id, slug, display_name, server_type, source_type, source_url_host,
  minecraft_version, modloader, modloader_version, server_directory, external_directory,
- startup_script, java_selection, jvm_configuration_source, jvm_xms, jvm_xmx, jvm_extra_args,
+ startup_script, java_selection, jvm_configuration_source, jvm_xms, jvm_xmx,
  icon_revision, autostart_enabled, boot_delay_seconds, recover_after_unclean_shutdown,
  restart_policy, restart_delay_seconds, created_at, updated_at,
  COALESCE(last_started_at,''), COALESCE(last_stopped_at,''), COALESCE(server_directory_id,0)`
@@ -156,7 +159,7 @@ func scan(row interface{ Scan(...any) error }) (*Instance, error) {
 	err := row.Scan(&i.ID, &i.Slug, &i.DisplayName, &i.ServerType, &i.SourceType,
 		&i.SourceURLHost, &i.MinecraftVersion, &i.Modloader, &i.ModloaderVersion,
 		&i.ServerDirectory, &ext, &i.StartupScript, &i.JavaSelection,
-		&i.JVMConfigurationSource, &i.JVMXms, &i.JVMXmx, &i.JVMExtraArgs,
+		&i.JVMConfigurationSource, &i.JVMXms, &i.JVMXmx,
 		&i.IconRevision, &auto, &i.BootDelaySeconds, &recover,
 		&i.RestartPolicy, &i.RestartDelaySeconds, &i.CreatedAt, &i.UpdatedAt,
 		&i.LastStartedAt, &i.LastStoppedAt, &i.ServerDirectoryID)
@@ -211,14 +214,14 @@ func (s *Store) Create(i *Instance) error {
 	_, err = tx.Exec(`INSERT INTO instances
 		(id, slug, display_name, server_type, source_type, source_url_host, minecraft_version,
 		 modloader, modloader_version, server_directory, external_directory, startup_script,
-		 java_selection, jvm_configuration_source, jvm_xms, jvm_xmx, jvm_extra_args,
+		 java_selection, jvm_configuration_source, jvm_xms, jvm_xmx,
 		 autostart_enabled, boot_delay_seconds, recover_after_unclean_shutdown,
 		 restart_policy, restart_delay_seconds, created_at, updated_at, server_directory_id)
-	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,0))`,
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,0))`,
 		nextID, i.Slug, i.DisplayName, i.ServerType, i.SourceType, i.SourceURLHost,
 		i.MinecraftVersion, i.Modloader, i.ModloaderVersion, i.ServerDirectory,
 		b2i(i.ExternalDirectory), i.StartupScript, i.JavaSelection,
-		i.JVMConfigurationSource, i.JVMXms, i.JVMXmx, i.JVMExtraArgs,
+		i.JVMConfigurationSource, i.JVMXms, i.JVMXmx,
 		b2i(i.AutostartEnabled), i.BootDelaySeconds, b2i(i.RecoverAfterUncleanShutdown),
 		i.RestartPolicy, i.RestartDelaySeconds, now(), now(), i.ServerDirectoryID)
 	if err != nil {
@@ -283,12 +286,12 @@ func (s *Store) list(where string) ([]*Instance, error) {
 func (s *Store) Update(i *Instance) error {
 	_, err := s.DB.Exec(`UPDATE instances SET display_name=?, minecraft_version=?, modloader=?,
 		modloader_version=?, startup_script=?, java_selection=?, jvm_configuration_source=?,
-		jvm_xms=?, jvm_xmx=?, jvm_extra_args=?, icon_revision=?, autostart_enabled=?,
+		jvm_xms=?, jvm_xmx=?, icon_revision=?, autostart_enabled=?,
 		boot_delay_seconds=?, recover_after_unclean_shutdown=?, restart_policy=?,
 		restart_delay_seconds=?, updated_at=? WHERE id=?`,
 		i.DisplayName, i.MinecraftVersion, i.Modloader, i.ModloaderVersion,
 		i.StartupScript, i.JavaSelection, i.JVMConfigurationSource,
-		i.JVMXms, i.JVMXmx, i.JVMExtraArgs, i.IconRevision,
+		i.JVMXms, i.JVMXmx, i.IconRevision,
 		b2i(i.AutostartEnabled), i.BootDelaySeconds, b2i(i.RecoverAfterUncleanShutdown),
 		i.RestartPolicy, i.RestartDelaySeconds, now(), i.ID)
 	return err

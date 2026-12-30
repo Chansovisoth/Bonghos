@@ -118,6 +118,13 @@ func (a *App) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, backupLockStatus(err), err)
 		return
 	}
+	// Secret-bearing archives are owner-only to download. The file-list
+	// preview stays available: names are not credentials.
+	if rec.SecretBearing && !isOwnerRole(r) && r.URL.Query().Get("preview") != "true" {
+		release()
+		writeErr(w, http.StatusForbidden, errors.New("this backup contains secrets and is owner-only to download"))
+		return
+	}
 	file, err := a.Backups.OpenArchive(rec)
 	release()
 	if err != nil {
@@ -289,7 +296,14 @@ func (a *App) RestoreBackup(ctx context.Context, inst *instance.Instance, rec *b
 	if err := a.checkStorage(inst); err != nil {
 		return nil, err
 	}
-	if _, err := a.runBackupLocked(ctx, inst, backup.TypeFull, "emergency-pre-restore", 0, true); err != nil {
+	safety, err := a.runBackupLocked(ctx, inst, backup.TypeFull, "emergency-pre-restore", 0, true)
+	if err == nil {
+		err = a.Backups.Verify(safety.BackupID)
+	}
+	if err == nil {
+		err = a.Backups.SetProtected(safety.BackupID, true)
+	}
+	if err != nil {
 		return nil, errors.New("emergency backup failed: " + err.Error())
 	}
 	slot, err := a.workSlot(ctx)

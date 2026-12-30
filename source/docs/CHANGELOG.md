@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Minecraft secret protection: secret values (RCON/management secrets, Terraria password, Bedrock keys/config secrets) are masked in Configuration for everyone, revealed only by the Owner through an audited action, and refused to non-owner roles in Files, secret-bearing backup downloads, and whole-server downloads. Backups containing secrets are flagged. Console, logs, audit details and portable exports redact secret values; the properties writer never downgrades file permissions.
+- Minecraft world scope: world backup, reset, download and replacement-restore now cover the full resolved scope — the level-name world, exact Paper Nether/End siblings and bukkit.yml custom worlds — so old dimensions no longer resurrect after a reset or restore. `session.lock` is never archived. Restore names its mode: Replacement (default, removes files absent from the backup) or Merge (keeps them). The emergency pre-restore backup is verified and protected.
+- New Minecraft Java servers are private by default (whitelist and enforce-whitelist on), with a warning when disabling the whitelist. Existing servers are untouched.
+- Configuration is version-aware: the `pvp` property is only offered where it still exists (before 1.21.9; newer versions use the `pvp` gamerule), unknown versions preserve existing values, Bedrock transport shows an explicit unknown state instead of assuming RakNet, and view/simulation distance are clamped to the range Java accepts (3–32).
+- Bedrock config backups include `keys/`, `config/` and development packs. The unused JVM extra-args field was removed.
+
 ## [0.3.1-rc.5](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.5)
 
 - Terraria: special seeds (including Skyblock) fold into the formatted seed bitmask so they no longer override the chosen world evil, and lock once the world exists. Advanced settings gain process priority (default 1) and server language. Configuration notes cover 1.4.6 crossplay and the TShock 1.4.6 gap.

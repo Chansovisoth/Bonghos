@@ -51,6 +51,28 @@ func (a *App) activeFiles(r *http.Request) (*files.Manager, *instance.Instance, 
 	}, inst, nil
 }
 
+// isOwnerRole reports whether the caller holds the Owner role. Secret
+// values are owner-only on every surface, regardless of assignable
+// permissions a non-owner role may hold.
+func isOwnerRole(r *http.Request) bool {
+	return currentUser(r).Role == authorization.RoleOwner
+}
+
+// guardSecretPath refuses non-owner access to secret-bearing files so the
+// file manager cannot bypass configuration masking.
+func guardSecretPath(w http.ResponseWriter, r *http.Request, paths ...string) bool {
+	if isOwnerRole(r) {
+		return true
+	}
+	for _, path := range paths {
+		if security.IsSecretPath(path) {
+			writeErr(w, http.StatusForbidden, errors.New("this file contains secrets and is owner-only"))
+			return false
+		}
+	}
+	return true
+}
+
 // ---------------------------------------------------------------------------
 // files
 // ---------------------------------------------------------------------------
@@ -120,6 +142,9 @@ func (a *App) handleFileRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
+	if !guardSecretPath(w, r, r.URL.Query().Get("path")) {
+		return
+	}
 	content, err := fm.ReadText(r.URL.Query().Get("path"))
 	if err != nil {
 		writeErr(w, 400, err)
@@ -141,6 +166,9 @@ func (a *App) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(r, &req, 16<<20); err != nil {
 		writeErr(w, 400, errors.New("invalid request"))
+		return
+	}
+	if !guardSecretPath(w, r, req.Path) {
 		return
 	}
 	if err := fm.WriteText(req.Path, req.Content); err != nil {
@@ -186,6 +214,9 @@ func (a *App) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
+	if !guardSecretPath(w, r, req.From, req.To) {
+		return
+	}
 	if err := fm.Rename(req.From, req.To); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -209,6 +240,9 @@ func (a *App) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
+	if !guardSecretPath(w, r, req.From, req.To) {
+		return
+	}
 	if err := fm.Copy(req.From, req.To); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -230,6 +264,9 @@ func (a *App) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(r, &req, 1<<14); err != nil || !req.Confirm {
 		writeErr(w, 400, errors.New("deletion requires confirmation"))
+		return
+	}
+	if !guardSecretPath(w, r, req.Path) {
 		return
 	}
 	if err := fm.Delete(req.Path); err != nil {
@@ -273,6 +310,10 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		name := filepath.Base(part.FileName())
 		rel := filepath.ToSlash(filepath.Join(dir, name))
+		if !isOwnerRole(r) && security.IsSecretPath(rel) {
+			writeErr(w, http.StatusForbidden, errors.New("this file contains secrets and is owner-only"))
+			return
+		}
 		if _, err := fm.SaveUpload(rel, part); err != nil {
 			writeErr(w, 400, fmt.Errorf("saving %s: %w", name, err))
 			return
@@ -291,6 +332,9 @@ func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	fm, _, err := a.activeFiles(r)
 	if err != nil {
 		writeErr(w, 409, err)
+		return
+	}
+	if !guardSecretPath(w, r, r.URL.Query().Get("path")) {
 		return
 	}
 	f, st, err := fm.Open(r.URL.Query().Get("path"))
@@ -319,6 +363,9 @@ func (a *App) handleFilePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Query().Get("path")
+	if !guardSecretPath(w, r, path) {
+		return
+	}
 	contentTypes := map[string]string{
 		".avif": "image/avif",
 		".bmp":  "image/bmp",
@@ -448,9 +495,14 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		}
 		configurationFiles = append(configurationFiles, hytaleWorldConfigFiles(dir, configurationPath)...)
 	}
+	// Secret values are masked for everyone by default; the owner
+	// reveals them through the audited secrets endpoint.
+	maskedProps, secretKeys := security.MaskProperties(props)
 	response := map[string]any{
-		"instance": inst, "properties": props, "jvm": jvm, "scripts": scripts,
-		"java": java, "has_java": p.Java, "has_eula": p.MinecraftJava, "eula": a.eulaAccepted(inst),
+		"instance": inst, "properties": maskedProps, "jvm": jvm, "scripts": scripts,
+		"secret_keys": secretKeys, "minecraft_version": inst.MinecraftVersion,
+		"capabilities": game.MinecraftCapabilities(inst.ServerType, inst.MinecraftVersion, props),
+		"java":         java, "has_java": p.Java, "has_eula": p.MinecraftJava, "eula": a.eulaAccepted(inst),
 		"game": p.Name, "configuration_path": configurationPath, "configuration_files": configurationFiles,
 		"list_command": p.List, "save_command": p.Save,
 	}
@@ -485,7 +537,37 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Re-mask after game-specific synthetic keys were added above.
+	maskedProps, secretKeys = security.MaskProperties(props)
+	response["properties"] = maskedProps
+	response["secret_keys"] = secretKeys
 	writeJSON(w, 200, response)
+}
+
+// handleConfigSecrets reveals secret property values to the Owner only.
+// Every reveal is audited; non-owner roles never receive the values.
+func (a *App) handleConfigSecrets(w http.ResponseWriter, r *http.Request) {
+	if !isOwnerRole(r) {
+		writeErr(w, http.StatusForbidden, errors.New("secret values are owner-only"))
+		return
+	}
+	inst, err := a.requestInstance(r)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	p, _ := game.Lookup(inst.ServerType)
+	props, _ := game.ReadSettings(inst.AbsoluteDir(a.Home), p)
+	secrets := map[string]string{}
+	for key, value := range props {
+		if security.IsSecretKey(key) {
+			secrets[key] = value
+		}
+	}
+	u := currentUser(r)
+	a.auditServer(inst.ID, u.ID, u.Username, "secret_revealed", inst.Slug, "", remoteIP(r))
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, 200, map[string]any{"secrets": secrets})
 }
 
 // hytaleWorldConfigFiles lists per-world config.json files under
@@ -611,12 +693,27 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Key = "serverconfig.txt"
-	} else if err := game.ValidateEditorProperty(inst.ServerType, req.Key, req.Value, u.Role == authorization.RoleOwner); err != nil {
-		writeErr(w, 400, err)
-		return
-	} else if err := minecraft.WriteProperty(inst.AbsoluteDir(a.Home), req.Key, req.Value); err != nil {
-		writeErr(w, 400, err)
-		return
+	} else {
+		profile, _ := game.Lookup(inst.ServerType)
+		current, _ := game.ReadSettings(inst.AbsoluteDir(a.Home), profile)
+		if err := game.ValidateEditorPropertyForVersion(inst.ServerType, req.Key, req.Value,
+			u.Role == authorization.RoleOwner, inst.MinecraftVersion, current); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := minecraft.WriteProperty(inst.AbsoluteDir(a.Home), req.Key, req.Value); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		// Disabling the whitelist opens the server to anyone who can
+		// reach it; say so in the response and the audit trail.
+		if (req.Key == "white-list" || req.Key == "allow-list") && req.Value == "false" &&
+			current[req.Key] != "false" {
+			a.auditServer(inst.ID, u.ID, u.Username, "whitelist_disabled", inst.Slug, req.Key, remoteIP(r))
+			writeJSON(w, 200, map[string]any{"ok": true, "restart_required": true,
+				"warning": "Whitelist disabled: anyone who can reach this server can join."})
+			return
+		}
 	}
 	a.auditServer(inst.ID, u.ID, u.Username, "property_updated", inst.Slug, req.Key, remoteIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true, "restart_required": true})
@@ -969,6 +1066,7 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Scope string `json:"scope"` // full_server | world_only | configuration_only
+		Mode  string `json:"mode"`  // replacement (default) | merge
 		// SkipEmergencyBackup disables the automatic pre-restore safety copy.
 		// It is deliberately awkward to set and is audited when used.
 		SkipEmergencyBackup bool `json:"skip_emergency_backup"`
@@ -979,6 +1077,11 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope, err := backup.NormalizeScope(req.Scope)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	mode, err := backup.NormalizeMode(req.Mode)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -1022,6 +1125,14 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		})
 		safety, err := a.runBackupLocked(context.Background(), inst, backup.TypeFull,
 			"emergency-pre-restore", u.ID, true)
+		if err == nil {
+			err = a.Backups.Verify(safety.BackupID)
+		}
+		if err == nil {
+			// The emergency copy is protected so retention cannot
+			// prune the only way back from this restore.
+			err = a.Backups.SetProtected(safety.BackupID, true)
+		}
 		if err != nil {
 			writeErr(w, 500, fmt.Errorf("emergency pre-restore backup failed, refusing to restore: %w", err))
 			return
@@ -1040,12 +1151,12 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer slot()
-	res, err := a.Backups.Restore(ctx, rec, inst, scope)
+	res, err := a.Backups.RestoreMode(ctx, rec, inst, scope, mode)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
-	detail := rec.BackupID + " scope=" + scope
+	detail := rec.BackupID + " scope=" + scope + " mode=" + mode
 	if res.LevelNameUpdated {
 		detail += fmt.Sprintf(" level-name %s→%s", res.PreviousLevel, res.WorldName)
 	}
@@ -1055,7 +1166,7 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		map[string]any{"backup_id": rec.BackupID, "scope": scope})
 	a.broadcastServer(inst.ID, "backups", "restored", map[string]any{"backup_id": rec.BackupID, "scope": scope})
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "scope": scope,
+		"ok": true, "scope": scope, "mode": res.Mode, "removed_entries": res.RemovedEntries,
 		"world_name":         res.WorldName,
 		"level_name_updated": res.LevelNameUpdated,
 		"previous_level":     res.PreviousLevel,

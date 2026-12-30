@@ -80,7 +80,7 @@ func TestOfficialBedrockInstallConfiguresVersionAndWorld(t *testing.T) {
 	setup := officialSetup{
 		DisplayName: "Bedrock fixture", ServerType: game.Bedrock, Version: catalog.Latest, Port: 29010,
 		Message: "Fixture name", World: "Fixture world", MaxPlayers: 7, Difficulty: "hard", Mode: "creative",
-		AllowList: true, ServerPath: filepath.Join(customRoot, "bedrock-fixture"),
+		AllowList: &[]bool{true}[0], ServerPath: filepath.Join(customRoot, "bedrock-fixture"),
 	}
 	if code, body := client.do("POST", "/api/servers/official", setup, nil); code != 400 || !strings.Contains(body, "EULA") {
 		t.Fatalf("unaccepted license: %d %s", code, body)
@@ -176,7 +176,8 @@ func TestOfficialJavaSettingsAreReadyBeforeFirstStart(t *testing.T) {
 	}
 	p, _ := game.Lookup(game.VanillaJava)
 	props, err := game.ReadSettings(dir, p)
-	if err != nil || props["level-name"] != setup.World || props["online-mode"] != "true" || props["server-port"] != "25565" {
+	if err != nil || props["level-name"] != setup.World || props["online-mode"] != "true" || props["server-port"] != "25565" ||
+		props["white-list"] != "true" || props["enforce-whitelist"] != "true" {
 		t.Fatalf("properties: %v, %v", props, err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "eula.txt"))
