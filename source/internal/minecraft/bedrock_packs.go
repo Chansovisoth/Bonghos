@@ -99,9 +99,34 @@ func parsePackVersion(raw json.RawMessage) ([]int, string) {
 
 func isSystemPackFolder(name string) bool {
 	name = strings.ToLower(name)
-	return name == "vanilla" || strings.HasPrefix(name, "vanilla_") ||
-		name == "chemistry" || strings.HasPrefix(name, "chemistry_") ||
-		strings.HasPrefix(name, "experimental_") || name == "editor"
+	if name == "vanilla" || name == "chemistry" || name == "editor" {
+		return true
+	}
+	// Shipped layers are version-suffixed (vanilla_1.26.51). A user's
+	// own vanilla_custom pack is not a system pack and stays toggleable.
+	for _, prefix := range []string{"vanilla_", "chemistry_", "experimental_"} {
+		if rest, ok := strings.CutPrefix(name, prefix); ok && isDottedVersion(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDottedVersion(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, part := range strings.Split(s, ".") {
+		if part == "" {
+			return false
+		}
+		for _, c := range part {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 type packRoot struct {

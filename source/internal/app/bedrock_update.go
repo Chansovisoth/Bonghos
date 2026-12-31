@@ -100,7 +100,7 @@ func (a *App) stageBedrockUpdate(id, root, pack, candidate string) error {
 			continue
 		}
 		for _, entry := range entries {
-			if entry.Name() == "vanilla" || strings.HasPrefix(entry.Name(), "vanilla_") {
+			if isShippedVanillaPackLayer(entry.Name()) {
 				if err := os.RemoveAll(filepath.Join(candidate, packsDir, entry.Name())); err != nil {
 					return err
 				}
@@ -126,4 +126,29 @@ func (a *App) stageBedrockUpdate(id, root, pack, candidate string) error {
 		return err
 	}
 	return files.ValidateTree(candidate)
+}
+
+// isShippedVanillaPackLayer reports whether a pack folder is a BDS
+// shipped vanilla layer (vanilla or vanilla_<dotted version>), as
+// opposed to a user's own pack that merely starts with vanilla_
+// (vanilla_custom), which an update must never delete.
+func isShippedVanillaPackLayer(name string) bool {
+	if name == "vanilla" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(name, "vanilla_")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, part := range strings.Split(rest, ".") {
+		if part == "" {
+			return false
+		}
+		for _, c := range part {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }

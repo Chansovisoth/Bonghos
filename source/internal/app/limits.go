@@ -67,12 +67,12 @@ func (a *App) limitsViewFor(inst *instance.Instance) limitsView {
 		Settings:       limits.Get(a.DB, inst.ID),
 		HostRAMBytes:   hostRAM,
 		HostCores:      runtime.NumCPU(),
-		CeilingPercent: a.Cfg.LimitsSafetyCeilingPercent,
-		SwapDefaultMB:  a.Cfg.LimitsSwapDefaultMB,
+		CeilingPercent: a.configOrDefault().LimitsSafetyCeilingPercent,
+		SwapDefaultMB:  a.configOrDefault().LimitsSwapDefaultMB,
 		IdleSupported:  idleSupported(inst),
 	}
 	if hostRAM > 0 {
-		view.SafetyCeilingMB = a.Cfg.SafetyCeilingBytes(hostRAM) >> 20
+		view.SafetyCeilingMB = a.configOrDefault().SafetyCeilingBytes(hostRAM) >> 20
 	}
 	if xmx > 0 {
 		view.XmxMB = xmx >> 20
@@ -100,9 +100,12 @@ func (a *App) idleStatusFor(inst *instance.Instance) limits.IdleStatus {
 	if !s.IdleEnabled {
 		return limits.IdleStatus{Enabled: false, State: "off", Players: -1, Supported: idleSupported(inst)}
 	}
+	// Hold idleMu across Status: the tracker has no lock of its own
+	// and every writer (Observe/Join/SetMinutes) runs under idleMu,
+	// so reading it after unlocking races those writers.
 	a.idleMu.Lock()
+	defer a.idleMu.Unlock()
 	tracker := a.idleTrackers[inst.ID]
-	a.idleMu.Unlock()
 	if tracker == nil {
 		return limits.IdleStatus{Enabled: true, Minutes: s.IdleMinutes, State: "unknown", Players: -1, Supported: idleSupported(inst)}
 	}
@@ -135,7 +138,7 @@ func (a *App) handleConfigLimits(w http.ResponseWriter, r *http.Request) {
 	hostRAM, _ := monitoring.HostMemory()
 	err = next.Validate(limits.Validation{
 		HostRAMBytes: hostRAM, HostCores: runtime.NumCPU(),
-		XmxBytes: a.limitsXmxBytes(inst), SafetyCeilingBytes: a.Cfg.SafetyCeilingBytes(hostRAM),
+		XmxBytes: a.limitsXmxBytes(inst), SafetyCeilingBytes: a.configOrDefault().SafetyCeilingBytes(hostRAM),
 		ConfirmAboveCeiling: req.ConfirmAboveCeiling, IdleSupported: idleSupported(inst),
 	})
 	if err != nil {
@@ -213,10 +216,10 @@ type limitsSettings struct {
 
 func (a *App) limitsSettingsView() limitsSettings {
 	hostRAM, _ := monitoring.HostMemory()
-	v := limitsSettings{SafetyCeilingPercent: a.Cfg.LimitsSafetyCeilingPercent,
-		SwapDefaultMB: a.Cfg.LimitsSwapDefaultMB, HostRAMBytes: hostRAM}
+	v := limitsSettings{SafetyCeilingPercent: a.configOrDefault().LimitsSafetyCeilingPercent,
+		SwapDefaultMB: a.configOrDefault().LimitsSwapDefaultMB, HostRAMBytes: hostRAM}
 	if hostRAM > 0 {
-		v.SafetyCeilingMB = a.Cfg.SafetyCeilingBytes(hostRAM) >> 20
+		v.SafetyCeilingMB = a.configOrDefault().SafetyCeilingBytes(hostRAM) >> 20
 	}
 	return v
 }
@@ -231,7 +234,7 @@ func (a *App) handleLimitsSettingsUpdate(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	next := *a.Cfg
+	next := *a.configOrDefault()
 	next.LimitsSafetyCeilingPercent = req.SafetyCeilingPercent
 	next.LimitsSwapDefaultMB = req.SwapDefaultMB
 	if err := next.ValidateLimits(); err != nil {
@@ -317,22 +320,65 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 	if !stop {
 		return
 	}
-	// Final guard: re-check settings and state before the graceful stop.
-	if !limits.Get(a.DB, inst.ID).IdleEnabled {
+	// Final guard + claim: re-validate settings, tracker identity and
+	// due state, and run identity, atomically claiming the tracker so
+	// a join, disable/re-enable, minutes change, restart or duplicate
+	// observer in the window cannot stop the wrong thing. Residual:
+	// a join after the claim, while Stop queues, still stops.
+	state, ps := r.State()
+	startedAt := ""
+	if ps != nil {
+		startedAt = ps.StartedAt
+	}
+	if !a.claimIdleStop(inst, tracker, s, state, startedAt, after.StartedAt, time.Now()) {
+		return
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), time.Duration(a.configOrDefault().GracefulStopSeconds+40)*time.Second)
+	defer cancel()
+	a.finishIdleStop(inst, s.IdleMinutes, func() error { return r.Stop(stopCtx) })
+}
+
+// claimIdleStop is the final guard before an idle stop. It rechecks
+// fresh settings (enabled, minutes unchanged), tracker identity and
+// due state, and run identity, then claims the tracker by deleting
+// it in the same critical section: duplicate observers and later
+// joins/config changes cannot re-trigger or be stopped by a stale
+// decision. Any mismatch aborts this attempt; the next poll decides
+// under the new state.
+func (a *App) claimIdleStop(inst *instance.Instance, tracker *limits.IdleTracker,
+	s limits.Settings, state, startedAt, wantStartedAt string, now time.Time) bool {
+	fresh := limits.Get(a.DB, inst.ID)
+	if !fresh.IdleEnabled || fresh.IdleMinutes != s.IdleMinutes {
+		return false
+	}
+	if state != "running" || startedAt == "" || startedAt != wantStartedAt {
+		return false
+	}
+	a.idleMu.Lock()
+	defer a.idleMu.Unlock()
+	if a.idleTrackers[inst.ID] != tracker || !tracker.Due(now) {
+		return false
+	}
+	delete(a.idleTrackers, inst.ID)
+	return true
+}
+
+// finishIdleStop runs the stop and only then records the outcome:
+// idle_stopped on success, idle_stop_failed on error. Recording
+// before the stop asserted stops that never happened.
+func (a *App) finishIdleStop(inst *instance.Instance, minutes int, stop func() error) {
+	if err := stop(); err != nil {
+		a.Logf("idle auto-stop %s: %v", inst.Slug, err)
+		a.recordEvent(inst.ID, CatLifecycle, "idle_stop_failed", SevWarning,
+			"Idle auto-stop failed: "+err.Error(), nil)
+		a.auditServer(inst.ID, 0, "system", "idle_stop_failed", inst.Slug,
+			err.Error(), "")
 		return
 	}
 	a.recordEvent(inst.ID, CatLifecycle, "idle_stopped", SevInfo,
-		fmt.Sprintf("Idle auto-stop: no players for %d minutes", s.IdleMinutes), nil)
-	a.audit(0, "system", "idle_stopped", inst.Slug,
-		fmt.Sprintf("no players for %d minutes", s.IdleMinutes), "")
-	stopCtx, cancel := context.WithTimeout(context.Background(), time.Duration(a.Cfg.GracefulStopSeconds+40)*time.Second)
-	defer cancel()
-	if err := r.Stop(stopCtx); err != nil {
-		a.Logf("idle auto-stop %s: %v", inst.Slug, err)
-	}
-	a.idleMu.Lock()
-	delete(a.idleTrackers, inst.ID)
-	a.idleMu.Unlock()
+		fmt.Sprintf("Idle auto-stop: no players for %d minutes", minutes), nil)
+	a.auditServer(inst.ID, 0, "system", "idle_stopped", inst.Slug,
+		fmt.Sprintf("no players for %d minutes", minutes), "")
 }
 
 // idleJoin cancels a countdown as soon as a join is observed in the log,

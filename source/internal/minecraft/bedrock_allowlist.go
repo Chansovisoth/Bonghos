@@ -84,13 +84,20 @@ func ReadBedrockAllowlist(dir string) BedrockAllowlistState {
 	state := BedrockAllowlistState{Enabled: strings.EqualFold(props["allow-list"], "true")}
 	var entries []bedrockAllowlistEntry
 	readJSON(dir, "allowlist.json", &entries)
+	seen := map[string]bool{}
 	for _, entry := range entries {
-		if strings.TrimSpace(entry.Name) != "" {
-			state.Names = append(state.Names, entry.Name)
-			state.Entries = append(state.Entries, BedrockAllowlistEntry{
-				Name: entry.Name, XUID: entry.XUID,
-				IgnoresPlayerLimit: entry.IgnoresPlayerLimit})
+		name := strings.TrimSpace(entry.Name)
+		// Duplicate rows (case/whitespace variants of one gamertag)
+		// are one player. Counting them twice would let removing
+		// the last real player bypass the lockout guard.
+		if name == "" || seen[strings.ToLower(name)] {
+			continue
 		}
+		seen[strings.ToLower(name)] = true
+		state.Names = append(state.Names, name)
+		state.Entries = append(state.Entries, BedrockAllowlistEntry{
+			Name: name, XUID: entry.XUID,
+			IgnoresPlayerLimit: entry.IgnoresPlayerLimit})
 	}
 	state.Count = len(state.Names)
 	if state.Enabled && state.Count == 0 {
@@ -160,7 +167,7 @@ func SaveBedrockAllowlistConfirmed(dir, action, name string, confirm bool) error
 		if err := json.Unmarshal(existing, &entry); err != nil || strings.TrimSpace(entry.Name) == "" {
 			return errors.New("allowlist.json contains an invalid player entry")
 		}
-		if strings.EqualFold(entry.Name, name) {
+		if strings.EqualFold(strings.TrimSpace(entry.Name), name) {
 			found = true
 			if action == "whitelist_remove" {
 				continue

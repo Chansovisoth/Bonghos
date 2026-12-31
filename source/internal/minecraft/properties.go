@@ -199,40 +199,17 @@ func encodeJavaValue(value string) string {
 		case r == ' ' && i == 0:
 			b.WriteString(`\ `)
 		case unicode.IsControl(r):
+			// Exactly four hex digits, emitted directly. A second
+			// padding pass over the encoded text cannot tell a real
+			// control escape from a literal backslash-u in the value
+			// (\\u41) and rewrites the latter, corrupting it.
 			b.WriteString(`\u`)
-			b.WriteString(strconv.FormatInt(int64(r), 16))
-			// pad to 4 handled below by rewriting short forms
-			if r < 0x1000 {
-				// rebuild: simpler to emit fixed width
-			}
+			b.WriteString(strconv.FormatInt(int64(r)+0x10000, 16)[1:])
 		default:
 			b.WriteRune(r)
 		}
 	}
-	// Fix any short \u escapes emitted above to exactly four digits.
-	out := b.String()
-	var fixed strings.Builder
-	for i := 0; i < len(out); i++ {
-		if out[i] == '\\' && i+1 < len(out) && out[i+1] == 'u' {
-			j := i + 2
-			for j < len(out) && j < i+6 && isHex(out[j]) {
-				j++
-			}
-			if j-(i+2) < 4 {
-				fixed.WriteString(`\u`)
-				fixed.WriteString(strings.Repeat("0", 4-(j-(i+2))))
-				fixed.WriteString(out[i+2 : j])
-				i = j - 1
-				continue
-			}
-		}
-		fixed.WriteByte(out[i])
-	}
-	return fixed.String()
-}
-
-func isHex(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+	return b.String()
 }
 
 // Map returns effective values; the last duplicate wins, matching both

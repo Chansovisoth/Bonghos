@@ -92,6 +92,11 @@ func HeapOverheadBytes(xmx int64) int64 {
 
 func (s Settings) Validate(v Validation) error {
 	s = s.Normalize()
+	// The stored/encoded value must be finite in every mode: NaN
+	// comparisons are all false, so a range check alone accepts it.
+	if math.IsNaN(s.CPUHardCores) || math.IsInf(s.CPUHardCores, 0) {
+		return errors.New("hard CPU cap must be a finite number of cores")
+	}
 	switch s.CPUMode {
 	case "unrestricted":
 	case "priority":
@@ -325,6 +330,16 @@ func (t *IdleTracker) Observe(known bool, count int, now time.Time) bool {
 		return false
 	}
 	return now.Sub(t.zeroSince) >= time.Duration(t.minutes)*time.Minute
+}
+
+// Due rechecks, without mutating, whether the tracker is still in a
+// known-zero span at least minutes long. The idle stop final guard
+// uses it so a join or unknown observation after Observe returned
+// true cancels the stop instead of being ignored.
+func (t *IdleTracker) Due(now time.Time) bool {
+	return t.known && t.lastCount == 0 && t.state == "counting" &&
+		!t.zeroSince.IsZero() &&
+		now.Sub(t.zeroSince) >= time.Duration(t.minutes)*time.Minute
 }
 
 // Join cancels any countdown immediately (log-observed join).

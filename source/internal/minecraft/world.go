@@ -64,6 +64,7 @@ func bukkitCustomWorlds(serverDir string) []string {
 	}
 	var out []string
 	inWorlds := false
+	worldIndent := -1
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
 			continue
@@ -72,9 +73,20 @@ func bukkitCustomWorlds(serverDir string) []string {
 		trimmed := strings.TrimSpace(line)
 		if indent == 0 {
 			inWorlds = trimmed == "worlds:" || strings.HasPrefix(trimmed, "worlds: ")
+			worldIndent = -1
 			continue
 		}
-		if !inWorlds || indent > 4 {
+		if !inWorlds {
+			continue
+		}
+		// Only the first mapping level under worlds: names worlds.
+		// Deeper keys (generator:, generator-settings:) are settings
+		// for that world, never worlds themselves — treating one as a
+		// world would pull an unrelated folder into backup/reset scope.
+		if worldIndent < 0 {
+			worldIndent = indent
+		}
+		if indent != worldIndent {
 			continue
 		}
 		key, _, ok := strings.Cut(trimmed, ":")

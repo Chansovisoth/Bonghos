@@ -621,6 +621,12 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 			}
 			return applyAdvertised(props, result)
 		}
+		if transport != "raknet" {
+			// An unrecognised transport value is unknown, never
+			// silently RakNet: guessing the listener set would
+			// reserve the wrong ports and misreport reachability.
+			return nil, fmt.Errorf("unknown Bedrock transport %q in server.properties; set transport to nethernet or raknet, or remove it to preserve the server default", transport)
+		}
 		// Explicit RakNet.
 		if err = add("udp", "0.0.0.0", "server-port", 19132); err != nil {
 			return nil, err

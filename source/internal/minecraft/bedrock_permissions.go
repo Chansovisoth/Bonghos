@@ -81,11 +81,24 @@ func ReadBedrockPermissions(dir string) []BedrockPermission {
 		return nil
 	}
 	var out []BedrockPermission
+	seen := map[string]int{}
 	for _, raw := range entries {
 		var entry BedrockPermission
-		if json.Unmarshal(raw, &entry) == nil && entry.XUID != "" {
-			out = append(out, entry)
+		if json.Unmarshal(raw, &entry) != nil {
+			continue
 		}
+		entry.XUID = strings.TrimSpace(entry.XUID)
+		if entry.XUID == "" {
+			continue
+		}
+		// Duplicate rows for one XUID are one player (last wins);
+		// counting both would bypass the last-operator guard.
+		if i, ok := seen[entry.XUID]; ok {
+			out[i] = entry
+			continue
+		}
+		seen[entry.XUID] = len(out)
+		out = append(out, entry)
 	}
 	return out
 }
@@ -146,7 +159,7 @@ func SaveBedrockPermissionConfirmed(dir, xuid, level string, confirm bool) error
 		if err := json.Unmarshal(raw, &entry); err != nil || entry.XUID == "" {
 			return errors.New("permissions.json contains an invalid entry")
 		}
-		if entry.XUID == xuid {
+		if strings.TrimSpace(entry.XUID) == xuid {
 			found = true
 			if level == "" {
 				continue
@@ -195,7 +208,7 @@ func SetBedrockAllowlistIgnoresLimit(dir, name string, ignores bool) error {
 		if err := json.Unmarshal(raw, &entry); err != nil || strings.TrimSpace(entry.Name) == "" {
 			return errors.New("allowlist.json contains an invalid player entry")
 		}
-		if strings.EqualFold(entry.Name, name) {
+		if strings.EqualFold(strings.TrimSpace(entry.Name), name) {
 			found = true
 			var fields map[string]json.RawMessage
 			if json.Unmarshal(raw, &fields) != nil {

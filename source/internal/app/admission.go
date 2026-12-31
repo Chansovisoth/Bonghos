@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"time"
 
@@ -72,11 +73,17 @@ func fmtBytes(n int64) string {
 // pack's current JVM source (never the stale DB copy), uses the launch
 // Xmx for Vanilla/Hytale, and a configurable native preset for games
 // without a JVM heap.
-func (a *App) admissionEstimate(inst *instance.Instance) admissionEstimate {
-	cfg := a.Cfg
-	if cfg == nil {
-		cfg = config.Default()
+// configOrDefault never panics on a nil Cfg (tests, partially built
+// App): admission and limits fall back to shipped defaults.
+func (a *App) configOrDefault() *config.Config {
+	if a.Cfg != nil {
+		return a.Cfg
 	}
+	return config.Default()
+}
+
+func (a *App) admissionEstimate(inst *instance.Instance) admissionEstimate {
+	cfg := a.configOrDefault()
 	preset := func(mb int64, label string) admissionEstimate {
 		return admissionEstimate{Bytes: mb << 20, Source: label + " preset"}
 	}
@@ -118,7 +125,7 @@ func (a *App) reserveAdmission(inst *instance.Instance, confirmed bool, hostByte
 	estimate := a.admissionEstimate(inst)
 	decision := admissionDecision{
 		EstimateBytes: estimate.Bytes, HostBytes: hostBytes, Source: estimate.Source,
-		WarnPercent: a.Cfg.AdmissionWarnPercent, ConfirmPct: a.Cfg.AdmissionConfirmPercent,
+		WarnPercent: a.configOrDefault().AdmissionWarnPercent, ConfirmPct: a.configOrDefault().AdmissionConfirmPercent,
 	}
 	if decision.WarnPercent == 0 {
 		decision.WarnPercent = 85
@@ -160,9 +167,19 @@ func (a *App) reserveAdmission(inst *instance.Instance, confirmed bool, hostByte
 	}
 	decision.UsedBytes = used
 	decision.TotalBytes = used + estimate.Bytes
-	decision.Percent = int(decision.TotalBytes * 100 / hostBytes)
-	decision.OverWarn = decision.Percent >= decision.WarnPercent
-	decision.OverConfirm = decision.Percent >= decision.ConfirmPct
+	// Exact threshold comparison: flooring the percent first would
+	// let 99.9% slip under a 100% confirm gate (and total*100 can
+	// overflow int64 for absurd estimates, hence big.Int).
+	decision.Percent = int(new(big.Int).Quo(
+		new(big.Int).Mul(big.NewInt(decision.TotalBytes), big.NewInt(100)),
+		big.NewInt(hostBytes)).Int64())
+	atLeast := func(pct int) bool {
+		lhs := new(big.Int).Mul(big.NewInt(decision.TotalBytes), big.NewInt(100))
+		rhs := new(big.Int).Mul(big.NewInt(hostBytes), big.NewInt(int64(pct)))
+		return lhs.Cmp(rhs) >= 0
+	}
+	decision.OverWarn = atLeast(decision.WarnPercent)
+	decision.OverConfirm = atLeast(decision.ConfirmPct)
 	if decision.OverConfirm && !confirmed {
 		return noop, decision, &admissionConfirmError{decision: decision, name: inst.DisplayName}
 	}
@@ -189,10 +206,11 @@ type admissionSettings struct {
 
 func (a *App) admissionSettingsView() admissionSettings {
 	host, _ := monitoring.HostMemory()
+	cfg := a.configOrDefault()
 	return admissionSettings{
-		WarnPercent: a.Cfg.AdmissionWarnPercent, ConfirmPercent: a.Cfg.AdmissionConfirmPercent,
-		BedrockMB: a.Cfg.AdmissionBedrockMB, TerrariaMB: a.Cfg.AdmissionTerrariaMB,
-		HytaleMB: a.Cfg.AdmissionHytaleMB, ModdedMB: a.Cfg.AdmissionModdedMB,
+		WarnPercent: cfg.AdmissionWarnPercent, ConfirmPercent: cfg.AdmissionConfirmPercent,
+		BedrockMB: cfg.AdmissionBedrockMB, TerrariaMB: cfg.AdmissionTerrariaMB,
+		HytaleMB: cfg.AdmissionHytaleMB, ModdedMB: cfg.AdmissionModdedMB,
 		HostBytes: host,
 	}
 }
@@ -207,7 +225,7 @@ func (a *App) handleAdmissionSettingsUpdate(w http.ResponseWriter, r *http.Reque
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	next := *a.Cfg
+	next := *a.configOrDefault()
 	next.AdmissionWarnPercent = req.WarnPercent
 	next.AdmissionConfirmPercent = req.ConfirmPercent
 	next.AdmissionBedrockMB = req.BedrockMB

@@ -3,6 +3,7 @@ package game
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -394,7 +395,10 @@ func ValidateEditorPropertyForVersion(id, key, value string, owner bool, version
 		return nil
 	case "float":
 		n, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-		if err != nil || value != strings.TrimSpace(value) {
+		// ParseFloat accepts NaN/Inf; NaN comparisons are all false,
+		// so the range check below would wave it through into the file.
+		if err != nil || value != strings.TrimSpace(value) ||
+			math.IsNaN(n) || math.IsInf(n, 0) {
 			return invalid
 		}
 		if field.Min != nil && n < *field.Min {

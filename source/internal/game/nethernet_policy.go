@@ -34,8 +34,12 @@ func BedrockNetworkPolicy(version string, props map[string]string) BedrockNetwor
 		PlayitSupported: false,
 		PlayitNote:      bedrockPlayitUnsupported,
 	}
-	if network.Transport != "" {
+	if network.Transport == "nethernet" || network.Transport == "raknet" {
 		network.TransportState = CapabilitySupported
+	} else if network.Transport != "" {
+		network.TransportState = CapabilityUnknown
+		network.Notes = append(network.Notes,
+			"transport value is not recognised: Bonghos preserves it as-is and does not assume RakNet. Set transport explicitly (nethernet or raknet).")
 	} else {
 		network.TransportState = CapabilityUnknown
 		network.Notes = append(network.Notes,

@@ -132,8 +132,11 @@ func MinecraftCapabilities(id, version string, props map[string]string) Capabili
 	if known {
 		caps.Whitelist = Capability{State: CapabilitySupported}
 	}
-	if transport := strings.TrimSpace(props["transport"]); transport != "" {
+	if transport := strings.ToLower(strings.TrimSpace(props["transport"])); transport == "nethernet" || transport == "raknet" {
 		caps.Transport = Capability{State: CapabilitySupported, Note: "Transport is set explicitly in server.properties."}
+	} else if transport != "" {
+		caps.Transport = Capability{State: CapabilityUnknown,
+			Note: "Transport value in server.properties is not recognised; Bonghos preserves it as-is and does not assume RakNet. Set transport to nethernet or raknet."}
 	} else {
 		caps.Transport = Capability{State: CapabilityUnknown,
 			Note: "No transport key in server.properties; the server default applies and Bonghos preserves it as-is. Set transport explicitly to change it."}
