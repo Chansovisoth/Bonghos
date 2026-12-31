@@ -190,6 +190,34 @@ func (a *App) spaHandler() http.Handler {
 	index := versionedIndex(a.WebFS)
 	var gzipMu sync.Mutex
 	gzipCache := map[string][]byte{}
+	// Content versions are computed once per asset; the embedded FS
+	// never changes for the life of the process.
+	var versionMu sync.Mutex
+	versionCache := map[string]string{}
+	assetVersion := func(p string, data []byte) string {
+		versionMu.Lock()
+		defer versionMu.Unlock()
+		if v, ok := versionCache[p]; ok {
+			return v
+		}
+		if data == nil {
+			var err error
+			data, err = fs.ReadFile(a.WebFS, p)
+			if err != nil {
+				return ""
+			}
+		}
+		v := contentVersion(data)
+		versionCache[p] = v
+		return v
+	}
+	// Only a URL whose version matches the served content may cache
+	// immutably. An old page asking for its old hash after an update
+	// gets the new file, but no-cache, so it cannot poison that URL.
+	immutable := func(r *http.Request, p string, data []byte) bool {
+		v := r.URL.Query().Get("v")
+		return v != "" && v == assetVersion(p, data)
+	}
 	serveAsset := func(w http.ResponseWriter, r *http.Request, p string) bool {
 		ext := strings.ToLower(filepath.Ext(p))
 		switch ext {
@@ -201,15 +229,17 @@ func (a *App) spaHandler() http.Handler {
 		if err != nil {
 			return false
 		}
-		// Content-hashed URLs never change, so they may cache forever.
-		// Unversioned assets and the index stay no-cache, so an update
-		// is picked up immediately even behind a rewriting CDN.
-		if r.URL.Query().Get("v") != "" {
+		// Content-hashed URLs never change, so they may cache forever,
+		// but only when the hash matches what is actually served.
+		// Unversioned or stale-hashed assets and the index stay
+		// no-cache, so an update is picked up immediately even behind
+		// a rewriting CDN.
+		if immutable(r, p, data) {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		w.Header().Set("Content-Type", mime.TypeByExtension(ext))
 		w.Header().Add("Vary", "Accept-Encoding")
-		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && len(data) > 1024 {
+		if acceptsGzip(r.Header.Get("Accept-Encoding")) && len(data) > 1024 {
 			gzipMu.Lock()
 			gz, ok := gzipCache[p]
 			if !ok {
@@ -269,7 +299,7 @@ func (a *App) spaHandler() http.Handler {
 		if serveAsset(w, r, p) {
 			return
 		}
-		if r.URL.Query().Get("v") != "" {
+		if immutable(r, p, nil) {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		fileServer.ServeHTTP(w, r)
@@ -400,8 +430,56 @@ func versionedIndex(webFS fs.FS) []byte {
 		if err != nil {
 			continue
 		}
-		sum := sha256.Sum256(data)
-		html = strings.ReplaceAll(html, `"/`+asset+`"`, `"/`+asset+`?v=`+hex.EncodeToString(sum[:6])+`"`)
+		html = strings.ReplaceAll(html, `"/`+asset+`"`, `"/`+asset+`?v=`+contentVersion(data)+`"`)
 	}
+	// solar-icons.json is fetched by app.js, not referenced here, so
+	// its own content version rides in a meta tag. Versioning it
+	// with the app.js hash would no longer earn immutable caching
+	// (the hash would not match the served file) and would leave it
+	// exposed to a CDN rewriting no-cache into a stale copy.
+	solarVersion := ""
+	if data, err := fs.ReadFile(webFS, "solar-icons.json"); err == nil {
+		solarVersion = contentVersion(data)
+	}
+	html = strings.ReplaceAll(html, "__SOLAR_ICONS_VERSION__", solarVersion)
 	return []byte(html)
+}
+
+// contentVersion is the short content hash used in asset URLs:
+// the first six bytes of the SHA-256, hex encoded.
+func contentVersion(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:6])
+}
+
+// acceptsGzip parses Accept-Encoding properly: a coding listed with
+// q=0 is refused, not accepted, and an explicit gzip entry wins
+// over the "*" wildcard.
+func acceptsGzip(header string) bool {
+	gzipQ, starQ := -1.0, -1.0
+	for _, part := range strings.Split(header, ",") {
+		fields := strings.Split(part, ";")
+		coding := strings.ToLower(strings.TrimSpace(fields[0]))
+		if coding != "gzip" && coding != "*" {
+			continue
+		}
+		q := 1.0
+		for _, param := range fields[1:] {
+			name, value, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if ok && strings.EqualFold(name, "q") {
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+					q = parsed
+				}
+			}
+		}
+		if coding == "gzip" {
+			gzipQ = q
+		} else {
+			starQ = q
+		}
+	}
+	if gzipQ >= 0 {
+		return gzipQ > 0
+	}
+	return starQ > 0
 }

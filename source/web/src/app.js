@@ -260,11 +260,13 @@ function setButtonLabel(button, label) {
 async function loadSolarIcons() {
   document.querySelectorAll("button").forEach(decorateButton);
   try {
-    // Version the icon file with the app.js content hash: an
-    // unversioned URL can serve a stale cached copy (missing newly
-    // added icons) through Cloudflare or the browser cache.
-    const appVersion = document.querySelector('script[src*="/app.js"]')?.src.split("?v=")[1] || "";
-    const response = await fetch("/solar-icons.json" + (appVersion ? "?v=" + appVersion : ""), { credentials: "same-origin" });
+    // Version the icon file with its own content hash (injected into
+    // index.html by the server): an unversioned URL can serve a
+    // stale cached copy (missing newly added icons) through
+    // Cloudflare or the browser cache, and a foreign hash no longer
+    // earns immutable caching.
+    const iconsVersion = document.querySelector('meta[name="bonghos-solar-icons-version"]')?.content || "";
+    const response = await fetch("/solar-icons.json" + (iconsVersion ? "?v=" + iconsVersion : ""), { credentials: "same-origin" });
     if (!response.ok) throw new Error("icon asset returned " + response.status);
     const collection = await response.json();
     solarIconData = collection.icons || {};
@@ -714,6 +716,31 @@ function confirmPromise(title, message, confirmLabel) {
       [confirmLabel, "primary", (close) => { settle(true); close(); }],
     ], () => settle(false));
   });
+}
+
+// A configuration save is several requests. Steps that already
+// landed move into the baseline, so a retry only sends what is
+// left; the restart warning for the landed steps must survive
+// across attempts until a save finally succeeds (or the rest is
+// discarded), or the final success would silently omit it.
+function createPendingRestartWarning() {
+  let pending = false;
+  return {
+    mark() { pending = true; },
+    get pending() { return pending; },
+    consume() { const was = pending; pending = false; return was; },
+  };
+}
+
+// Latest-request guard: only the most recently issued request may
+// apply its result, so a slow earlier response cannot overwrite a
+// newer one.
+function createLatestRequestGuard() {
+  let seq = 0;
+  return {
+    next() { return ++seq; },
+    isCurrent(candidate) { return candidate === seq; },
+  };
 }
 
 function confirmModal(title, message, confirmLabel, onConfirm, danger = true, icon = null) {
@@ -7936,6 +7963,7 @@ async function pageConfiguration(main) {
   });
   let baseline = currentState();
   let saving = false;
+  const pendingRestart = createPendingRestartWarning();
 
   const saveButtons = [];
   const discardButtons = [];
@@ -7985,6 +8013,9 @@ async function pageConfiguration(main) {
     iconChangeVersion = baseline.iconChangeVersion;
     iconCard.resetPreview();
     updateActions();
+    if (pendingRestart.consume()) {
+      toast("Changes saved earlier need a server restart to apply.", "ok");
+    }
   }
 
   async function saveChanges() {
@@ -8016,7 +8047,6 @@ async function pageConfiguration(main) {
     saving = true;
     updateActions();
     try {
-      let restartRequired = false;
       const hytaleEdits = hytaleDocuments.filter(({ fields }) => fields?.some(
         ({ id }) => next.hytaleSettings[id] !== baseline.hytaleSettings[id]));
       if (hytaleEdits.some(({ network }) => !network) && !DEMO_MODE) {
@@ -8063,7 +8093,7 @@ async function pageConfiguration(main) {
         for (const field of document.fields) {
           if (field.key in changes) baseline.hytaleSettings[field.id] = next.hytaleSettings[field.id];
         }
-        restartRequired = true;
+        pendingRestart.mark();
         savedSteps.push("game settings");
       }
       if (next.xms !== baseline.xms || next.xmx !== baseline.xmx) {
@@ -8071,7 +8101,7 @@ async function pageConfiguration(main) {
         baseline.xms = next.xms;
         baseline.xmx = next.xmx;
         savedSteps.push("Java memory");
-        restartRequired = true;
+        pendingRestart.mark();
       }
       if (next.startupScript !== baseline.startupScript) {
         await api(configPath("/startup-script"), { method: "POST", json: { script: next.startupScript } });
@@ -8086,7 +8116,7 @@ async function pageConfiguration(main) {
       if (next.bootDelaySeconds !== baseline.bootDelaySeconds) instanceChanges.boot_delay_seconds = Number(next.bootDelaySeconds);
       if (next.restartPolicy !== baseline.restartPolicy) {
         instanceChanges.restart_policy = next.restartPolicy;
-        restartRequired = true;
+        pendingRestart.mark();
       }
       if (Object.keys(instanceChanges).length) {
         await api(`/servers/${inst.id}`, { method: "PATCH", json: instanceChanges });
@@ -8100,17 +8130,18 @@ async function pageConfiguration(main) {
 
       if (JSON.stringify(next.limits) !== JSON.stringify(baseline.limits)) {
         const postLimits = (extra) => api(configPath("/limits"), { method: "POST", json: { ...next.limits, ...extra } });
-        try {
-          const result = await postLimits({});
+        const applyLimitsResult = (result) => {
           if (result?.note) toast(result.note, "ok");
-          if (result?.applied === "restart-required") restartRequired = true;
+          if (result?.applied === "restart-required") pendingRestart.mark();
+        };
+        try {
+          applyLimitsResult(await postLimits({}));
         } catch (error) {
           if (error.code === "limits_ceiling_confirm_required" || error.code === "limits_lowering_confirm_required") {
             const flag = error.code === "limits_ceiling_confirm_required" ? "confirm_above_ceiling" : "confirm_lowering";
             const confirmed = await confirmPromise("Resource limits", error.message, "Apply anyway");
             if (!confirmed) throw new Error("Resource limits not saved. Confirmation cancelled.");
-            const result = await postLimits({ [flag]: true });
-            if (result?.note) toast(result.note, "ok");
+            applyLimitsResult(await postLimits({ [flag]: true }));
           } else throw error;
         }
         baseline.limits = { ...next.limits };
@@ -8122,12 +8153,12 @@ async function pageConfiguration(main) {
         await api(configPath("/property"), { method: "POST", json: { properties: Object.fromEntries(changedProperties) } });
         for (const [key, value] of changedProperties) baseline.properties[key] = value;
         savedSteps.push("properties");
-        restartRequired = true;
+        pendingRestart.mark();
       } else for (const [key, value] of changedProperties) {
         await api(configPath("/property"), { method: "POST", json: { key, value } });
         baseline.properties[key] = value;
         if (!savedSteps.includes("properties")) savedSteps.push("properties");
-        restartRequired = true;
+        pendingRestart.mark();
       }
 
       if (pendingIcon && next.iconChangeVersion !== baseline.iconChangeVersion) {
@@ -8154,12 +8185,12 @@ async function pageConfiguration(main) {
       }
 
       baseline = next;
-      toast("Configuration saved" + (restartRequired ? " - restart required to apply some changes" : ""), "ok");
+      toast("Configuration saved" + (pendingRestart.consume() ? " - restart required to apply some changes" : ""), "ok");
     } catch (e) {
       // Baseline already advanced for saved steps, so retrying Save
       // only sends what is left. Say exactly what landed.
       toast(savedSteps.length
-        ? `Saved ${[...new Set(savedSteps)].join(", ")}. Failed: ${e.message} Press Save again to finish.`
+        ? `Saved ${[...new Set(savedSteps)].join(", ")}${pendingRestart.pending ? " (restart required to apply)" : ""}. Failed: ${e.message} Press Save again to finish.`
         : e.message, "err");
     } finally {
       saving = false;
@@ -13147,7 +13178,7 @@ async function pageActivity(main) {
   let page = 0;
   let filterMode = "newest";
   let query = "";
-  let requestSeq = 0;
+  const requests = createLatestRequestGuard();
   main.innerHTML = "";
   const activityRow = (event) => el("tr", {},
     el("td", {}, fmtTime(event.at)), el("td", {}, event.username), el("td", {}, event.action.replace(/_/g, " ")),
@@ -13167,14 +13198,14 @@ async function pageActivity(main) {
       : [el("tr", {}, el("td", { colspan: "5", class: "muted" }, total || query || filterMode !== "newest" ? "No matching activity." : "No audit events recorded yet."))]));
   };
   const load = async () => {
-    const seq = ++requestSeq;
+    const seq = requests.next();
     const params = new URLSearchParams({
       limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE), filter: filterMode,
     });
     if (query) params.set("q", query);
     try {
       const data = await api(`/activity?${params}`);
-      if (seq !== requestSeq || !main.isConnected || S.page !== "activity") return;
+      if (!requests.isCurrent(seq) || !main.isConnected || S.page !== "activity") return;
       // Tolerate a bare-array response from an older panel during updates.
       list = Array.isArray(data) ? data : (data?.events || []);
       total = Array.isArray(data) ? data.length : (data?.total ?? list.length);
@@ -13182,7 +13213,7 @@ async function pageActivity(main) {
       if (page > pages - 1) { page = pages - 1; void load(); return; }
       draw();
     } catch (error) {
-      if (seq === requestSeq) toast(error.message, "err");
+      if (requests.isCurrent(seq)) toast(error.message, "err");
     }
   };
   let searchTimer = null;

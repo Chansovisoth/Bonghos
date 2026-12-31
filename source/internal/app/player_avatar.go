@@ -135,6 +135,12 @@ func (c *avatarCache) get(ctx context.Context, key string, fetch func(context.Co
 		return cached.data, cached.err
 	}
 	data, err := fetch(ctx)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// The caller's context died, not the avatar service.
+		// Caching this would fail every other user for five
+		// minutes because one browser disconnected.
+		return data, err
+	}
 	entry := avatarEntry{data: data, err: err, expires: time.Now().Add(time.Hour)}
 	if err != nil {
 		entry.data = nil

@@ -2,6 +2,9 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"net/http"
@@ -78,5 +81,44 @@ func TestHytaleAvatarProxy(t *testing.T) {
 	request(hytale+"Missing", 502)
 	if hits.Load() != before {
 		t.Fatalf("cached avatar/failure hit upstream again: %d -> %d", before, hits.Load())
+	}
+}
+
+// A cancelled or timed-out avatar fetch is the caller's fault, not
+// the avatar service's: caching it would 502 every other user for
+// five minutes.
+func TestAvatarCacheDoesNotCacheContextErrors(t *testing.T) {
+	for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+		var cache avatarCache
+		calls := 0
+		fetch := func(ctx context.Context) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return nil, fmt.Errorf("fetch avatar: %w", ctxErr)
+			}
+			return []byte("png"), nil
+		}
+		if _, err := cache.get(context.Background(), "java/Example/64", fetch); !errors.Is(err, ctxErr) {
+			t.Fatalf("first get err = %v, want %v", err, ctxErr)
+		}
+		data, err := cache.get(context.Background(), "java/Example/64", fetch)
+		if err != nil || string(data) != "png" || calls != 2 {
+			t.Fatalf("second get data=%q err=%v calls=%d, want retry success", data, err, calls)
+		}
+	}
+	// Ordinary failures still cache briefly.
+	var cache avatarCache
+	calls := 0
+	fetch := func(ctx context.Context) ([]byte, error) {
+		calls++
+		return nil, errors.New("avatar service returned 404")
+	}
+	for range 2 {
+		if _, err := cache.get(context.Background(), "java/Missing/64", fetch); err == nil {
+			t.Fatal("expected failure")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("ordinary failure fetched %d times, want cached once", calls)
 	}
 }

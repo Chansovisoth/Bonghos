@@ -257,7 +257,7 @@ func saturateAdd(a, b int64) int64 {
 }
 
 // admissionBaseline is the estimate and host size recorded when a
-// server last started or passed a restart admission check.
+// server last successfully started or restarted.
 type admissionBaseline struct {
 	estimateBytes int64
 	hostBytes     int64
@@ -281,7 +281,12 @@ func (a *App) recordAdmissionBaseline(inst *instance.Instance, decision admissio
 // recorded baseline (panel restarted, older supervisor) counts as
 // changed, so the check still happens before any stop.
 // hostBytes <= 0 reads the real host total.
-func (a *App) checkRestartAdmission(inst *instance.Instance, confirmed bool, hostBytes int64) (func(), error) {
+//
+// The baseline is NOT recorded here. The returned commit records it
+// and must be called only after the restart actually succeeds:
+// recording at check time would let a failed restart's retry skip
+// admission even though the changed configuration never started.
+func (a *App) checkRestartAdmission(inst *instance.Instance, confirmed bool, hostBytes int64) (release func(), commit func(), err error) {
 	if hostBytes <= 0 {
 		hostBytes, _ = monitoring.HostMemory()
 	}
@@ -290,12 +295,12 @@ func (a *App) checkRestartAdmission(inst *instance.Instance, confirmed bool, hos
 	baseline, known := a.admissionStarts[inst.ID]
 	a.admissionMu.Unlock()
 	if known && baseline.estimateBytes == estimate.Bytes && baseline.hostBytes == hostBytes {
-		return func() {}, nil
+		return func() {}, func() {}, nil
 	}
 	release, decision, err := a.reserveAdmission(inst, confirmed, hostBytes)
 	if err != nil {
-		return func() {}, err
+		return func() {}, func() {}, err
 	}
-	a.recordAdmissionBaseline(inst, decision)
-	return release, nil
+	commit = func() { a.recordAdmissionBaseline(inst, decision) }
+	return release, commit, nil
 }

@@ -289,18 +289,30 @@ func (a *App) idleLoop(ctx context.Context) {
 }
 
 func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
+	// The loop's settings snapshot may already be stale; re-read so a
+	// disable or minutes change is honoured from the start.
+	s = limits.Get(a.DB, inst.ID)
+	if !s.IdleEnabled {
+		return
+	}
 	r := a.RunnerFor(inst.ID)
 	_, before := r.State()
 	msg, err := console.Request(a.Home, inst.ID, "player_list", "", "", 6*time.Second)
 	known := false
 	count := 0
 	var names []string
-	if err == nil {
+	if err == nil && msg != nil {
 		count, names, known = minecraft.ParsePlayerList(msg.Line)
 	}
 	current, after := r.State()
 	if current != "running" || before == nil || after == nil || before.StartedAt != after.StartedAt {
 		return // server changed under us; state is unknown, never stop
+	}
+	// Settings may have changed during the request; never observe
+	// (or stop) under a superseded configuration.
+	s = limits.Get(a.DB, inst.ID)
+	if !s.IdleEnabled {
+		return
 	}
 	if known {
 		a.reconcileOnline(inst.ID, names)
@@ -320,42 +332,77 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 	if !stop {
 		return
 	}
-	// Final guard + claim: re-validate settings, tracker identity and
-	// due state, and run identity, atomically claiming the tracker so
-	// a join, disable/re-enable, minutes change, restart or duplicate
-	// observer in the window cannot stop the wrong thing.
-	state, ps := r.State()
-	startedAt := ""
-	if ps != nil {
-		startedAt = ps.StartedAt
-	}
-	if !a.claimIdleStop(inst, tracker, s, state, startedAt, after.StartedAt, time.Now()) {
+	// Recheck the player list as close to the stop as possible, and
+	// only then claim. The request can take six seconds; claiming
+	// first would delete the tracker, so a join, disable or restart
+	// landing during the request would be invisible and the stop
+	// would act on stale state. Unknown player state (timeout,
+	// unparseable reply) aborts: never stop on a guess. Residual: a
+	// join after the claim, while the stop command queues, can still
+	// be stopped; the game gives no atomic join-versus-stop
+	// guarantee to close that last window.
+	confirmed := a.confirmIdleStop(inst, tracker, s, after.StartedAt,
+		func() (*console.Message, error) {
+			return console.Request(a.Home, inst.ID, "player_list", "", "", 6*time.Second)
+		},
+		func() (string, string) {
+			state, ps := r.State()
+			startedAt := ""
+			if ps != nil {
+				startedAt = ps.StartedAt
+			}
+			return state, startedAt
+		})
+	if !confirmed {
 		return
-	}
-	// Recheck the player list as close to the stop as possible. A
-	// join that landed after the claim aborts the stop and restarts
-	// the countdown. Residual: a join after this recheck, while the
-	// stop command queues, can still be stopped; the game gives no
-	// atomic join-versus-stop guarantee to close that last window.
-	if msg, err := console.Request(a.Home, inst.ID, "player_list", "", "", 6*time.Second); err == nil {
-		if count, names, known := minecraft.ParsePlayerList(msg.Line); known && count > 0 {
-			a.reconcileOnline(inst.ID, names)
-			a.idleMu.Lock()
-			if a.idleTrackers == nil {
-				a.idleTrackers = map[int64]*limits.IdleTracker{}
-			}
-			if a.idleTrackers[inst.ID] == nil {
-				fresh := limits.NewIdleTracker(s.IdleMinutes)
-				fresh.Join()
-				a.idleTrackers[inst.ID] = fresh
-			}
-			a.idleMu.Unlock()
-			return
-		}
 	}
 	stopCtx, cancel := context.WithTimeout(context.Background(), time.Duration(a.configOrDefault().GracefulStopSeconds+40)*time.Second)
 	defer cancel()
 	a.finishIdleStop(inst, s.IdleMinutes, func() error { return r.Stop(stopCtx) })
+}
+
+// confirmIdleStop runs the final player-list recheck and, only if
+// it still shows a known zero, claims the stop. Everything the
+// request window could have changed is revalidated after it
+// returns: fresh settings, tracker identity and due state (a join
+// or unknown observation cancels Due), and run identity, via
+// claimIdleStop. Any doubt aborts this attempt; the next poll
+// decides under the new state.
+func (a *App) confirmIdleStop(inst *instance.Instance, tracker *limits.IdleTracker,
+	s limits.Settings, wantStartedAt string,
+	fetch func() (*console.Message, error),
+	runState func() (string, string)) bool {
+	msg, err := fetch()
+	if err != nil || msg == nil {
+		a.idleObserveUnknown(inst.ID, tracker)
+		return false
+	}
+	count, names, known := minecraft.ParsePlayerList(msg.Line)
+	if !known {
+		a.idleObserveUnknown(inst.ID, tracker)
+		return false
+	}
+	a.reconcileOnline(inst.ID, names)
+	if count > 0 {
+		a.idleMu.Lock()
+		if a.idleTrackers[inst.ID] == tracker {
+			tracker.Join()
+		}
+		a.idleMu.Unlock()
+		return false
+	}
+	state, startedAt := runState()
+	return a.claimIdleStop(inst, tracker, s, state, startedAt, wantStartedAt, time.Now())
+}
+
+// idleObserveUnknown resets the countdown after an unknown player
+// state, unless the tracker was already replaced.
+func (a *App) idleObserveUnknown(instID int64, tracker *limits.IdleTracker) {
+	a.idleMu.Lock()
+	defer a.idleMu.Unlock()
+	if a.idleTrackers[instID] == tracker {
+		tracker.Observe(false, 0, time.Now())
+	}
 }
 
 // claimIdleStop is the final guard before an idle stop. It rechecks

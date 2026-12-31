@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/limits"
+	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 )
 
 func TestAdmissionNilConfigAndExactThreshold(t *testing.T) {
@@ -212,28 +214,157 @@ func TestRestartAdmissionOnlyOnChangedEstimateOrHost(t *testing.T) {
 	}
 	host := int64(999 << 20) // estimate is 100% of host: over confirm
 	// No baseline: check runs and requires confirmation.
-	if _, err := e.app.checkRestartAdmission(inst, false, host); err == nil {
+	if _, _, err := e.app.checkRestartAdmission(inst, false, host); err == nil {
 		t.Fatal("restart without baseline or confirmation passed admission")
 	}
-	// Confirmed once records the baseline.
-	release, err := e.app.checkRestartAdmission(inst, true, host)
+	// A confirmed check whose restart then fails must not record
+	// the baseline: the retry faces admission again, because the
+	// changed configuration never started.
+	release, _, err := e.app.checkRestartAdmission(inst, true, host)
 	if err != nil {
 		t.Fatal(err)
 	}
+	release() // restart failed here: commit never called
+	if _, _, err := e.app.checkRestartAdmission(inst, false, host); err == nil {
+		t.Fatal("retry after failed restart skipped admission")
+	}
+	// Confirmed check plus successful restart (commit) records it.
+	release, commit, err := e.app.checkRestartAdmission(inst, true, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit()
 	release()
 	// Same estimate and host: no fresh confirmation needed.
-	release, err = e.app.checkRestartAdmission(inst, false, host)
+	release, commit, err = e.app.checkRestartAdmission(inst, false, host)
 	if err != nil {
 		t.Fatalf("unchanged restart prompted: %v", err)
 	}
+	commit()
 	release()
 	// Changed host size re-runs the gate.
-	if _, err := e.app.checkRestartAdmission(inst, false, host/2); err == nil {
+	if _, _, err := e.app.checkRestartAdmission(inst, false, host/2); err == nil {
 		t.Fatal("changed host restart passed without confirmation")
 	}
 	// Changed estimate re-runs the gate.
 	inst.JVMXmx = "1998M"
-	if _, err := e.app.checkRestartAdmission(inst, false, host); err == nil {
+	if _, _, err := e.app.checkRestartAdmission(inst, false, host); err == nil {
 		t.Fatal("changed estimate restart passed without confirmation")
+	}
+}
+
+// The final player-list recheck can take seconds. Anything that
+// changes during it (join, disable, minutes change, tracker
+// replacement, restart) and any unknown player state (timeout,
+// unparseable) must abort the idle stop instead of acting on the
+// stale due decision.
+func TestIdleConfirmRecheckRaces(t *testing.T) {
+	e := newTestEnv(t)
+	inst := phase1Fixture(t, e, "bedrock-idle-confirm", game.Bedrock,
+		"server-name=Test\nlevel-name=Bedrock level\nallow-list=true\n", nil)
+	settings := limits.Default()
+	settings.IdleEnabled, settings.IdleMinutes = true, 10
+	save := func(s limits.Settings) {
+		t.Helper()
+		if err := limits.Save(e.app.DB, inst.ID, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(settings)
+	zeroLine := "[2026-12-31 06:00:00:000 INFO] There are 0/10 players online:"
+	oneLine := "[2026-12-31 06:00:00:000 INFO] There are 1/10 players online: Steve"
+	newDue := func() *limits.IdleTracker {
+		tr := limits.NewIdleTracker(10)
+		start := time.Now().Add(-11 * time.Minute)
+		tr.Observe(true, 0, start)
+		tr.Observe(true, 0, start.Add(10*time.Minute))
+		e.app.idleTrackers = map[int64]*limits.IdleTracker{inst.ID: tr}
+		return tr
+	}
+	running := func() (string, string) { return "running", "run-1" }
+	reply := func(line string) func() (*console.Message, error) {
+		return func() (*console.Message, error) { return &console.Message{Line: line}, nil }
+	}
+
+	cases := []struct {
+		name  string
+		fetch func(tr *limits.IdleTracker) func() (*console.Message, error)
+		state func() (string, string)
+	}{
+		{"timeout aborts", func(*limits.IdleTracker) func() (*console.Message, error) {
+			return func() (*console.Message, error) { return nil, fmt.Errorf("player_list: %w", errors.New("timed out")) }
+		}, running},
+		{"unparseable aborts", func(*limits.IdleTracker) func() (*console.Message, error) {
+			return reply("There are players online maybe")
+		}, running},
+		{"player present aborts", func(*limits.IdleTracker) func() (*console.Message, error) {
+			return reply(oneLine)
+		}, running},
+		{"join during recheck aborts", func(*limits.IdleTracker) func() (*console.Message, error) {
+			return func() (*console.Message, error) {
+				e.app.idleJoin(inst.ID)
+				return &console.Message{Line: zeroLine}, nil
+			}
+		}, running},
+		{"disable during recheck aborts", func(*limits.IdleTracker) func() (*console.Message, error) {
+			return func() (*console.Message, error) {
+				off := settings
+				off.IdleEnabled = false
+				save(off)
+				e.app.idleMu.Lock()
+				delete(e.app.idleTrackers, inst.ID)
+				e.app.idleMu.Unlock()
+				return &console.Message{Line: zeroLine}, nil
+			}
+		}, running},
+		{"minutes change during recheck aborts", func(tr *limits.IdleTracker) func() (*console.Message, error) {
+			return func() (*console.Message, error) {
+				changed := settings
+				changed.IdleMinutes = 30
+				save(changed)
+				e.app.idleMu.Lock()
+				tr.SetMinutes(30)
+				e.app.idleMu.Unlock()
+				return &console.Message{Line: zeroLine}, nil
+			}
+		}, running},
+		{"tracker replaced during recheck aborts", func(*limits.IdleTracker) func() (*console.Message, error) {
+			return func() (*console.Message, error) {
+				e.app.idleMu.Lock()
+				e.app.idleTrackers[inst.ID] = limits.NewIdleTracker(10)
+				e.app.idleMu.Unlock()
+				return &console.Message{Line: zeroLine}, nil
+			}
+		}, running},
+		{"restart during recheck aborts", func(*limits.IdleTracker) func() (*console.Message, error) {
+			return reply(zeroLine)
+		}, func() (string, string) { return "running", "run-2" }},
+		{"stopped during recheck aborts", func(*limits.IdleTracker) func() (*console.Message, error) {
+			return reply(zeroLine)
+		}, func() (string, string) { return "stopped", "run-1" }},
+	}
+	for _, tc := range cases {
+		save(settings)
+		tr := newDue()
+		if e.app.confirmIdleStop(inst, tr, settings, "run-1", tc.fetch(tr), tc.state) {
+			t.Errorf("%s: idle stop confirmed", tc.name)
+		}
+	}
+	// Unknown state also resets the countdown, so the next poll
+	// starts a fresh known-zero span instead of stopping late.
+	save(settings)
+	tr := newDue()
+	_ = e.app.confirmIdleStop(inst, tr, settings, "run-1",
+		func() (*console.Message, error) { return nil, errors.New("timed out") }, running)
+	if tr.Due(time.Now()) {
+		t.Error("tracker still due after unknown player state")
+	}
+	// Happy path: known zero, nothing changed, claims exactly once.
+	tr = newDue()
+	if !e.app.confirmIdleStop(inst, tr, settings, "run-1", reply(zeroLine), running) {
+		t.Fatal("valid idle stop not confirmed")
+	}
+	if e.app.confirmIdleStop(inst, tr, settings, "run-1", reply(zeroLine), running) {
+		t.Fatal("duplicate idle stop confirmed")
 	}
 }

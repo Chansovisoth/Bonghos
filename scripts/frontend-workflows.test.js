@@ -48,6 +48,46 @@ async function simulate(action) {
   assert.match(src, /Saved \$\{\[\.\.\.new Set\(savedSteps\)\]/);
   assert.match(src, /baseline\.limits = \{ \.\.\.next\.limits \}/);
   assert.match(src, /baseline\.properties\[key\] = value/);
+  // Partial-save restart warning survives retries, behaviourally:
+  // attempt 1 lands a restart-required step then fails, attempt 2
+  // (confirmed-limits path) succeeds without marking again, and the
+  // final success must still warn exactly once.
+  const pendingMatch = src.match(/function createPendingRestartWarning\(\) \{[\s\S]*?\n\}/);
+  assert.ok(pendingMatch, "createPendingRestartWarning must exist");
+  const createPendingRestartWarning = eval("(" + pendingMatch[0] + ")");
+  const pendingRestart = createPendingRestartWarning();
+  assert.equal(pendingRestart.consume(), false, "no warning before any save");
+  pendingRestart.mark(); // Java memory saved, then a later step fails
+  assert.equal(pendingRestart.pending, true, "warning pending after partial save");
+  // Retry succeeds; nothing new marks, consume still reports it.
+  assert.equal(pendingRestart.consume(), true, "retry success keeps restart warning");
+  assert.equal(pendingRestart.consume(), false, "warning shown once only");
+  // Confirmed-limits path marks through the shared result handler.
+  assert.match(src, /applyLimitsResult\(await postLimits\(\{ \[flag\]: true \}\)\)/);
+  assert.match(src, /applyLimitsResult\(await postLimits\(\{\}\)\)/);
+  assert.match(src, /result\?\.applied === "restart-required"\) pendingRestart\.mark\(\)/);
+  assert.match(src, /pendingRestart\.consume\(\) \? " - restart required/);
+  // Solar icons are versioned by their own content hash, injected
+  // by the server, not by the app.js hash.
+  assert.match(src, /meta\[name="bonghos-solar-icons-version"\]/);
+  assert.match(html, /name="bonghos-solar-icons-version" content="__SOLAR_ICONS_VERSION__"/);
+  // Stale-request guard, behaviourally: a slow earlier response
+  // resolving after a newer one must not apply.
+  const guardMatch = src.match(/function createLatestRequestGuard\(\) \{[\s\S]*?\n\}/);
+  assert.ok(guardMatch, "createLatestRequestGuard must exist");
+  const createLatestRequestGuard = eval("(" + guardMatch[0] + ")");
+  const guard = createLatestRequestGuard();
+  const applied = [];
+  const load = (label, delay) => {
+    const seq = guard.next();
+    return new Promise((resolve) => setTimeout(() => {
+      if (guard.isCurrent(seq)) applied.push(label);
+      resolve();
+    }, delay));
+  };
+  await Promise.all([load("stale", 30), load("fresh", 5)]);
+  assert.deepEqual(applied, ["fresh"], "stale response must not overwrite newer");
+  assert.match(src, /requests\.isCurrent\(seq\)/);
   // Overview events target the selected server explicitly.
   assert.match(src, /api\(`\/servers\/\$\{selectedId\}\/events\?limit=25`\)/);
   // Polish: Solar icons only, console not live-announced, tickers stop

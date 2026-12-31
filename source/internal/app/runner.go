@@ -337,7 +337,7 @@ func (r *Runner) restart(ctx context.Context, allowStart bool) error {
 	// Admission is checked before stopping, and only when the memory
 	// estimate or host size changed since this server started.
 	// Declining the confirmation leaves it running.
-	admissionRelease, err := r.app.checkRestartAdmission(inst, admissionConfirmed(ctx), 0)
+	admissionRelease, commitAdmission, err := r.app.checkRestartAdmission(inst, admissionConfirmed(ctx), 0)
 	if err != nil {
 		return err
 	}
@@ -350,13 +350,20 @@ func (r *Runner) restart(ctx context.Context, allowStart bool) error {
 		if err := r.stopLocked(ctx); err != nil {
 			return err
 		}
+		// startInstanceLocked records the baseline itself, after
+		// the start succeeds; commitAdmission would overwrite it
+		// with the older check-time decision.
 		return r.startInstanceLocked(WithAdmissionConfirmed(ctx), inst)
 	}
 	if err := r.request("control", "restart", "", time.Duration(r.app.Cfg.GracefulStopSeconds+20)*time.Second); err != nil {
 		return err
 	}
 	r.app.broadcastStatus(r.id)
-	return r.waitForStart(ctx, current.StartedAt)
+	if err := r.waitForStart(ctx, current.StartedAt); err != nil {
+		return err
+	}
+	commitAdmission()
+	return nil
 }
 
 func (r *Runner) startNoLock(ctx context.Context) error {
@@ -378,7 +385,6 @@ func (r *Runner) startInstanceLocked(ctx context.Context, inst *instance.Instanc
 		return err
 	}
 	defer admissionRelease()
-	r.app.recordAdmissionBaseline(inst, decision)
 	if decision.OverWarn {
 		r.app.recordEvent(inst.ID, CatLifecycle, "admission_warning", SevWarning,
 			fmt.Sprintf("Estimated memory %s of %s host RAM (%d%%, %s)",
@@ -414,7 +420,13 @@ func (r *Runner) startInstanceLocked(ctx context.Context, inst *instance.Instanc
 	r.app.recordEvent(inst.ID, CatLifecycle, "starting", SevInfo,
 		"Starting "+inst.DisplayName, nil)
 	r.app.broadcastStatus(r.id)
-	return r.waitForStart(ctx, previousStart)
+	if err := r.waitForStart(ctx, previousStart); err != nil {
+		return err
+	}
+	// Only a start that actually came up earns the baseline; a
+	// failed start must face admission again on retry.
+	r.app.recordAdmissionBaseline(inst, decision)
+	return nil
 }
 
 func (r *Runner) waitForStart(ctx context.Context, previousStart string) error {

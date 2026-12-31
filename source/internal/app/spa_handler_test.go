@@ -2,6 +2,8 @@ package app
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,8 +34,9 @@ func TestSPAHandlerVersionsAssetsByContentHash(t *testing.T) {
 		}
 	}
 	// Versioned asset URL still serves the file.
+	sum := sha256.Sum256([]byte("css-v2"))
 	rec := httptest.NewRecorder()
-	a.spaHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/style.css?v=whatever", nil))
+	a.spaHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/style.css?v="+hex.EncodeToString(sum[:6]), nil))
 	if rec.Body.String() != "css-v2" {
 		t.Fatalf("versioned style.css body = %q", rec.Body.String())
 	}
@@ -70,7 +73,8 @@ func TestSPAHandlerGzipAndImmutableVersionedAssets(t *testing.T) {
 		"index.html": {Data: []byte(`<link href="/style.css">`)},
 		"style.css":  {Data: []byte(big)},
 	}}
-	req := httptest.NewRequest(http.MethodGet, "/style.css?v=abc123", nil)
+	sum := sha256.Sum256([]byte(big))
+	req := httptest.NewRequest(http.MethodGet, "/style.css?v="+hex.EncodeToString(sum[:6]), nil)
 	req.Header.Set("Accept-Encoding", "gzip")
 	rec := httptest.NewRecorder()
 	a.spaHandler().ServeHTTP(rec, req)
@@ -97,6 +101,67 @@ func TestSPAHandlerGzipAndImmutableVersionedAssets(t *testing.T) {
 		a.spaHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Header().Get("Cache-Control") != "no-cache" {
 			t.Errorf("%s cache = %q", path, rec.Header().Get("Cache-Control"))
+		}
+	}
+}
+
+// An old page requesting its old versioned URL after an update must
+// not cache the new content immutably under the old hash.
+func TestSPAHandlerOldHashIsNotImmutable(t *testing.T) {
+	old := []byte("css-v2")
+	sum := sha256.Sum256(old)
+	oldVersion := hex.EncodeToString(sum[:6])
+	a := &App{WebFS: fstest.MapFS{
+		"index.html": {Data: []byte(`<link href="/style.css">`)},
+		"style.css":  {Data: []byte("css-v3")},
+		"icon.png":   {Data: []byte("png-v3")},
+	}}
+	for _, path := range []string{"/style.css?v=" + oldVersion, "/style.css?v=whatever", "/icon.png?v=" + oldVersion} {
+		rec := httptest.NewRecorder()
+		a.spaHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if cc := rec.Header().Get("Cache-Control"); strings.Contains(cc, "immutable") {
+			t.Errorf("%s cache = %q, want not immutable", path, cc)
+		}
+	}
+	// The current hash still earns the immutable policy.
+	sum = sha256.Sum256([]byte("css-v3"))
+	rec := httptest.NewRecorder()
+	a.spaHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/style.css?v="+hex.EncodeToString(sum[:6]), nil))
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Errorf("current hash cache = %q, want immutable", cc)
+	}
+}
+
+func TestSPAHandlerGzipQZeroIsNotAcceptance(t *testing.T) {
+	big := strings.Repeat("body{color:red}", 200)
+	a := &App{WebFS: fstest.MapFS{
+		"index.html": {Data: []byte(`<link href="/style.css">`)},
+		"style.css":  {Data: []byte(big)},
+	}}
+	for _, tc := range []struct {
+		accept string
+		gzip   bool
+	}{
+		{"gzip", true},
+		{"gzip;q=0", false},
+		{"gzip;q=0.0", false},
+		{"br, gzip;q=0", false},
+		{"gzip;q=0.5", true},
+		{"*", true},
+		{"*;q=0", false},
+		{"gzip;q=0, *;q=1", false},
+		{"xgzip", false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/style.css", nil)
+		req.Header.Set("Accept-Encoding", tc.accept)
+		rec := httptest.NewRecorder()
+		a.spaHandler().ServeHTTP(rec, req)
+		got := rec.Header().Get("Content-Encoding") == "gzip"
+		if got != tc.gzip {
+			t.Errorf("Accept-Encoding %q: gzip=%v, want %v", tc.accept, got, tc.gzip)
+		}
+		if !tc.gzip && rec.Body.String() != big {
+			t.Errorf("Accept-Encoding %q: body not served plain", tc.accept)
 		}
 	}
 }
