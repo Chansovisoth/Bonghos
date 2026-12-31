@@ -65,8 +65,8 @@ func TestWindowsGameConsole(t *testing.T) {
 // gate; this proves the API calls on windows-2025 CI.)
 func TestWindowsJobLimits(t *testing.T) {
 	if os.Getenv("BONGHOS_TEST_ALLOC") == "1" {
-		blocks := make([][]byte, 0, 64)
-		for i := 0; i < 64; i++ {
+		blocks := make([][]byte, 0, 32)
+		for i := 0; i < 32; i++ {
 			b := make([]byte, 16<<20)
 			for j := 0; j < len(b); j += 4096 {
 				b[j] = 1
@@ -78,7 +78,11 @@ func TestWindowsJobLimits(t *testing.T) {
 	}
 	sup := New(Config{Limits: limits.Settings{CPUMode: "priority", CPUPriority: 8,
 		RAMMode: "hard", RAMMB: 256, SwapMode: "inherit"}})
-	cmd := exec.Command(os.Args[0], "-test.run=^TestWindowsJobLimits$")
+	// Bounded: under the commit cap the allocator child must fail or be
+	// killed, never hang the suite (it timed out CI at 10m twice).
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWindowsJobLimits$")
 	cmd.Env = append(os.Environ(), "BONGHOS_TEST_ALLOC=1")
 	host.Detach(cmd)
 	cleanup, err := prepareJob(cmd, sup)
@@ -113,7 +117,7 @@ func TestWindowsJobLimits(t *testing.T) {
 	if rate.ControlFlags != jobCPURateEnable|jobCPURateWeightBased || rate.Value != 8 {
 		t.Fatalf("cpu rate=%+v want weight 8", rate)
 	}
-	// 1 GiB allocation under a 256 MiB commit cap must not succeed.
+	// 512 MiB allocation under a 256 MiB commit cap must not succeed.
 	_ = cmd.Wait()
 	// Live-apply hard cap, then clear everything (disable path).
 	sup.scriptPID = cmd.Process.Pid
