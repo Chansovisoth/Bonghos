@@ -688,11 +688,11 @@ func (m *Manager) Verify(backupID string) error {
 // the destination would look for the new name and silently restore nothing.
 // The destination name is included too, so a rename in either direction still
 // replaces the live world rather than leaving it beside a stale copy.
-func worldNames(stagingDir, destServerDir string) []string {
+func worldNames(stagingDir, destServerDir string, archiveScope ...string) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(n string) {
-		if n != "" && !seen[n] {
+		if n != "" && filepath.IsLocal(n) && n != "." && !seen[n] {
 			seen[n] = true
 			out = append(out, n)
 		}
@@ -705,6 +705,58 @@ func worldNames(stagingDir, destServerDir string) []string {
 	}
 	for _, name := range minecraft.WorldScope(destServerDir) {
 		add(name)
+	}
+	// A world-only archive does not carry bukkit.yml, so a Paper custom
+	// world cannot be rediscovered from the destination when its
+	// declaration was removed after the backup. The archive's own
+	// resolved scope is authoritative: the recorded manifest for
+	// world backups, plus any archived top-level directory holding a
+	// level.dat (covers full backups restored world-only and archives
+	// without a usable manifest).
+	for _, name := range archiveScope {
+		add(name)
+	}
+	if entries, err := os.ReadDir(stagingDir); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			if info, err := os.Lstat(filepath.Join(stagingDir, entry.Name(), "level.dat")); err == nil && info.Mode().IsRegular() {
+				add(entry.Name())
+			}
+		}
+	}
+	return out
+}
+
+// archiveWorldScope returns the top-level entries recorded when a
+// world backup was created. Only world backups qualify: their
+// manifest is exactly the resolved world scope, while a full
+// backup's manifest lists everything and would widen a world-only
+// restore to plugins and configuration.
+func (m *Manager) archiveWorldScope(rec *Record, stagingDir string) []string {
+	if rec.BackupType != string(TypeWorld) {
+		return nil
+	}
+	preview, err := m.StoredPreview(rec)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, entry := range preview.Entries {
+		name := filepath.ToSlash(entry.Path)
+		if name == "" || strings.Contains(name, "/") {
+			continue
+		}
+		// Directories only: the manifest also lists server.properties
+		// and access lists, which a world restore must not overwrite.
+		if entry.IsDir != nil && !*entry.IsDir {
+			continue
+		}
+		if info, err := os.Lstat(filepath.Join(stagingDir, name)); err != nil || !info.IsDir() {
+			continue
+		}
+		out = append(out, name)
 	}
 	return out
 }
@@ -890,7 +942,7 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 		if err != nil {
 			return nil, err
 		}
-		worlds := worldNames(stagingDir, root)
+		worlds := worldNames(stagingDir, root, m.archiveWorldScope(rec, stagingDir)...)
 		for _, entry := range entries {
 			if !IsRestoreWorkspace(entry.Name()) && scopeWants(scope, entry.Name(), worlds) {
 				names = append(names, entry.Name())
@@ -937,7 +989,7 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 			return nil, err
 		}
 	} else {
-		stale = staleScopeEntries(root, stagingDir, profile, scope, names)
+		stale = staleScopeEntries(root, stagingDir, profile, scope, names, m.archiveWorldScope(rec, stagingDir)...)
 		result.RemovedEntries = len(stale)
 	}
 	for _, name := range names {
@@ -1008,14 +1060,14 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 // archive does not contain. Replacement-restore removes exactly these;
 // merge-restore keeps them. Runtime by-products (logs, caches) are never
 // scope entries, even for a full restore.
-func staleScopeEntries(root, stagingDir string, profile game.Profile, scope string, names []string) []string {
+func staleScopeEntries(root, stagingDir string, profile game.Profile, scope string, names []string, archiveScope ...string) []string {
 	taken := map[string]bool{}
 	for _, name := range names {
 		taken[name] = true
 	}
 	var live []string
 	if profile.MinecraftJava {
-		worlds := worldNames(stagingDir, root)
+		worlds := worldNames(stagingDir, root, archiveScope...)
 		if entries, err := os.ReadDir(root); err == nil {
 			for _, entry := range entries {
 				if scopeWants(scope, entry.Name(), worlds) {

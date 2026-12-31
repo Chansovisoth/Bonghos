@@ -146,3 +146,41 @@ func TestBedrockConfigScopeIncludesKeysConfigDevPacks(t *testing.T) {
 		t.Error("config backup must not include worlds")
 	}
 }
+
+func TestPaperCustomWorldRestoreAfterDeclarationRemoved(t *testing.T) {
+	for _, mode := range []string{ModeReplacement, ModeMerge} {
+		t.Run(mode, func(t *testing.T) {
+			m, target, root := scopeFixture(t, game.PaperJava, map[string]string{
+				"server.properties":     "level-name=world\n",
+				"bukkit.yml":            "worlds:\n  creative:\n    generator: VoidGen\n",
+				"world/level.dat":       "overworld",
+				"creative/level.dat":    "creative-world",
+				"creative/region/r.mca": "region",
+			})
+			rec, err := m.Create(target, TypeWorld, "offline", "manual", 0, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Declaration removed and destination directory deleted.
+			if err := os.WriteFile(filepath.Join(root, "bukkit.yml"), []byte("settings:\n  allow-end: true\n"), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(filepath.Join(root, "creative")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.RestoreMode(context.Background(), rec, target, ScopeWorld, mode); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(root, "creative", "level.dat"))
+			if err != nil {
+				t.Fatalf("custom world omitted on %s restore: %v", mode, err)
+			}
+			if string(data) != "creative-world" {
+				t.Errorf("creative level = %q", data)
+			}
+			if _, err := os.Stat(filepath.Join(root, "creative", "region", "r.mca")); err != nil {
+				t.Errorf("custom world region missing: %v", err)
+			}
+		})
+	}
+}
