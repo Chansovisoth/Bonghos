@@ -7654,6 +7654,7 @@ async function pageConfiguration(main) {
     }
     if (pvpCap.note) capabilityNotes.push(pvpCap.note);
   }
+  if (d.version_drift) capabilityNotes.push(d.version_drift);
   if (d.version_confidence && d.version_confidence !== "confirmed") {
     capabilityNotes.push(d.version_confidence === "inferred"
       ? `Minecraft version ${d.minecraft_version || ""} is inferred from ${d.version_source || "server files"}, not confirmed. Version-gated settings preserve existing values until the version is confirmed.`

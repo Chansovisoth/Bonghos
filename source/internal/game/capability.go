@@ -24,6 +24,22 @@ type Capability struct {
 	Note  string          `json:"note,omitempty"`
 }
 
+// Capability table (maintained per Minecraft drop — Phase 5 checklist:
+// when a new Java/Bedrock release lands, re-check every row against the
+// official changelog/wiki, update this table, the editor catalog, the
+// Docs capability table and the tests in the same change):
+//
+//	Behaviour                 Supported            Unsupported          Unknown version
+//	pvp property (Java)       < 1.21.9             >= 1.21.9 (gamerule) preserve + prompt
+//	white-list (Java)         all known            —                    preserve
+//	allow-list (Bedrock)      all known            —                    preserve
+//	transport (Bedrock)       key present in file  Java servers         absent = unknown,
+//	                                                                      never assumed RakNet
+//	level-type spelling       minecraft:* >= 1.19  legacy FLAT < 1.19   preserve
+//	accepts-transfers         >= 1.20.5            < 1.20.5 hidden      preserve if present
+//	region-file-compression   >= 1.20.5            < 1.20.5 hidden      preserve if present
+//	Automatic Java            known MC version     —                    manual prompt, no guess
+//
 // Capabilities is the thin seam consumed by the configuration editor.
 // It grows one consumer at a time; it is not a registry of every
 // version-dependent behaviour.

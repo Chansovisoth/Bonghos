@@ -95,7 +95,7 @@ func (s importSettings) apply(dir string) error {
 	}
 	name := filepath.Join(dir, "server.properties")
 	if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) // secret-bearing file, never world-readable
 		if err != nil {
 			return err
 		}

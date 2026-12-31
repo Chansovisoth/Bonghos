@@ -118,8 +118,23 @@ func resolveLoaderVersion(ctx context.Context, loader, mc, pinned string) (strin
 
 // downloadVerified fetches one file through the SSRF-guarded downloader
 // (host allowlist, public-address dialer, redirect revalidation) and
-// verifies its SHA-256 before moving it into place.
+// verifies its SHA-256 before moving it into place. The hash is
+// mandatory: every provider download Bonghos installs is hash-verified
+// (Paper/loader SHA-256, Vanilla SHA-1, .mrpack SHA-512/SHA-1, Bedrock/
+// Terraria trust-on-first-use SHA-256, Hytale downloader pinned SHA-256).
+// The one caller whose hash is not SHA-256 (.mrpack files) must use
+// downloadStaged and verify the pack hashes before publishing.
 func (a *App) downloadVerified(ctx context.Context, opID, rawURL, dest string,
+	allowedHosts []string, wantSHA256 string, maxBytes int64) error {
+	if len(wantSHA256) != 64 {
+		return errors.New("refusing to download without a SHA-256 hash to verify against")
+	}
+	return a.downloadStaged(ctx, opID, rawURL, dest, allowedHosts, wantSHA256, maxBytes)
+}
+
+// downloadStaged is downloadVerified without the mandatory-hash guard;
+// callers must verify the downloaded file themselves before publishing.
+func (a *App) downloadStaged(ctx context.Context, opID, rawURL, dest string,
 	allowedHosts []string, wantSHA256 string, maxBytes int64) error {
 	stage, err := os.MkdirTemp(filepath.Join(a.Home, config.DirStaging), "download-")
 	if err != nil {
@@ -422,7 +437,8 @@ func (a *App) installMrpackInto(ctx context.Context, opID, packDir, root string,
 			// Download to a temp name, verify hashes, then publish.
 			tmp := dest + ".bonghos-partial"
 			_ = os.Remove(tmp)
-			if err := a.downloadVerified(ctx, opID, raw, tmp, hosts, "", a.Cfg.MaxArchiveBytes); err != nil {
+			// Pack SHA-512/SHA-1 verified below, before publish.
+			if err := a.downloadStaged(ctx, opID, raw, tmp, hosts, "", a.Cfg.MaxArchiveBytes); err != nil {
 				lastErr = err
 				continue
 			}

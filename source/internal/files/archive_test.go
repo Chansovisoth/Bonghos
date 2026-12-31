@@ -219,3 +219,21 @@ func TestExtractPreservesContainedSymlink(t *testing.T) {
 		t.Fatalf("preserved symlink: %q %v", data, err)
 	}
 }
+
+// Windows-reserved names are refused on Linux too, so an extracted or
+// restored server folder stays portable to Windows and cannot plant a
+// device name or alternate data stream.
+func TestExtractRejectsWindowsReservedNames(t *testing.T) {
+	for _, name := range []string{"CON.txt", "aux", "com1.log", "LPT9", "nul ", "file.", "a:b.txt", "dir/PRN"} {
+		src := writeZip(t, map[string]string{name: "x"})
+		dest := t.TempDir()
+		if err := Extract(src, dest, Limits{}, nil); err == nil {
+			t.Errorf("Extract(%q) succeeded, want reserved-name refusal", name)
+		}
+	}
+	// Ordinary names that merely contain a reserved word are fine.
+	src := writeZip(t, map[string]string{"console.txt": "x", "com10.txt": "y", "auxiliary/readme.txt": "z"})
+	if err := Extract(src, t.TempDir(), Limits{}, nil); err != nil {
+		t.Errorf("Extract of ordinary names failed: %v", err)
+	}
+}

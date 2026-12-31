@@ -87,8 +87,42 @@ func DetectFormat(path string) (string, error) {
 	return "", ErrUnsupported
 }
 
-// safeEntryPath rejects traversal and existing non-directory parents. Staging
-// belongs exclusively to the caller for the duration of extraction.
+// windowsReservedName reports names Windows reserves on every directory
+// (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with any extension), plus the
+// characters Windows forbids in file names. Checked on every platform:
+// an archive extracted on Linux must not plant names that break, alias a
+// device, or become an alternate data stream when the server folder is
+// later moved to or restored on Windows.
+func windowsReservedName(part string) bool {
+	if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+		return true
+	}
+	if strings.ContainsAny(part, `<>:"|?*`) {
+		return true
+	}
+	for _, r := range part {
+		if r < 0x20 {
+			return true
+		}
+	}
+	base := part
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	upper := strings.ToUpper(base)
+	return len(upper) == 4 && (strings.HasPrefix(upper, "COM") || strings.HasPrefix(upper, "LPT")) &&
+		upper[3] >= '1' && upper[3] <= '9'
+}
+
+// safeEntryPath rejects traversal, Windows-reserved names (on Linux too)
+// and existing non-directory parents. Staging belongs exclusively to the
+// caller for the duration of extraction. Symlink entries are handled by
+// the caller: contained links are preserved, escaping links refused
+// (see ValidateLink and the archive tests).
 func safeEntryPath(dest, name string) (string, error) {
 	name = strings.ReplaceAll(name, "\\", "/")
 	if name == "" {
@@ -106,7 +140,10 @@ func safeEntryPath(dest, name string) (string, error) {
 		case "", ".":
 			continue
 		}
-		if filepath.Separator == '\\' && (!filepath.IsLocal(part) || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ")) {
+		if windowsReservedName(part) {
+			return "", ErrTraversal
+		}
+		if filepath.Separator == '\\' && !filepath.IsLocal(part) {
 			return "", ErrTraversal
 		}
 		out = filepath.Join(out, part)
@@ -592,6 +629,9 @@ func ValidateTree(root string) error {
 	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if windowsReservedName(entry.Name()) {
+			return fmt.Errorf("%w: Windows-reserved name %s", ErrTraversal, entry.Name())
 		}
 		if entry.IsDir() || entry.Type().IsRegular() {
 			return nil

@@ -32,8 +32,12 @@ type Instance struct {
 	// VersionConfidence/Source describe evidence for the displayed
 	// version (confirmed|inferred|unknown). Transient: filled on read,
 	// never stored, so a stale guess cannot harden into fact.
-	VersionConfidence           string `json:"version_confidence,omitempty"`
-	VersionSource               string `json:"version_source,omitempty"`
+	VersionConfidence string `json:"version_confidence,omitempty"`
+	VersionSource     string `json:"version_source,omitempty"`
+	// VersionDrift is set in memory (never stored) when the files on disk
+	// prove a different version than the stored one, e.g. after a manual
+	// jar/BDS swap outside the panel.
+	VersionDrift                string `json:"version_drift,omitempty"`
 	Modloader                   string `json:"modloader"`
 	ModloaderVersion            string `json:"modloader_version"`
 	ServerDirectory             string `json:"server_directory"` // relative unless external

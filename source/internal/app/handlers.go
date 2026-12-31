@@ -661,23 +661,42 @@ func (a *App) fillServerVersions(inst *instance.Instance) {
 				break
 			}
 		}
-		if inst.MinecraftVersion == "" {
-			detected := minecraft.DetectVanillaVersion(dir)
+		// Re-detect every time: a manual jar swap outside the panel must
+		// not leave capabilities/Java mapping on a stale stored version.
+		detected := minecraft.DetectVanillaVersion(dir)
+		switch {
+		case inst.MinecraftVersion == "":
 			inst.MinecraftVersion = detected.Version
 			inst.VersionConfidence = string(detected.Confidence)
 			inst.VersionSource = detected.Source
-		} else if inst.VersionConfidence == "" {
+		case detected.Confidence == minecraft.ConfidenceConfirmed && detected.Version != inst.MinecraftVersion:
+			inst.VersionDrift = "Stored version " + inst.MinecraftVersion + " but " + detected.Source +
+				" proves " + detected.Version + " (changed outside Bonghos?). Version-gated settings now follow " + detected.Version + "."
+			inst.MinecraftVersion = detected.Version
+			inst.VersionConfidence = string(detected.Confidence)
+			inst.VersionSource = detected.Source
+		case inst.VersionConfidence == "":
 			inst.VersionConfidence = string(minecraft.ConfidenceConfirmed)
 			inst.VersionSource = "stored version"
 		}
 	case game.Bedrock:
-		if inst.MinecraftVersion == "" {
-			detected := minecraft.DetectBedrockVersion(dir)
+		detected := minecraft.DetectBedrockVersion(dir)
+		switch {
+		case inst.MinecraftVersion == "":
 			inst.MinecraftVersion = detected.Version
 			inst.GameVersion = detected.Version
 			inst.VersionConfidence = string(detected.Confidence)
 			inst.VersionSource = detected.Source
-		} else if inst.VersionConfidence == "" {
+		case detected.Version != "" && detected.Version != inst.MinecraftVersion:
+			// Bedrock detection is inferred only, so warn about drift
+			// without overriding the stored version on inference alone.
+			inst.VersionDrift = "Stored version " + inst.MinecraftVersion + " but shipped files suggest " +
+				detected.Version + " (" + detected.Source + ", inferred). If you updated Bedrock outside Bonghos, confirm the version; version-gated settings keep following " + inst.MinecraftVersion + " until then."
+			if inst.VersionConfidence == "" {
+				inst.VersionConfidence = string(minecraft.ConfidenceConfirmed)
+				inst.VersionSource = "stored version"
+			}
+		case inst.VersionConfidence == "":
 			inst.VersionConfidence = string(minecraft.ConfidenceConfirmed)
 			inst.VersionSource = "stored version"
 		}

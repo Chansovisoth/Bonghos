@@ -571,8 +571,15 @@ func lastIndexByte(b []byte, c byte) int {
 // readConsole streams server output to subscribers, history and log files.
 func (s *Supervisor) readConsole(tty *os.File) {
 	logPath := filepath.Join(s.cfg.ServerDir, "logs", "bonghos-console.log")
-	os.MkdirAll(filepath.Dir(logPath), 0o755)
-	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	os.MkdirAll(filepath.Dir(logPath), 0o750)
+	// Console output can echo secrets the game prints; keep the log
+	// group-readable at most and tighten a pre-existing wider file.
+	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	if logFile != nil {
+		if info, err := logFile.Stat(); err == nil && info.Mode().Perm()&0o027 != 0 {
+			_ = logFile.Chmod(info.Mode().Perm() &^ 0o027)
+		}
+	}
 	if logFile != nil {
 		defer logFile.Close()
 	}

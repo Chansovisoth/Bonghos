@@ -498,6 +498,11 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	}
 	// Secret values are masked for everyone by default; the owner
 	// reveals them through the audited secrets endpoint.
+	if p.MinecraftJava || p.ID == game.Bedrock {
+		// Fill (and drift-check) the version before capabilities and
+		// minecraft_version are read into the response below.
+		a.fillServerVersions(inst)
+	}
 	maskedProps, secretKeys := security.MaskProperties(props)
 	response := map[string]any{
 		"instance": inst, "properties": maskedProps, "jvm": jvm, "scripts": scripts,
@@ -509,13 +514,13 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		"limits": a.limitsViewFor(inst),
 	}
 	if p.MinecraftJava || p.ID == game.Bedrock {
-		a.fillServerVersions(inst)
 		response["editor_fields"] = game.EditorFields(inst.ServerType, inst.MinecraftVersion, props)
 		response["world_exists"] = game.WorldExists(dir, inst.ServerType, props)
 		response["locked_keys"] = game.LockedEditorKeys(inst.ServerType)
 		response["gamerules"] = a.gameRuleStates(inst)
 		response["version_confidence"] = inst.VersionConfidence
 		response["version_source"] = inst.VersionSource
+		response["version_drift"] = inst.VersionDrift
 	}
 	if p.ID == game.Bedrock {
 		response["bedrock_allowlist"] = minecraft.ReadBedrockAllowlist(dir)
