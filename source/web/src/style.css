@@ -201,7 +201,7 @@ a:hover{ color: var(--accent-strong)}
 label, .field-label, .otp-label{ display: flex; flex-direction: column; gap: var(--space-2); color: var(--muted); font-size: 0.78rem; font-weight: 700}
 .check-row{ flex-direction: row; align-items: center; gap: var(--space-3)}
 .field-label-text{ display: inline-flex; align-items: center; gap: 6px; min-width: 0}
-.locked-field-icon{ display: inline-flex; flex: 0 0 auto; color: var(--muted)}
+.locked-field-icon{ display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 20px; height: 20px; margin: -3px -3px -3px 0; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer}
 .locked-field-icon .icon{ width: 14px; height: 14px}
 .check-row input[type="checkbox"], .server-selection-input{
   appearance: none;

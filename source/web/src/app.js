@@ -167,9 +167,12 @@ function solarIcon(name, className = "") {
 // icon on its right. Same icon source as the rest of the panel
 // (solar-icons.json, lock-keyhole-linear, hydrated to the bold cut).
 function lockedFieldLabel(label, reason = "Locked") {
-  return el("span", { class: "field-label-text" }, label,
-    el("span", { class: "locked-field-icon", role: "img", "aria-label": "Locked", title: reason },
-      solarIcon("lock-keyhole-linear")));
+  const icon = el("button", {
+    class: "locked-field-icon", type: "button",
+    "aria-label": reason, "aria-haspopup": "true",
+  }, solarIcon("lock-keyhole-linear"));
+  attachScreenCaption(icon, reason, { tapToggle: true });
+  return el("span", { class: "field-label-text" }, label, icon);
 }
 function fieldLabel(label, lockReason) {
   return lockReason ? lockedFieldLabel(label, lockReason) : label;
@@ -609,7 +612,7 @@ function clearScreenCaption(root) {
   }
 }
 
-function attachScreenCaption(target, text) {
+function attachScreenCaption(target, text, { tapToggle = false } = {}) {
   let caption = document.getElementById("screen-caption");
   if (!caption) {
     caption = el("div", { id: "screen-caption", class: "screen-caption", hidden: "", "aria-hidden": "true" });
@@ -627,6 +630,23 @@ function attachScreenCaption(target, text) {
   target.addEventListener("pointerleave", hide);
   target.addEventListener("focus", () => { if (target.matches(":focus-visible")) show(); });
   target.addEventListener("blur", hide);
+  if (tapToggle) {
+    // Tap toggles on touch (hover covers mouse): second tap, a tap
+    // elsewhere, or Escape dismisses. preventDefault stops the
+    // surrounding label from focusing its field.
+    target.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (caption._owner === target && !caption.hidden) hide();
+      else show();
+    });
+    document.addEventListener("pointerdown", (event) => {
+      if (caption._owner === target && !target.contains(event.target)) hide();
+    });
+    target.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hide();
+    });
+  }
   return target;
 }
 
@@ -7656,12 +7676,12 @@ async function pageConfiguration(main) {
     if (bedrock && bedrockEndpointKeys.includes(k)) {
       if (k === "server-udp-ports") v.placeholder = "Unknown (not set)";
       if (k === "server-public-ip") v.placeholder = "Unknown (advertised address behind NAT)";
-      if (S.me?.role !== "owner") { v.disabled = true; v.title = "Owner only"; lockReason = "Locked. Owner only."; }
+      if (S.me?.role !== "owner") { v.disabled = true; v.title = "Owner only"; lockReason = "Locked: Owner only."; }
     }
     // Creation settings lock once the world exists (Terraria pattern).
     if (!terraria && worldExists && lockedKeys.has(k)) {
       v.disabled = true;
-      v.title = "Locked. Create a new world to change this.";
+      v.title = "Locked: Only editable on a fresh world.";
       lockReason = v.title;
     }
     // Capability-gated fields: unsupported hidden, unknown preserved.
@@ -7673,12 +7693,12 @@ async function pageConfiguration(main) {
       }
       v.disabled = true;
       v.title = capability.note || "Version unknown; existing value preserved.";
-      lockReason = "Locked. " + v.title;
+      lockReason = "Locked: " + v.title;
     }
     propInputs[k] = v;
     if (terraria && d.terraria_world_exists && ["autocreate", "difficulty", "worldname", "seed", "worldevil"].includes(k)) {
       v.disabled = true;
-      v.title = "Locked. Fixed when the world was created. Create a new world to change this.";
+      v.title = "Locked: Only editable on a fresh world.";
       lockReason = v.title;
     }
     if (terraria && k === "ip") v.placeholder = "0.0.0.0";
@@ -7709,7 +7729,7 @@ async function pageConfiguration(main) {
       const pvpLabel = propInputs.pvp.closest("label");
       if (pvpLabel && !pvpLabel.querySelector(".locked-field-icon")) {
         const text = [...pvpLabel.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.nodeValue.trim());
-        if (text) text.replaceWith(lockedFieldLabel(text.nodeValue.trim(), "Locked. " + (pvpCap.note || "Version unknown; existing value preserved.")));
+        if (text) text.replaceWith(lockedFieldLabel(text.nodeValue.trim(), "Locked: " + (pvpCap.note || "Version unknown; existing value preserved.")));
       }
     }
     if (pvpCap.note) capabilityNotes.push(pvpCap.note);
@@ -7724,9 +7744,6 @@ async function pageConfiguration(main) {
     if (f.capability && f.capability.state !== "supported" && f.capability.note && f.key !== "pvp" && f.key !== "transport") {
       capabilityNotes.push(f.capability.note);
     }
-  }
-  if (!terraria && worldExists && lockedKeys.size) {
-    capabilityNotes.push("Creation settings are locked. Create a new world to change them.");
   }
   const whitelistCap = capabilities.whitelist;
   if (whitelistCap?.state === "unknown" && (propInputs["white-list"] || propInputs["allow-list"]) && whitelistCap.note) {
@@ -7759,7 +7776,7 @@ async function pageConfiguration(main) {
         } })
       : value;
     return el("div", { class: "field-row" },
-      el("label", {}, fieldLabel(key, S.me?.role === "owner" ? "" : "Locked. Owner only."), field),
+      el("label", {}, fieldLabel(key, S.me?.role === "owner" ? "" : "Locked: Owner only."), field),
       S.me?.role === "owner" ? null : el("span", { class: "hint" }, "Owner only"));
   });
 
@@ -8200,9 +8217,6 @@ async function pageConfiguration(main) {
           (journeyOnly && propInputs.difficulty.value !== "3" ? " hidden" : ""),
       },
         el(advanced ? "summary" : "h3", {}, title),
-        (title === "New worlds only" || title === "Special seeds") && d.terraria_world_exists
-          ? el("p", { class: "muted config-locked-note" }, "Locked. Create a new world to change these.")
-          : null,
         title === "Game settings"
           ? el("p", { class: "muted" }, "Xbox and PlayStation can join (subscription required). Switch cannot.")
           : null,
@@ -8220,7 +8234,7 @@ async function pageConfiguration(main) {
               if (d.terraria_world_exists) {
                 box.disabled = true;
                 input.disabled = true;
-                box.title = "Locked. Fixed when the world was created. Create a new world to change this.";
+                box.title = "Locked: Only editable on a fresh world.";
               }
               box.addEventListener("change", () => {
                 input.value = box.checked ? "1" : "0";
@@ -8230,7 +8244,7 @@ async function pageConfiguration(main) {
               return el("div", { class: "field-row" },
                 el("label", { class: "check-row" },
                   fieldLabel(terra.labels[key], d.terraria_world_exists
-                    ? "Locked. Fixed when the world was created. Create a new world to change this." : ""), box), input);
+                    ? "Locked: Only editable on a fresh world." : ""), box), input);
             }))
           : el("div", { class: "server-properties-fields" }, keys.map((key) => propInputs[key].closest(".field-row"))));
       if (journeyOnly) {
@@ -8394,9 +8408,9 @@ async function pageConfiguration(main) {
           hytale ? null : jvmSourceNote(d.jvm),
           el("div", { class: "configuration-memory-fields" },
             el("div", { class: "field-row" }, el("label", {},
-              fieldLabel("Minimum (-Xms)", jvmEditable ? "" : "Locked. Open the detected JVM source to change this value."), xms)),
+              fieldLabel("Minimum (-Xms)", jvmEditable ? "" : "Locked: Open the detected JVM source to change this value."), xms)),
             el("div", { class: "field-row" }, el("label", {},
-              fieldLabel("Maximum (-Xmx)", jvmEditable ? "" : "Locked. Open the detected JVM source to change this value."), xmx))))),
+              fieldLabel("Maximum (-Xmx)", jvmEditable ? "" : "Locked: Open the detected JVM source to change this value."), xmx))))),
       el("div", { class: "configuration-java-section" },
         el("div", { class: "card" },
           hytale ? null : el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
