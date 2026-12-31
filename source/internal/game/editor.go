@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -31,6 +32,8 @@ type EditorOption struct {
 	Value string `json:"value"`
 	Label string `json:"label"`
 }
+
+var decimalFloat = regexp.MustCompile(`^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$`)
 
 func f64(v float64) *float64 { return &v }
 
@@ -394,6 +397,11 @@ func ValidateEditorPropertyForVersion(id, key, value string, owner bool, version
 		}
 		return nil
 	case "float":
+		// Decimal syntax only: ParseFloat also accepts hex floats
+		// and underscores, which the game will not parse.
+		if !decimalFloat.MatchString(value) {
+			return invalid
+		}
 		n, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 		// ParseFloat accepts NaN/Inf; NaN comparisons are all false,
 		// so the range check below would wave it through into the file.

@@ -100,7 +100,7 @@ func (a *App) stageBedrockUpdate(id, root, pack, candidate string) error {
 			continue
 		}
 		for _, entry := range entries {
-			if isShippedVanillaPackLayer(entry.Name()) {
+			if entry.IsDir() && isShippedSystemPackLayer(entry.Name()) {
 				if err := os.RemoveAll(filepath.Join(candidate, packsDir, entry.Name())); err != nil {
 					return err
 				}
@@ -128,27 +128,37 @@ func (a *App) stageBedrockUpdate(id, root, pack, candidate string) error {
 	return files.ValidateTree(candidate)
 }
 
-// isShippedVanillaPackLayer reports whether a pack folder is a BDS
-// shipped vanilla layer (vanilla or vanilla_<dotted version>), as
-// opposed to a user's own pack that merely starts with vanilla_
-// (vanilla_custom), which an update must never delete.
-func isShippedVanillaPackLayer(name string) bool {
-	if name == "vanilla" {
+// isShippedSystemPackLayer reports whether a pack folder is a BDS
+// shipped system layer (vanilla/chemistry/editor, or a
+// version-suffixed vanilla_/chemistry_/experimental_ layer), as
+// opposed to a user's own pack that merely shares the prefix
+// (vanilla_custom, chemistry_custom), which an update must never
+// delete. Case-insensitive, matching system-pack classification.
+func isShippedSystemPackLayer(name string) bool {
+	name = strings.ToLower(name)
+	if name == "vanilla" || name == "chemistry" || name == "editor" {
 		return true
 	}
-	rest, ok := strings.CutPrefix(name, "vanilla_")
-	if !ok || rest == "" {
-		return false
-	}
-	for _, part := range strings.Split(rest, ".") {
-		if part == "" {
-			return false
+	for _, prefix := range []string{"vanilla_", "chemistry_", "experimental_"} {
+		rest, ok := strings.CutPrefix(name, prefix)
+		if !ok || rest == "" {
+			continue
 		}
-		for _, c := range part {
-			if c < '0' || c > '9' {
-				return false
+		version := true
+		for _, part := range strings.Split(rest, ".") {
+			if part == "" {
+				version = false
+				break
+			}
+			for _, c := range part {
+				if c < '0' || c > '9' {
+					version = false
+				}
 			}
 		}
+		if version {
+			return true
+		}
 	}
-	return true
+	return false
 }

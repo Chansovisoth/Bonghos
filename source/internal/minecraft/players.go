@@ -295,7 +295,18 @@ func writePropertyFile(serverDir, filename string, edition Edition, key, value s
 	return writePropertiesFile(serverDir, filename, edition, map[string]string{key: value})
 }
 
+// DeletePropertyEdition removes a key entirely (all occurrences)
+// instead of writing an empty value, whose semantics the game may
+// not treat as unset. Used when the owner selects unknown transport.
+func DeletePropertyEdition(serverDir string, edition Edition, key string) error {
+	return writePropertiesFileDelete(serverDir, "server.properties", edition, nil, []string{key})
+}
+
 func writePropertiesFile(serverDir, filename string, edition Edition, values map[string]string) error {
+	return writePropertiesFileDelete(serverDir, filename, edition, values, nil)
+}
+
+func writePropertiesFileDelete(serverDir, filename string, edition Edition, values map[string]string, deletes []string) error {
 	keys := make([]string, 0, len(values))
 	for key, value := range values {
 		if !propertyName.MatchString(key) || !utf8.ValidString(value) || strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) && r != 9 }) >= 0 || strings.ContainsAny(value, "\u2028\u2029") {
@@ -310,6 +321,12 @@ func writePropertiesFile(serverDir, filename string, edition Edition, values map
 		return err
 	}
 	file := ParseProperties(data, edition)
+	for _, key := range deletes {
+		if !propertyName.MatchString(key) {
+			return errors.New("expected a property name")
+		}
+		file.Delete(key)
+	}
 	for _, key := range keys {
 		if err := file.Set(key, values[key]); err != nil {
 			return err

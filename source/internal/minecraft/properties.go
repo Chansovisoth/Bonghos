@@ -269,6 +269,17 @@ func (f *PropertiesFile) Set(key, value string) error {
 	return nil
 }
 
+// Delete removes every occurrence of key, preserving all other lines.
+func (f *PropertiesFile) Delete(key string) {
+	kept := f.Entries[:0]
+	for _, e := range f.Entries {
+		if e.Comment || e.Key != key {
+			kept = append(kept, e)
+		}
+	}
+	f.Entries = kept
+}
+
 // Bytes renders the file; untouched entries are byte-identical to input.
 func (f *PropertiesFile) Bytes() []byte {
 	var b strings.Builder

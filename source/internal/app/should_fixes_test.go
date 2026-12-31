@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -156,4 +157,47 @@ func TestBedrockUpdateKeepsCustomVanillaPrefixedPack(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(candidate, "behavior_packs/vanilla_1.26.50")); !os.IsNotExist(err) {
 		t.Error("stale shipped vanilla layer kept")
 	}
+}
+
+func TestAdmissionOverflowSaturates(t *testing.T) {
+	e := newTestEnv(t)
+	inst := &instance.Instance{Slug: "adm-overflow", DisplayName: "adm-overflow",
+		ServerType: game.VanillaJava, SourceType: "existing-directory",
+		ServerDirectory: instance.RelativeDirFor("adm-overflow"), JVMXmx: "100000000G"}
+	if err := e.app.Instances.Create(inst); err != nil {
+		t.Fatal(err)
+	}
+	_, decision, err := e.app.reserveAdmission(inst, false, 10<<30)
+	if err == nil || !decision.OverConfirm || decision.Percent < 100 {
+		t.Fatalf("overflow decision=%+v err=%v", decision, err)
+	}
+}
+
+func TestBedrockUpdateClearsShippedSystemLayersOnly(t *testing.T) {
+	env := newTestEnv(t)
+	_, root, _ := bedrockFixture(t, env)
+	writeUpdateFixture(t, root, map[string]string{
+		"behavior_packs/chemistry_1.26.50/manifest.json":    `{"header":{}}`,
+		"behavior_packs/experimental_1.26.50/manifest.json": `{"header":{}}`,
+		"behavior_packs/editor/manifest.json":               `{"header":{}}`,
+		"behavior_packs/Vanilla_1.26.50/manifest.json":      `{"header":{}}`,
+		"behavior_packs/chemistry_custom/manifest.json":     `{"header":{}}`,
+		"behavior_packs/vanilla_notes.txt":                  "keep",
+	})
+	src := bedrockPackDir(t, "#!/bin/sh\necho new-binary\n")
+	candidate := filepath.Join(t.TempDir(), "candidate")
+	if err := env.app.stageBedrockUpdate("test-op2", root, src, candidate); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"behavior_packs/chemistry_custom/manifest.json", "behavior_packs/vanilla_notes.txt"} {
+		if _, err := os.Stat(filepath.Join(candidate, rel)); err != nil {
+			t.Errorf("custom entry deleted %s: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{"behavior_packs/chemistry_1.26.50", "behavior_packs/experimental_1.26.50", "behavior_packs/editor", "behavior_packs/Vanilla_1.26.50"} {
+		if _, err := os.Stat(filepath.Join(candidate, rel)); !os.IsNotExist(err) {
+			t.Errorf("stale shipped layer kept %s", rel)
+		}
+	}
+	_ = strings.Contains
 }

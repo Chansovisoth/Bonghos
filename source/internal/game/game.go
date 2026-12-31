@@ -606,18 +606,62 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 		}
 		if transport == "" {
 			// Unknown transport is not assumed to be RakNet. Reserve
-			// both possible listeners on the game port (NetherNet TCP
-			// signaling + UDP gameplay) plus LAN discovery, so port
-			// conflicts are caught either way without rewriting config.
+			// the deduplicated union of both possible listener sets
+			// (NetherNet TCP signaling + UDP range, RakNet UDP/UDPv6
+			// + LAN defaults, discovery) so port conflicts are caught
+			// either way without rewriting config.
 			bind := props["server-ip"]
-			if err := add("tcp", bind, "server-port", 19132); err != nil {
+			seen := map[string]bool{}
+			addOnce := func(protocol, address, key string, fallback int) error {
+				before := len(result)
+				if err := add(protocol, address, key, fallback); err != nil {
+					return err
+				}
+				e := result[before]
+				id := e.Protocol + "/" + e.Address + "/" + strconv.Itoa(e.Port)
+				if seen[id] {
+					result = result[:before]
+				} else {
+					seen[id] = true
+				}
+				return nil
+			}
+			if err := addOnce("tcp", bind, "server-port", 19132); err != nil {
 				return nil, err
 			}
-			if err := add("udp", bind, "server-port", 19132); err != nil {
+			if err := addOnce("udp", bind, "server-port", 19132); err != nil {
 				return nil, err
+			}
+			if err := addOnce("udp", "::", "server-portv6", 19133); err != nil {
+				return nil, err
+			}
+			if setting := strings.TrimSpace(props["server-udp-ports"]); setting != "" {
+				low, high, err := netherNetPorts(setting)
+				if err != nil {
+					return nil, fmt.Errorf("server-udp-ports: %w", err)
+				}
+				udp := Endpoint{Protocol: "udp", Address: bind, Port: low}
+				if high > low {
+					udp.EndPort = high
+				}
+				id := "udp/" + bind + "/" + strconv.Itoa(low) + "-" + strconv.Itoa(high)
+				if !seen[id] {
+					seen[id] = true
+					result = append(result, udp)
+				}
 			}
 			if lanVisible {
-				result = append(result, Endpoint{Protocol: "udp", Address: "0.0.0.0", Port: 7551})
+				for _, e := range []Endpoint{
+					{Protocol: "udp", Address: "0.0.0.0", Port: 19132},
+					{Protocol: "udp", Address: "::", Port: 19133},
+					{Protocol: "udp", Address: "0.0.0.0", Port: 7551},
+				} {
+					id := e.Protocol + "/" + e.Address + "/" + strconv.Itoa(e.Port)
+					if !seen[id] {
+						seen[id] = true
+						result = append(result, e)
+					}
+				}
 			}
 			return applyAdvertised(props, result)
 		}

@@ -73,3 +73,22 @@ func TestBedrockPermissionDuplicateOperatorLockout(t *testing.T) {
 		t.Fatal("demoting duplicate sole operator bypassed lockout guard")
 	}
 }
+
+func TestBedrockAllowlistDialectAndDeleteProperty(t *testing.T) {
+	dir := t.TempDir()
+	// Java-style colon separator is not Bedrock syntax.
+	if err := os.WriteFile(filepath.Join(dir, "server.properties"),
+		[]byte("allow-list: true\ntransport=nethernet\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if state := ReadBedrockAllowlist(dir); state.Enabled {
+		t.Fatalf("java dialect leaked into bedrock allowlist: %+v", state)
+	}
+	if err := DeletePropertyEdition(dir, EditionBedrock, "transport"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "server.properties"))
+	if string(data) != "allow-list: true\n" {
+		t.Fatalf("after delete: %q", data)
+	}
+}

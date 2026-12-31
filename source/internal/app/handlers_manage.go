@@ -827,6 +827,9 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 			// Owner-lockout guards: BDS refuses to start with an
 			// allowlist but no online authentication, and enabling
 			// an empty allowlist locks every player out.
+			boolEq := func(v, want string) bool {
+				return strings.EqualFold(strings.TrimSpace(v), want)
+			}
 			allowList := current["allow-list"]
 			onlineMode := current["online-mode"]
 			if req.Key == "allow-list" {
@@ -835,19 +838,27 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 			if req.Key == "online-mode" {
 				onlineMode = req.Value
 			}
-			if allowList == "true" && onlineMode == "false" &&
+			if boolEq(allowList, "true") && boolEq(onlineMode, "false") &&
 				(req.Key == "allow-list" || req.Key == "online-mode") &&
 				current[req.Key] != req.Value {
 				writeErr(w, 409, errors.New("Bedrock Dedicated Server refuses to start with allow-list=true and online-mode=false. Turn the allowlist off first, or keep online-mode on"))
 				return
 			}
-			if req.Key == "allow-list" && req.Value == "true" && current["allow-list"] != "true" &&
+			if req.Key == "allow-list" && boolEq(req.Value, "true") && !boolEq(current["allow-list"], "true") &&
 				minecraft.ReadBedrockAllowlist(inst.AbsoluteDir(a.Home)).Count == 0 {
 				writeErr(w, 409, errors.New("the allowlist is empty: enabling it now would lock everyone out. Add the first player in Players first, then enable it"))
 				return
 			}
 		}
-		if err := minecraft.WritePropertyEdition(inst.AbsoluteDir(a.Home), profile.Edition(), req.Key, req.Value); err != nil {
+		writeErr2 := error(nil)
+		if inst.ServerType == game.Bedrock && req.Key == "transport" && req.Value == "" {
+			// Unknown means not set: remove the key, never write an
+			// empty value whose BDS semantics are unestablished.
+			writeErr2 = minecraft.DeletePropertyEdition(inst.AbsoluteDir(a.Home), profile.Edition(), req.Key)
+		} else {
+			writeErr2 = minecraft.WritePropertyEdition(inst.AbsoluteDir(a.Home), profile.Edition(), req.Key, req.Value)
+		}
+		if err := writeErr2; err != nil {
 			writeErr(w, 400, err)
 			return
 		}
@@ -860,8 +871,9 @@ func (a *App) handleConfigProperty(w http.ResponseWriter, r *http.Request) {
 		}
 		// Disabling the whitelist opens the server to anyone who can
 		// reach it; say so in the response and the audit trail.
-		if (req.Key == "white-list" || req.Key == "allow-list") && req.Value == "false" &&
-			current[req.Key] != "false" {
+		if (req.Key == "white-list" || req.Key == "allow-list") &&
+			strings.EqualFold(strings.TrimSpace(req.Value), "false") &&
+			!strings.EqualFold(strings.TrimSpace(current[req.Key]), "false") {
 			a.auditServer(inst.ID, u.ID, u.Username, "whitelist_disabled", inst.Slug, req.Key, remoteIP(r))
 			writeJSON(w, 200, map[string]any{"ok": true, "restart_required": true,
 				"warning": "Whitelist disabled: anyone who can reach this server can join."})

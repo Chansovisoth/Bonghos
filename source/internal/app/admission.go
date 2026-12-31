@@ -158,15 +158,17 @@ func (a *App) reserveAdmission(inst *instance.Instance, confirmed bool, hostByte
 			continue
 		}
 		if res, ok := a.admissions[other.ID]; ok {
-			used += res.bytes
+			used = saturateAdd(used, res.bytes)
 			continue
 		}
 		if state, _ := a.RunnerFor(other.ID).State(); runtimeOnline(state) {
-			used += a.admissionEstimate(other).Bytes
+			used = saturateAdd(used, a.admissionEstimate(other).Bytes)
 		}
 	}
+	// Saturate instead of wrapping: absurd Xmx estimates must read
+	// as over-confirm, never wrap to a small total.
 	decision.UsedBytes = used
-	decision.TotalBytes = used + estimate.Bytes
+	decision.TotalBytes = saturateAdd(used, estimate.Bytes)
 	// Exact threshold comparison: flooring the percent first would
 	// let 99.9% slip under a 100% confirm gate (and total*100 can
 	// overflow int64 for absurd estimates, hence big.Int).
@@ -245,4 +247,11 @@ func (a *App) handleAdmissionSettingsUpdate(w http.ResponseWriter, r *http.Reque
 	a.audit(u.ID, u.Username, "admission_settings_updated", "",
 		fmt.Sprintf("warn=%d confirm=%d", req.WarnPercent, req.ConfirmPercent), remoteIP(r))
 	writeJSON(w, 200, a.admissionSettingsView())
+}
+
+func saturateAdd(a, b int64) int64 {
+	if a > 0 && b > 0 && a > (1<<63-1)-b {
+		return 1<<63 - 1
+	}
+	return a + b
 }

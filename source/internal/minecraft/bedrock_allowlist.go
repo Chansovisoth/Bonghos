@@ -80,7 +80,7 @@ type bedrockAllowlistEntry struct {
 // allowlist.json. Missing or malformed files read as empty; the empty
 // lockout warning only fires when the allowlist is actually enabled.
 func ReadBedrockAllowlist(dir string) BedrockAllowlistState {
-	props, _ := ReadProperties(dir)
+	props, _ := ReadPropertiesEdition(dir, EditionBedrock)
 	state := BedrockAllowlistState{Enabled: strings.EqualFold(props["allow-list"], "true")}
 	var entries []bedrockAllowlistEntry
 	readJSON(dir, "allowlist.json", &entries)
