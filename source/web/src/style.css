@@ -2798,7 +2798,7 @@ textarea{ min-height: 140px}
   flex:0 0 var(--password-toggle-size);width:var(--password-toggle-size);height:var(--password-toggle-size);align-self:stretch;min-height:0;padding:0;
   border-left:0;border-radius:0 var(--radius) var(--radius) 0;color:var(--muted)}
 .password-field > .password-toggle:hover{color:var(--text)}
-.password-field > .password-toggle .icon{width:20px;height:20px}
+.password-field > .password-toggle .icon{width:22px;height:22px}
 
 
 /* Pagination never wraps: at most 9 square buttons share one row and

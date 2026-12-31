@@ -9,7 +9,7 @@
 - License text: https://creativecommons.org/licenses/by/4.0/
 - Retrieved: 2026-08-03
 
-Bonghos vendors a selection of Solar icons in `src/solar-icons.json`, including `eye-off-bold` and `eye-bold` for password visibility toggles, copied verbatim from the Iconify Solar set. The icons are used in navigation and familiar command buttons. No Iconify runtime or external icon request is required.
+Bonghos vendors a selection of Solar icons in `src/solar-icons.json`, including `eye-closed-linear` and `eye-linear` for password visibility toggles, copied verbatim from the Iconify Solar set. The icons are used in navigation and familiar command buttons. No Iconify runtime or external icon request is required.
 
 ## Provider Icons
 

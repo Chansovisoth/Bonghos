@@ -146,19 +146,20 @@ function buttonIconName(label) {
 
 function hydrateSolarIcon(svg) {
   const name = svg.dataset.solarIcon;
-  const filled = name.endsWith("-linear") && !name.startsWith("alt-arrow-") && name !== "hamburger-menu-linear"
+  const filled = !svg.dataset.solarExact && name.endsWith("-linear") && !name.startsWith("alt-arrow-") && name !== "hamburger-menu-linear"
     ? name.replace(/-linear$/, "-bold") : name;
   const data = solarIconData[filled] || solarIconData[name] || INLINE_SOLAR_ICONS[name];
   if (data) svg.innerHTML = data.body;
 }
 
-function solarIcon(name, className = "") {
+function solarIcon(name, className = "", exact = false) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "icon" + (className ? " " + className : ""));
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
   svg.dataset.solarIcon = name;
+  if (exact) svg.dataset.solarExact = "true";
   hydrateSolarIcon(svg);
   return svg;
 }
@@ -178,19 +179,21 @@ function fieldLabel(label, lockReason) {
   return lockReason ? lockedFieldLabel(label, lockReason) : label;
 }
 
-// Password input joined to a square eye toggle: eye off while
+// Password input joined to a square eye toggle: eye shut while
 // hidden, eye open while revealed. Solar icons from solar-icons.json
-// (eye-off-linear / eye-linear, hydrated to the bold cut).
+// (eye-closed-linear / eye-linear). Both stay in the linear cut:
+// the bold closed eye reads as a shallow crescent at toggle size,
+// and the linear pair keeps one consistent weight.
 // onReveal may fetch the real value first (audited secret reveal);
 // returning false keeps the field hidden.
 function passwordField(input, { label = "password", onReveal = null } = {}) {
   const toggle = el("button", {
     class: "btn ghost password-toggle", type: "button",
     "aria-label": "Show " + label, "aria-pressed": "false", title: "Show " + label,
-  }, solarIcon("eye-off-linear"));
+  }, solarIcon("eye-closed-linear", "", true));
   const sync = () => {
     const shown = input.type !== "password";
-    toggle.replaceChildren(solarIcon(shown ? "eye-linear" : "eye-off-linear"));
+    toggle.replaceChildren(solarIcon(shown ? "eye-linear" : "eye-closed-linear", "", true));
     toggle.setAttribute("aria-label", (shown ? "Hide " : "Show ") + label);
     toggle.setAttribute("aria-pressed", String(shown));
     toggle.title = (shown ? "Hide " : "Show ") + label;
