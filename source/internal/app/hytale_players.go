@@ -69,6 +69,12 @@ func (r *Runner) alignHytaleName(tx *sql.Tx, name, id, at string) error {
 }
 
 func (r *Runner) recordHytaleJoin(name, uuid string, at time.Time) {
+	// Coordinate with roster reconciliation like recordPlayerJoin:
+	// the join sequence bump and the write are one critical
+	// section under playersMu.
+	r.app.playersMu.Lock()
+	defer r.app.playersMu.Unlock()
+	r.app.idleJoin(r.id)
 	stamp := at.UTC().Format(time.RFC3339)
 	tx, err := r.app.DB.Begin()
 	if err != nil {

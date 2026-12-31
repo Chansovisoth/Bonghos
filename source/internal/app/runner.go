@@ -489,6 +489,10 @@ func (r *Runner) ForceStop() error {
 
 func (r *Runner) pollPlayers() {
 	_, before := r.State()
+	// Capture the join sequence before the request: a join
+	// recorded while it is in flight makes the reply roster
+	// stale, and applying it would mark the joiner offline.
+	joinSeq := r.app.idleJoinSequence(r.id)
 	msg, err := console.Request(r.app.Home, r.id, "player_list", "", "", 5*time.Second)
 	if err != nil {
 		return
@@ -497,8 +501,8 @@ func (r *Runner) pollPlayers() {
 	if current != "running" || before == nil || after == nil || before.StartedAt != after.StartedAt {
 		return
 	}
-	if _, names, ok := minecraft.ParsePlayerList(msg.Line); ok {
-		r.app.reconcileOnline(r.id, names)
+	if _, names, ok := minecraft.ParsePlayerList(msg.Line); ok &&
+		r.app.reconcileOnlineIfCurrent(r.id, names, joinSeq) {
 		r.app.broadcastServer(r.id, "players", "list", map[string]any{"players": names})
 	}
 }

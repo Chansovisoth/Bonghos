@@ -94,7 +94,12 @@ type App struct {
 	playitDone        chan struct{}
 	playitRunID       uint64
 
-	admissionMu     sync.Mutex
+	admissionMu sync.Mutex
+	// playersMu coordinates player join/leave recording with roster
+	// reconciliation, so a roster fetched before a join cannot be
+	// applied over the join record (see reconcileOnlineIfCurrent).
+	// Lock order: playersMu before idleMu, never the reverse.
+	playersMu       sync.Mutex
 	idleMu          sync.Mutex
 	idleTrackers    map[int64]*limits.IdleTracker
 	idleClaims      map[int64][]*idleStopClaim
@@ -594,6 +599,17 @@ func (a *App) recordPlayerJoin(instID int64, name string) {
 	if instID == 0 || name == "" {
 		return
 	}
+	a.playersMu.Lock()
+	defer a.playersMu.Unlock()
+	a.recordPlayerJoinLocked(instID, name)
+}
+
+// recordPlayerJoinLocked records a join; caller holds playersMu.
+// The join sequence bump (idleJoin) and the database write are one
+// critical section, so a roster reconcile either sees the bumped
+// sequence and discards its stale roster, or completes before the
+// join is recorded and the join write lands after it.
+func (a *App) recordPlayerJoinLocked(instID int64, name string) {
 	a.idleJoin(instID)
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := a.DB.Exec(`
@@ -614,6 +630,13 @@ func (a *App) recordPlayerLeave(instID int64, name string) {
 	if instID == 0 || name == "" {
 		return
 	}
+	a.playersMu.Lock()
+	defer a.playersMu.Unlock()
+	a.recordPlayerLeaveLocked(instID, name)
+}
+
+// recordPlayerLeaveLocked records a leave; caller holds playersMu.
+func (a *App) recordPlayerLeaveLocked(instID int64, name string) {
 	now := time.Now().UTC()
 	_, _ = a.DB.Exec(`
 		UPDATE players SET
@@ -629,14 +652,48 @@ func (a *App) recordPlayerLeave(instID int64, name string) {
 		instID, name)
 }
 
+// reconcileOnline applies an authoritative roster (a log list
+// event in stream order, a stopped server, presence recovery).
+// Fetched rosters that can predate a join must use
+// reconcileOnlineIfCurrent instead.
 func (a *App) reconcileOnline(instID int64, online []string) {
 	if instID == 0 {
 		return
 	}
+	a.playersMu.Lock()
+	defer a.playersMu.Unlock()
+	a.reconcileOnlineLocked(instID, online)
+}
+
+// reconcileOnlineIfCurrent applies a fetched roster only if no
+// join was recorded after the fetch started (joinSeq captured
+// before the request). A roster requested before a join but
+// landing after it does not list the joiner, so applying it would
+// mark the just-joined player offline. The sequence check and
+// the roster writes hold playersMu, the same lock join recording
+// holds across its sequence bump and database write, so the two
+// cannot interleave: either the join lands first and the stale
+// roster is discarded, or the roster applies first and the join
+// write lands after it. Returns whether the roster applied.
+func (a *App) reconcileOnlineIfCurrent(instID int64, online []string, joinSeq uint64) bool {
+	if instID == 0 {
+		return false
+	}
+	a.playersMu.Lock()
+	defer a.playersMu.Unlock()
+	if a.idleJoinSequence(instID) != joinSeq {
+		return false
+	}
+	a.reconcileOnlineLocked(instID, online)
+	return true
+}
+
+// reconcileOnlineLocked applies a roster; caller holds playersMu.
+func (a *App) reconcileOnlineLocked(instID int64, online []string) {
 	set := map[string]bool{}
 	for _, n := range online {
 		set[n] = true
-		a.recordPlayerJoinIfNew(instID, n)
+		a.recordPlayerJoinIfNewLocked(instID, n)
 	}
 	rows, err := a.DB.Query(`SELECT username FROM players WHERE instance_id=? AND is_online=1`, instID)
 	if err != nil {
@@ -651,16 +708,25 @@ func (a *App) reconcileOnline(instID int64, online []string) {
 	}
 	rows.Close()
 	for _, n := range toLeave {
-		a.recordPlayerLeave(instID, n)
+		a.recordPlayerLeaveLocked(instID, n)
 	}
 }
 
 func (a *App) recordPlayerJoinIfNew(instID int64, name string) {
+	a.playersMu.Lock()
+	defer a.playersMu.Unlock()
+	a.recordPlayerJoinIfNewLocked(instID, name)
+}
+
+// recordPlayerJoinIfNewLocked records a join for a player not
+// already marked online; caller holds playersMu, so the check
+// and the join write cannot interleave with a roster reconcile.
+func (a *App) recordPlayerJoinIfNewLocked(instID int64, name string) {
 	var online int
 	err := a.DB.QueryRow(`SELECT is_online FROM players WHERE instance_id=? AND username=?`,
 		instID, name).Scan(&online)
 	if err == sql.ErrNoRows || (err == nil && online == 0) {
-		a.recordPlayerJoin(instID, name)
+		a.recordPlayerJoinLocked(instID, name)
 	}
 }
 

@@ -162,25 +162,13 @@ func (a *App) handleConfigLimits(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	prev := limits.Get(a.DB, inst.ID)
 	if err := limits.Save(a.DB, inst.ID, next); err != nil {
 		writeErr(w, 500, err)
 		return
 	}
 	// Idle tracker follows the new setting immediately.
-	a.idleMu.Lock()
-	if a.idleTrackers == nil {
-		a.idleTrackers = map[int64]*limits.IdleTracker{}
-	}
-	if next.IdleEnabled {
-		if tr := a.idleTrackers[inst.ID]; tr != nil {
-			tr.SetMinutes(next.IdleMinutes)
-		} else {
-			a.idleTrackers[inst.ID] = limits.NewIdleTracker(next.IdleMinutes)
-		}
-	} else {
-		delete(a.idleTrackers, inst.ID)
-	}
-	a.idleMu.Unlock()
+	a.applyIdleSettingsChange(inst.ID, prev, next)
 
 	applied := "saved"
 	note := ""
@@ -319,8 +307,8 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 	if !applied {
 		return // a join landed while the request was in flight; the reply is stale
 	}
-	if known {
-		a.reconcileOnline(inst.ID, names)
+	if known && !a.reconcileOnlineIfCurrent(inst.ID, names, joinSeq) {
+		return // a join landed after the observation; the roster is stale
 	}
 	if !stop {
 		return
@@ -402,7 +390,12 @@ func (a *App) confirmIdleStop(inst *instance.Instance, tracker *limits.IdleTrack
 		a.idleObserveUnknown(inst.ID, tracker)
 		return nil, false
 	}
-	a.reconcileOnline(inst.ID, names)
+	if !a.reconcileOnlineIfCurrent(inst.ID, names, joinSeq) {
+		// A join landed between the sequence check above and the
+		// roster write; the reply predates it, so the stop is off
+		// and the roster must not overwrite the join record.
+		return nil, false
+	}
 	if count > 0 {
 		a.idleMu.Lock()
 		if a.idleTrackers[inst.ID] == tracker {
@@ -637,23 +630,58 @@ func (a *App) finishIdleStop(inst *instance.Instance, minutes int, stop func() e
 // it, recreate it in the players state as well, so the under-lock
 // revalidation sees the join either way.
 func (a *App) idleJoin(instID int64) {
-	if !limits.Get(a.DB, instID).IdleEnabled {
-		return
-	}
+	s := limits.Get(a.DB, instID)
 	a.idleMu.Lock()
+	defer a.idleMu.Unlock()
 	if a.idleJoinSeq == nil {
 		a.idleJoinSeq = map[int64]uint64{}
 	}
+	// The sequence bump and claim invalidation happen even while
+	// idle stop is disabled: fetched-roster reconciliation relies
+	// on the sequence regardless of idle settings, and a join
+	// during a disable/re-enable cycle must not be invisible.
 	a.idleJoinSeq[instID]++
 	a.invalidateIdleClaimsLocked(instID)
+	if !s.IdleEnabled {
+		return
+	}
 	if a.idleTrackers == nil {
 		a.idleTrackers = map[int64]*limits.IdleTracker{}
 	}
 	tr := a.idleTrackers[instID]
 	if tr == nil {
-		tr = limits.NewIdleTracker(limits.Get(a.DB, instID).IdleMinutes)
+		tr = limits.NewIdleTracker(s.IdleMinutes)
 		a.idleTrackers[instID] = tr
 	}
 	tr.Join()
-	a.idleMu.Unlock()
+}
+
+// applyIdleSettingsChange makes the idle tracker follow a saved
+// limits settings change and invalidates every claimed idle stop
+// still queued when the idle settings themselves changed. The
+// under-lock revalidation compares fresh settings with the
+// claim's, so disabling and re-enabling (or changing the minutes
+// and changing them back) while a stop queues would otherwise
+// look unchanged once a poll recreates a counting-zero tracker,
+// and the queued stop would fire against the new countdown
+// instead of letting it run its full span. Invalidating on the
+// first change keeps the marker invalidated across the cycle.
+func (a *App) applyIdleSettingsChange(instID int64, prev, next limits.Settings) {
+	a.idleMu.Lock()
+	defer a.idleMu.Unlock()
+	if prev.IdleEnabled != next.IdleEnabled || prev.IdleMinutes != next.IdleMinutes {
+		a.invalidateIdleClaimsLocked(instID)
+	}
+	if a.idleTrackers == nil {
+		a.idleTrackers = map[int64]*limits.IdleTracker{}
+	}
+	if next.IdleEnabled {
+		if tr := a.idleTrackers[instID]; tr != nil {
+			tr.SetMinutes(next.IdleMinutes)
+		} else {
+			a.idleTrackers[instID] = limits.NewIdleTracker(next.IdleMinutes)
+		}
+	} else {
+		delete(a.idleTrackers, instID)
+	}
 }
