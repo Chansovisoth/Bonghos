@@ -69,26 +69,26 @@ func TestIdleClaimRecheckAndAuditAfterStop(t *testing.T) {
 	tr := newDue()
 	e.app.idleTrackers = map[int64]*limits.IdleTracker{inst.ID: tr}
 	tr.Join()
-	if e.app.claimIdleStop(inst, tr, settings, "running", "run-1", "run-1", time.Now()) {
+	if _, ok := e.app.claimIdleStop(inst, tr, settings, "running", "run-1", "run-1", time.Now()); ok {
 		t.Fatal("claimed after join")
 	}
 	// Replaced tracker cannot claim.
 	stale := newDue()
 	e.app.idleTrackers[inst.ID] = newDue()
-	if e.app.claimIdleStop(inst, stale, settings, "running", "run-1", "run-1", time.Now()) {
+	if _, ok := e.app.claimIdleStop(inst, stale, settings, "running", "run-1", "run-1", time.Now()); ok {
 		t.Fatal("stale tracker claimed")
 	}
 	// Changed run cannot claim.
 	tr = newDue()
 	e.app.idleTrackers[inst.ID] = tr
-	if e.app.claimIdleStop(inst, tr, settings, "running", "run-2", "run-1", time.Now()) {
+	if _, ok := e.app.claimIdleStop(inst, tr, settings, "running", "run-2", "run-1", time.Now()); ok {
 		t.Fatal("changed run claimed")
 	}
 	// Valid claim succeeds once only.
-	if !e.app.claimIdleStop(inst, tr, settings, "running", "run-1", "run-1", time.Now()) {
+	if _, ok := e.app.claimIdleStop(inst, tr, settings, "running", "run-1", "run-1", time.Now()); !ok {
 		t.Fatal("valid claim refused")
 	}
-	if e.app.claimIdleStop(inst, tr, settings, "running", "run-1", "run-1", time.Now()) {
+	if _, ok := e.app.claimIdleStop(inst, tr, settings, "running", "run-1", "run-1", time.Now()); ok {
 		t.Fatal("duplicate claim succeeded")
 	}
 	// Failed stop records failure, never idle_stopped.
@@ -134,6 +134,45 @@ func TestIdleStatusConcurrentWithJoin(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+// A player-list reply that was requested before a join but lands
+// after it is stale: its zero must not overwrite the join state
+// (which would restart the countdown under a populated server and
+// could revalidate a claimed stop the join had called off). The
+// next poll, requested after the join, applies normally.
+func TestIdleDelayedZeroDoesNotOverwriteJoin(t *testing.T) {
+	e := newTestEnv(t)
+	inst := phase1Fixture(t, e, "bedrock-idle-delayed-zero", game.Bedrock,
+		"server-name=Test\nlevel-name=Bedrock level\nallow-list=true\n", nil)
+	settings := limits.Default()
+	settings.IdleEnabled, settings.IdleMinutes = true, 10
+	if err := limits.Save(e.app.DB, inst.ID, settings); err != nil {
+		t.Fatal(err)
+	}
+	e.app.idleTrackers = map[int64]*limits.IdleTracker{inst.ID: limits.NewIdleTracker(10)}
+	// Poll starts, then a join is observed in the log while the
+	// player-list request is still in flight.
+	seq := e.app.idleJoinSequence(inst.ID)
+	e.app.idleJoin(inst.ID)
+	// The delayed reply finally lands, still showing zero.
+	_, stop, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now())
+	if applied || stop {
+		t.Fatalf("delayed zero applied=%v stop=%v, want discarded", applied, stop)
+	}
+	if status := e.app.idleStatusFor(inst); status.State != "players" || status.Players < 1 {
+		t.Fatalf("join state overwritten by delayed zero: %+v", status)
+	}
+	// A fresh poll requested after the join applies: the player
+	// has left, so a new countdown starts from this zero.
+	seq = e.app.idleJoinSequence(inst.ID)
+	_, stop, applied = e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now())
+	if !applied || stop {
+		t.Fatalf("fresh zero applied=%v stop=%v, want counting", applied, stop)
+	}
+	if status := e.app.idleStatusFor(inst); status.State != "counting" || status.Players != 0 {
+		t.Fatalf("fresh zero not counting: %+v", status)
+	}
 }
 
 func TestBedrockUpdateKeepsCustomVanillaPrefixedPack(t *testing.T) {
@@ -348,7 +387,7 @@ func TestIdleConfirmRecheckRaces(t *testing.T) {
 	for _, tc := range cases {
 		save(settings)
 		tr := newDue()
-		if e.app.confirmIdleStop(inst, tr, settings, "run-1", tc.fetch(tr), tc.state) {
+		if _, ok := e.app.confirmIdleStop(inst, tr, settings, "run-1", tc.fetch(tr), tc.state); ok {
 			t.Errorf("%s: idle stop confirmed", tc.name)
 		}
 	}
@@ -356,17 +395,17 @@ func TestIdleConfirmRecheckRaces(t *testing.T) {
 	// starts a fresh known-zero span instead of stopping late.
 	save(settings)
 	tr := newDue()
-	_ = e.app.confirmIdleStop(inst, tr, settings, "run-1",
+	_, _ = e.app.confirmIdleStop(inst, tr, settings, "run-1",
 		func() (*console.Message, error) { return nil, errors.New("timed out") }, running)
 	if tr.Due(time.Now()) {
 		t.Error("tracker still due after unknown player state")
 	}
 	// Happy path: known zero, nothing changed, claims exactly once.
 	tr = newDue()
-	if !e.app.confirmIdleStop(inst, tr, settings, "run-1", reply(zeroLine), running) {
+	if _, ok := e.app.confirmIdleStop(inst, tr, settings, "run-1", reply(zeroLine), running); !ok {
 		t.Fatal("valid idle stop not confirmed")
 	}
-	if e.app.confirmIdleStop(inst, tr, settings, "run-1", reply(zeroLine), running) {
+	if _, ok := e.app.confirmIdleStop(inst, tr, settings, "run-1", reply(zeroLine), running); ok {
 		t.Fatal("duplicate idle stop confirmed")
 	}
 }
@@ -376,8 +415,10 @@ func TestIdleConfirmRecheckRaces(t *testing.T) {
 // it creates must not be killed by the stale stop: run identity
 // and idle state are revalidated once the lock is held. Disable,
 // minutes change and a join during the queue wait abort the same
-// way; an unchanged server (including a poll recreating a
-// counting-zero tracker) still stops.
+// way, and a join still aborts after the player leaves and a new
+// zero countdown starts, because the claim marker stays
+// invalidated. An unchanged server (including a poll recreating a
+// counting-zero tracker with no join in between) still stops.
 func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 	e := newTestEnv(t)
 	inst := phase1Fixture(t, e, "bedrock-idle-queued", game.Bedrock,
@@ -401,8 +442,11 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 		t.Helper()
 		save(settings)
 		setRun("run-1")
-		// Claimed: claimIdleStop already deleted the tracker.
+		// Claimed: claimIdleStop already deleted the tracker and
+		// left its invalidation marker behind.
 		e.app.idleTrackers = map[int64]*limits.IdleTracker{}
+		claim := &idleStopClaim{}
+		e.app.idleClaims = map[int64][]*idleStopClaim{inst.ID: {claim}}
 		holder, err := operations.ServerLock(e.home, inst.ID)
 		if err != nil {
 			t.Fatalf("%s: holder lock: %v", name, err)
@@ -410,7 +454,7 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 		stopped := false
 		done := make(chan error, 1)
 		go func() {
-			done <- e.app.stopIdleServer(context.Background(), inst, settings, "run-1",
+			done <- e.app.stopIdleServer(context.Background(), inst, settings, "run-1", claim,
 				func(ctx context.Context) (func(), error) {
 					return operations.WaitServerLock(ctx, e.home, inst.ID)
 				},
@@ -456,6 +500,32 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 		save(changed)
 	}, false)
 	runCase("player joins while queued", func() { e.app.idleJoin(inst.ID) }, false)
+	runCase("join then leave then new zero countdown while queued", func() {
+		e.app.idleJoin(inst.ID)
+		// The player leaves again and the next poll sees a known
+		// zero, starting a fresh countdown. The queued stop was
+		// claimed against the old zero span, so it must abort and
+		// let the new countdown run its full span.
+		tr := limits.NewIdleTracker(10)
+		tr.Observe(true, 0, time.Now())
+		e.app.idleMu.Lock()
+		e.app.idleTrackers[inst.ID] = tr
+		e.app.idleMu.Unlock()
+	}, false)
+	runCase("poll sees player then leave then new zero while queued", func() {
+		// No log join: a poll observation of players present
+		// invalidates the claim the same way, so the zero
+		// countdown after they leave cannot revalidate it.
+		seq := e.app.idleJoinSequence(inst.ID)
+		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 1, seq, time.Now()); !applied {
+			t.Error("players observation not applied")
+		}
+		tr := limits.NewIdleTracker(10)
+		tr.Observe(true, 0, time.Now())
+		e.app.idleMu.Lock()
+		e.app.idleTrackers[inst.ID] = tr
+		e.app.idleMu.Unlock()
+	}, false)
 	runCase("poll recreates counting-zero tracker while queued", func() {
 		tr := limits.NewIdleTracker(10)
 		tr.Observe(true, 0, time.Now())
@@ -469,12 +539,14 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 	// rather than recording a stop failure.
 	save(settings)
 	e.app.idleTrackers = map[int64]*limits.IdleTracker{}
+	claim := &idleStopClaim{}
+	e.app.idleClaims = map[int64][]*idleStopClaim{inst.ID: {claim}}
 	holder, err := operations.ServerLock(e.home, inst.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	queueCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	err = e.app.stopIdleServer(queueCtx, inst, settings, "run-1",
+	err = e.app.stopIdleServer(queueCtx, inst, settings, "run-1", claim,
 		func(ctx context.Context) (func(), error) {
 			return operations.WaitServerLock(ctx, e.home, inst.ID)
 		},
