@@ -975,6 +975,16 @@ type backupProgress struct {
 	Total      int64  `json:"total_bytes"`
 }
 
+// handleBackupsStorage reports where backup archives live. Backups are
+// always inside the Bonghos home, so they count toward its size.
+func (a *App) handleBackupsStorage(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, 200, map[string]any{
+		"path":                     filepath.Join(a.Home, config.DirBackups),
+		"external":                 false,
+		"included_in_bonghos_size": true,
+	})
+}
+
 func (a *App) handleBackupProgress(w http.ResponseWriter, _ *http.Request) {
 	current := []backupProgress{}
 	a.backupProgress.Range(func(_, value any) bool {

@@ -173,6 +173,10 @@ func (a *App) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 func (a *App) spaHandler() http.Handler {
 	if a.WebFS == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+				writeErr(w, http.StatusNotFound, errors.New("not found"))
+				return
+			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte("<!doctype html><title>Bonghos</title><p>Frontend not embedded in this build. API is available under /api.</p>"))
 		})
@@ -180,6 +184,13 @@ func (a *App) spaHandler() http.Handler {
 	fileServer := http.FileServer(http.FS(a.WebFS))
 	index := versionedIndex(a.WebFS)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Unknown API paths are API errors, not SPA routes. Returning
+		// index.html with 200 made missing endpoints look like empty
+		// success to the frontend.
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			writeErr(w, http.StatusNotFound, errors.New("not found"))
+			return
+		}
 		// Embedded assets change with the binary; never let a browser
 		// heuristically cache a stale UI across an update. Origin
 		// no-cache alone is not enough behind a CDN that rewrites it to

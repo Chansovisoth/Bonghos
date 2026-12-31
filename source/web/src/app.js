@@ -2277,7 +2277,6 @@ async function demoApi(path, opts = {}) {
       { occurred_at: new Date(Date.now() - 48 * 60000).toISOString(), severity: "info", message: "Scheduled restart completed" },
     ] };
     case "/metrics": return DEMO_METRICS;
-    case "/metrics/config": return { interval_seconds: 10 };
     case "/metrics/storage": {
       const sample = DEMO_METRICS[DEMO_METRICS.length - 1];
       return {
@@ -2563,8 +2562,16 @@ async function api(path, opts = {}) {
     showLogin();
     throw new Error("Session expired. Please sign in again.");
   }
+  const text = await res.text();
   let data = null;
-  try { data = await res.json(); } catch { /* empty */ }
+  if (text) {
+    try { data = JSON.parse(text); } catch {
+      // A successful non-JSON body means the request never reached the
+      // API (SPA fallback, proxy error page). Treat it as failure, not
+      // as empty data. Legitimate empty responses stay null.
+      if (res.ok) throw new Error("Unexpected response from the panel. Please retry.");
+    }
+  }
   if (!res.ok) {
     const candidates = [data?.error, data?.message, data?.error?.message, res.statusText];
     const message = candidates.find((value) => typeof value === "string" && value.trim())?.trim()

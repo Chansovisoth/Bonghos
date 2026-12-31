@@ -224,6 +224,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/java", a.requirePerm(authorization.PermConfigManage, a.handleJavaList))
 
 	// --- backups ------------------------------------------------------------
+	mux.HandleFunc("GET /api/backups/storage", a.requirePerm(authorization.PermBackupsView, a.handleBackupsStorage))
 	mux.HandleFunc("GET /api/backups/progress", a.requirePerm(authorization.PermBackupsView, a.handleBackupProgress))
 	a.serverRoute(mux, "GET", "/api/backups", "backups", authorization.PermBackupsView, a.handleBackupList)
 	a.serverRoute(mux, "GET", "/api/backups/preview", "backups/preview", authorization.PermBackupsCreate, a.handleBackupPreview)
@@ -1610,18 +1611,28 @@ func (a *App) handleConsoleHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, []string{})
 		return
 	}
-	lines := msg.Lines
 	p, _ := game.Lookup(inst.ServerType)
-	for i, line := range lines {
-		lines[i] = p.RedactConsoleLine(line)
+	canUse := a.hasPermission(currentUser(r).Role, authorization.PermConsoleUse)
+	writeJSON(w, 200, filterConsoleHistory(msg.Lines, p, canUse))
+}
+
+// filterConsoleHistory redacts supervisor history into a fresh slice.
+// An older supervisor may replay raw secret lines, so redaction always
+// runs here and the operator filter reads the redacted slice, never
+// the raw one. The input is left unmodified.
+func filterConsoleHistory(raw []string, p game.Profile, canUse bool) []string {
+	redacted := make([]string, 0, len(raw))
+	for _, line := range raw {
+		redacted = append(redacted, p.RedactConsoleLine(line))
 	}
-	if !a.hasPermission(currentUser(r).Role, authorization.PermConsoleUse) {
-		lines = make([]string, 0, len(msg.Lines))
-		for _, line := range msg.Lines {
-			if !p.OperatorConsoleLine(line) {
-				lines = append(lines, line)
-			}
+	if canUse {
+		return redacted
+	}
+	lines := make([]string, 0, len(redacted))
+	for _, line := range redacted {
+		if !p.OperatorConsoleLine(line) {
+			lines = append(lines, line)
 		}
 	}
-	writeJSON(w, 200, lines)
+	return lines
 }

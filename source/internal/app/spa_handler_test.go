@@ -44,3 +44,20 @@ func TestSPAHandlerVersionsAssetsByContentHash(t *testing.T) {
 		t.Fatal("index version did not change with asset content")
 	}
 }
+
+func TestSPAHandlerUnknownAPIReturnsJSON404(t *testing.T) {
+	a := &App{WebFS: fstest.MapFS{"index.html": {Data: []byte("<html>app</html>")}}}
+	for _, path := range []string{"/api/nope", "/api/backups/storage/extra", "/api"} {
+		rec := httptest.NewRecorder()
+		a.spaHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s status = %d, want 404", path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Errorf("%s content type = %q", path, ct)
+		}
+		if strings.Contains(rec.Body.String(), "<html>") {
+			t.Errorf("%s returned SPA HTML: %q", path, rec.Body.String())
+		}
+	}
+}
