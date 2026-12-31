@@ -955,13 +955,14 @@ const DEMO_PERMISSION_CATALOG = [
 const DEMO_PERMS = DEMO_PERMISSION_CATALOG.map(({ id }) => id);
 const DEMO_ROLE_DEFAULTS = {
   owner: [...DEMO_PERMS],
-  admin: DEMO_PERMS.filter((permission) => ![
-    "roles.manage", "playit.manage", "security.manage", "server.console.use",
-    "server.files.manage", "server.configuration.manage", "server.import.manage",
-    "server.backups.restore", "server.schedules.manage",
-  ].includes(permission)),
-  member: ["server.view", "Servers", "server.stop", "server.restart", "server.players.view"],
-  viewer: ["server.view", "Servers", "server.console.view"],
+  // Mirror the shipped backend defaults in internal/authorization.
+  admin: ["server.view", "server.performance.view", "server.performance.test",
+    "server.start", "server.stop", "server.restart", "server.force_stop",
+    "server.console.view", "server.players.view", "server.players.manage",
+    "server.icon.manage", "server.backups.view", "server.backups.create",
+    "activity.view", "users.manage", "bots.manage", "host.view"],
+  member: ["server.view", "server.start", "server.stop", "server.restart", "server.players.view"],
+  viewer: ["server.view", "server.players.view", "server.console.view"],
 };
 const DEMO_ROLE_PERMISSIONS = Object.fromEntries(
   Object.entries(DEMO_ROLE_DEFAULTS).map(([role, permissions]) => [role, [...permissions]]));

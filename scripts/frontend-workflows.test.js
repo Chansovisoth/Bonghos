@@ -60,5 +60,7 @@ async function simulate(action) {
   assert.match(css, /prefers-reduced-motion: reduce\)\{[\s\S]*?\.server-name\.is-overflowing \.server-name-track,[\s\S]*?animation: none !important/);
   assert.match(src, /Unknown Solar icon:/);
   assert.match(src, /minecraft-java-paper", "minecraft-bedrock-vanilla"/);
+  assert.doesNotMatch(src, /member: \["server\.view", "Servers"/);
+  assert.match(src, /viewer: \["server\.view", "server\.players\.view", "server\.console\.view"\]/);
   console.log("frontend workflow tests passed");
 })().catch((error) => { console.error(error); process.exit(1); });
