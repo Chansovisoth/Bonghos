@@ -1421,7 +1421,7 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	redactDiagnosticEvidence(events, a.hasPermission(currentUser(r).Role, authorization.PermConsoleView))
+	redactDiagnosticEvidence(events, a.hasPermission(currentUser(r).Role, authorization.PermConsoleView), a.canSeeJVMSource(r))
 	writeJSON(w, 200, map[string]any{"events": events})
 }
 
@@ -1616,7 +1616,19 @@ func (a *App) handleConsoleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	p, _ := game.Lookup(inst.ServerType)
 	canUse := a.hasPermission(currentUser(r).Role, authorization.PermConsoleUse)
-	writeJSON(w, 200, filterConsoleHistory(msg.Lines, p, canUse))
+	lines := filterConsoleHistory(msg.Lines, p, canUse)
+	// Honour the requested limit (the supervisor keeps 500; the UI
+	// asks for up to 1000 and trims to what it receives).
+	limit := 1000
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = min(n, 1000)
+		}
+	}
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
+	}
+	writeJSON(w, 200, lines)
 }
 
 // filterConsoleHistory redacts supervisor history into a fresh slice.

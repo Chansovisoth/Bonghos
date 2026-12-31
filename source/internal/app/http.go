@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -11,10 +13,13 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/auth"
@@ -183,6 +188,48 @@ func (a *App) spaHandler() http.Handler {
 	}
 	fileServer := http.FileServer(http.FS(a.WebFS))
 	index := versionedIndex(a.WebFS)
+	var gzipMu sync.Mutex
+	gzipCache := map[string][]byte{}
+	serveAsset := func(w http.ResponseWriter, r *http.Request, p string) bool {
+		ext := strings.ToLower(filepath.Ext(p))
+		switch ext {
+		case ".js", ".css", ".json", ".html", ".svg", ".txt":
+		default:
+			return false
+		}
+		data, err := fs.ReadFile(a.WebFS, p)
+		if err != nil {
+			return false
+		}
+		// Content-hashed URLs never change, so they may cache forever.
+		// Unversioned assets and the index stay no-cache, so an update
+		// is picked up immediately even behind a rewriting CDN.
+		if r.URL.Query().Get("v") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		w.Header().Set("Content-Type", mime.TypeByExtension(ext))
+		w.Header().Add("Vary", "Accept-Encoding")
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && len(data) > 1024 {
+			gzipMu.Lock()
+			gz, ok := gzipCache[p]
+			if !ok {
+				var buf bytes.Buffer
+				zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+				_, _ = zw.Write(data)
+				_ = zw.Close()
+				gz = buf.Bytes()
+				gzipCache[p] = gz
+			}
+			gzipMu.Unlock()
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+			_, _ = w.Write(gz)
+			return true
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		_, _ = w.Write(data)
+		return true
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Unknown API paths are API errors, not SPA routes. Returning
 		// index.html with 200 made missing endpoints look like empty
@@ -218,6 +265,12 @@ func (a *App) spaHandler() http.Handler {
 			r2.URL.Path = "/"
 			fileServer.ServeHTTP(w, r2)
 			return
+		}
+		if serveAsset(w, r, p) {
+			return
+		}
+		if r.URL.Query().Get("v") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		fileServer.ServeHTTP(w, r)
 	})

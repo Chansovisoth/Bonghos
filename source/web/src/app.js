@@ -144,12 +144,22 @@ function buttonIconName(label) {
   return "";
 }
 
+const warnedSolarIcons = new Set();
 function hydrateSolarIcon(svg) {
   const name = svg.dataset.solarIcon;
   const filled = !svg.dataset.solarExact && name.endsWith("-linear") && !name.startsWith("alt-arrow-") && name !== "hamburger-menu-linear"
     ? name.replace(/-linear$/, "-bold") : name;
   const data = solarIconData[filled] || solarIconData[name] || INLINE_SOLAR_ICONS[name];
-  if (data) svg.innerHTML = data.body;
+  if (data) { svg.innerHTML = data.body; return; }
+  if (!Object.keys(solarIconData).length) return; // catalog not loaded yet
+  // Unknown name: visible fallback plus a console warning, never a
+  // silently blank button.
+  svg.innerHTML = INLINE_SOLAR_ICONS["question-circle-filled"].body;
+  svg.dataset.solarMissing = name;
+  if (!warnedSolarIcons.has(name)) {
+    warnedSolarIcons.add(name);
+    console.warn("Unknown Solar icon:", name);
+  }
 }
 
 function solarIcon(name, className = "", exact = false) {
@@ -217,47 +227,20 @@ function passwordField(input, { label = "password", onReveal = null } = {}) {
 }
 
 function gameVersionIcon() {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "icon game-version-icon");
-  svg.setAttribute("viewBox", "0 0 512 512");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  svg.innerHTML = '<path d="M0 0h512v512H0z" fill="none"/><path fill="currentColor" d="M483.13 245.38C461.92 149.49 430 98.31 382.65 84.33A107.1 107.1 0 0 0 352 80c-13.71 0-25.65 3.34-38.28 6.88C298.5 91.15 281.21 96 256 96s-42.51-4.84-57.76-9.11C185.6 83.34 173.67 80 160 80a115.7 115.7 0 0 0-31.73 4.32c-47.1 13.92-79 65.08-100.52 161C4.61 348.54 16 413.71 59.69 428.83a56.6 56.6 0 0 0 18.64 3.22c29.93 0 53.93-24.93 70.33-45.34c18.53-23.1 40.22-34.82 107.34-34.82c59.95 0 84.76 8.13 106.19 34.82c13.47 16.78 26.2 28.52 38.9 35.91c16.89 9.82 33.77 12 50.16 6.37c25.82-8.81 40.62-32.1 44-69.24c2.57-28.48-1.39-65.89-12.12-114.37M208 240h-32v32a16 16 0 0 1-32 0v-32h-32a16 16 0 0 1 0-32h32v-32a16 16 0 0 1 32 0v32h32a16 16 0 0 1 0 32m84 4a20 20 0 1 1 20-20a20 20 0 0 1-20 20m44 44a20 20 0 1 1 20-19.95A20 20 0 0 1 336 288m0-88a20 20 0 1 1 20-20a20 20 0 0 1-20 20m44 44a20 20 0 1 1 20-20a20 20 0 0 1-20 20"/>';
-  return svg;
+  return solarIcon("command-linear", "game-version-icon");
 }
 
 const LIFECYCLE_LOADING_CYCLE_MS = 2000;
-let lifecycleLoadingIconId = 0;
 function lifecycleLoadingIcon(onCycleEnd = null) {
-  const id = `lifecycle-loading-${++lifecycleLoadingIconId}`;
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "icon lifecycle-loading-icon");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-    svg.innerHTML = '<circle cx="8" cy="12" r="4" fill="currentColor"/><circle cx="16" cy="12" r="4" fill="currentColor"/>';
-    return svg;
+  const svg = solarIcon("refresh-linear", "lifecycle-loading-icon");
+  if (onCycleEnd) {
+    const tick = () => {
+      if (!svg.isConnected) return;
+      onCycleEnd();
+      setTimeout(tick, LIFECYCLE_LOADING_CYCLE_MS);
+    };
+    setTimeout(tick, LIFECYCLE_LOADING_CYCLE_MS);
   }
-  svg.innerHTML = `
-    <path d="M0 0h24v24H0z" fill="none"/>
-    <defs>
-      <filter id="${id}-blur">
-        <feGaussianBlur in="SourceGraphic" result="y" stdDeviation="1"/>
-        <feColorMatrix in="y" result="z" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 18 -7"/>
-        <feBlend in="SourceGraphic" in2="z"/>
-      </filter>
-    </defs>
-    <g filter="url(#${id}-blur)">
-      <circle cx="5" cy="12" r="4" fill="currentColor">
-        <animate class="lifecycle-loading-cycle" attributeName="cx" calcMode="spline" dur="2s" keySplines=".36,.62,.43,.99;.79,0,.58,.57" repeatCount="indefinite" values="5;8;5"/>
-      </circle>
-      <circle cx="19" cy="12" r="4" fill="currentColor">
-        <animate attributeName="cx" calcMode="spline" dur="2s" keySplines=".36,.62,.43,.99;.79,0,.58,.57" repeatCount="indefinite" values="19;16;19"/>
-      </circle>
-      <animateTransform attributeName="transform" dur="0.75s" repeatCount="indefinite" type="rotate" values="0 12 12;360 12 12"/>
-    </g>`;
-  if (onCycleEnd) svg.querySelector(".lifecycle-loading-cycle")?.addEventListener("repeatEvent", onCycleEnd);
   return svg;
 }
 
@@ -530,23 +513,7 @@ function toast(msg, kind = "", iconName = "") {
 }
 
 function offlineWifiIcon() {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "offline-wifi-icon");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  svg.innerHTML = `
-    <path d="M0 0h24v24H0z" fill="none"/>
-    <path fill="currentColor" d="M12,21L15.6,16.2C14.6,15.45 13.35,15 12,15C10.65,15 9.4,15.45 8.4,16.2L12,21">
-      <animate attributeName="opacity" dur="1.55s" keyTimes="0;0.16129;0.80645;0.87097;1" repeatCount="indefinite" values="0;1;1;0;0"/>
-    </path>
-    <path fill="currentColor" d="M12,9C9.3,9 6.81,9.89 4.8,11.4L6.6,13.8C8.1,12.67 9.97,12 12,12C14.03,12 15.9,12.67 17.4,13.8L19.2,11.4C17.19,9.89 14.7,9 12,9Z">
-      <animate attributeName="opacity" dur="1.55s" keyTimes="0;0.16129;0.32258;0.80645;0.87097;1" repeatCount="indefinite" values="0;0;1;1;0;0"/>
-    </path>
-    <path fill="currentColor" d="M12,3C7.95,3 4.21,4.34 1.2,6.6L3,9C5.5,7.12 8.62,6 12,6C15.38,6 18.5,7.12 21,9L22.8,6.6C19.79,4.34 16.05,3 12,3">
-      <animate attributeName="opacity" dur="1.55s" keyTimes="0;0.32258;0.48387;0.80645;0.87097;1" repeatCount="indefinite" values="0;0;1;1;0;0"/>
-    </path>`;
-  return svg;
+  return solarIcon("global-linear", "offline-wifi-icon");
 }
 
 let offlineWarningToast = null;
@@ -2255,7 +2222,7 @@ async function demoApi(path, opts = {}) {
         ...(id === 5 ? { hytale_update: demoHytaleUpdate } : {}),
         ...(id === 6 ? { terraria_world_available: demoProjectFiles(id).some(({ path }) => path === demoTerrariaConfig(id).world) } : {}) }])) };
     case "/server/status": return { server_id: demoOverviewServerId, state: demoServerState[demoOverviewServerId] || "stopped" };
-    case "/server/console/history": return { lines: DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT), limit: CONSOLE_LINE_LIMIT, source: "demo" };
+    case "/server/console/history": return DEMO_CONSOLE.slice(-CONSOLE_LINE_LIMIT);
     case "/overview": return {
       state: demoServerState[demoOverviewServerId] || "stopped",
       version: (SCREENSHOT_MODE ? "0.3.1-rc.7" : "0.3.1-rc.7-demo"),
@@ -4850,7 +4817,11 @@ async function pageConsole(main) {
   const quickCommands = currentGameType() === "terraria-vanilla" ? ["playing", "save"] : ["list", "save-all"];
   clearScreenCaption(main);
   main.innerHTML = "";
-  const box = el("div", { class: "console" + (S.consolePaused ? " paused" : "") + (S.consoleWrap ? " is-wrapped" : ""), id: "console-box", role: "log", tabindex: "0", "aria-label": "Console output", "aria-live": S.consolePaused ? "off" : "polite" });
+  // Live lines are not announced: a busy console would flood a screen
+  // reader. Only pause state is announced, through the status region.
+  const box = el("div", { class: "console" + (S.consolePaused ? " paused" : "") + (S.consoleWrap ? " is-wrapped" : ""), id: "console-box", role: "log", tabindex: "0", "aria-label": "Console output", "aria-live": "off" });
+  const consoleStatus = el("p", { class: "sr-only", role: "status" },
+    S.consolePaused ? "Console paused. New output is held." : "Console live.");
   const jumpToLatest = el("button", {
     class: "btn console-jump-latest",
     type: "button",
@@ -4941,6 +4912,7 @@ async function pageConsole(main) {
     el("div", { id: "eula-region" }, eulaNotice(S.status.eula)),
     hytaleAuthRegion(),
     el("div", { id: "diagnostics-region" }),
+    consoleStatus,
     el("div", { class: "console-shell" },
       el("div", { class: "console-toolbar" },
         el("div", { class: "page-search-filter-controls" }, search, filter),
@@ -5280,7 +5252,7 @@ async function pagePlayers(main) {
           class: "btn small icon-button player-name-action", type: "button",
           title: "Manage player", "aria-label": "Manage player",
           onclick: () => playerUsernameAction(server, afterAction),
-        }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), "Manage player") : null),
+        }, solarIcon("add-circle-linear")), "Manage player") : null),
     ], overviewBackButton(), "mobile-header-action-row"),
     counts, warning,
     el("div", { class: "table-wrap players-table" },
@@ -6584,6 +6556,19 @@ function openFileUnsupported(main, rel, returnTo = null) {
       el("p", { class: "muted" }, "Preview not supported for this file type. Download it to open it on your device.")));
 }
 
+let highlightLoad = null;
+function loadHighlight() {
+  if (window.hljs) return Promise.resolve();
+  highlightLoad ||= new Promise((resolve) => {
+    const script = document.createElement("script");
+    script.src = document.querySelector('script[src*="/app.js"]')?.dataset.highlight || "/highlight.min.js";
+    script.onload = () => resolve();
+    script.onerror = () => resolve(); // editor still works as plain text
+    document.head.append(script);
+  });
+  return highlightLoad;
+}
+
 async function openFileEditor(main, rel, returnTo = null) {
   const request = {};
   main.fileOpenRequest = request;
@@ -6598,6 +6583,7 @@ async function openFileEditor(main, rel, returnTo = null) {
     }
     return;
   }
+  await loadHighlight();
   if (!isCurrent()) return;
   main.fileOpenRequest = null;
   main.fileDirectoryRequest = null;
@@ -6745,7 +6731,7 @@ function fileCreateMenu(main, path, writable) {
       class: "action-menu-item", type: "button", role: "menuitem",
       onclick: () => newFilePrompt(main, path),
     }, solarIcon("document-text-linear"), "New file"),
-  ], "file-create-menu", el("span", { class: "button-plus", "aria-hidden": "true" }, "+"));
+  ], "file-create-menu", solarIcon("add-circle-linear"));
   const trigger = menu.querySelector(".action-menu-trigger");
   trigger.classList.remove("ghost");
   trigger.disabled = !writable;
@@ -8875,14 +8861,7 @@ function dividerToggle(showLabel, hideLabel, controls, onToggle) {
 
 
 function backupActionIcon(name) {
-  if (name !== "file-magnifying-glass") return solarIcon(name);
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "icon");
-  svg.setAttribute("viewBox", "0 0 256 256");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  svg.innerHTML = `<path fill="currentColor" fill-rule="evenodd" d="M56 24h96l64 64v128a16 16 0 0 1-16 16H56a16 16 0 0 1-16-16V40a16 16 0 0 1 16-16zm96 8v48h48zm-48 80a36 36 0 1 0 21.3 65l17.1 17.1a8 8 0 0 0 11.3-11.3l-17.1-17.1A36 36 0 0 0 104 112zm0 16a20 20 0 1 1 0 40 20 20 0 0 1 0-40z"/>`;
-  return svg;
+  return solarIcon(name === "file-magnifying-glass" ? "magnifer-linear" : name);
 }
 
 function backupTypeLabel(type) {
@@ -12099,7 +12078,7 @@ async function pageServers(main, createServerIfEmpty = false) {
   const refreshPlayerCounts = async () => {
     if (!cardsHost.isConnected || S.page !== "servers" || !can("server.players.view")) return;
     const running = S.servers.filter((server) => stateFor(server) === "running" &&
-      ["minecraft-java-modded", "minecraft-java-vanilla", "hytale", "terraria-vanilla"].includes(serverGameType(server)));
+      ["minecraft-java-modded", "minecraft-java-vanilla", "minecraft-java-paper", "minecraft-bedrock-vanilla", "hytale", "terraria-vanilla"].includes(serverGameType(server)));
     await Promise.all(running.map(async (server) => {
       const [result, overview] = await Promise.all([
         api(`/servers/${server.id}/players`).catch(() => null),
@@ -14385,7 +14364,7 @@ function botRouteManager(bot) {
     const add = attachScreenCaption(el("button", {
       class: "btn ghost small bot-route-add", type: "button", disabled: "",
       "aria-label": actionLabel, title: actionLabel,
-    }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), actionLabel);
+    }, solarIcon("add-circle-linear")), actionLabel);
     select.addEventListener("change", () => { add.disabled = !select.value; });
     add.addEventListener("click", () => change(add, async () => {
       const serverID = Number(select.value);
@@ -15120,7 +15099,7 @@ function playitSettingsSection(initialConfig) {
         const server = servers.find((item) => String(item.id) === select.value);
         if (server) action(server, add);
       },
-    }, editing ? solarIcon("diskette-linear") : el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), actionLabel);
+    }, editing ? solarIcon("diskette-linear") : solarIcon("add-circle-linear")), actionLabel);
     const updateSelection = () => {
       add.disabled = !select.value;
       const address = servers.find((server) => String(server.id) === select.value)?.local_address;
@@ -15198,7 +15177,7 @@ function playitSettingsSection(initialConfig) {
         const add = attachScreenCaption(el("button", {
           class: "btn ghost small bot-route-add", type: "submit", "aria-label": label,
           disabled: port.validity.valid ? null : "",
-        }, assigned ? solarIcon("diskette-linear") : el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), label);
+        }, assigned ? solarIcon("diskette-linear") : solarIcon("add-circle-linear")), label);
         const portField = el("span", { class: "playit-port-field" }, port,
           el("span", { class: "muted playit-port-protocol", "aria-hidden": "true" },
             route.tunnel_type === "hytale" ? "UDP" : "TCP"));
@@ -15317,7 +15296,7 @@ function playitSettingsSection(initialConfig) {
     });
     const add = attachScreenCaption(el("button", {
       class: "btn ghost small bot-route-add", type: "submit", "aria-label": "Create tunnel", disabled: tunnelName.trim() ? null : "",
-    }, el("span", { class: "button-plus", "aria-hidden": "true" }, "+")), "Create tunnel");
+    }, solarIcon("add-circle-linear")), "Create tunnel");
     return el("form", { class: "field-row playit-tunnel-form", id: "playit-tunnel-form", hidden: tunnelFormOpen ? null : "",
       onsubmit: (event) => {
       event.preventDefault();

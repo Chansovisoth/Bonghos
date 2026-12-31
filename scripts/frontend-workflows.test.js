@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const src = fs.readFileSync(path.join(__dirname, "../source/web/src/app.js"), "utf8");
 const html = fs.readFileSync(path.join(__dirname, "../source/web/src/index.html"), "utf8");
+const css = fs.readFileSync(path.join(__dirname, "../source/web/src/style.css"), "utf8");
 
 // confirmPromise: every dismissal route resolves, never hangs.
 const match = src.match(/function confirmPromise\(title, message, confirmLabel\) \{[\s\S]*?\n\}/);
@@ -49,5 +50,15 @@ async function simulate(action) {
   assert.match(src, /baseline\.properties\[key\] = value/);
   // Overview events target the selected server explicitly.
   assert.match(src, /api\(`\/servers\/\$\{selectedId\}\/events\?limit=25`\)/);
+  // Polish: Solar icons only, console not live-announced, tickers stop
+  // under reduced motion, highlight loads lazily.
+  assert.doesNotMatch(src, /button-plus/);
+  assert.match(src, /solarIcon\("add-circle-linear"\)/);
+  assert.match(src, /"aria-live": "off"/);
+  assert.doesNotMatch(html, /<script src="\/highlight\.min\.js">/);
+  assert.match(src, /loadHighlight\(\)/);
+  assert.match(css, /prefers-reduced-motion: reduce\)\{[\s\S]*?\.server-name\.is-overflowing \.server-name-track,[\s\S]*?animation: none !important/);
+  assert.match(src, /Unknown Solar icon:/);
+  assert.match(src, /minecraft-java-paper", "minecraft-bedrock-vanilla"/);
   console.log("frontend workflow tests passed");
 })().catch((error) => { console.error(error); process.exit(1); });

@@ -71,25 +71,47 @@ func (r *Runner) noteDiagnostic(line string, d *minecraft.Diagnostic) {
 
 // Evidence is console data. Summaries and suggestions may be shown to server
 // viewers, but raw log text retains the existing console-view permission.
-func withoutDiagnosticEvidence(detail map[string]any) map[string]any {
+func withoutDiagnosticEvidence(detail map[string]any, stripJVMSource bool) map[string]any {
 	if detail["diagnostic"] == nil {
 		return detail
 	}
 	copy := make(map[string]any, len(detail))
 	for k, v := range detail {
-		if k != "evidence" {
-			copy[k] = v
+		if k == "evidence" || (stripJVMSource && k == "jvm_source") {
+			continue
 		}
+		copy[k] = v
 	}
 	return copy
 }
 
-func redactDiagnosticEvidence(events []ServerEvent, canReadConsole bool) {
-	if !canReadConsole {
-		for i := range events {
-			events[i].Detail = withoutDiagnosticEvidence(events[i].Detail)
+// redactDiagnosticEvidence hides raw log evidence from roles without
+// console view, and the JVM configuration source path from everyone
+// except the owner and configuration managers. A plain server viewer
+// gets the explanation and suggested steps only.
+func redactDiagnosticEvidence(events []ServerEvent, canReadConsole, canSeeJVMSource bool) {
+	if canReadConsole && canSeeJVMSource {
+		return
+	}
+	for i := range events {
+		if canReadConsole {
+			detail := make(map[string]any, len(events[i].Detail))
+			for k, v := range events[i].Detail {
+				if k != "jvm_source" {
+					detail[k] = v
+				}
+			}
+			events[i].Detail = detail
+		} else {
+			events[i].Detail = withoutDiagnosticEvidence(events[i].Detail, !canSeeJVMSource)
 		}
 	}
+}
+
+func (a *App) canSeeJVMSource(r *http.Request) bool {
+	u := currentUser(r)
+	return u != nil && (u.Role == authorization.RoleOwner ||
+		a.hasPermission(u.Role, authorization.PermConfigManage))
 }
 
 func (a *App) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
@@ -125,6 +147,6 @@ func (a *App) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		}
 		findings = filtered
 	}
-	redactDiagnosticEvidence(findings, a.hasPermission(currentUser(r).Role, authorization.PermConsoleView))
+	redactDiagnosticEvidence(findings, a.hasPermission(currentUser(r).Role, authorization.PermConsoleView), a.canSeeJVMSource(r))
 	writeJSON(w, 200, map[string]any{"findings": findings})
 }

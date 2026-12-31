@@ -67,8 +67,11 @@ func TestDiagnosticsExplainPackFailureAndPreservePermissions(t *testing.T) {
 		if status != 200 || len(out.Findings) != 1 || out.Findings[0].Event != "network_family" {
 			t.Fatalf("diagnostic response: %d %s", status, body)
 		}
-		if !strings.Contains(body, "-Djava.net.preferIPv4Stack=true") || out.Findings[0].Detail["jvm_source"] != "variables.txt" {
+		if !strings.Contains(body, "-Djava.net.preferIPv4Stack=true") {
 			t.Fatalf("missing durable pack-specific workaround: %s", body)
+		}
+		if _, leaked := out.Findings[0].Detail["jvm_source"]; leaked {
+			t.Fatalf("jvm_source leaked to %s: %s", role, body)
 		}
 		_, hasEvidence := out.Findings[0].Detail["evidence"]
 		if hasEvidence != authorization.Has(role, authorization.PermConsoleView) {
@@ -78,6 +81,16 @@ func TestDiagnosticsExplainPackFailureAndPreservePermissions(t *testing.T) {
 		if role == authorization.RoleMember && strings.Contains(body, "NativeIoException") {
 			t.Fatal("console evidence leaked through timeline")
 		}
+	}
+	ownerSecret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	owner := env.newClient()
+	owner.mustLogin("owner", "correct horse battery", ownerSecret)
+	var ownerOut struct {
+		Findings []ServerEvent `json:"findings"`
+	}
+	if status, body := owner.do("GET", "/api/server/diagnostics", nil, &ownerOut); status != 200 ||
+		len(ownerOut.Findings) != 1 || ownerOut.Findings[0].Detail["jvm_source"] != "variables.txt" {
+		t.Fatalf("owner diagnostics missing jvm_source: %d %s", status, body)
 	}
 	c := env.newClient()
 	if status, _ := c.do("GET", "/api/server/diagnostics", nil, nil); status != 401 {
@@ -140,7 +153,7 @@ func TestDiagnosticEvidenceIsBoundedAndNotBroadcastToOverview(t *testing.T) {
 	if len([]rune(detail["evidence"].(string))) > 1501 {
 		t.Fatal("evidence was not bounded")
 	}
-	redacted := withoutDiagnosticEvidence(detail)
+	redacted := withoutDiagnosticEvidence(detail, true)
 	if redacted["evidence"] != nil || redacted["diagnostic"] == nil || detail["evidence"] == nil {
 		t.Fatal("redaction must retain suggestions without mutating stored evidence")
 	}

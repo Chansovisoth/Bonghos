@@ -67,7 +67,7 @@ type App struct {
 	Collector                *monitoring.Collector
 	hostPerformanceCollector *monitoring.Collector
 	performance              performanceState
-	hytaleAvatars            hytaleAvatarCache
+	avatars                  avatarCache
 	hytaleDownloadCodes      sync.Map
 	backupProgress           sync.Map // server ID to the current backup progress
 	folderSizes              sync.Map // server ID to folderSizeEntry

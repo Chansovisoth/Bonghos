@@ -75,7 +75,7 @@ func (a *App) recordEvent(instanceID int64, category, event, severity, message s
 
 	a.broadcastServer(instanceID, "overview", "event", map[string]any{
 		"id": id, "occurred_at": now, "category": category, "event": event,
-		"severity": severity, "message": message, "detail": withoutDiagnosticEvidence(detail),
+		"severity": severity, "message": message, "detail": withoutDiagnosticEvidence(detail, true),
 	})
 }
 

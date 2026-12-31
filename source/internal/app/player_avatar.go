@@ -51,7 +51,9 @@ func (a *App) handlePlayerAvatar(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("invalid Hytale username"))
 			return
 		}
-		body, err = a.hytaleAvatars.get(r.Context(), username)
+		body, err = a.avatars.get(r.Context(), "hytale/"+username, func(ctx context.Context) ([]byte, error) {
+			return fetchHytaleAvatar(ctx, username)
+		})
 	case "", game.VanillaJava, game.PaperJava, game.ModdedJava:
 		if username == "" {
 			username = "MHF_Steve"
@@ -60,7 +62,9 @@ func (a *App) handlePlayerAvatar(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("invalid player username"))
 			return
 		}
-		body, err = fetchPlayerAvatar(r.Context(), username, playerAvatarSize(query.Get("size")))
+		size := playerAvatarSize(query.Get("size"))
+		body, err = a.avatars.get(r.Context(), fmt.Sprintf("java/%s/%d", username, size),
+			func(ctx context.Context) ([]byte, error) { return fetchPlayerAvatar(ctx, username, size) })
 	default:
 		writeErr(w, http.StatusBadRequest, errors.New("unsupported avatar game"))
 		return
@@ -96,24 +100,7 @@ func fetchPlayerAvatar(ctx context.Context, username string, size int) ([]byte, 
 	return fetchAvatarPNG(ctx, endpoint)
 }
 
-type hytaleAvatar struct {
-	data    []byte
-	expires time.Time
-}
-
-// Players and Overview share the same render across sessions and devices.
-type hytaleAvatarCache struct {
-	mu      sync.Mutex
-	entries map[string]hytaleAvatar
-}
-
-func (c *hytaleAvatarCache) get(ctx context.Context, username string) ([]byte, error) {
-	c.mu.Lock()
-	cached := c.entries[username]
-	c.mu.Unlock()
-	if time.Now().Before(cached.expires) {
-		return cached.data, nil
-	}
+func fetchHytaleAvatar(ctx context.Context, username string) ([]byte, error) {
 	endpoint := fmt.Sprintf("%s/%s?size=%d&rotate=45", hytaleAvatarBaseURL, url.PathEscape(username), hytaleAvatarSize)
 	data, err := fetchAvatarPNG(ctx, endpoint)
 	if err != nil {
@@ -123,22 +110,52 @@ func (c *hytaleAvatarCache) get(ctx context.Context, username string) ([]byte, e
 	if err != nil || cfg.Width != hytaleAvatarSize || cfg.Height != hytaleAvatarSize {
 		return nil, errors.New("invalid Hytale avatar dimensions")
 	}
+	return data, nil
+}
+
+type avatarEntry struct {
+	data    []byte
+	err     error
+	expires time.Time
+}
+
+// avatarCache shares renders across sessions and devices, for Java
+// and Hytale alike. Failures are cached briefly so a missing player
+// or a down avatar service is not retried on every page load.
+type avatarCache struct {
+	mu      sync.Mutex
+	entries map[string]avatarEntry
+}
+
+func (c *avatarCache) get(ctx context.Context, key string, fetch func(context.Context) ([]byte, error)) ([]byte, error) {
+	c.mu.Lock()
+	cached, ok := c.entries[key]
+	c.mu.Unlock()
+	if ok && time.Now().Before(cached.expires) {
+		return cached.data, cached.err
+	}
+	data, err := fetch(ctx)
+	entry := avatarEntry{data: data, err: err, expires: time.Now().Add(time.Hour)}
+	if err != nil {
+		entry.data = nil
+		entry.expires = time.Now().Add(5 * time.Minute)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
-		c.entries = make(map[string]hytaleAvatar)
+		c.entries = make(map[string]avatarEntry)
 	}
-	if len(c.entries) >= 128 {
+	if len(c.entries) >= 256 {
 		var oldest string
-		for name, entry := range c.entries {
-			if oldest == "" || entry.expires.Before(c.entries[oldest].expires) {
+		for name, existing := range c.entries {
+			if oldest == "" || existing.expires.Before(c.entries[oldest].expires) {
 				oldest = name
 			}
 		}
 		delete(c.entries, oldest)
 	}
-	c.entries[username] = hytaleAvatar{data: data, expires: time.Now().Add(time.Hour)}
-	return data, nil
+	c.entries[key] = entry
+	return data, err
 }
 
 func fetchAvatarPNG(ctx context.Context, endpoint string) ([]byte, error) {

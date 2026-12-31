@@ -1,6 +1,8 @@
 package app
 
 import (
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,6 +60,43 @@ func TestSPAHandlerUnknownAPIReturnsJSON404(t *testing.T) {
 		}
 		if strings.Contains(rec.Body.String(), "<html>") {
 			t.Errorf("%s returned SPA HTML: %q", path, rec.Body.String())
+		}
+	}
+}
+
+func TestSPAHandlerGzipAndImmutableVersionedAssets(t *testing.T) {
+	big := strings.Repeat("body{color:red}", 200)
+	a := &App{WebFS: fstest.MapFS{
+		"index.html": {Data: []byte(`<link href="/style.css">`)},
+		"style.css":  {Data: []byte(big)},
+	}}
+	req := httptest.NewRequest(http.MethodGet, "/style.css?v=abc123", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	a.spaHandler().ServeHTTP(rec, req)
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("encoding = %q", rec.Header().Get("Content-Encoding"))
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("versioned cache = %q", cc)
+	}
+	zr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := io.ReadAll(zr)
+	if string(plain) != big {
+		t.Fatal("gzip body does not round-trip")
+	}
+	if rec.Body.Len() >= len(big) {
+		t.Fatal("gzip body not smaller")
+	}
+	// Unversioned asset and index stay no-cache.
+	for _, path := range []string{"/style.css", "/"} {
+		rec := httptest.NewRecorder()
+		a.spaHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s cache = %q", path, rec.Header().Get("Cache-Control"))
 		}
 	}
 }

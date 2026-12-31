@@ -63,7 +63,7 @@ func TestHytaleAvatarProxy(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Fatalf("expected one upstream request, got %d", hits.Load())
 	}
-	a.hytaleAvatars.entries["Example"] = hytaleAvatar{expires: time.Now().Add(-time.Minute)}
+	a.avatars.entries["hytale/Example"] = avatarEntry{expires: time.Now().Add(-time.Minute)}
 	request(hytale+"Example", 200)
 	request("username=Example", 200)
 	if hits.Load() != 3 {
@@ -71,5 +71,12 @@ func TestHytaleAvatarProxy(t *testing.T) {
 	}
 	for _, bad := range []string{"Small", "Invalid", "Missing"} {
 		request(hytale+bad, 502)
+	}
+	// Java renders and failures are cached on the server too.
+	before := hits.Load()
+	request("username=Example", 200)
+	request(hytale+"Missing", 502)
+	if hits.Load() != before {
+		t.Fatalf("cached avatar/failure hit upstream again: %d -> %d", before, hits.Load())
 	}
 }
