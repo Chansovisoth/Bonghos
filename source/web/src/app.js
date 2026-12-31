@@ -178,19 +178,19 @@ function fieldLabel(label, lockReason) {
   return lockReason ? lockedFieldLabel(label, lockReason) : label;
 }
 
-// Password input joined to a square eye toggle: eye closed while
+// Password input joined to a square eye toggle: eye off while
 // hidden, eye open while revealed. Solar icons from solar-icons.json
-// (eye-closed-linear / eye-linear, hydrated to the bold cut).
+// (eye-off-linear / eye-linear, hydrated to the bold cut).
 // onReveal may fetch the real value first (audited secret reveal);
 // returning false keeps the field hidden.
 function passwordField(input, { label = "password", onReveal = null } = {}) {
   const toggle = el("button", {
     class: "btn ghost password-toggle", type: "button",
     "aria-label": "Show " + label, "aria-pressed": "false", title: "Show " + label,
-  }, solarIcon("eye-closed-linear"));
+  }, solarIcon("eye-off-linear"));
   const sync = () => {
     const shown = input.type !== "password";
-    toggle.replaceChildren(solarIcon(shown ? "eye-linear" : "eye-closed-linear"));
+    toggle.replaceChildren(solarIcon(shown ? "eye-linear" : "eye-off-linear"));
     toggle.setAttribute("aria-label", (shown ? "Hide " : "Show ") + label);
     toggle.setAttribute("aria-pressed", String(shown));
     toggle.title = (shown ? "Hide " : "Show ") + label;
