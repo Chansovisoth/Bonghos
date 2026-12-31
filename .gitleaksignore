@@ -1,2 +1,15 @@
-# Redaction PEM test fixture (fake key body "pemline") in secrets_test.go
+# Historical false positives from the development-only Discord destination
+# fixture removed after 5f0ded0. Keep these exact fingerprints instead of
+# weakening the Discord rules or excluding the affected source files.
+5f0ded01158ed8e4bc5a63afc6a7c269e8758c97:.env.development.example:discord-client-secret:10
+5f0ded01158ed8e4bc5a63afc6a7c269e8758c97:scripts/dev-web.test.js:discord-client-id:28
+
+# Historical fixtures on the multi-server branch. Limit each exception to
+# its original commit and line so future changes still get scanned.
+# Dummy Discord bot token in TestHytalePlayerNotifications.
+9069a483803dc709d456ea875c6aa4f310195b1c:source/internal/app/bot_routes_test.go:discord-client-secret:215
+# Sample guild ID in the browser demo.
+e2337dbc58018b9506656272573931502c02beab:source/web/src/app.js:discord-client-id:633
+
+# Redaction PEM test fixture (fake key body pemline) in secrets_test.go
 4f2782218d6eeb5c6cebc77c2d19a86c2d8a5534:source/internal/security/secrets_test.go:generic-api-key:117
