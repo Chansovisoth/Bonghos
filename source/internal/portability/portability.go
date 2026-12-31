@@ -110,7 +110,7 @@ func Doctor(home string, repair bool) (*Report, error) {
 			r.add("acl:home", StatusWarning, "could not read home ACL: "+err.Error())
 		} else if len(broad) > 0 {
 			r.add("acl:home", StatusWarning, "home grants access to "+strings.Join(broad, ", ")+
-				"; other local accounts may read server files and secrets — run: bonghos doctor --repair")
+				"; other local accounts may read server files and secrets. Run: bonghos doctor --repair")
 		} else if repair && len(broadBefore) > 0 {
 			r.add("acl:home", StatusFixed, "removed access for "+strings.Join(broadBefore, ", "))
 		} else {
@@ -151,7 +151,7 @@ func Doctor(home string, repair bool) (*Report, error) {
 	keyPath := filepath.Join(home, config.FileSecretKey)
 	if _, err := os.Stat(keyPath); err != nil {
 		r.add("secret.key", StatusError,
-			"secret.key missing — encrypted TOTP secrets are unrecoverable without it; a new key will be generated on next serve, requiring account TOTP re-enrollment")
+			"secret.key missing: encrypted TOTP secrets are unrecoverable. A new key will be generated, and TOTP must be re-enrolled")
 	} else if _, err := security.LoadSecretKey(keyPath); err != nil {
 		r.add("secret.key", StatusError, "secret.key unreadable or invalid: "+err.Error())
 	} else {
@@ -192,7 +192,7 @@ func Doctor(home string, repair bool) (*Report, error) {
 		} {
 			if _, err := exec.LookPath(tool.name); err != nil {
 				if tool.optional {
-					r.add("tool:"+tool.name, StatusWarning, "not installed — "+tool.hint)
+					r.add("tool:"+tool.name, StatusWarning, "not installed: "+tool.hint)
 				} else {
 					r.add("tool:"+tool.name, StatusError, "required tool missing")
 				}
@@ -228,7 +228,7 @@ func Doctor(home string, repair bool) (*Report, error) {
 				continue
 			}
 			for _, m := range missing {
-				r.add("prereq:"+profile, StatusWarning, "missing "+m.Name+" — "+m.Hint)
+				r.add("prereq:"+profile, StatusWarning, "missing "+m.Name+": "+m.Hint)
 			}
 		}
 	}
@@ -359,7 +359,7 @@ func doctorDatabase(home string, repair bool, r *Report) {
 			if _, err := os.Stat(abs); err != nil {
 				r.add("project:"+slug, StatusWarning, "server directory missing: "+abs)
 			} else if external {
-				r.add("project:"+slug, StatusWarning, "external linked project — not included in normal Bonghos migration: "+abs)
+				r.add("project:"+slug, StatusWarning, "external linked project, not included in normal Bonghos migration: "+abs)
 			}
 		}
 	}
@@ -507,7 +507,7 @@ func checkBinaryArch(path string) (bool, string) {
 		arch = fmt.Sprintf("machine 0x%x", machine)
 	}
 	if arch != runtime.GOARCH {
-		return false, fmt.Sprintf("executable is %s but host is %s — reinstall or rebuild for this architecture", arch, runtime.GOARCH)
+		return false, fmt.Sprintf("executable is %s but host is %s. Reinstall or rebuild for this architecture", arch, runtime.GOARCH)
 	}
 	return true, "architecture " + arch + " matches host"
 }

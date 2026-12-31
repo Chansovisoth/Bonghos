@@ -231,7 +231,7 @@ func serverImport(a *app.App, args []string) error {
 	if inst.StartupScript != "" {
 		fmt.Println("Detected startup script:", inst.StartupScript)
 	} else if inst.ServerType == game.ModdedJava {
-		fmt.Println("No startup script detected — select one in the Web UI before starting.")
+		fmt.Println("No startup script detected. Select one in the Web UI before starting.")
 	}
 	return nil
 }

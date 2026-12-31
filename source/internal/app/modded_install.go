@@ -347,7 +347,7 @@ func finishLoaderInstall(root, loader string, adapter minecraft.LoaderAdapter) (
 			return name, nil
 		}
 	}
-	return "", fmt.Errorf("the %s installer did not generate a startup script; Bonghos supports the Forge 1.17+ / NeoForge installer layout (run.sh/run.bat) — import a ready server pack for older builds", loader)
+	return "", fmt.Errorf("the %s installer did not generate a startup script; Bonghos supports the Forge 1.17+ / NeoForge installer layout (run.sh/run.bat). Import a ready server pack for older builds", loader)
 }
 
 func ensureUserJVMArgs(root string) error {

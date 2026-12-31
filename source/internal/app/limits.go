@@ -81,10 +81,10 @@ func (a *App) limitsViewFor(inst *instance.Instance) limitsView {
 	switch runtime.GOOS {
 	case "windows":
 		view.Platform = "windows-job"
-		view.PlatformNote = "Windows Job Object: CPU priority is weight 1-9, hard cores are a hard CPU rate cap, RAM hard is a commit cap (JobMemoryLimit). RAM target is notification/alert only on Windows — there is no squeeze. Swap has no separate Windows knob and is ignored."
+		view.PlatformNote = "On Windows, a RAM target only alerts; it does not squeeze. Swap is ignored."
 	default:
 		view.Platform = "linux-systemd-scope"
-		view.PlatformNote = "Linux systemd scope: CPU priority is CPUWeight (bursts into idle capacity), hard cores are CPUQuota, RAM target is MemoryHigh (squeeze, no kill by itself), RAM hard is MemoryMax. The supervisor runs outside the game cgroup. Without a systemd user manager, limits are labelled ignored."
+		view.PlatformNote = "Priority yields under contention and bursts when idle. A RAM target squeezes first; a hard cap can kill the game. Limits need a systemd user manager, otherwise they are ignored."
 	}
 	state, ps := a.RunnerFor(inst.ID).State()
 	view.Running = state == "running" || state == "starting"
@@ -187,7 +187,7 @@ func (a *App) handleConfigLimits(w http.ResponseWriter, r *http.Request) {
 	if running {
 		if err := console.RequestLimits(a.Home, inst.ID, next, 10*time.Second); err != nil {
 			applied = "restart-required"
-			note = "saved; the running supervisor cannot apply limits live (" + err.Error() + ") — restart the server to apply"
+			note = "saved; the running supervisor cannot apply limits live (" + err.Error() + "). Restart the server to apply."
 		} else {
 			applied = "live"
 			note = "applied to the running server"

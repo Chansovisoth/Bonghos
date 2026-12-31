@@ -1,4 +1,4 @@
-/* Bonghos SPA — dependency-free vanilla JS */
+/* Bonghos SPA: dependency-free vanilla JS */
 "use strict";
 
 
@@ -269,14 +269,14 @@ const el = (tag, attrs = {}, ...children) => {
 loadSolarIcons();
 const asText = (s) => String(s ?? "");
 const fmtBytes = (b) => {
-  if (b === null || b === undefined || isNaN(b)) return "—";
+  if (b === null || b === undefined || isNaN(b)) return "-";
   const u = ["B", "KiB", "MiB", "GiB", "TiB"];
   let i = 0; b = Number(b);
   while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
   return b.toFixed(i ? 1 : 0) + " " + u[i];
 };
 const fmtDur = (s) => {
-  if (!s && s !== 0) return "—";
+  if (!s && s !== 0) return "-";
   s = Math.floor(s);
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   if (d) return `${d}d ${h}h`;
@@ -284,7 +284,7 @@ const fmtDur = (s) => {
   return `${m}m ${s % 60}s`;
 };
 const formatDateTime = (iso, seconds) => {
-  if (!iso) return "—";
+  if (!iso) return "-";
   const date = new Date(iso);
   return `${date.toLocaleDateString("en-GB")}, ${date.toLocaleTimeString(undefined, {
     hour: "numeric", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}),
@@ -1013,9 +1013,9 @@ function demoEditorFields(bedrock) {
     int("server-port", 1, 65535), int("server-portv6", 1, 65535),
     bool("enable-lan-visibility", { owner_only: true }),
     { key: "transport", label: "transport", kind: "enum", owner_only: true,
-      options: [{ value: "", label: "Unknown (not set — preserved as-is)" },
+      options: [{ value: "", label: "Unknown (not set, preserved)" },
         { value: "nethernet", label: "nethernet" }, { value: "raknet", label: "raknet" }],
-      capability: { state: "unknown", note: "No transport key in server.properties; the server default applies and Bonghos preserves it as-is. Set transport explicitly to change it." } },
+      capability: { state: "unknown", note: "Transport is not set, so the server default applies." } },
     text("server-udp-ports", { owner_only: true }), text("server-public-ip", { owner_only: true }),
     int("view-distance", 5, 96), int("tick-distance", 4, 12),
     int("player-idle-timeout", 0, 2147483647), int("max-threads", 0, 1024),
@@ -1403,7 +1403,7 @@ function demoLimitsView() {
     host_ram_bytes: 17179869184, host_cores: 8, safety_ceiling_mb: 14745, safety_ceiling_percent: 90,
     swap_default_mb: -1, xmx_mb: 6144, heap_overhead_mb: 1536,
     platform: "linux-systemd-scope",
-    platform_note: "Linux systemd scope: CPU priority is CPUWeight (bursts into idle capacity), hard cores are CPUQuota, RAM target is MemoryHigh (squeeze, no kill by itself), RAM hard is MemoryMax. The supervisor runs outside the game cgroup. Without a systemd user manager, limits are labelled ignored.",
+    platform_note: "Priority yields under contention and bursts when idle. A RAM target squeezes first; a hard cap can kill the game. Limits need a systemd user manager, otherwise they are ignored.",
     idle_supported: true, idle: { enabled: false, state: "off", players: -1, supported: true },
     status: { state: "applied", platform: "linux-systemd-scope", memory_current_bytes: 5368709120, memory_peak_bytes: 6442450944, cpu_throttled_count: 0 },
     running: true,
@@ -2333,10 +2333,10 @@ async function demoApi(path, opts = {}) {
             Object.entries(preset.properties).every(([k, v]) => demoBedrockConfig(instance.id)[k] === v))?.id || "",
           bedrock_network: { transport: "", transport_state: "unknown", server_udp_ports: "", udp_state: "unknown",
             server_public_ip: "", public_ip_state: "unknown", deployment: "unknown", playit_supported: false,
-            playit_note: "Managed Playit tunnels are unsupported for Bedrock: playit's NetherNet tunnel is experimental and Bedrock Dedicated Server cannot attach to it directly (playit requires a WaterdogPE proxy in front of BDS), so Bonghos does not fake a TCP+UDP endpoint. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.",
-            notes: ["transport is not set: the server default for its version applies and Bonghos preserves it as-is. Set transport explicitly (nethernet or raknet) to change it.",
-              "server-udp-ports is not set: unset semantics depend on the Bedrock version, so Bonghos does not pin it unconditionally. Set it only for a fixed port mapping.",
-              "server-public-ip is not set: set it to the advertised address when the server sits behind NAT or port forwarding."] } };
+            playit_note: "Managed Playit tunnels are unsupported for Bedrock. Use LAN, direct forwarding, or an external tunnel.",
+            notes: ["Transport is not set, so the server default applies. Set nethernet or raknet to change it.",
+              "UDP ports are not set. Bonghos does not pin them; set a value only for a fixed port mapping.",
+              "Set server-public-ip to the advertised address behind NAT."] } };
       }
       if (serverGameType(instance) === "hytale") {
         return {
@@ -2356,7 +2356,7 @@ async function demoApi(path, opts = {}) {
         locked_keys: ["level-name", "level-seed", "level-type", "generator-settings", "hardcore", "generate-structures"],
         secret_keys: ["rcon.password"], minecraft_version: "1.20.1",
         ...(serverGameType(instance) === "minecraft-java-paper" ? { paper: { build: 60, channel: "STABLE", minecraft_version: "1.21.8",
-          note: "Pinned stable Paper build 60, SHA-256 verified. Plugins are jars in plugins/; Paper YAML (config/paper-global.yml, bukkit.yml, spigot.yml) is edited in Files — there is no separate YAML editor." } } : {}),
+          note: "Pinned Paper build, SHA-256 verified. Edit Paper YAML in Files; plugins are jars in plugins/." } } : {}),
         java_requirement: { state: "supported", major: 17, minecraft_version: "1.20.1",
           note: "Automatic uses Java 17 for Minecraft 1.20.1. An explicit selection below is preserved." },
         capabilities: { pvp_property: { state: "supported" }, whitelist: { state: "supported" }, transport: { state: "unsupported" } },
@@ -2486,7 +2486,7 @@ async function api(path, opts = {}) {
   const res = await fetchWithCSRF("/api" + selectedServerAPIPath(path), { ...opts, body, headers, credentials: "same-origin" });
   if (res.status === 401 && !path.startsWith("/auth/")) {
     showLogin();
-    throw new Error("Session expired — please sign in again.");
+    throw new Error("Session expired. Please sign in again.");
   }
   let data = null;
   try { data = await res.json(); } catch { /* empty */ }
@@ -2621,7 +2621,7 @@ function updateUptimeDisplay() {
   const node = $("#uptime-value");
   if (!node) return;
   const seconds = currentUptimeSeconds();
-  node.textContent = seconds === null ? "—" : fmtDur(seconds);
+  node.textContent = seconds === null ? "-" : fmtDur(seconds);
 }
 
 setInterval(updateUptimeDisplay, 1000);
@@ -3474,7 +3474,7 @@ function buildNav() {
     const disabled = pageRequiresServer(page) && !S.selectedServerId;
     const label = el("span", { class: "nav-item-label" }, page.label,
       page.id === "players"
-        ? el("span", { class: "nav-player-count", id: "nav-player-count" }, `· ${S.onlinePlayerCount ?? "—"}`)
+        ? el("span", { class: "nav-player-count", id: "nav-player-count" }, `· ${S.onlinePlayerCount ?? "-"}`)
         : null);
     const openPage = () => {
       if (page.id === "files") {
@@ -4133,14 +4133,14 @@ async function pageOverview(main) {
   const diskCard = (sample, host) => {
     const total = Number(sample.disk_total || host?.disk_total) || 0;
     const free = Number(sample.disk_free ?? host?.disk_free) || 0;
-    return statCard("Disk free", total > 0 ? fmtBytes(free) : "—",
+    return statCard("Disk free", total > 0 ? fmtBytes(free) : "-",
       total > 0 ? "of " + fmtBytes(total) : "Visit Performance to measure",
       "overview-live-disk-free", "performance-machine-storage-card");
   };
   const hostMemoryCard = (sample, host) => {
     const total = Number(sample.host_mem_total || host?.mem_total) || 0;
     const available = Number(sample.host_mem_avail ?? host?.mem_available) || 0;
-    return statCard("Host memory", total > 0 ? fmtBytes(total - available) : "—",
+    return statCard("Host memory", total > 0 ? fmtBytes(total - available) : "-",
       total > 0 ? "of " + fmtBytes(total) : "", "overview-live-host-memory", "host-memory-card");
   };
   const hostCPU = Number(s.host_cpu_percent);
@@ -4152,7 +4152,7 @@ async function pageOverview(main) {
   const statusCard = serverStatusCard(d.state, inst, d.endpoints || []);
   const uptime = currentUptimeSeconds();
   const uptimeCard = showPerformance
-    ? statCard("Uptime", uptime === null ? "—" : fmtDur(uptime), s.java_pid ? "Java PID " + s.java_pid : s.process_pid ? "Server PID " + s.process_pid : "not running", "uptime-value")
+    ? statCard("Uptime", uptime === null ? "-" : fmtDur(uptime), s.java_pid ? "Java PID " + s.java_pid : s.process_pid ? "Server PID " + s.process_pid : "not running", "uptime-value")
     : null;
   const gameType = serverGameType(inst || {});
   const liveEndpoint = ["running", "stopping", "restarting", "orphaned"].includes(d.state)
@@ -4172,7 +4172,7 @@ async function pageOverview(main) {
   const publicAddressLabel = publicAddress === d.playit_address ? "Playit address" : "Public address";
   const projectDetails = [
     ...(gameType === "hytale" ? [] : [
-      el("dt", {}, "MOTD"), el("dd", {}, d.motd || "—"),
+      el("dt", {}, "MOTD"), el("dd", {}, d.motd || "-"),
     ]),
     ...(publicAddress ? [
       el("dt", {}, publicAddressLabel), el("dd", {}, copyAddressButton(publicAddress, publicAddressLabel)),
@@ -4182,14 +4182,14 @@ async function pageOverview(main) {
         class: "copy-value mono", type: "button", title: "Copy LAN IP",
         "aria-label": `Copy LAN IP ${overviewLanIP}`,
         onclick: () => copyText(overviewLanIP, "LAN IP copied"),
-      }, el("span", {}, overviewLanIP), solarIcon("copy-linear")) : "—",
+      }, el("span", {}, overviewLanIP), solarIcon("copy-linear")) : "-",
       loopback ? el("span", { class: "muted overview-loopback-note" }, " Local only") : null)] : []),
     el("dt", {}, "Port"), el("dd", {},
       overviewPort && inst?.id && can("server.configuration.manage") ? el("button", {
         class: "copy-value mono", type: "button", title: "Edit port in Configuration",
         "aria-label": "Edit port " + overviewPort,
         onclick: () => navigate("configuration", { serverId: inst.id, fromOverview: true, configurationTarget: "port" }),
-      }, el("span", {}, overviewPort), solarIcon("pen-new-square-linear")) : overviewPort || "—"),
+      }, el("span", {}, overviewPort), solarIcon("pen-new-square-linear")) : overviewPort || "-"),
     ...(gameType.startsWith("minecraft-java-") ? [
       el("dt", {}, "Modloader"), el("dd", {}, inst?.modloader || "unknown"),
       ...(can("server.configuration.manage") ? [el("dt", {}, "Startup script"), el("dd", { class: "mono" }, inst?.startup_script || "not selected")] : []),
@@ -4202,7 +4202,7 @@ async function pageOverview(main) {
   if (showSchedules) projectDetails.push(
     el("dt", {}, "Next schedule"), el("dd", {}, d.next_schedule_at ? fmtTime(d.next_schedule_at) : "none"));
 
-  const cpuCard = showPerformance ? statCard("CPU", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—",
+  const cpuCard = showPerformance ? statCard("CPU", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "-",
     "whole-machine average", "overview-live-cpu", "performance-host-cpu-card") : null;
   const temperatureCard = showPerformance ? statCard("CPU temperature", formatCPUTemperature(s.cpu_temp_celsius),
     "Avg of CPU sensors", "overview-live-cpu-temp", "performance-chart-cpu-temp") : null;
@@ -4358,7 +4358,7 @@ async function refreshDiagnostics() {
     const copyReport = async () => {
       const report = findings.map((e) => {
         const detail = e.detail || {}, d = detail.diagnostic || {};
-        return [fmtTime(e.occurred_at) + " — " + e.message, d.explanation,
+        return [fmtTime(e.occurred_at) + ": " + e.message, d.explanation,
           ...(d.suggestions || []).map((s, i) => (i + 1) + ". " + s),
           detail.jvm_source ? "JVM configuration: " + detail.jvm_source : "",
           detail.evidence ? "Log: " + detail.evidence : ""].filter(Boolean).join("\n");
@@ -5098,7 +5098,7 @@ async function pagePlayers(main) {
       el("section", { class: "flow-section config-group" },
         el("h3", {}, "Bedrock allowlist"),
         el("p", { class: "muted" }, allowlist.enabled
-          ? "Allowlist is on. Changes apply immediately while running, or on next start while stopped. Removing the last player asks first so nobody is locked out by accident."
+          ? "Allowlist is on. Removing the last player asks first."
           : "Allowlist is off; anyone who can reach the server can join. Add players first, then turn it on."),
         el("div", { class: "field-row bedrock-access-row" },
           el("label", { class: "check-row" }, "Require allowlist (restart to apply)", allowToggle)),
@@ -5106,7 +5106,7 @@ async function pagePlayers(main) {
         canManage ? el("div", { class: "field-row bedrock-add-row" }, addName, addButton) : null),
       el("section", { class: "flow-section config-group" },
         el("h3", {}, "Bedrock permissions"),
-        el("p", { class: "muted" }, "Per-player permission levels (permissions.json, keyed by XUID). Set one by gamertag or XUID; demoting the last operator asks first."),
+        el("p", { class: "muted" }, "Set permission by gamertag or XUID. Demoting the last operator asks first."),
         el("div", { class: "server-properties-fields" }, permRows),
         canManage ? el("div", { class: "field-row bedrock-add-row" }, permName, permLevel, permButton) : null));
   };
@@ -5166,7 +5166,7 @@ async function pagePlayers(main) {
   search.addEventListener("input", draw);
   main.innerHTML = "";
   main.append(
-    pageHeader("Players", terraria ? "Online and recent Terraria characters." : "Observed online and recent players with their server access state.", [
+    pageHeader("Players", terraria ? "Online and recent Terraria characters." : "Online and recent players.", [
       el("div", { class: "page-search-filter-controls players-search-controls" }, search, filterControl,
         manageByUsername ? attachScreenCaption(el("button", {
           class: "btn small icon-button player-name-action", type: "button",
@@ -5224,7 +5224,7 @@ function playerUsernameAction(server, afterAction) {
 
   modal("Manage player", [
     el("p", { class: "muted" }, `Manage player access for ${server.display_name}. ` + (bedrock
-      ? "Add the first player here so the allowlist does not lock everyone out. Changes made while the server is stopped take effect on its next start."
+      ? "Add the first player so nobody is locked out."
       : hytale
       ? "For someone who hasn't joined yet, use their UUID when granting OP or while the server is stopped."
       : "Changes made while the server is stopped take effect on its next start.")),
@@ -5304,7 +5304,7 @@ function playerRow(p, server, onUpdated) {
     el("td", {}, el("span", { class: "player-status" + (p.online ? "" : " is-offline") }, p.online ? "Online" : "Offline")),
     el("td", { class: "mobile-hide" }, fmtTime(p.first_seen_at)),
     el("td", { class: "mobile-hide" }, fmtTime(p.last_seen_at)),
-    el("td", { class: "mobile-hide player-observed-playtime" }, hytale && !p.first_seen_at ? "—" : fmtDur(p.observed_playtime_seconds)),
+    el("td", { class: "mobile-hide player-observed-playtime" }, hytale && !p.first_seen_at ? "-" : fmtDur(p.observed_playtime_seconds)),
     el("td", { class: "table-actions" }, can("server.players.manage") ? playerActions(p, server, hytale, onUpdated) : ""));
   requestAnimationFrame(() => updatePlayerNameTicker(usernameTicker));
   document.fonts?.ready.then(() => updatePlayerNameTicker(usernameTicker));
@@ -5354,7 +5354,7 @@ function playerNameMCProfileURL(uuid, username = "") {
 function pageAccount(main) {
   main.innerHTML = "";
   main.append(
-    pageHeader("Account", "Personal security and appearance remain available without a primary workspace page."),
+    pageHeader("Account", null),
     el("div", { class: "card account-no-access-card" },
       solarIcon("shield-keyhole-linear"),
       el("div", {},
@@ -5367,8 +5367,8 @@ function pageAccount(main) {
 }
 
 // Player profile pictures without a fetched face (Terraria characters and
-// image-load failures): a deterministic initials chip, or — when the server
-// reports character appearance data — an original inline-SVG doll tinted by
+// image-load failures): a deterministic initials chip, or, when the server
+// reports character appearance data, an original inline-SVG doll tinted by
 // the character's own colors. No game sprites or other third-party art.
 const PLAYER_CHIP_COLORS = ["#7c4a2d", "#38618c", "#3f7a52", "#7a4a7e", "#8a5a00", "#a03d3d", "#2f6f6a", "#5b5ea6", "#86476b"];
 
@@ -6187,8 +6187,8 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
               else openFile(main, rel);
             },
           }, fileIdentity(entry, fmtTime(entry.mod_time || entry.modified)))),
-      el("td", { class: "file-size-column" }, entry.is_dir ? "—" : fmtBytes(entry.size)),
-      el("td", { class: "mobile-hide" }, entry.created ? fmtTime(entry.created) : "—"),
+      el("td", { class: "file-size-column" }, entry.is_dir ? "-" : fmtBytes(entry.size)),
+      el("td", { class: "mobile-hide" }, entry.created ? fmtTime(entry.created) : "-"),
       el("td", { class: "mobile-hide" }, fmtTime(entry.mod_time || entry.modified)),
       el("td", { class: "table-actions file-actions-cell" },
         fileActions(main, path, entry, directoryRequest.scope.writable)));
@@ -6856,7 +6856,7 @@ function jvmSourceNote(jvm) {
     el("p", { class: "muted" },
       `Controlled by ${where}`,
       configurationValue(jvm.source_kind) ? ` (${jvm.source_kind.replace(/_/g, " ")})` : "",
-      jvm.editable ? "" : " — not safely editable here"),
+      jvm.editable ? "" : " (not safely editable here)"),
     configurationValue(jvm.note) ? el("p", { class: "notice" }, jvm.note) : null,
     can("server.files.manage") ? openBtn : null);
 }
@@ -7307,7 +7307,7 @@ function hytaleModsPanel(server, directory, onChanged) {
     el("div", { class: "hytale-mod-row hytale-mods-heading" },
       el("h2", {}, "Mods"), el("span", { class: "muted mono" }, directory), upload, input),
     el("p", { class: "muted" },
-      "Early plugins in ", el("code", {}, "earlyplugins/"), " load before the server and are accepted automatically when present — only install ones you trust."),
+      "Early plugins in ", el("code", {}, "earlyplugins/"), " load before the server and are accepted automatically. Only install ones you trust."),
     list, status);
   async function refresh(action) {
     if (busy) return;
@@ -7561,7 +7561,7 @@ async function pageConfiguration(main) {
     gamemode: [["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"], ...(!bedrock ? [["spectator", "Spectator"]] : [])],
     "default-player-permission-level": [["visitor", "Visitor"], ["member", "Member"], ["operator", "Operator"]],
     "white-list": [["true", "True"], ["false", "False"]],
-    transport: [["", "Unknown (not set — preserved as-is)"], ["nethernet", "nethernet"], ["raknet", "raknet"]],
+    transport: [["", "Unknown (not set, preserved)"], ["nethernet", "nethernet"], ["raknet", "raknet"]],
     pvp: [["true", "True"], ["false", "False"]],
     "online-mode": [["true", "True"], ["false", "False"]],
     ...terra?.options,
@@ -7603,13 +7603,13 @@ async function pageConfiguration(main) {
     }
     if (bedrock && bedrockEndpointKeys.includes(k)) {
       if (k === "server-udp-ports") v.placeholder = "Unknown (not set)";
-      if (k === "server-public-ip") v.placeholder = "Unknown (not set — advertised address behind NAT)";
+      if (k === "server-public-ip") v.placeholder = "Unknown (advertised address behind NAT)";
       if (S.me?.role !== "owner") { v.disabled = true; v.title = "Owner only"; }
     }
     // Creation settings lock once the world exists (Terraria pattern).
     if (!terraria && worldExists && lockedKeys.has(k)) {
       v.disabled = true;
-      v.title = "Locked — fixed when the world was created. Create a new world to change this.";
+      v.title = "Locked. Create a new world to change this.";
     }
     // Capability-gated fields: unsupported hidden, unknown preserved.
     const capability = fieldByKey[k]?.capability;
@@ -7634,7 +7634,7 @@ async function pageConfiguration(main) {
         el("datalist", { id: "terraria-world-files" }, configurationPaths(d.world_files).map((path) => el("option", { value: path }))));
     }
     const lockedNote = !terraria && worldExists && lockedKeys.has(k)
-      ? el("span", { class: "hint" }, "Locked — fixed when the world was created.") : null;
+      ? el("span", { class: "hint" }, "Locked.") : null;
     return el("div", { class: "field-row" }, el("label", {}, terra?.labels[k] || fieldByKey[k]?.label || k, v), lockedNote);
   }).filter(Boolean);
   for (const k of Object.keys(propInputs)) if (!propInputs[k]) delete propInputs[k];
@@ -7666,7 +7666,7 @@ async function pageConfiguration(main) {
     }
   }
   if (!terraria && worldExists && lockedKeys.size) {
-    capabilityNotes.push("Creation settings (seed, level type, generator, hardcore, world name) are locked because the world already exists. Create a new world to change them.");
+    capabilityNotes.push("Creation settings are locked. Create a new world to change them.");
   }
   const whitelistCap = capabilities.whitelist;
   if (whitelistCap?.state === "unknown" && (propInputs["white-list"] || propInputs["allow-list"]) && whitelistCap.note) {
@@ -7682,7 +7682,7 @@ async function pageConfiguration(main) {
     // managed Playit tunnels are unsupported for Bedrock.
     for (const note of d.bedrock_network?.notes || []) capabilityNotes.push(note);
     if (d.bedrock_network?.playit_note) capabilityNotes.push(d.bedrock_network.playit_note);
-    capabilityNotes.push("level-name and level-seed are creation settings: changing level-name points the server at a different world folder, and level-seed only affects newly generated worlds. Back up before changing them.");
+    capabilityNotes.push("Changing level-name points at a different world folder. Back up first.");
   }
   // Secret values arrive masked. The owner can reveal them (audited);
   // other roles only see that a secret is configured.
@@ -7733,7 +7733,7 @@ async function pageConfiguration(main) {
     el("option", { value: "hard" }, "Hard cap (cores)"));
   cpuMode.value = limSettings.cpu_mode || "unrestricted";
   const cpuPriority = el("select", {}, ...[1,2,3,4,5,6,7,8,9].map((n) =>
-    el("option", { value: String(n) }, n === 1 ? "1 — lowest" : n === 5 ? "5 — normal" : n === 9 ? "9 — highest" : String(n))));
+    el("option", { value: String(n) }, n === 1 ? "1 (lowest)" : n === 5 ? "5 (normal)" : n === 9 ? "9 (highest)" : String(n))));
   cpuPriority.value = String(limSettings.cpu_priority || 5);
   const cpuHardCores = el("input", { type: "number", min: "0.1", max: String(lim.host_cores || 1024), step: "0.25", value: String(limSettings.cpu_hard_cores || 2), inputmode: "decimal" });
   const ramMode = el("select", {},
@@ -7757,13 +7757,13 @@ async function pageConfiguration(main) {
   const cpuPriorityRow = limRow("CPU priority (1–9)", cpuPriority, "Relative weight under contention; bursts when capacity is idle.");
   const cpuHardRow = limRow("Hard CPU cap (cores)", cpuHardCores, lim.host_cores ? `This host has ${lim.host_cores} cores.` : "");
   const ramMBRow = limRow("RAM limit (MiB)", ramMB,
-    `Visible safety ceiling: ${lim.safety_ceiling_mb ? lim.safety_ceiling_mb + " MiB (" + lim.safety_ceiling_percent + "% of host RAM)" : "unknown host RAM"} — above it needs explicit confirmation, never a hidden clamp.` +
+    `Safety ceiling: ${lim.safety_ceiling_mb ? lim.safety_ceiling_mb + " MiB (" + lim.safety_ceiling_percent + "% of host RAM)" : "unknown"}. Above it needs confirmation.` +
     (lim.xmx_mb ? ` Must exceed -Xmx ${lim.xmx_mb} MiB + ${lim.heap_overhead_mb} MiB non-heap overhead.` : ""));
   const swapMBRow = limRow("Swap cap (MiB)", swapMB, "");
   const idleMinutesRow = limRow("Stop after empty for (minutes)", idleMinutes,
     lim.idle_supported
-      ? "Opt-in. Only a known-empty span stops the server: unknown player count never counts as zero, and a join cancels the countdown. Wake-on-join is not available — start the server manually."
-      : "Idle auto-stop is unsupported for this server type (player detection exists for Minecraft Java and Bedrock); the setting is ignored.");
+      ? "Opt-in. Unknown player count never stops the server, and a join cancels the countdown. No wake-on-join."
+      : "Idle auto-stop is unsupported here and is ignored.");
   const limStatus = lim.status;
   const limStatusText = limStatus
     ? `Effective: ${limStatus.state}${limStatus.platform ? " (" + limStatus.platform + ")" : ""}` +
@@ -7775,11 +7775,11 @@ async function pageConfiguration(main) {
       (limStatus.memory_high_events ? ` · MemoryHigh events ${limStatus.memory_high_events}` : "") +
       (limStatus.memory_oom_kills ? ` · limit OOM kills ${limStatus.memory_oom_kills}` : "") +
       (limStatus.target_exceeded ? " · RAM target exceeded" : "") +
-      (limStatus.note ? ` — ${limStatus.note}` : "")
+      (limStatus.note ? `: ${limStatus.note}` : "")
     : (lim.running ? "Effective state will appear once the supervisor samples the running server." : "Limits apply on next start; changing them while running applies live where the platform allows.");
   const idleState = lim.idle || {};
   const idleStateText = idleState.enabled
-    ? `Idle auto-stop: ${idleState.state}${idleState.players >= 0 ? ` (${idleState.players} players)` : ""}${idleState.stops_at ? ` — stops at ${new Date(idleState.stops_at).toLocaleTimeString()}` : ""}.`
+    ? `Idle auto-stop: ${idleState.state}${idleState.players >= 0 ? ` (${idleState.players} players)` : ""}${idleState.stops_at ? `, stops at ${new Date(idleState.stops_at).toLocaleTimeString()}` : ""}.`
     : "Idle auto-stop is off (default).";
   const limitsCard = el("div", { class: "card server-properties-card configuration-limits-card" },
     el("section", { class: "flow-section config-group" },
@@ -8000,7 +8000,7 @@ async function pageConfiguration(main) {
                 ["Apply anyway", "primary", (close) => { close(); resolve(true); }],
               ]);
             });
-            if (!confirmed) throw new Error("Resource limits not saved — confirmation cancelled.");
+            if (!confirmed) throw new Error("Resource limits not saved. Confirmation cancelled.");
             const result = await postLimits({ [flag]: true });
             if (result?.note) toast(result.note, "ok");
           } else throw error;
@@ -8142,10 +8142,10 @@ async function pageConfiguration(main) {
       },
         el(advanced ? "summary" : "h3", {}, title),
         (title === "New worlds only" || title === "Special seeds") && d.terraria_world_exists
-          ? el("p", { class: "muted config-locked-note" }, "Locked — fixed when the world was created. Create a new world to change these.")
+          ? el("p", { class: "muted config-locked-note" }, "Locked. Create a new world to change these.")
           : null,
         title === "Game settings"
-          ? el("p", { class: "muted" }, "Crossplay: Xbox and PlayStation players can join this PC server (online subscription required); Switch cannot join privately hosted dedicated servers.")
+          ? el("p", { class: "muted" }, "Xbox and PlayStation can join (subscription required). Switch cannot.")
           : null,
         title === "Advanced settings"
           ? el("p", { class: "muted" },
@@ -8217,7 +8217,7 @@ async function pageConfiguration(main) {
     return el("div", { class: "card server-properties-card" },
       el("section", { class: "flow-section config-group" },
         el("h3", {}, "Game rules"),
-        el("p", { class: "muted" }, "Desired values are stored in Bonghos and never overwrite the world. Apply sends them to the running server; the world value is read from the world itself (unknown until it has saved one)."),
+        el("p", { class: "muted" }, "Desired values never overwrite the world. Apply sends them to the running server."),
         el("div", { class: "server-properties-fields" }, rows),
         apply));
   })() : null;
@@ -8256,7 +8256,7 @@ async function pageConfiguration(main) {
           return el("div", { class: "field-row bedrock-access-row bedrock-pack-row" },
             el("span", {}, el("strong", {}, pack.name),
               el("span", { class: "hint" }, " " + notes),
-              pack.description ? el("span", { class: "hint" }, " — " + pack.description) : null,
+              pack.description ? el("span", { class: "hint" }, ": " + pack.description) : null,
               pack.error ? el("span", { class: "hint error" }, " " + pack.error) : null,
               pack.warning ? el("span", { class: "hint error" }, " " + pack.warning) : null,
               pack.missing_dependencies?.length
@@ -8269,16 +8269,14 @@ async function pageConfiguration(main) {
         return el("section", { class: "flow-section config-group" },
           el("h3", {}, title),
           rows.length ? el("div", { class: "server-properties-fields" }, rows)
-            : el("p", { class: "muted" }, `No custom ${kind} packs found. Unpack a pack folder (with manifest.json) into ${kind}_packs/ or development_${kind}_packs/ in Files, then activate it here — copying alone does nothing.`));
+            : el("p", { class: "muted" }, `No custom ${kind} packs. Add a pack folder in Files, then activate it here.`));
       };
       card.replaceChildren(
         section("behavior", "Behavior packs"),
         section("resource", "Resource packs"),
         el("section", { class: "flow-section config-group" },
           el("p", { class: "muted" },
-            `Activation edits worlds/${packsState.level_name || "Bedrock level"}/world_behavior_packs.json and world_resource_packs.json and takes effect on restart. ` +
-            `${packsState.system_count || 0} pack(s) shipped with Bedrock Dedicated Server (vanilla/chemistry/experimental layers) are managed by the server and not listed. ` +
-            "Resource packs are downloaded by joining clients; set texturepack-required above to force them."),
+            "Activation takes effect on restart. Resource packs download to joining clients."),
           (packsState.warnings || []).map((warning) => el("p", { class: "notice", role: "status" }, warning))));
     };
     draw();
@@ -8311,13 +8309,13 @@ async function pageConfiguration(main) {
           current === preset.id ? "Current" : "Apply");
         return el("div", { class: "field-row bedrock-access-row" },
           el("span", {}, el("strong", {}, preset.label),
-            el("span", { class: "hint" }, " — " + preset.description),
+            el("span", { class: "hint" }, ": " + preset.description),
             el("span", { class: "hint mono" }, " " + summary)),
           apply);
       });
       card.replaceChildren(el("section", { class: "flow-section config-group" },
         el("h3", {}, "Scale preset"),
-        el("p", { class: "muted" }, "View distance is the biggest Bedrock performance lever (the shipped default 32 loads thousands of chunks per player). A preset sets view/tick distance, max players and compression together; max-threads is left alone because its automatic setting is version-dependent."),
+        el("p", { class: "muted" }, "View distance drives performance most. Presets set view/tick distance, max players and compression."),
         el("div", { class: "server-properties-fields" }, rows)));
     };
     draw();
@@ -8373,13 +8371,13 @@ async function pageConfiguration(main) {
   const javaRequirement = d.java_requirement;
   const autoLabel = hytale ? "Automatic (Java 25 or newer)"
     : javaRequirement?.state === "supported" ? `Automatic (Java ${javaRequirement.major} for Minecraft ${javaRequirement.minecraft_version})`
-    : javaRequirement?.state === "unknown" ? "Automatic (version unknown — select Java manually)"
+    : javaRequirement?.state === "unknown" ? "Automatic (version unknown, select Java manually)"
     : "Automatic";
   const javaOptions = [el("option", { value: "auto" }, autoLabel),
     ...(java || []).filter((install) => configurationValue(install?.path) && (!hytale || Number(install.version) >= 25))
       .map((install) => {
         const version = configurationValue(install.version);
-        return el("option", { value: install.path }, version ? `${version} — ${install.path}` : install.path);
+        return el("option", { value: install.path }, version ? `${version}: ${install.path}` : install.path);
       })];
   if (!javaOptions.some((option) => option.value === javaSelection)) javaOptions.push(javaSel.options[0]);
   scriptSel.replaceChildren(...scriptOptions);
@@ -8596,7 +8594,7 @@ async function pageBackups(main) {
           label: "Create", icon: "archive-linear",
           message: java && serverIsOnline(server) ? "Online backups briefly pause world saving."
             : game === "minecraft-bedrock-vanilla" && serverIsOnline(server) && type !== "configuration"
-              ? "Bedrock hot backup: Bonghos runs save hold, copies exactly the files save query lists (truncated to the listed lengths), then always resumes saving — players stay connected. If anything fails, saving is resumed and no partial backup is kept."
+              ? "Hot backup: players stay connected, and saving always resumes, even on failure."
             : game === "hytale" && serverIsOnline(server) && type !== "configuration" ? "Hytale will save all worlds and take a snapshot while players stay connected." : "",
           run: () => createBackup(server, type, label),
         });
@@ -8858,25 +8856,25 @@ function restoreBackup(b, server) {
     b.backup_type === "configuration_only" ? "configuration_only" : "full_server";
 
   const scopes = [
-    ["full_server", "Full server — everything in the archive"],
-    ["world_only", serverGameType(server) === "terraria-vanilla" ? "World only — world files and rollbacks" : "World only — worlds and player saves"],
-    ["configuration_only", "Configuration only — server settings and related files"],
+    ["full_server", "Full server: everything in the archive"],
+    ["world_only", serverGameType(server) === "terraria-vanilla" ? "World only: world files and rollbacks" : "World only: worlds and player saves"],
+    ["configuration_only", "Configuration only: server settings and related files"],
   ];
   const scopeSel = el("select", { class: "input" },
     ...scopes.filter(([scope]) => defaultScope === "full_server" || scope === defaultScope)
       .map(([value, label]) => el("option", { value, selected: value === defaultScope ? "" : null }, label)));
   const modeSel = el("select", { class: "input" },
     el("option", { value: "replacement", selected: "" },
-      "Replacement — swap the whole scope; files not in the backup are removed"),
+      "Replacement: swap the whole scope; files not in the backup are removed"),
     el("option", { value: "merge" },
-      "Merge — overlay the backup; files not in the backup remain"));
+      "Merge: overlay the backup; files not in the backup remain"));
 
   modal("Restore backup", [
     el("p", {}, `Restore ${b.backup_id} for ${server.display_name} (${backupTypeLabel(b.backup_type)}) created ${fmtTime(b.created_at)}.`),
     el("label", { class: "field" }, el("span", {}, "Restore scope"), scopeSel),
     el("label", { class: "field" }, el("span", {}, "Restore mode"), modeSel),
     el("p", { class: "muted modal-control-note" },
-      "The server must be stopped. Bonghos creates a verified, protected backup of the current server first. Replacement is the rollback-safe default; merge keeps files the backup does not contain.",
+      "Server must be stopped. A protected backup is taken first. Replacement is the safe default; merge keeps extra files.",
       serverGameType(server).startsWith("minecraft-java-")
         ? " A world-only restore updates level-name if needed so the server loads the restored world." : ""),
   ], [
@@ -8890,7 +8888,7 @@ function restoreBackup(b, server) {
         let msg = "Restore complete (" + (r.scope || scopeSel.value).replace(/_/g, " ") +
           ", " + (r.mode || modeSel.value) + ")";
         if (r.level_name_updated) {
-          msg += ` — level-name now points at “${r.world_name}” (was “${r.previous_level}”)`;
+          msg += `: level-name now points at “${r.world_name}” (was “${r.previous_level}”)`;
         }
         toast(msg, "ok");
         renderPage();
@@ -8931,7 +8929,7 @@ async function pageSchedules(main) {
     el("td", {}, s.action.replace(/_/g, " ")),
     el("td", { class: "mono" }, s.schedule_type + ": " + s.schedule_expression + " (" + (s.timezone || "UTC") + ")"),
     el("td", {}, fmtTime(s.next_run_at)),
-    el("td", { class: "schedule-last-result" }, s.last_result || "—"),
+    el("td", { class: "schedule-last-result" }, s.last_result || "-"),
     el("td", { class: "table-actions schedule-actions-cell" },
       can("server.schedules.manage") ? scheduleActions(s, server) : ""));
   let filterMode = "next-run";
@@ -9004,7 +9002,7 @@ async function pageSchedules(main) {
     class: "btn ghost page-back-button", type: "button", "aria-label": "Back to Servers", title: "Back to Servers",
     onclick: () => navigate("servers", { serverTargetId: scope.id }),
   }, solarIcon("arrow-left-linear")) : null;
-  main.append(pageHeader("Schedules", "Automate server tasks and review their next run and last result.", [
+  main.append(pageHeader("Schedules", "Automate server tasks.", [
     el("div", { class: "page-search-filter-controls" }, search, filter),
   ], back, "mobile-header-action-row"), ...typeStrip, groups);
   draw();
@@ -9266,7 +9264,7 @@ async function pagePerformance(main) {
 
   main.innerHTML = "";
   main.append(
-    pageHeader("Performance", "Host telemetry and resource usage for running servers. History covers the last hour.", [
+    pageHeader("Performance", "Host and server resource usage, last hour.", [
       el("div", { class: "performance-interval-control" },
         el("label", { for: "performance-interval" }, "Update interval"),
         el("span", { class: "performance-interval-row" },
@@ -9419,7 +9417,7 @@ function latestPerformanceSample() {
 function performanceReadout(label, id, note) {
   return el("div", { class: "performance-readout", id: `${id}-card` },
     el("div", { class: "metric-label" }, label),
-    el("div", { class: "performance-readout-value mono", id }, "—"),
+    el("div", { class: "performance-readout-value mono", id }, "-"),
     el("div", { class: "metric-note", id: `${id}-note` }, note));
 }
 
@@ -9433,7 +9431,7 @@ function performanceMeter(label, id) {
   return el("div", { class: "performance-meter", id: `${id}-card` },
     el("div", { class: "performance-meter-head" },
       el("span", { class: "metric-label" }, label),
-      el("strong", { class: "mono", id: `${id}-percent` }, "—")),
+      el("strong", { class: "mono", id: `${id}-percent` }, "-")),
     el("div", { class: "performance-meter-track", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", id: `${id}-meter` },
       el("span", { class: "performance-meter-fill", id: `${id}-fill` })),
     el("div", { class: "performance-meter-detail", id: `${id}-detail` }, "Waiting for a sample"));
@@ -9490,11 +9488,11 @@ function updatePerformanceMeter(id, used, total, detail) {
     fill.style.width = `${percent}%`;
     fill.dataset.pressure = percent >= 90 ? "danger" : percent >= 80 ? "warning" : "normal";
   }
-  setNodeText(id + "-percent", valid ? percent.toFixed(1) + "%" : "—");
+  setNodeText(id + "-percent", valid ? percent.toFixed(1) + "%" : "-");
   setNodeText(id + "-detail", valid ? detail : "Not available");
 }
 
-function formatCPUTemperature(value, fallback = "—") {
+function formatCPUTemperature(value, fallback = "-") {
   const temperature = value == null ? NaN : Number(value);
   return Number.isFinite(temperature) ? temperature.toFixed(1) + " °C" : fallback;
 }
@@ -9521,11 +9519,11 @@ function updateLiveStats(sample) {
     const hostAvail = Number(sample.host_mem_avail);
     const diskTotal = Number(sample.disk_total);
     const diskFree = Number(sample.disk_free);
-    setNodeText("overview-live-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—");
-    setNodeText("overview-live-rss", Number.isFinite(rss) ? fmtBytes(rss) : "—");
+    setNodeText("overview-live-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "-");
+    setNodeText("overview-live-rss", Number.isFinite(rss) ? fmtBytes(rss) : "-");
     setNodeText("overview-live-process-detail", overviewProcessDetail(sample));
-    setNodeText("overview-live-host-memory", hostTotal > 0 && Number.isFinite(hostAvail) ? fmtBytes(hostTotal - hostAvail) : "—");
-    setNodeText("overview-live-disk-free", diskTotal > 0 && Number.isFinite(diskFree) ? fmtBytes(diskFree) : "—");
+    setNodeText("overview-live-host-memory", hostTotal > 0 && Number.isFinite(hostAvail) ? fmtBytes(hostTotal - hostAvail) : "-");
+    setNodeText("overview-live-disk-free", diskTotal > 0 && Number.isFinite(diskFree) ? fmtBytes(diskFree) : "-");
     setNodeText("overview-live-cpu-temp", formatCPUTemperature(sample.cpu_temp_celsius));
     updateOverviewTrendCharts();
   }
@@ -9540,9 +9538,9 @@ function updatePerformanceView(sample = latestPerformanceSample()) {
   const hostAvail = Number(sample.host_mem_avail);
   const hostUsed = hostTotal - hostAvail;
 
-  setNodeText("performance-host-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "—");
+  setNodeText("performance-host-cpu", Number.isFinite(hostCPU) ? hostCPU.toFixed(1) + "%" : "-");
   setNodeText("performance-cpu-temp", formatCPUTemperature(sample.cpu_temp_celsius, "Unavailable"));
-  setNodeText("performance-load", Number.isFinite(sample.load1) ? sample.load1.toFixed(2) : "—");
+  setNodeText("performance-load", Number.isFinite(sample.load1) ? sample.load1.toFixed(2) : "-");
   updatePerformanceMeter("host-memory", hostUsed, hostTotal,
     hostTotal > 0 ? `${fmtBytes(hostUsed)} / ${fmtBytes(hostTotal)} · ${fmtBytes(hostAvail)} available` : "Unavailable");
 
@@ -9593,7 +9591,7 @@ function applyHostPerformance(snapshot) {
     memory.setAttribute("aria-valuetext", label);
     row.querySelector(".performance-server-memory-label").textContent = label;
     row.querySelector(".performance-server-cpu").textContent = Number.isFinite(server.cpu_percent)
-      ? `CPU ${server.cpu_percent.toFixed(1)}%` : "CPU —";
+      ? `CPU ${server.cpu_percent.toFixed(1)}%` : "CPU -";
   });
 }
 
@@ -9637,7 +9635,7 @@ function renderCPUCoreGrid(sample) {
         el("span", { class: "mono" }, usage.toFixed(1) + "%")),
       el("div", { class: "performance-core-track", role: "meter", "aria-label": `CPU C${core.index} usage`, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": usage.toFixed(1) },
         el("span", { class: "performance-core-fill", style: `width:${usage}%`, "data-pressure": pressure })),
-      el("div", { class: "performance-core-temp mono" }, Number.isFinite(temperature) ? temperature.toFixed(1) + " °C" : "temp —"));
+      el("div", { class: "performance-core-temp mono" }, Number.isFinite(temperature) ? temperature.toFixed(1) + " °C" : "temp -"));
   }));
 }
 
@@ -9842,7 +9840,7 @@ function renderInternetSpeedResult(result = S.perfSpeedTest) {
 
 function formatMbps(value) {
   const speed = Number(value);
-  if (!Number.isFinite(speed) || speed < 0) return "—";
+  if (!Number.isFinite(speed) || speed < 0) return "-";
   const digits = speed >= 100 ? 0 : speed >= 10 ? 1 : 2;
   return `${speed.toFixed(digits)} Mbps`;
 }
@@ -9929,7 +9927,7 @@ function renderInternetVisual(snapshot = S.perfInternet) {
     : connectionSuccessful === 0 && failureCount > 0 && status !== "offline"
       ? `Retrying · ${failureCount}/3 failed checks`
       : `${connectionSuccessful}/${connectionTotal} TCP targets reachable`);
-  setNodeText("performance-internet-latency", connectionSuccessful ? `${Number(snapshot.connection_latency_ms || 0).toFixed(1)} ms` : "—");
+  setNodeText("performance-internet-latency", connectionSuccessful ? `${Number(snapshot.connection_latency_ms || 0).toFixed(1)} ms` : "-");
   setNodeText("performance-internet-latency-note", "TCP connection time from the Bonghos host");
 
   const diagnosticsReady = Boolean(snapshot.diagnostics_collected_at);
@@ -9950,7 +9948,7 @@ function renderInternetVisual(snapshot = S.perfInternet) {
 
   const reliabilitySuccessful = Number(snapshot.reliability_successful || 0);
   const reliabilityTotal = Number(snapshot.reliability_total || 0);
-  setNodeText("performance-internet-reliability", reliabilityTotal ? `${reliabilitySuccessful}/${reliabilityTotal}` : "—");
+  setNodeText("performance-internet-reliability", reliabilityTotal ? `${reliabilitySuccessful}/${reliabilityTotal}` : "-");
   setNodeText("performance-internet-reliability-note", reliabilityTotal
     ? `${Math.round(reliabilitySuccessful / reliabilityTotal * 100)}% reachable`
     : "Waiting for checks");
@@ -10590,7 +10588,7 @@ function overflowActionsMenu(label, items, className = "", triggerChildren = nul
   const trigger = el("button", {
     // Icon-only triggers are NOT .small: .btn.small.icon-button is 32px
     // tall while every neighbour they sit beside is 38px, and the card
-    // row's flex-basis stretched the width to 38px — a 38x32 rectangle.
+    // row's flex-basis stretched the width to 38px, a 38x32 rectangle.
     class: labelled ? "btn ghost small action-menu-trigger labelled-menu-trigger" : "btn ghost icon-button action-menu-trigger",
     type: "button",
     title: label,
@@ -10945,8 +10943,8 @@ function updateProject(server) {
         : "Use the dedicated server archive for the new release of this pack.";
     } else {
       sourceHint.textContent = folder ? "Bonghos copies server.jar from this folder and verifies it with Mojang."
-        : bedrock ? "Use an official Bedrock Dedicated Server ZIP or folder. Worlds, allowlist, permissions, keys, config and packs stay in place."
-        : paper ? "Bonghos pins the newest stable Paper build for the selected version and verifies its SHA-256. Only server.jar is replaced; plugins, Paper config and world folders stay in place."
+        : bedrock ? "Use an official Bedrock ZIP or folder. Worlds and settings stay."
+        : paper ? "Only server.jar is replaced. Plugins, config and worlds stay."
         : method.value === "official" ? "" : "Use an official Vanilla JAR or an archive containing server.jar. Bonghos verifies the release with Mojang.";
     }
     sourceHint.hidden = !sourceHint.textContent;
@@ -10994,18 +10992,18 @@ function updateProject(server) {
     const rollback = rollbackButton();
     const installed = [options?.installed_version, terraria ? server.game_version : server.minecraft_version]
       .map((value) => String(value ?? "").trim())
-      .find((value) => value && !/^(unknown|null|undefined|—)$/i.test(value));
+      .find((value) => value && !/^(unknown|null|undefined|-|—)$/i.test(value));
     if (review) {
       const target = review.target;
       const stopLabel = can("server.start") ? el("label", { class: "check-row" }, startAfter, " Start after update") : null;
       content.replaceChildren(el("div", { class: "field-row" },
-        el("p", {}, modded ? review.archive : `${gameName} ${installed || "—"} → ${terraria ? target.game_version : target.minecraft_version}`),
+        el("p", {}, modded ? review.archive : `${gameName} ${installed || "-"} → ${terraria ? target.game_version : target.minecraft_version}`),
         ...(review.java_major ? [el("p", { class: "muted" }, `Java ${review.java_major} will be used.`)] : []),
         ...(modded ? [
           el("p", { class: "muted" }, [target.minecraft_version, [target.modloader, target.modloader_version].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || "Version details are unavailable for this pack."),
-          el("p", { class: "muted" }, "The update replaces the installed mods, scripts, and pack files. Bonghos carries forward the configured world, server settings, access lists, icon, and user JVM arguments."),
+          el("p", { class: "muted" }, "Mods and pack files are replaced. World, settings, access lists and JVM arguments carry forward."),
           el("label", { class: "check-row" }, keepConfig, " Keep the existing config folder"),
-        ] : [el("p", { class: "muted" }, terraria ? "The server files will be updated. Worlds, settings and bans stay in place." : paper ? "Bonghos replaces only server.jar and keeps plugins, Paper config, settings and all world folders (including Nether/End siblings)." : "Bonghos replaces the server JAR and keeps your world and settings.")]),
+        ] : [el("p", { class: "muted" }, terraria ? "The server files will be updated. Worlds, settings and bans stay in place." : paper ? "Only server.jar is replaced. Everything else stays." : "Bonghos replaces the server JAR and keeps your world and settings.")]),
         el("p", { class: "muted" }, "Bonghos stops the server if it is running and creates a protected backup before applying the update."),
         ...(stopLabel ? [stopLabel] : [])),
       ...[diffSection("Mods added", review.added_mods), diffSection("Mods removed", review.removed_mods)].filter(Boolean),
@@ -11615,7 +11613,7 @@ async function pageServers(main, createServerIfEmpty = false) {
     if (!can("server.players.view") || stateFor(server) !== "running") return null;
     return el("span", { class: "server-game-version", title: "Players online", "aria-label": count
       ? `${count.online} of ${count.max ?? "unknown"} players online` : "Player count unavailable" },
-      solarIcon("users-group-rounded-linear"), count ? `${count.online}/${count.max ?? "—"}` : "—/—");
+      solarIcon("users-group-rounded-linear"), count ? `${count.online}/${count.max ?? "-"}` : "-/-");
   };
   let portConflicts = new Map();
   const statusPill = (server, layout) => {
@@ -11926,7 +11924,7 @@ async function pageServers(main, createServerIfEmpty = false) {
     if (op.stage === "update_review") activeOperations.delete(op.id);
   }
   main.append(
-    pageHeader("Servers", "Manage your servers and see which ones are online.", [
+    pageHeader("Servers", null, [
       el("div", { class: "page-search-filter-controls" }, search, filter),
       ...actions,
     ], overviewBackButton(), "mobile-header-action-row"),
@@ -12444,7 +12442,7 @@ function serverSourceFields({ create = false, vanilla = false, onFile }) {
   let file = null;
   function setChosen(selected) {
     file = selected;
-    chosen.textContent = file ? `${file.name} — ${fmtBytes(file.size)}` : "";
+    chosen.textContent = file ? `${file.name} (${fmtBytes(file.size)})` : "";
     onFile(file);
   }
   fileInput.addEventListener("change", () => setChosen(fileInput.files[0]));
@@ -12538,7 +12536,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   const dirMode = el("select", {},
     el("option", { value: "copy" }, "Copy into Bonghos (source untouched)"),
     el("option", { value: "move" }, "Move into Bonghos"),
-    el("option", { value: "link" }, "Link in place (advanced — excluded from Bonghos migration)"));
+    el("option", { value: "link" }, "Link in place (advanced, excluded from migration)"));
   rows.dir.append(el("label", {}, "Mode", dirMode));
   const moddedMotd = el("input", { placeholder: "Use server pack setting", maxlength: "160" });
   const moddedPort = el("input", { type: "number", min: "1", max: "65535", placeholder: "Use server pack setting" });
@@ -12592,7 +12590,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
   const allowListWarning = el("span", { class: "hint hidden", role: "status" },
     "Whitelist off: anyone who can reach this server can join.");
   const bedrockCreationWarning = el("span", { class: "hint hidden", role: "status" },
-    "Bedrock world name (level-name) and seed are creation settings: choose them before the first start. Changing level-name later points the server at a different world folder, and level-seed only affects newly generated worlds.");
+    "World name and seed are creation settings. Choose them before first start.");
   // Phase 2: Paper pinned build note, mod loader adapter choice, and
   // pack guidance (mrpack / CurseForge server pack / Velocity defer).
   const loader = el("select", {},
@@ -12601,9 +12599,9 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     el("option", { value: "neoforge" }, "NeoForge"));
   const loaderVersion = el("input", { maxlength: "64", placeholder: "Latest stable" });
   const paperHint = el("span", { class: "hint hidden", role: "status" },
-    "Paper: Bonghos pins the newest stable build for the selected Minecraft version and verifies its SHA-256. Plugins are jars in plugins/; Paper YAML is edited in Files (no separate YAML editor).");
+    "Paper: pinned stable build, SHA-256 verified. Edit Paper YAML in Files.");
   const packHint = el("span", { class: "hint hidden", role: "status" },
-    "Modded: install a loader here, or import a pack — a Modrinth .mrpack (server files only, hash-verified) or a CurseForge server pack (Additional Files, not the client pack). Pack scripts are never run during import. Velocity proxies are deferred (unsupported for now).");
+    "Modded: install a loader, or import a Modrinth .mrpack or CurseForge server pack. Pack scripts never run during import.");
   const license = el("input", { type: "checkbox" });
   const versionRow = el("label", {}, "Minecraft version", version);
   const terrariaChoice = (items) => el("select", {}, items.map(([value, title]) => el("option", { value }, title)));
@@ -12884,14 +12882,14 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
         } else if (method.value === "url") {
           await api("/imports/url", { method: "POST", json: { url: url.value, display_name: name.value, server_type: game.value, settings } });
           c(); navigate("servers");
-          toast("Download started on the host — you can close this page", "ok");
+          toast("Download started on the host. You can close this page.", "ok");
         } else if (method.value === "local") {
           await api("/imports/local-archive", { method: "POST", json: { path: hytale ? localPath.value.trim() : localPath.value, display_name: name.value, server_type: game.value, settings } });
           c(); navigate("servers");
         } else {
           if (dirMode.value === "link") {
             confirmModal("Link external directory",
-              "Linked directories stay outside the Bonghos home: they are NOT included in exports or the normal Bonghos migration, and Bonghos will operate on files in place. Continue?",
+              "Linked folders are not included in exports or migration. Files are used in place. Continue?",
               "Link it", async () => {
                 await api("/imports/existing-directory", { method: "POST", json: { path: hytale ? dirPath.value.trim() : dirPath.value, display_name: name.value, server_type: game.value, mode: "link", confirm_link: true, settings } });
                 c();
@@ -12926,7 +12924,7 @@ function importWizard() {
   const dirMode = el("select", {},
     el("option", { value: "copy" }, "Copy into Bonghos (source untouched)"),
     el("option", { value: "move" }, "Move into Bonghos"),
-    el("option", { value: "link" }, "Link in place (advanced — excluded from Bonghos migration)"));
+    el("option", { value: "link" }, "Link in place (advanced, excluded from migration)"));
   const fileInput = el("input", { type: "file", accept: ".zip,.mrpack,.tar,.gz,.tgz,.zst", style: "display:none" });
   const chosen = el("div", { class: "hint mono" }, "");
   const dropzone = el("div", { class: "dropzone", tabindex: "0", role: "button",
@@ -12938,7 +12936,7 @@ function importWizard() {
 
   function setChosen(f) {
     if (!f) { chosen.textContent = ""; return; }
-    chosen.textContent = `${f.name} — ${fmtBytes(f.size)}`;
+    chosen.textContent = `${f.name} (${fmtBytes(f.size)})`;
     if (!name.value.trim()) {
       // Offer the archive name as a starting display name.
       name.value = f.name.replace(/\.(zip|tar|tgz|gz|zst)$/i, "").replace(/[._]+/g, " ").trim();
@@ -12996,14 +12994,14 @@ function importWizard() {
         } else if (method.value === "url") {
           await api("/imports/url", { method: "POST", json: { url: url.value, display_name: name.value } });
           c(); navigate("servers");
-          toast("Download started on the host — you can close this page", "ok");
+          toast("Download started on the host. You can close this page.", "ok");
         } else if (method.value === "local") {
           await api("/imports/local-archive", { method: "POST", json: { path: localPath.value, display_name: name.value } });
           c(); navigate("servers");
         } else {
           if (dirMode.value === "link") {
             confirmModal("Link external directory",
-              "Linked directories stay outside Bonghos storage: they are NOT included in exports or the normal Bonghos migration, and Bonghos will operate on files in place. Continue?",
+              "Linked folders are not included in exports or migration. Files are used in place. Continue?",
               "Link it", async () => {
                 await api("/imports/existing-directory", { method: "POST", json: { path: dirPath.value, display_name: name.value, mode: "link", confirm_link: true } });
                 c();
@@ -13086,7 +13084,7 @@ async function pageActivity(main) {
     ["server-management", "Server management only"],
   ], (value) => { filterMode = value; page = 0; void load(); }, filterMode);
   main.append(
-    pageHeader("Activity", "Audit trail of account and server-management actions.", [
+    pageHeader("Activity", "Account and server actions.", [
       el("div", { class: "page-search-filter-controls" }, search, filter),
     ]),
     el("div", { class: "table-wrap activity-table" },
@@ -13264,7 +13262,7 @@ async function manageRolePermissions() {
   modal("Role permissions", [
     el("p", { class: "role-permission-intro" }, "Choose what each role can do in Bonghos. Changes apply to every user with that role."),
     el("div", { class: "role-permission-manager" }, roleTabs, permissionPane),
-    el("p", { class: "hint role-permission-footnote" }, "Drafts stay available while you switch roles. Closing this window discards unsaved drafts. Affected users reconnect only after a saved change."),
+    el("p", { class: "hint role-permission-footnote" }, "Closing discards unsaved drafts."),
   ], [
     ["Close", "ghost", (close) => close()],
     ["Save permissions", "primary", async () => {
@@ -13365,7 +13363,7 @@ async function pageUsers(main) {
     ["role-viewer", "Viewer only"],
   ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
   main.append(
-    pageHeader("Users", "Accounts, roles, invites, sessions, and final-Owner protection.", [
+    pageHeader("Users", "Accounts, roles and invites.", [
       canManageUsers ? el("div", { class: "page-search-filter-controls" }, search, filter) : null,
       can("roles.manage") ? el("button", { class: "btn ghost", onclick: manageRolePermissions }, solarIcon("shield-keyhole-linear"), "Role permissions") : null,
       canManageUsers ? el("button", { class: "btn primary", onclick: () => inviteUser(refreshInvitations) }, "Invite user") : null,
@@ -13967,7 +13965,7 @@ async function pageSecurity(main) {
     () => protectionSection.classList.toggle("hidden") === false);
   main.innerHTML = "";
   main.append(
-    pageHeader("Security", "Manage your sign-in methods and review the protections around your account."),
+    pageHeader("Security", "Sign-in methods and account protection."),
     securitySectionHead("Sign-in credentials", "Sensitive changes require your current password plus TOTP or a recovery code, or a user-verified passkey."),
     accountCredentialsCard(hasLocalPasskey),
     ...passkeyCard(passkeys || [], hasLocalPasskey),
@@ -14647,10 +14645,9 @@ function admissionSettingsSection(config) {
   } }, "Save admission settings");
   const hostNote = config.host_bytes
     ? ` Host RAM: ${(config.host_bytes / 1073741824).toFixed(1)} GiB.` : "";
-  return el("section", { class: "settings-section" },
+  return el("section", { class: "settings-page-section", "aria-labelledby": "settings-admission" },
     settingsSectionHeading("settings-admission", "Memory admission",
-      "Starting a server sums the estimated memory of running + starting servers (Java Xmx re-detected for modded packs, native presets otherwise). " +
-      "Past the warn percent the start is flagged; past the confirm percent it needs explicit confirmation. Concurrent starts cannot both pass unconfirmed." + hostNote),
+      "Warns or asks before a start would overcommit host RAM." + hostNote),
     el("div", { class: "card server-properties-card" },
       el("section", { class: "flow-section config-group" },
         el("div", { class: "server-properties-fields" },
@@ -14680,10 +14677,9 @@ function limitsSettingsSection(config) {
   } }, "Save limits settings");
   const hostNote = config.host_ram_bytes
     ? ` Host RAM: ${(config.host_ram_bytes / 1073741824).toFixed(1)} GiB; current ceiling ${config.safety_ceiling_mb} MiB.` : "";
-  return el("section", { class: "settings-section" },
+  return el("section", { class: "settings-page-section", "aria-labelledby": "settings-limits" },
     settingsSectionHeading("settings-limits", "Resource limits",
-      "Per-server lax CPU/RAM limits live in each server's Configuration. The safety ceiling is shown next to the RAM control; " +
-      "a limit above it needs explicit confirmation — it is never a hidden clamp. The swap default applies to RAM-limited servers that inherit it (-1 = host default/unlimited)." + hostNote),
+      "A RAM limit above the ceiling needs confirmation. It is never clamped silently." + hostNote),
     el("div", { class: "card server-properties-card" },
       el("section", { class: "flow-section config-group" },
         el("div", { class: "server-properties-fields" },
@@ -14875,7 +14871,7 @@ function playitSettingsSection(initialConfig) {
     if (config.claim_pending) {
       content = el("div", { class: "playit-account-state" },
         el("p", { class: "muted" }, DEMO_MODE ? "The demo approves setup automatically." : "Approve this agent on Playit.gg to let Bonghos manage its tunnels." +
-          (config.claim_expires_at ? ` This link expires at ${new Date(config.claim_expires_at).toLocaleTimeString()} — approve it promptly; Bonghos keeps checking even if you leave this page.` : "")),
+          (config.claim_expires_at ? ` This link expires at ${new Date(config.claim_expires_at).toLocaleTimeString()}. Approve it promptly.` : "")),
         el("div", { class: "playit-actions" },
           DEMO_MODE ? null : openPlayitLink(config.claim_url, "primary"),
           button("Cancel setup", "ghost", (control) => run(async () => {
@@ -15346,9 +15342,9 @@ function playitSettingsSection(initialConfig) {
     const hasBedrockServer = (config.servers || []).some((server) =>
       serverGameType(S.servers.find((item) => item.id === server.id) || server) === "minecraft-bedrock-vanilla");
     section.replaceChildren(settingsSectionHeading(
-      "playit-settings-title", "Playit.gg", "Public game-server access without router port forwarding."),
+      "playit-settings-title", "Playit.gg", "Public access without port forwarding."),
     hasBedrockServer ? el("p", { class: "notice", role: "status" },
-      "Bedrock tunnels are unsupported in managed Playit: playit's NetherNet tunnel is experimental and Bedrock Dedicated Server cannot attach to it directly (playit requires a WaterdogPE proxy in front of BDS), so Bedrock servers are not offered as tunnel targets. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.") : null,
+      "Bedrock tunnels are unsupported in managed Playit. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.") : null,
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "settings-row" },
         el("div", {}, el("h3", {}, "Connection"), el("p", { class: "muted" }, playitState(config))),
@@ -15417,7 +15413,7 @@ function turnstileSettingsSection(config) {
   });
   const secretKey = el("input", {
     type: "password", autocomplete: "new-password", spellcheck: "false",
-    placeholder: config.secret_configured ? "Configured — leave blank to keep" : "Turnstile secret key",
+    placeholder: config.secret_configured ? "Configured. Leave blank to keep." : "Turnstile secret key",
   });
   const status = el("p", { class: "hint turnstile-settings-status" },
     config.secret_configured ? "Secret key configured" : "Secret key not configured");
@@ -15454,7 +15450,7 @@ function turnstileSettingsSection(config) {
       enabledValue = !!saved.enabled;
       syncEnabled();
       secretKey.value = "";
-      secretKey.placeholder = saved.secret_configured ? "Configured — leave blank to keep" : "Turnstile secret key";
+      secretKey.placeholder = saved.secret_configured ? "Configured. Leave blank to keep." : "Turnstile secret key";
       status.textContent = saved.secret_configured ? "Secret key configured" : "Secret key not configured";
       const message = saved.enabled !== previousEnabled
         ? `Login protection ${saved.enabled ? "enabled" : "disabled"}`
@@ -15488,7 +15484,7 @@ function turnstileSettingsSection(config) {
   ], [["Done", "primary", (close) => close()]], null, "turnstile-editor-modal");
 
   return el("section", { class: "settings-page-section", "aria-labelledby": "login-protection-title" },
-    settingsSectionHeading("login-protection-title", "Login protection", "Block automated sign-in attempts across the panel."),
+    settingsSectionHeading("login-protection-title", "Login protection", null),
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "settings-row" },
         el("div", {},
@@ -15535,7 +15531,7 @@ function pageAppearance(main) {
   }, label);
   main.innerHTML = "";
   main.append(
-    pageHeader("Appearance", "Choose how Bonghos looks in this browser."),
+    pageHeader("Appearance", null),
     el("div", { class: "card" },
       el("div", { class: "settings-row" },
         el("div", {}, el("h3", {}, "Theme"), el("p", { class: "muted theme-settings-description" }, "System follows your device’s color scheme.")),
@@ -15745,7 +15741,7 @@ function lifecycleSection() {
   }
   const actions = [["restart-web", "Restart Web UI", "refresh-linear"], ["restart", "Restart", "restart-linear"], ["shutdown", "Shutdown", "power-linear"]];
   return el("section", { class: "settings-page-section", "aria-labelledby": "lifecycle-title" },
-    settingsSectionHeading("lifecycle-title", "Panel controls", "Restart the Web UI to keep games online. Restart and Shutdown also stop running games."),
+    settingsSectionHeading("lifecycle-title", "Panel controls", "Web UI restart keeps games online. The others stop them."),
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "lifecycle-actions" }, ...actions.map(([action, label, icon]) =>
         el("button", { class: action === "shutdown" ? "btn danger small" : "btn ghost small",
@@ -15769,7 +15765,7 @@ async function pageSettings(main) {
   if (!main.isConnected || S.page !== "settings") return;
   const bots = Array.isArray(rawBots) ? rawBots : [];
   main.replaceChildren(
-    pageHeader("Settings", "Manage connectivity, integrations, and security for this Bonghos installation."),
+    pageHeader("Settings", null),
     ...(can("playit.manage") && rawPlayit ? [playitSettingsSection(rawPlayit)] : []),
     ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
     ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
@@ -16301,7 +16297,7 @@ function refreshHytaleAuthNotice() {
 
 function showEULADialog(projectId = S.activeId) {
   confirmModal("Accept Minecraft EULA",
-    "By accepting you agree to the Minecraft End User License Agreement (https://aka.ms/MinecraftEULA). Bonghos never accepts it silently on your behalf.",
+    "By accepting, you agree to the Minecraft EULA (aka.ms/MinecraftEULA).",
     "I accept the EULA", async () => {
 
       try {

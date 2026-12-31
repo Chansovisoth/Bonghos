@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- UI polish: section headings keep clear space from the cards below them, descriptions and warning boxes sit inside card padding on every page (PC and mobile), save and apply buttons inset from group edges, and long explanatory copy is shortened or removed where it restated the control. Em dashes are gone from panel, Docs and CLI copy.
+
 ## [0.3.1-rc.7](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.7)
 
 - Minecraft Phase 5 standards: the capability table is now maintained in code and Docs (re-checked per Minecraft release; unknown versions preserve values), Configuration warns on version drift when server files prove a different version than stored (manual jar/BDS swap) and follows the proven version, every provider download Bonghos installs is hash-verified (a download without a hash to check is refused), archive extraction and restore refuse Windows-reserved names (CON/PRN/AUX/NUL/COM1-9/LPT1-9, trailing dot/space, alternate-data-stream colons) on Linux too so server folders stay portable, imported server.properties is created private (0640) and console logs are tightened to 0640. Backup manifest/restore drills (world/config scopes, replacement and merge) were re-run on disposable fixtures.

@@ -228,7 +228,7 @@ func (w *wizard) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 // http links). The server keeps running; the user opens the address
 // manually in any browser they install or already have elsewhere.
 func browserFallbackMessage(subject, url string) string {
-	return "Couldn't detect a browser on your device. " + subject + " is running at " + url + " — open that address in any browser."
+	return "Couldn't detect a browser on your device. " + subject + " is running at " + url + ". Open that address in any browser."
 }
 
 // openBrowser opens url in the default browser. Failure is non-fatal:

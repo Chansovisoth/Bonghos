@@ -65,7 +65,7 @@ func (a *App) handleGameRulesGet(w http.ResponseWriter, r *http.Request) {
 	a.fillServerVersions(inst)
 	writeJSON(w, 200, map[string]any{
 		"gamerules": a.gameRuleStates(inst),
-		"note":      "Desired values are stored in Bonghos and never overwrite the world. Apply sends the gamerule command to the running server; actual values are read from the world (unknown until the world has saved them).",
+		"note":      "Desired values never overwrite the world. Apply sends them to the running server.",
 	})
 }
 

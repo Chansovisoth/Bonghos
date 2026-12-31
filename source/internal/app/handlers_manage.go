@@ -589,7 +589,7 @@ func (a *App) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 			response["paper"] = map[string]any{
 				"build": lock.Build, "channel": lock.Channel, "sha256": lock.SHA256,
 				"minecraft_version": lock.MinecraftVersion,
-				"note":              "Pinned stable Paper build, SHA-256 verified. Plugins are jars in plugins/; Paper YAML (config/paper-global.yml, bukkit.yml, spigot.yml) is edited in Files — there is no separate YAML editor.",
+				"note":              "Pinned Paper build, SHA-256 verified. Edit Paper YAML in Files; plugins are jars in plugins/.",
 			}
 		} else {
 			response["paper"] = map[string]any{

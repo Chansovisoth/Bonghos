@@ -174,7 +174,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Print(`Bonghos — Game Server Management Panel
+	fmt.Print(`Bonghos: Game Server Management Panel
 
 Usage: bonghos [--home DIR | --portable] [command]
   update [--prerelease|--stable] [--check] [--yes] [--source DIR]
@@ -640,7 +640,7 @@ func cmdDoctor(home string, args []string) error {
 			}[c.Status]
 			line := fmt.Sprintf("[%s] %s", mark, c.Name)
 			if c.Detail != "" {
-				line += " — " + c.Detail
+				line += ": " + c.Detail
 			}
 			fmt.Println(line)
 		}

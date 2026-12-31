@@ -183,7 +183,7 @@ func bedrockEditorFields(version string, props map[string]string) []EditorField 
 	locked := func(f EditorField) EditorField { f.LockedAfterWorld = true; return f }
 	owner := func(f EditorField) EditorField { f.OwnerOnly = true; return f }
 	transport := enumField("transport", "", "nethernet", "raknet")
-	transport.Options[0].Label = "Unknown (not set — preserved as-is)"
+	transport.Options[0].Label = "Unknown (not set, preserved)"
 	transport.OwnerOnly = true
 	transport.Capability = MinecraftCapabilities(Bedrock, version, props).Transport
 	fields := []EditorField{

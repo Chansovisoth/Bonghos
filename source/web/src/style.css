@@ -2805,3 +2805,41 @@ textarea{ min-height: 140px}
 .bedrock-add-row select{width:auto;min-width:140px}
 .bedrock-pack-controls{display:inline-flex;gap:var(--space-2);align-items:center;flex-wrap:wrap}
 .bedrock-pack-row .hint.error{color:var(--danger)}
+
+/* Padding and copy polish: descriptions never sit flush to a card or
+   group edge, headings keep clear space above and below, and nested
+   groups inset evenly on all sides. Bottom padding matches sides. */
+main p, main .hint, main .muted{ text-wrap: pretty; line-height: 1.5 }
+h1, h2, .section-title{ text-wrap: balance }
+.settings-page-section + .settings-page-section,
+.settings-section + .settings-page-section,
+.settings-page-section + .settings-section{ margin-top: var(--space-7) }
+.settings-section-head{ margin-bottom: var(--space-4) }
+.settings-section-head h2{ margin-bottom: var(--space-2) }
+.settings-section-head p{ max-width: 72ch }
+main > h2{ margin-top: var(--space-7); margin-bottom: var(--space-3) }
+.page-header + h2{ margin-top: 0 }
+.config-group > p{ padding: var(--space-3) var(--space-4); margin: 0 }
+.config-group > h3 + p{ padding-top: 0 }
+.config-group > .notice, .config-group > .alert{
+  margin: var(--space-3) var(--space-4); padding: var(--space-3) var(--space-4);
+}
+.config-group > h3 + .notice, .config-group > h3 + .alert{ margin-top: 0 }
+.config-group > .btn{ margin: var(--space-3) var(--space-4) }
+.config-group > .server-properties-fields + .btn{ margin-top: var(--space-3) }
+.server-properties-card > .config-group:first-child,
+.card > .flow-section:first-child{ margin-top: 0 }
+.server-properties-card > .notice{ margin-inline: 0 }
+.card > p:last-child, .panel > p:last-child{ margin-bottom: 0 }
+.card > h3 + p{ margin-top: calc(-1 * var(--space-1)) }
+.notice p:last-child, .alert p:last-child{ margin-bottom: 0 }
+.field-row .hint{ display: block; margin-top: var(--space-2) }
+.config-group .field-row .hint{ padding-inline: 0 }
+@media (max-width: 640px){
+  .config-group > p, .config-group > .notice, .config-group > .alert{
+    padding-inline: var(--space-3);
+  }
+  .config-group > .notice, .config-group > .alert{ margin-inline: var(--space-3) }
+  .config-group > .btn{ margin-inline: var(--space-3) }
+  .settings-section-head p{ max-width: none }
+}

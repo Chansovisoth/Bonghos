@@ -265,7 +265,7 @@ func (a *App) ServeReady(ctx context.Context, ready chan<- struct{}) error {
 		close(ready)
 	}
 	a.Logf("bonghos %s serving on http://%s", Version, addr)
-	fmt.Printf("Bonghos %s — Web UI: http://%s\n", Version, addr)
+	fmt.Printf("Bonghos %s: Web UI: http://%s\n", Version, addr)
 
 	select {
 	case <-ctx.Done():
@@ -288,7 +288,7 @@ func (a *App) serveLAN(ctx context.Context, srv *http.Server, addr string) {
 		if err == nil {
 			loggedFailure = false
 			a.Logf("bonghos %s serving on LAN at http://%s", Version, addr)
-			fmt.Printf("Bonghos %s — LAN Web UI: http://%s\n", Version, addr)
+			fmt.Printf("Bonghos %s: LAN Web UI: http://%s\n", Version, addr)
 			a.lanListening.Store(true)
 			err = srv.Serve(listener)
 			a.lanListening.Store(false)
