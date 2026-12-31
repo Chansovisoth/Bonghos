@@ -466,7 +466,7 @@ function resumeAllToasts() {
 function toast(msg, kind = "", iconName = "") {
   const message = typeof msg === "string" ? msg.trim() : msg;
   const variant = ({ ok: "success", success: "success", warn: "warning", warning: "warning", err: "error", error: "error", deny: "error", stopped: "stopped" })[kind] || "notice";
-  const icons = { notice: "info-circle-linear", warning: "danger-triangle-linear", success: "check-circle-linear", error: "close-circle-linear", stopped: "stop-bold" };
+  const icons = { notice: "document-text-linear", warning: "danger-triangle-linear", success: "check-circle-linear", error: "close-circle-linear", stopped: "stop-bold" };
   const countdown = el("span", { class: "toast-countdown", "aria-hidden": "true" }, "6s");
   const close = el("button", { type: "button", class: "toast-close", "aria-label": "Dismiss notification" }, solarIcon("close-linear"));
   const t = el("div", { class: `toast toast-notification toast-${variant}`, role: variant === "error" ? "alert" : "status" },
