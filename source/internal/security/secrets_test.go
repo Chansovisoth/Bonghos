@@ -59,3 +59,74 @@ func TestMaskAndRedact(t *testing.T) {
 		t.Errorf("redaction touched non-secrets: %q", out)
 	}
 }
+
+// Loona pre-stable review: classification gaps and directory bypass.
+func TestSecretClassificationGaps(t *testing.T) {
+	for _, key := range []string{"api-key", "apikey", "api_key", "apiKey",
+		"private-key", "privateKey", "credential", "credentials",
+		"auth", "auth-token", "webhook", "webhook-url", "webhookUrl",
+		"access-key", "secret-key", "client-secret", "passwd",
+		"discord.webhook-url", "plugin.api-key"} {
+		if !IsSecretKey(key) {
+			t.Errorf("%s should be secret", key)
+		}
+	}
+	for _, key := range []string{"author", "public-key", "webhook-enabled",
+		"secret_configured", "auth-enabled", "password-required",
+		"api-url", "token-expiry"} {
+		if IsSecretKey(key) {
+			t.Errorf("%s should not be secret", key)
+		}
+	}
+	// The directory itself is secret, not only its children: a non-owner
+	// must not rename/copy/delete/list the whole tree.
+	for _, path := range []string{"keys", "config", "plugins",
+		"config/paper-global.yml", "plugins/Essentials/config.yml",
+		"Server/config/settings.yml", "velocity.toml", "paper-global.yml",
+		".env", "nested/.env.local", "cert.key"} {
+		if !IsSecretPath(path) {
+			t.Errorf("%s should be secret-bearing", path)
+		}
+	}
+	for _, path := range []string{"world/level.dat", "mods/example.jar",
+		"world/configs/readme.txt", "plugin-data/readme.txt"} {
+		if IsSecretPath(path) {
+			t.Errorf("%s should not be secret-bearing", path)
+		}
+	}
+	if !SecretBearingPaths([]string{"plugins"}) ||
+		!SecretBearingPaths([]string{"defaultconfigs"}) ||
+		!SecretBearingPaths([]string{"mods"}) ||
+		SecretBearingPaths([]string{"world", "whitelist.json"}) {
+		t.Error("secret-bearing scope classification wrong for plugins/defaultconfigs/mods")
+	}
+}
+
+func TestRedactTextFixtures(t *testing.T) {
+	leaks := []string{"hunter2", "tailword", "abc123", "hooktoken",
+		"basiccred", "sessionvalue", "pemline", "keyvalue9"}
+	lines := []string{
+		"password: hunter2 tailword",
+		"rcon.password=hunter2 tailword more",
+		"api-key: keyvalue9 tailword",
+		`"webhook-url": "https://discord.example/api/webhooks/1/hooktoken"`,
+		"posting to https://discord.example/api/webhooks/1/hooktoken now",
+		"clone https://user:basiccred@example.invalid/repo.git",
+		"Authorization: Basic basiccred",
+		"Cookie: session=sessionvalue; other=1",
+		"-----BEGIN PRIVATE KEY-----\npemline\n-----END PRIVATE KEY-----",
+		"private-key=abc123 tailword",
+		"credential: abc123 tailword",
+	}
+	for _, line := range lines {
+		out := RedactText(line)
+		for _, leak := range leaks {
+			if strings.Contains(out, leak) {
+				t.Errorf("redaction leaked %q in %q -> %q", leak, line, out)
+			}
+		}
+	}
+	if out := RedactText("author=someone public-key=abc123"); !strings.Contains(out, "someone") {
+		t.Errorf("redaction touched non-secrets: %q", out)
+	}
+}

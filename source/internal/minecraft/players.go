@@ -330,9 +330,9 @@ func writePropertiesFile(serverDir, filename string, edition Edition, values map
 	// mode, and cap any wider one at 0640.
 	mode := os.FileMode(0o640)
 	if info, err := os.Stat(path); err == nil {
-		if perm := info.Mode().Perm(); perm&^0o027 < mode {
-			mode = perm &^ 0o027
-		}
+		// Bitwise intersection, never a numeric comparison: 0700 is
+		// numerically wider than 0640 yet must not gain group read.
+		mode = info.Mode().Perm() &^ 0o027 & 0o640
 	}
 	if err := tmp.Chmod(mode); err != nil {
 		tmp.Close()

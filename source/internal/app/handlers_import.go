@@ -239,6 +239,9 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 			a.Operations.SetStage(op.ID, "receiving_upload", "Receiving "+filename)
 
 			dst, err := os.OpenFile(archivePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			if err == nil {
+				_ = dst.Chmod(0o600)
+			}
 			if err != nil {
 				a.Operations.Finish(op.ID, "failed", err.Error())
 				writeErr(w, 500, err)
@@ -997,11 +1000,17 @@ func copyFileProgress(ctx context.Context, src, dst string, maxBytes, reserve in
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	mode := os.FileMode(0o600)
+	if info, err := os.Stat(dst); err == nil {
+		mode &= info.Mode().Perm()
+		_ = os.Chmod(dst, mode|0o200)
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
+	_ = out.Chmod(mode)
 	if progress != nil {
 		progress(0, st.Size())
 	}

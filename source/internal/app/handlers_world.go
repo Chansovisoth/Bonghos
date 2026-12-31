@@ -164,6 +164,19 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, preview)
 		return
 	}
+	if !isOwnerRole(r) {
+		dirs, err := a.worldDownloadDirectories(inst)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		for _, dir := range dirs {
+			if serverContainsSecrets(dir) {
+				writeErr(w, http.StatusForbidden, errors.New("this world contains secret files; the world download is owner-only"))
+				return
+			}
+		}
+	}
 	archive, err := a.createWorldZIP(r, inst)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)

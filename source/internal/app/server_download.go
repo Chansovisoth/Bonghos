@@ -102,17 +102,27 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, inst.Slug+"-server.zip", info.ModTime(), tmp)
 }
 
-// serverContainsSecrets shallow-scans the places credentials live:
-// the root, Bedrock keys/ and config/default/, Hytale discovery module.
+// serverContainsSecrets walks the whole tree (metadata only, early exit)
+// for any secret-bearing path: credentials hide in plugins/, config/,
+// nested .env or key files, not only the well-known root locations. A
+// walk error fails closed.
 func serverContainsSecrets(root string) bool {
-	for _, rel := range []string{"server.properties", "serverconfig.txt", "keys",
-		"config/default/secrets.json", "mods/Hytale_DiscoveryModule/DiscoveryModule.json",
-		"Server/mods/Hytale_DiscoveryModule/DiscoveryModule.json", "forwarding.secret"} {
-		if _, err := os.Lstat(filepath.Join(root, rel)); err == nil {
-			return true
+	found := false
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
 		}
-	}
-	return false
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if rel != "." && security.IsSecretPath(filepath.ToSlash(rel)) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found || err != nil
 }
 
 type zipRoot struct{ root, prefix string }

@@ -74,6 +74,39 @@ func guardSecretPath(w http.ResponseWriter, r *http.Request, paths ...string) bo
 	return true
 }
 
+// guardSecretSubtree refuses non-owner rename/copy/delete of a plain
+// directory that contains secret-bearing entries nested inside it
+// (data/.env, data/config/...): the parent name alone does not classify,
+// but the operation would move, duplicate or destroy the secret.
+func guardSecretSubtree(w http.ResponseWriter, r *http.Request, fm *files.Manager, paths ...string) bool {
+	if isOwnerRole(r) {
+		return true
+	}
+	for _, path := range paths {
+		clean := filepath.Clean(strings.TrimPrefix(strings.TrimSpace(path), "/"))
+		if clean == "." || !filepath.IsLocal(clean) {
+			continue
+		}
+		found := false
+		_ = filepath.Walk(filepath.Join(fm.Root, clean), func(p string, info os.FileInfo, err error) error {
+			if err != nil {
+				return nil
+			}
+			rel, err := filepath.Rel(fm.Root, p)
+			if err == nil && security.IsSecretPath(filepath.ToSlash(rel)) {
+				found = true
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		if found {
+			writeErr(w, http.StatusForbidden, errors.New("this folder contains secrets and is owner-only"))
+			return false
+		}
+	}
+	return true
+}
+
 // ---------------------------------------------------------------------------
 // files
 // ---------------------------------------------------------------------------
@@ -90,10 +123,22 @@ func (a *App) handleFileList(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
+		if !isOwnerRole(r) {
+			kept := entries[:0]
+			for _, entry := range entries {
+				if !security.IsSecretPath(entry.Path) {
+					kept = append(kept, entry)
+				}
+			}
+			entries = kept
+		}
 		writeJSON(w, 200, entries)
 		return
 	}
 	path := r.URL.Query().Get("path")
+	if !guardSecretPath(w, r, path) {
+		return
+	}
 	entries, err := fm.List(path)
 	// Linked packs may not have a mods directory until first launch or upload.
 	if errors.Is(err, os.ErrNotExist) && r.URL.Query().Get("view") == "mods" &&
@@ -122,6 +167,9 @@ func (a *App) handleFilePath(w http.ResponseWriter, r *http.Request) {
 		root = fm.Root
 	}
 	rel := filepath.Clean(strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("path")), "/"))
+	if !guardSecretPath(w, r, filepath.ToSlash(rel)) {
+		return
+	}
 	if rel != "." && !filepath.IsLocal(rel) {
 		writeErr(w, 400, security.ErrPathEscape)
 		return
@@ -193,6 +241,9 @@ func (a *App) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
+	if !guardSecretPath(w, r, req.Path) {
+		return
+	}
 	if err := fm.Mkdir(req.Path); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -215,7 +266,8 @@ func (a *App) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if !guardSecretPath(w, r, req.From, req.To) {
+	if !guardSecretPath(w, r, req.From, req.To) ||
+		!guardSecretSubtree(w, r, fm, req.From) {
 		return
 	}
 	if err := fm.Rename(req.From, req.To); err != nil {
@@ -241,7 +293,8 @@ func (a *App) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("invalid request"))
 		return
 	}
-	if !guardSecretPath(w, r, req.From, req.To) {
+	if !guardSecretPath(w, r, req.From, req.To) ||
+		!guardSecretSubtree(w, r, fm, req.From) {
 		return
 	}
 	if err := fm.Copy(req.From, req.To); err != nil {
@@ -267,7 +320,8 @@ func (a *App) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("deletion requires confirmation"))
 		return
 	}
-	if !guardSecretPath(w, r, req.Path) {
+	if !guardSecretPath(w, r, req.Path) ||
+		!guardSecretSubtree(w, r, fm, req.Path) {
 		return
 	}
 	if err := fm.Delete(req.Path); err != nil {

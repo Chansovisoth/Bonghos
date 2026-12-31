@@ -703,10 +703,25 @@ func Export(home string, opts ExportOptions) (string, error) {
 		var redacted []byte
 		if !opts.IncludeSecrets && security.IsSecretPath(rel) {
 			base := strings.ToLower(filepath.Base(rel))
-			textual := base == "server.properties" || base == "serverconfig.txt" ||
-				base == "secrets.json" || base == "discoverymodule.json" ||
-				strings.HasPrefix(base, ".env")
-			if !textual || st.Size() > 2<<20 {
+			// Text config under config//plugins/ is exported with
+			// values redacted rather than dropped or leaked raw;
+			// credential files (keys, private keys) are omitted.
+			// Pure credential files are omitted even though they are
+			// text: their values may sit under innocuous key names
+			// redaction cannot classify.
+			if base == "secrets.json" || base == "discoverymodule.json" ||
+				base == "forwarding.secret" || strings.HasPrefix(base, "secrets.") {
+				continue
+			}
+			switch filepath.Ext(base) {
+			case ".properties", ".txt", ".json", ".yml", ".yaml",
+				".toml", ".cfg", ".conf", ".ini":
+			default:
+				if !strings.HasPrefix(base, ".env") {
+					continue
+				}
+			}
+			if st.Size() > 2<<20 {
 				continue
 			}
 			data, err := os.ReadFile(p)
@@ -895,10 +910,18 @@ func Import(archive, targetHome string, force bool) (*Manifest, error) {
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 				return nil, err
 			}
-			out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
+			// Archive modes are untrusted: never group-write/other,
+			// and secret-bearing files cap at 0640. Chmod too, since
+			// OpenFile permissions apply only on creation.
+			mode := os.FileMode(hdr.Mode) &^ 0o027
+			if security.IsSecretPath(rel) {
+				mode &= 0o640
+			}
+			out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 			if err != nil {
 				return nil, err
 			}
+			_ = out.Chmod(mode)
 			h := sha256.New()
 			if _, err := io.Copy(io.MultiWriter(out, h), tr); err != nil {
 				out.Close()
@@ -962,11 +985,21 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, st.Mode().Perm())
+	mode := st.Mode().Perm()
+	if info, err := os.Stat(dst); err == nil {
+		// Never widen an existing destination.
+		mode &= info.Mode().Perm()
+		_ = os.Chmod(dst, mode|0o200)
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Chmod(mode); err != nil {
 		out.Close()
 		return err
 	}

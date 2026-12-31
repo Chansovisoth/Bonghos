@@ -153,3 +153,139 @@ func TestWorldResetRemovesPaperSiblings(t *testing.T) {
 		t.Errorf("pre-reset backup wrongly includes world_backup_old")
 	}
 }
+
+// Loona pre-stable review: whole secret directories (keys/config/plugins)
+// must be owner-only in the file manager, not only their children.
+func TestNonOwnerSecretDirectoryMatrix(t *testing.T) {
+	e := newTestEnv(t)
+	const pass = "correct horse battery"
+	owner := e.newClient()
+	owner.mustLogin("owner", pass, e.createUser("owner", pass, authorization.RoleOwner))
+	member := e.newClient()
+	member.mustLogin("member", pass, e.createUser("member", pass, authorization.RoleMember))
+	perms := []string{string(authorization.PermServerView), string(authorization.PermConfigManage),
+		string(authorization.PermFilesManage), string(authorization.PermBackupsView),
+		string(authorization.PermBackupsCreate), string(authorization.PermBackupsRestore)}
+	if n, b := putRolePermissions(owner, "member", perms, 0, nil); n != 200 {
+		t.Fatal(n, b)
+	}
+	inst, root := roadmapFixture(t, e, "secret-dirs")
+	prefix := "/api/servers/" + itoa(inst.ID)
+	for path, body := range map[string]string{
+		"keys/identity.key":                 "key-fixture",
+		"config/default/secrets.json":       `{"api-key":"dir-fixture-secret"}`,
+		"config/plugin.yml":                 "api-key: dir-fixture-secret\n",
+		"plugins/Essentials/config.yml":     "webhook-url: dir-fixture-secret\n",
+		"plugins/Essentials/Essentials.jar": "jar",
+	} {
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{"keys", "config", "plugins"} {
+		if n, b := member.do("GET", prefix+"/files?path="+dir, nil, nil); n != 403 || strings.Contains(b, "config.yml") {
+			t.Errorf("non-owner listed %s: %d %s", dir, n, b)
+		}
+		if n, _ := member.do("POST", prefix+"/files/rename",
+			map[string]any{"from": dir, "to": dir + "2"}, nil); n != 403 {
+			t.Errorf("non-owner renamed %s: %d", dir, n)
+		}
+		if n, _ := member.do("POST", prefix+"/files/copy-file",
+			map[string]any{"from": dir, "to": dir + "2"}, nil); n != 403 {
+			t.Errorf("non-owner copied %s: %d", dir, n)
+		}
+		if n, _ := member.do("POST", prefix+"/files/delete",
+			map[string]any{"path": dir, "confirm": true}, nil); n != 403 {
+			t.Errorf("non-owner deleted %s: %d", dir, n)
+		}
+		if n, _ := member.do("POST", prefix+"/files/mkdir",
+			map[string]any{"path": dir + "/planted"}, nil); n != 403 {
+			t.Errorf("non-owner created directory inside %s: %d", dir, n)
+		}
+		if _, err := os.Stat(filepath.Join(root, dir)); err != nil {
+			t.Errorf("%s missing after non-owner attempts: %v", dir, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, dir+"2")); !os.IsNotExist(err) {
+			t.Errorf("%s2 was created by non-owner copy/rename", dir)
+		}
+	}
+	// Reading a plugin config file directly must not leak its secret.
+	if n, b := member.do("GET", prefix+"/files/content?path=plugins/Essentials/config.yml", nil, nil); n != 403 ||
+		strings.Contains(b, "dir-fixture-secret") {
+		t.Errorf("non-owner read plugin config: %d", n)
+	}
+	// Search must not reveal secret-directory contents to non-owners.
+	if n, b := member.do("GET", prefix+"/files?q=config.yml", nil, nil); n == 200 &&
+		strings.Contains(b, "plugins/Essentials/config.yml") {
+		t.Errorf("search revealed secret path to non-owner: %s", b)
+	}
+	// A plain parent folder containing a nested secret is owner-only
+	// to delete/rename/copy, even though its own name is harmless.
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data", ".env"), []byte("api-key=x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := member.do("POST", prefix+"/files/delete",
+		map[string]any{"path": "data", "confirm": true}, nil); n != 403 {
+		t.Errorf("non-owner deleted folder containing secret: %d", n)
+	}
+	if n, _ := member.do("POST", prefix+"/files/rename",
+		map[string]any{"from": "data", "to": "data2"}, nil); n != 403 {
+		t.Errorf("non-owner renamed folder containing secret: %d", n)
+	}
+	// World download is fine while the world is clean, owner-only once
+	// a secret file lives inside the world scope.
+	if n, _ := member.do("GET", prefix+"/world.zip", nil, nil); n != 200 {
+		t.Errorf("non-owner clean world download: %d", n)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "world", "config"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "world", "config", "secret.yml"),
+		[]byte("api-key: dir-fixture-secret"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if n, b := member.do("GET", prefix+"/world.zip", nil, nil); n != 403 ||
+		strings.Contains(b, "dir-fixture-secret") {
+		t.Errorf("non-owner world download with nested secret: %d", n)
+	}
+	// Owner keeps full access.
+	if n, _ := owner.do("GET", prefix+"/files?path=plugins", nil, nil); n != 200 {
+		t.Errorf("owner list plugins: %d", n)
+	}
+}
+
+// Whole-server download detection must not be shallow: a server whose
+// only secrets live in plugins/ (or a nested .env) is still owner-only.
+func TestServerContainsSecretsDeep(t *testing.T) {
+	for name, files := range map[string][]string{
+		"plugins only": {"plugins/Essentials/config.yml"},
+		"config only":  {"config/plugin.yml"},
+		"nested env":   {"mods/example/.env"},
+		"nested key":   {"data/tls/cert.pem"},
+		"velocity":     {"velocity.toml"},
+		"paper global": {"config/paper-global.yml"},
+		"clean":        {"world/level.dat", "whitelist.json"},
+	} {
+		root := t.TempDir()
+		for _, f := range files {
+			full := filepath.Join(root, f)
+			if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte("x"), 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := name != "clean"
+		if got := serverContainsSecrets(root); got != want {
+			t.Errorf("%s: serverContainsSecrets=%v want %v", name, got, want)
+		}
+	}
+}

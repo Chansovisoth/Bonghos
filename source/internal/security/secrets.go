@@ -22,27 +22,79 @@ const MaskedSecret = "••••••••"
 // IsSecretKey reports whether a configuration key holds a credential.
 // Covers Minecraft Java (rcon.password, management-server-secret), Bedrock
 // and Terraria (password), Paper/Velocity forwarding secrets, and generic
-// password/secret/token keys from plugins and modpacks. Boolean toggles
-// that merely mention a secret (enable-rcon, secret_configured) are not
-// credentials.
+// plugin/modpack credentials: api-key, private-key, credential, auth and
+// webhook keys in any separator or camelCase spelling. Boolean toggles
+// that merely mention a secret (enable-rcon, secret_configured,
+// webhook-enabled, password-required) and public keys are not credentials.
 func IsSecretKey(key string) bool {
-	k := strings.ToLower(strings.TrimSpace(key))
-	if k == "" {
+	parts := keyComponents(key)
+	if len(parts) == 0 {
 		return false
 	}
-	switch k {
-	case "password", "rcon.password", "management-server-secret",
-		"forwarding-secret", "velocity-secret", "secret", "token",
-		"discoverytoken", "discovery-token":
-		return true
+	switch parts[len(parts)-1] {
+	case "configured", "enabled", "disabled", "required", "present",
+		"exists", "expiry", "expires", "ttl", "timeout", "length":
+		return false
 	}
-	for _, suffix := range []string{".password", "-password", "_password",
-		".secret", "-secret", "_secret", ".token", "-token", "_token"} {
-		if strings.HasSuffix(k, suffix) {
+	switch parts[0] {
+	case "enable", "disable", "has", "is", "require", "allow":
+		if len(parts) > 1 {
+			return false
+		}
+	}
+	for i, part := range parts {
+		switch part {
+		case "password", "passwd", "secret", "token", "credential",
+			"credentials", "webhook", "auth", "bearer", "apikey",
+			"privatekey", "accesskey", "secretkey", "encryptionkey",
+			"signingkey", "sessionkey", "masterkey", "licensekey",
+			"discoverytoken":
 			return true
+		case "key":
+			if i == 0 && len(parts) == 1 {
+				return true
+			}
+			// <qualifier>-key pairs; public-key is not a credential.
+			if i > 0 {
+				switch parts[i-1] {
+				case "api", "private", "access", "secret", "encryption",
+					"signing", "session", "master", "license", "client":
+					return true
+				}
+			}
 		}
 	}
 	return false
+}
+
+// keyComponents splits a config key on separators and camelCase humps,
+// lowercased: "discord.webhookUrl" -> [discord webhook url].
+func keyComponents(key string) []string {
+	var parts []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			parts = append(parts, strings.ToLower(string(cur)))
+			cur = nil
+		}
+	}
+	prevLower := false
+	for _, r := range strings.TrimSpace(key) {
+		switch {
+		case r == '-' || r == '_' || r == '.' || r == '/' || r == ' ' || r == '\t':
+			flush()
+			prevLower = false
+		case r >= 'A' && r <= 'Z' && prevLower:
+			flush()
+			cur = append(cur, r)
+			prevLower = false
+		default:
+			cur = append(cur, r)
+			prevLower = r >= 'a' && r <= 'z' || r >= '0' && r <= '9'
+		}
+	}
+	flush()
+	return parts
 }
 
 // MaskProperties returns a copy of props with every configured secret
@@ -67,10 +119,14 @@ func MaskProperties(props map[string]string) (map[string]string, []string) {
 }
 
 // IsSecretPath reports whether a slash-separated path relative to a server
-// root is secret-bearing: it holds credentials itself or is a directory
-// whose contents are credentials (Bedrock keys/). The file manager must
-// not become a bypass around configuration masking, so server.properties
-// and serverconfig.txt count even though most of their keys are harmless.
+// root is secret-bearing: it holds credentials itself or is (or is inside)
+// a directory whose contents conventionally hold credentials. The directory
+// itself counts, not only its children: otherwise a non-owner could
+// rename/copy/delete/list the whole keys/, config/ or plugins/ tree and
+// read the copy under a name that no longer classifies as secret. The file
+// manager must not become a bypass around configuration masking, so
+// server.properties and serverconfig.txt count even though most of their
+// keys are harmless.
 func IsSecretPath(rel string) bool {
 	rel = strings.Trim(strings.ReplaceAll(rel, "\\", "/"), "/")
 	if rel == "" || rel == "." {
@@ -78,26 +134,30 @@ func IsSecretPath(rel string) bool {
 	}
 	parts := strings.Split(rel, "/")
 	base := strings.ToLower(parts[len(parts)-1])
-	// Bedrock identity keys live under keys/ at the server root (any
-	// depth in export paths). Conservative: a folder named keys is
-	// treated as credential storage.
-	for _, part := range parts[:len(parts)-1] {
-		if strings.EqualFold(part, "keys") {
+	// Bedrock identity keys (keys/), Java/Bedrock plugin and server
+	// configuration (config/, plugins/) hold credentials at any depth
+	// in export paths. Conservative: a folder with one of these names
+	// is treated as credential storage.
+	for _, part := range parts {
+		switch strings.ToLower(part) {
+		case "keys", "config", "plugins":
 			return true
 		}
 	}
 	switch base {
 	case "server.properties", "serverconfig.txt", "secrets.json",
-		"discoverymodule.json", "forwarding.secret", ".env":
+		"discoverymodule.json", "forwarding.secret", ".env",
+		"velocity.toml", "paper-global.yml", "paper-global.yaml",
+		"credentials.json", ".git-credentials", ".netrc":
 		return true
 	}
 	if strings.HasPrefix(base, "server.properties.bonghos-backup-") ||
 		strings.HasPrefix(base, ".env.") || strings.HasPrefix(base, "id_rsa") ||
-		strings.HasPrefix(base, "id_ed25519") {
+		strings.HasPrefix(base, "id_ed25519") || strings.HasPrefix(base, "secrets.") {
 		return true
 	}
 	switch path.Ext(base) {
-	case ".pem", ".key", ".p12", ".pfx":
+	case ".pem", ".key", ".p12", ".pfx", ".keystore", ".jks":
 		return true
 	}
 	return false
@@ -106,16 +166,19 @@ func IsSecretPath(rel string) bool {
 // SecretBearingPaths reports whether an archive scope (top-level included
 // paths) may contain secrets. Directories that conventionally hold
 // credentials count even when the exact file is nested inside them:
-// Bedrock config/ (config/default/secrets.json), Java config/ (plugin
-// secrets), and Hytale mods/ (discovery token).
+// Bedrock config/ (config/default/secrets.json), Java config/ and
+// plugins/ (plugin secrets), defaultconfigs/ (templates for config/),
+// and Hytale mods/ (discovery token).
 func SecretBearingPaths(paths []string) bool {
 	for _, p := range paths {
 		if IsSecretPath(p) {
 			return true
 		}
-		switch strings.ToLower(strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/")) {
-		case "config", "keys", "mods", "server/mods":
-			return true
+		for _, part := range strings.Split(strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/"), "/") {
+			switch strings.ToLower(part) {
+			case "mods", "defaultconfigs":
+				return true
+			}
 		}
 	}
 	return false
@@ -123,8 +186,15 @@ func SecretBearingPaths(paths []string) bool {
 
 var (
 	// key=value / key: value / "key": "value" for secret-classified keys.
-	secretAssignment = regexp.MustCompile(`(?i)(["']?(?:[A-Za-z0-9_.-]*(?:password|secret|token))["']?\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]]+)`)
+	// An unquoted value runs to end of line (or a structural delimiter):
+	// secrets may contain spaces, and redacting only the first word
+	// leaks the tail.
+	secretAssignment = regexp.MustCompile(`(?i)(["']?[A-Za-z0-9_.-]*?(?:password|passwd|secret|token|api[-_]?key|private[-_]?key|access[-_]?key|credential|webhook|auth)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,;}\]]+)`)
 	bearerToken      = regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]+`)
+	secretHeader     = regexp.MustCompile(`(?i)\b(authorization|cookie|x-api-key)(\s*[:=]\s*)[^\r\n]+`)
+	webhookURL       = regexp.MustCompile(`(?i)https?://[^\s"']*/webhooks/[^\s"']+`)
+	urlCredentials   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`)
+	privateKeyBlock  = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
 )
 
 // RedactText removes secret values from free text (console lines, log
@@ -134,13 +204,18 @@ func RedactText(s string) string {
 	if s == "" {
 		return s
 	}
+	s = privateKeyBlock.ReplaceAllString(s, "[redacted private key]")
+	s = webhookURL.ReplaceAllString(s, "[redacted]")
+	s = urlCredentials.ReplaceAllString(s, "${1}[redacted]@")
+	s = secretHeader.ReplaceAllString(s, "${1}${2}[redacted]")
 	s = secretAssignment.ReplaceAllStringFunc(s, func(m string) string {
 		parts := secretAssignment.FindStringSubmatch(m)
 		if len(parts) != 3 {
 			return m
 		}
 		// Only redact when the key itself classifies as secret; the
-		// regex also matches toggles like secret_configured=true.
+		// regex also matches toggles like secret_configured=true and
+		// non-secrets like author=someone.
 		key := strings.Trim(parts[1], "\"' \t:=")
 		if !IsSecretKey(key) {
 			return m

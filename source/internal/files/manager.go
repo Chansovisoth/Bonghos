@@ -514,6 +514,12 @@ func copyFile(src, dst string, mode os.FileMode, onWrite func(int64)) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
+	// Never widen an existing destination: OpenFile permissions apply
+	// only on creation, so intersect with the current mode and chmod.
+	if info, err := os.Stat(dst); err == nil {
+		mode &= info.Mode().Perm()
+		_ = os.Chmod(dst, mode|0o200)
+	}
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 	if err != nil {
 		return err
@@ -523,6 +529,10 @@ func copyFile(src, dst string, mode os.FileMode, onWrite func(int64)) error {
 		writer = progressWriter{destination: out, onWrite: onWrite}
 	}
 	if _, err := io.Copy(writer, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Chmod(mode); err != nil {
 		out.Close()
 		return err
 	}

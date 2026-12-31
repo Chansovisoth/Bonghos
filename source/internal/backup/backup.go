@@ -1480,11 +1480,22 @@ func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	// OpenFile permissions apply only on creation: an existing wider
+	// destination must be tightened, and a tighter one never widened.
+	mode := os.FileMode(0o600)
+	if info, err := os.Stat(dst); err == nil {
+		mode &= info.Mode().Perm()
+		_ = os.Chmod(dst, mode|0o200)
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Chmod(mode); err != nil {
 		out.Close()
 		return err
 	}

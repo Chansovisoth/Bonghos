@@ -549,11 +549,17 @@ func copyOverrideLayer(src, root string, maxBytes int64) (int, []string, error) 
 		if err != nil {
 			return err
 		}
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+		mode := os.FileMode(0o640)
+		if info, err := os.Stat(dest); err == nil {
+			mode &= info.Mode().Perm()
+			_ = os.Chmod(dest, mode|0o200)
+		}
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 		if err != nil {
 			in.Close()
 			return err
 		}
+		_ = out.Chmod(mode)
 		_, copyErr := io.Copy(out, in)
 		closeErr := errors.Join(in.Close(), out.Close())
 		if copyErr != nil {

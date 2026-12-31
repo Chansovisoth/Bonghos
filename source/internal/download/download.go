@@ -290,6 +290,7 @@ func Fetch(ctx context.Context, rawURL, destDir string, o Options,
 	if err != nil {
 		return nil, err
 	}
+	_ = f.Chmod(0o600)
 
 	var done int64
 	reader := ControlledReader(ctx, resp.Body, o.WaitForTransfer)
