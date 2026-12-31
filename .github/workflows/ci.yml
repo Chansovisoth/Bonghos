@@ -243,6 +243,9 @@ jobs:
       - name: Test API contract between frontend, demo and backend
         run: node scripts/api-contract.test.js
 
+      - name: Test frontend error and confirmation workflows
+        run: node scripts/frontend-workflows.test.js
+
       - name: Repository URL is consistent
         run: |
           for f in README.md Tutorial.txt setup.sh; do

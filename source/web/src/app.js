@@ -735,6 +735,20 @@ function admissionConfirmRetry(error, retry) {
   return true;
 }
 
+// confirmPromise resolves true only on the confirm button. Cancel,
+// the close button, backdrop click and Escape all resolve false via
+// onClose, so an awaited confirmation can never hang a save.
+function confirmPromise(title, message, confirmLabel) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (value) => { if (!settled) { settled = true; resolve(value); } };
+    modal(title, [el("p", {}, message)], [
+      ["Cancel", "ghost", (close) => { settle(false); close(); }],
+      [confirmLabel, "primary", (close) => { settle(true); close(); }],
+    ], () => settle(false));
+  });
+}
+
 function confirmModal(title, message, confirmLabel, onConfirm, danger = true, icon = null) {
   modal(title, [el("p", {}, message)], [
     ["Cancel", "ghost", (c) => c()],
@@ -2592,6 +2606,7 @@ const S = {
   me: null,
   servers: [],
   serversLoaded: false,
+  serversError: "",
   serverStates: {},
   serverCardRequests: new Map(),
   refreshServerPortConflicts: null,
@@ -2644,6 +2659,8 @@ function syncCurrentUserUI() {
   const whoami = $("#whoami");
   whoami.classList.toggle("hidden", DEMO_MODE && !SCREENSHOT_MODE);
   if (!DEMO_MODE || SCREENSHOT_MODE) whoami.textContent = `${asText(S.me.username)} · ${asText(S.me.role)}`;
+  const banner = $("#demo-banner");
+  banner?.classList.toggle("hidden", !DEMO_MODE || SCREENSHOT_MODE);
   const control = $("#demo-role-control");
   const select = $("#demo-role-select");
   control?.classList.toggle("hidden", !DEMO_MODE || SCREENSHOT_MODE);
@@ -3916,6 +3933,7 @@ async function refreshServers() {
     const d = await api("/servers");
     S.servers = d.servers || [];
     S.serversLoaded = true;
+    S.serversError = "";
     syncManageServerHint();
     S.serverDirectories = d.directories || [];
     S.builtinServerDirectory = d.builtin_directory || "";
@@ -3933,7 +3951,10 @@ async function refreshServers() {
       if (S.page === "console") syncConsoleControls();
     }
     renderServerPicker();
-  } catch (e) { /* server list may 403 for some roles */ }
+  } catch (e) {
+    // Keep any stale list, but mark it. An error is not an empty list.
+    S.serversError = e.message || "Could not load servers.";
+  }
 }
 
 function lifecyclePendingSettled(state) {
@@ -8084,12 +8105,7 @@ async function pageConfiguration(main) {
         } catch (error) {
           if (error.code === "limits_ceiling_confirm_required" || error.code === "limits_lowering_confirm_required") {
             const flag = error.code === "limits_ceiling_confirm_required" ? "confirm_above_ceiling" : "confirm_lowering";
-            const confirmed = await new Promise((resolve) => {
-              modal("Resource limits", [el("p", {}, error.message)], [
-                ["Cancel", "ghost", (close) => { close(); resolve(false); }],
-                ["Apply anyway", "primary", (close) => { close(); resolve(true); }],
-              ]);
-            });
+            const confirmed = await confirmPromise("Resource limits", error.message, "Apply anyway");
             if (!confirmed) throw new Error("Resource limits not saved. Confirmation cancelled.");
             const result = await postLimits({ [flag]: true });
             if (result?.note) toast(result.note, "ok");
@@ -11915,7 +11931,8 @@ async function pageServers(main, createServerIfEmpty = false) {
     }
     if (standalone.length) groups.push(section("Individually linked servers", "", standalone, "", null,
       S.servers.filter((server) => server.external_directory && !server.server_directory_id)));
-    const empty = selected.id === "all" ? (S.servers.length ? "No matching servers." : "No servers yet.")
+    const empty = S.serversError && !S.servers.length ? "Servers unavailable."
+      : selected.id === "all" ? (S.servers.length ? "No matching servers." : "No servers yet.")
       : counts.get(selected.id) ? "No matching servers." : `No ${selected.name} servers yet.`;
     clearScreenCaption(cardsHost);
     cardsHost.replaceChildren(...(groups.length ? groups : [el("p", { class: "muted" }, empty)]));
@@ -12021,6 +12038,12 @@ async function pageServers(main, createServerIfEmpty = false) {
     ], overviewBackButton(), "mobile-header-action-row"),
     el("div", { id: "ops-host" },
       ...browserUploadCards.values(), ...visibleOps.map((op) => opCard(op))),
+    S.serversError ? el("div", { class: "alert danger servers-error", role: "alert" },
+      el("span", {}, S.servers.length
+        ? `Could not refresh servers. Showing the last loaded list. ${S.serversError}`
+        : `Could not load servers. ${S.serversError}`),
+      el("button", { class: "btn ghost small", type: "button",
+        onclick: () => renderPage() }, "Retry")) : null,
     typeStrip,
     selectionBar,
     cardsHost);
@@ -12044,7 +12067,7 @@ async function pageServers(main, createServerIfEmpty = false) {
   const overhang = selectedCard.getBoundingClientRect().right - typeStrip.getBoundingClientRect().right;
   if (overhang > 0) typeStrip.scrollLeft += overhang + 4;
   draw();
-  if (createServerIfEmpty && !S.servers.length && can("server.import.manage")) {
+  if (createServerIfEmpty && !S.servers.length && !S.serversError && can("server.import.manage")) {
     createServerWizard(S.serverType, main);
   }
   const refreshPlayerCounts = async () => {
@@ -13351,7 +13374,7 @@ async function manageRolePermissions() {
   }, capitalizeFirst(role))));
 
   modal("Role permissions", [
-    el("p", { class: "role-permission-intro" }, "Choose what each role can do in Bonghos. Changes apply to every user with that role."),
+    el("p", { class: "role-permission-intro" }, "Roles are panel-wide. They apply to all servers, not one server. Changes apply to every user with that role."),
     el("div", { class: "role-permission-manager" }, roleTabs, permissionPane),
     el("p", { class: "hint role-permission-footnote" }, "Closing discards unsaved drafts."),
   ], [
@@ -13454,7 +13477,7 @@ async function pageUsers(main) {
     ["role-viewer", "Viewer only"],
   ], (value) => { filterMode = value; page = 0; draw(search.value.trim().toLowerCase()); }, filterMode);
   main.append(
-    pageHeader("Users", "Accounts, roles and invites.", [
+    pageHeader("Users", "Accounts, roles and invites. Roles are panel-wide and apply to all servers.", [
       canManageUsers ? el("div", { class: "page-search-filter-controls" }, search, filter) : null,
       can("roles.manage") ? el("button", { class: "btn ghost", onclick: manageRolePermissions }, solarIcon("shield-keyhole-linear"), "Role permissions") : null,
       canManageUsers ? el("button", { class: "btn primary", onclick: () => inviteUser(refreshInvitations) }, "Invite user") : null,
@@ -13568,7 +13591,7 @@ function inviteUser(onCreated) {
     ...availableRoles.map(([v, r]) => el("option", { value: v }, r)));
   modal("Invite user", [
     el("div", { class: "field-row" }, el("label", {}, "Role", role),
-      el("span", { class: "hint" }, "The invite link is valid for 72 hours and works once. The new user sets their own password and authenticator during activation.")),
+      el("span", { class: "hint" }, "This role is panel-wide and applies to all servers. The invite link is valid for 72 hours and works once. The new user sets their own password and authenticator during activation.")),
   ], [
     ["Cancel", "ghost", (c) => c()],
     ["Create invite", "primary", async (c) => {
@@ -13813,6 +13836,18 @@ function accountCredentialsCard(hasLocalPasskey) {
 }
 
 function recoveryCodeCard(items, hasLocalPasskey) {
+  if (items === null) {
+    // Unknown is not empty: generating could revoke codes we failed
+    // to load, so the action stays disabled until a retry succeeds.
+    return el("div", { class: "card recovery-code-card" },
+      el("span", { class: "account-security-icon recovery-code-icon", "aria-hidden": "true" },
+        solarIcon("shield-keyhole-linear")),
+      el("div", { class: "recovery-code-summary" },
+        el("strong", {}, "Recovery codes unavailable"),
+        el("span", { class: "muted" }, "Could not load recovery codes. Generating is disabled until this loads.")),
+      el("button", { class: "btn ghost small", type: "button", disabled: "" }, "Generate codes"),
+      el("button", { class: "btn ghost small", type: "button", onclick: () => renderPage() }, "Retry"));
+  }
   const available = items.filter((item) => !item.used_at).length;
   const used = items.length - available;
   const created = items.length ? items[0].created_at : null;
@@ -13959,6 +13994,12 @@ function passkeyRowActions(passkey, hasLocalPasskey) {
   return el("div", { class: "responsive-row-actions passkey-row-actions" }, desktop, mobile);
 }
 
+function unavailableCard(title, note) {
+  return el("div", { class: "card unavailable-card", role: "alert" },
+    el("div", {}, el("strong", {}, title), el("p", { class: "muted" }, note)),
+    el("button", { class: "btn ghost small", type: "button", onclick: () => renderPage() }, "Retry"));
+}
+
 function securitySectionHead(title, description, action = null) {
   return el("div", { class: "security-section-head" },
     el("div", {}, el("h2", {}, title), description ? el("p", { class: "muted" }, description) : null),
@@ -13966,6 +14007,12 @@ function securitySectionHead(title, description, action = null) {
 }
 
 function passkeyCard(passkeys, hasLocalPasskey) {
+  if (passkeys === null) {
+    return [
+      securitySectionHead("Passkeys", "Use this device, another device, or a FIDO2 security key."),
+      unavailableCard("Passkeys unavailable.", "Could not load passkeys."),
+    ];
+  }
   const supported = DEMO_MODE || passkeysSupported();
   const currentRP = location.hostname.toLowerCase();
   const addButton = el("button", {
@@ -14013,10 +14060,11 @@ function passkeyCard(passkeys, hasLocalPasskey) {
 async function pageSecurity(main) {
   const [host, passkeys, recoveryCodes, sessions] = await Promise.all([
     can("host.view") ? api("/host").catch(() => null) : Promise.resolve(null),
-    api("/passkeys").catch(() => []),
-    api("/account/recovery-codes").catch(() => []),
+    api("/passkeys").catch(() => null),
+    api("/account/recovery-codes").catch(() => null),
     api("/account/sessions").catch(() => null),
   ]);
+  if (!main.isConnected || S.page !== "security") return;
   const runningSessions = Array.isArray(sessions) ? sessions.length : null;
   const hasLocalPasskey = accountHasLocalPasskey(passkeys || []);
   const secureConnection = location.protocol === "https:";
@@ -14035,11 +14083,12 @@ async function pageSecurity(main) {
         ? `Sessions expire after ${sessionHours} hours. HttpOnly, SameSite cookies and CSRF verification protect panel actions.`
         : "HttpOnly, SameSite cookies and CSRF verification protect panel actions."),
     postureItem("key-linear", "Passkeys",
-      (passkeys || []).length ? `${(passkeys || []).length} added` : "None added",
-      hasLocalPasskey ? "A passkey is available for sign-in at this address."
+      passkeys === null ? "Unavailable" : (passkeys || []).length ? `${(passkeys || []).length} added` : "None added",
+      passkeys === null ? "Could not load passkeys."
+        : hasLocalPasskey ? "A passkey is available for sign-in at this address."
         : (passkeys || []).length ? "No passkey is available at this address yet."
         : "Add a passkey to sign in without your password and TOTP code.",
-      !(passkeys || []).length),
+      passkeys === null || !(passkeys || []).length),
     postureItem(secureConnection ? "lock-keyhole-linear" : "danger-triangle-linear", "Current connection",
       secureConnection ? "HTTPS" : "HTTP",
       secureConnection ? "Traffic between this browser and the panel is encrypted." : "Traffic is not encrypted. Use HTTPS before exposing the panel.",
@@ -14059,9 +14108,9 @@ async function pageSecurity(main) {
     pageHeader("Security", "Sign-in methods and account protection."),
     securitySectionHead("Sign-in credentials", "Sensitive changes require your current password plus TOTP or a recovery code, or a user-verified passkey."),
     accountCredentialsCard(hasLocalPasskey),
-    ...passkeyCard(passkeys || [], hasLocalPasskey),
+    ...passkeyCard(passkeys, hasLocalPasskey),
     securitySectionHead("Recovery codes", "One-time fallback codes. Their plaintext is shown only when generated and cannot be viewed again."),
-    recoveryCodeCard(recoveryCodes || [], hasLocalPasskey),
+    recoveryCodeCard(recoveryCodes, hasLocalPasskey),
     securitySectionHead("Sessions", "Browsers and devices currently signed in to your account."),
     el("div", { class: "card recovery-code-card" },
       el("span", { class: "account-security-icon recovery-code-icon", "aria-hidden": "true" },
@@ -15845,7 +15894,7 @@ async function pageSettings(main) {
   const [version, rawPlayit, rawBots, host, turnstile, updateInfo, admission, limitsSettings] = await Promise.all([
     api("/version").catch(() => null),
     can("playit.manage") ? api(playitHostPath()).catch(() => null) : Promise.resolve(null),
-    can("bots.manage") ? api("/bots") : Promise.resolve([]),
+    can("bots.manage") ? api("/bots").catch(() => null) : Promise.resolve([]),
     canViewHost ? api("/host?check_lan=1").catch(() => null) : Promise.resolve(null),
     can("security.manage") ? api("/security/turnstile").catch(() => null) : Promise.resolve(null),
     S.me?.role === "owner" && can("host.manage") && (!DEMO_MODE || SCREENSHOT_MODE)
@@ -15854,14 +15903,18 @@ async function pageSettings(main) {
     can("host.manage") ? api("/limits-settings").catch(() => null) : Promise.resolve(null),
   ]);
   if (!main.isConnected || S.page !== "settings") return;
-  const bots = Array.isArray(rawBots) ? rawBots : [];
+  const bots = Array.isArray(rawBots) ? rawBots : null;
+  const unavailable = (id, title) => el("section",
+    { class: "settings-page-section", "aria-labelledby": id },
+    settingsSectionHeading(id, title, ""),
+    unavailableCard(`${title} unavailable.`, "Could not load this section."));
   main.replaceChildren(
     pageHeader("Settings", null),
-    ...(can("playit.manage") && rawPlayit ? [playitSettingsSection(rawPlayit)] : []),
-    ...(can("bots.manage") ? [botsSettingsSection(bots)] : []),
-    ...(turnstile ? [turnstileSettingsSection(turnstile)] : []),
-    ...(admission ? [admissionSettingsSection(admission)] : []),
-    ...(limitsSettings ? [limitsSettingsSection(limitsSettings)] : []),
+    ...(can("playit.manage") ? [rawPlayit ? playitSettingsSection(rawPlayit) : unavailable("playit-settings-title", "Playit.gg")] : []),
+    ...(can("bots.manage") ? [bots ? botsSettingsSection(bots) : unavailable("bots-settings-title", "Bots")] : []),
+    ...(can("security.manage") ? [turnstile ? turnstileSettingsSection(turnstile) : unavailable("login-protection-title", "Login protection")] : []),
+    ...(can("host.manage") ? [admission ? admissionSettingsSection(admission) : unavailable("settings-admission", "Memory admission")] : []),
+    ...(can("host.manage") ? [limitsSettings ? limitsSettingsSection(limitsSettings) : unavailable("settings-limits", "Resource limits")] : []),
     ...(S.me?.role === "owner" && can("host.manage") && !DEMO_MODE ? [lifecycleSection()] : []),
     aboutSettingsSection(version, host, canViewHost, updateInfo));
 }

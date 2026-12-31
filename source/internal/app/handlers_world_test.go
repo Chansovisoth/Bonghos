@@ -192,3 +192,48 @@ func TestServerWorldActionsUseRequestedServer(t *testing.T) {
 		t.Fatalf("selected world changed: %q, %v", contents, err)
 	}
 }
+
+func TestWorldResetPartialFailureReturnsSafetyBackup(t *testing.T) {
+	env := newTestEnv(t)
+	secret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	client := env.newClient()
+	client.mustLogin("owner", "correct horse battery", secret)
+	inst := createScopedFixture(t, env.app, "partial-reset")
+	root := inst.AbsoluteDir(env.app.Home)
+	for _, name := range []string{"world", "world_nether"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name, "level.dat"), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Make the nether undeletable so removal stops after the main world.
+	nether := filepath.Join(root, "world_nether")
+	if err := os.Chmod(nether, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(nether, 0o700) })
+	var result struct {
+		Error    string   `json:"error"`
+		BackupID string   `json:"backup_id"`
+		Partial  bool     `json:"partial"`
+		Removed  []string `json:"removed"`
+	}
+	status, body := client.do(http.MethodPost,
+		fmt.Sprintf("/api/servers/%d/world/reset", inst.ID),
+		map[string]bool{"confirm": true}, &result)
+	if status != http.StatusInternalServerError || !result.Partial || result.BackupID == "" {
+		t.Fatalf("partial reset = %d %+v body %s", status, result, body)
+	}
+	if !strings.Contains(result.Error, result.BackupID) {
+		t.Errorf("error does not name safety backup: %q", result.Error)
+	}
+	rec, err := env.app.Backups.Get(result.BackupID)
+	if err != nil || !rec.Protected {
+		t.Fatalf("safety backup not protected: %+v %v", rec, err)
+	}
+	if err := env.app.Backups.Verify(result.BackupID); err != nil {
+		t.Fatalf("safety backup does not verify: %v", err)
+	}
+}

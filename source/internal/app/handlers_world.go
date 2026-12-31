@@ -117,14 +117,24 @@ func (a *App) handleWorldReset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("safety backup failed; the world was not reset: %w", err))
 		return
 	}
+	// From here the protected safety backup exists. Any failure must
+	// return its ID so the user can restore from it.
+	partial := func(status int, err error, removed []string) {
+		writeJSON(w, status, map[string]any{
+			"error":     fmt.Sprintf("World reset stopped partway: %v. Safety backup: %s", err, backupRecord.BackupID),
+			"backup_id": backupRecord.BackupID,
+			"partial":   true,
+			"removed":   removed,
+		})
+	}
 	if err := a.checkStorage(inst); err != nil {
-		writeErr(w, http.StatusConflict, err)
+		partial(http.StatusConflict, err, nil)
 		return
 	}
 	removed := make([]string, 0, len(scope))
 	for _, world := range scope {
 		if err := os.RemoveAll(world); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
+			partial(http.StatusInternalServerError, err, removed)
 			return
 		}
 		removed = append(removed, filepath.Base(world))
