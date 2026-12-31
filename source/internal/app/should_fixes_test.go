@@ -153,7 +153,7 @@ func TestIdleDelayedZeroDoesNotOverwriteJoin(t *testing.T) {
 	e.app.idleTrackers = map[int64]*limits.IdleTracker{inst.ID: limits.NewIdleTracker(10)}
 	// Poll starts, then a join is observed in the log while the
 	// player-list request is still in flight.
-	seq := e.app.idleJoinSequence(inst.ID)
+	seq := e.app.rosterSequence(inst.ID)
 	e.app.idleJoin(inst.ID)
 	// The delayed reply finally lands, still showing zero.
 	_, stop, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now())
@@ -165,7 +165,7 @@ func TestIdleDelayedZeroDoesNotOverwriteJoin(t *testing.T) {
 	}
 	// A fresh poll requested after the join applies: the player
 	// has left, so a new countdown starts from this zero.
-	seq = e.app.idleJoinSequence(inst.ID)
+	seq = e.app.rosterSequence(inst.ID)
 	_, stop, applied = e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now())
 	if !applied || stop {
 		t.Fatalf("fresh zero applied=%v stop=%v, want counting", applied, stop)
@@ -511,11 +511,13 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 	runCase("idle disabled then re-enabled while queued", func() {
 		off := settings
 		off.IdleEnabled = false
-		save(off)
-		e.app.applyIdleSettingsChange(inst.ID, settings, off)
-		save(settings)
-		e.app.applyIdleSettingsChange(inst.ID, off, settings)
-		seq := e.app.idleJoinSequence(inst.ID)
+		if err := e.app.saveLimitsSettings(inst.ID, off); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.app.saveLimitsSettings(inst.ID, settings); err != nil {
+			t.Fatal(err)
+		}
+		seq := e.app.rosterSequence(inst.ID)
 		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now()); !applied {
 			t.Error("zero observation after re-enable not applied")
 		}
@@ -523,11 +525,13 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 	runCase("idle minutes changed and changed back while queued", func() {
 		changed := settings
 		changed.IdleMinutes = 30
-		save(changed)
-		e.app.applyIdleSettingsChange(inst.ID, settings, changed)
-		save(settings)
-		e.app.applyIdleSettingsChange(inst.ID, changed, settings)
-		seq := e.app.idleJoinSequence(inst.ID)
+		if err := e.app.saveLimitsSettings(inst.ID, changed); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.app.saveLimitsSettings(inst.ID, settings); err != nil {
+			t.Fatal(err)
+		}
+		seq := e.app.rosterSequence(inst.ID)
 		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now()); !applied {
 			t.Error("zero observation after minutes round-trip not applied")
 		}
@@ -549,7 +553,7 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 		// No log join: a poll observation of players present
 		// invalidates the claim the same way, so the zero
 		// countdown after they leave cannot revalidate it.
-		seq := e.app.idleJoinSequence(inst.ID)
+		seq := e.app.rosterSequence(inst.ID)
 		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 1, seq, time.Now()); !applied {
 			t.Error("players observation not applied")
 		}
@@ -608,8 +612,8 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 // A player-list roster requested before a join but landing after
 // it is stale: it does not list the joiner, so reconciling it
 // would mark the just-joined player offline. The reconcile is
-// coordinated with join recording through the join sequence and
-// playersMu, so whichever interleaving wins, the join record
+// coordinated with join recording through the roster sequence
+// and playersMu, so whichever interleaving wins, the join record
 // survives. A fresh roster still applies normally, including
 // marking a departed player offline.
 func TestStaleRosterReconcileDoesNotOverwriteJoin(t *testing.T) {
@@ -630,7 +634,7 @@ func TestStaleRosterReconcileDoesNotOverwriteJoin(t *testing.T) {
 	}
 	// Roster fetch starts, then the join is recorded while the
 	// request is in flight; the delayed empty roster lands after.
-	seq := e.app.idleJoinSequence(inst.ID)
+	seq := e.app.rosterSequence(inst.ID)
 	e.app.recordPlayerJoin(inst.ID, "Steve")
 	if e.app.reconcileOnlineIfCurrent(inst.ID, nil, seq) {
 		t.Fatal("stale roster applied over join")
@@ -640,14 +644,14 @@ func TestStaleRosterReconcileDoesNotOverwriteJoin(t *testing.T) {
 	}
 	// A fresh roster listing the player applies and keeps them
 	// online; a fresh empty roster marks them offline.
-	seq = e.app.idleJoinSequence(inst.ID)
+	seq = e.app.rosterSequence(inst.ID)
 	if !e.app.reconcileOnlineIfCurrent(inst.ID, []string{"Steve"}, seq) {
 		t.Fatal("fresh roster not applied")
 	}
 	if online() != 1 {
 		t.Fatal("fresh roster marked listed player offline")
 	}
-	seq = e.app.idleJoinSequence(inst.ID)
+	seq = e.app.rosterSequence(inst.ID)
 	if !e.app.reconcileOnlineIfCurrent(inst.ID, nil, seq) {
 		t.Fatal("fresh empty roster not applied")
 	}
@@ -665,7 +669,7 @@ func TestStaleRosterReconcileDoesNotOverwriteJoin(t *testing.T) {
 			inst.ID); err != nil {
 			t.Fatal(err)
 		}
-		seq = e.app.idleJoinSequence(inst.ID)
+		seq = e.app.rosterSequence(inst.ID)
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
@@ -680,5 +684,199 @@ func TestStaleRosterReconcileDoesNotOverwriteJoin(t *testing.T) {
 		if online() != 1 {
 			t.Fatalf("iteration %d: joiner marked offline by stale roster", i)
 		}
+	}
+}
+
+// A player-list roster requested before a leave but landing after
+// it is stale the other way: it still lists the departed player,
+// so reconciling it would record them as joined again and mark
+// them online. Leave recording bumps the roster sequence like
+// join recording does, so the delayed roster is discarded
+// whichever interleaving wins. A fresh roster still applies.
+func TestStaleRosterReconcileDoesNotResurrectDepartedPlayer(t *testing.T) {
+	e := newTestEnv(t)
+	inst := phase1Fixture(t, e, "bedrock-roster-leave", game.Bedrock,
+		"server-name=Test\nlevel-name=Bedrock level\nallow-list=true\n", nil)
+	// Idle stop stays disabled: roster coordination must not
+	// depend on idle settings.
+	online := func() int {
+		t.Helper()
+		var v int
+		if err := e.app.DB.QueryRow(
+			`SELECT is_online FROM players WHERE instance_id=? AND username='Steve'`,
+			inst.ID).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	e.app.recordPlayerJoin(inst.ID, "Steve")
+	if online() != 1 {
+		t.Fatal("joiner not online")
+	}
+	// Roster fetch starts while Steve is online, then the leave
+	// is recorded while the request is in flight; the delayed
+	// roster still listing Steve lands after it.
+	seq := e.app.rosterSequence(inst.ID)
+	e.app.recordPlayerLeave(inst.ID, "Steve")
+	if online() != 0 {
+		t.Fatal("departed player still online after leave")
+	}
+	if e.app.reconcileOnlineIfCurrent(inst.ID, []string{"Steve"}, seq) {
+		t.Fatal("stale roster applied over leave")
+	}
+	if online() != 0 {
+		t.Fatal("departed player resurrected by stale roster")
+	}
+	// A fresh roster listing the player applies and marks them
+	// online again; a fresh empty roster marks them offline.
+	seq = e.app.rosterSequence(inst.ID)
+	if !e.app.reconcileOnlineIfCurrent(inst.ID, []string{"Steve"}, seq) {
+		t.Fatal("fresh roster not applied")
+	}
+	if online() != 1 {
+		t.Fatal("fresh roster did not mark listed player online")
+	}
+	seq = e.app.rosterSequence(inst.ID)
+	if !e.app.reconcileOnlineIfCurrent(inst.ID, nil, seq) {
+		t.Fatal("fresh empty roster not applied")
+	}
+	if online() != 0 {
+		t.Fatal("fresh empty roster kept departed player online")
+	}
+	// Concurrent interleaving: the stale-roster reconcile and
+	// the leave recording race; either the leave lands first
+	// and the roster is discarded, or the roster applies first
+	// and the leave write lands after it. The player ends
+	// offline either way, never resurrected by the stale roster.
+	for i := 0; i < 50; i++ {
+		if _, err := e.app.DB.Exec(
+			`UPDATE players SET is_online=1 WHERE instance_id=? AND username='Steve'`,
+			inst.ID); err != nil {
+			t.Fatal(err)
+		}
+		seq = e.app.rosterSequence(inst.ID)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			e.app.reconcileOnlineIfCurrent(inst.ID, []string{"Steve"}, seq)
+		}()
+		go func() {
+			defer wg.Done()
+			e.app.recordPlayerLeave(inst.ID, "Steve")
+		}()
+		wg.Wait()
+		if online() != 0 {
+			t.Fatalf("iteration %d: departed player resurrected by stale roster", i)
+		}
+	}
+}
+
+// Saving idle settings and revalidating a claimed stop must be
+// serialized. Without that, a disable/re-enable round-trip can
+// land its database writes while the revalidation is between
+// reading the fresh settings and checking the claim marker, and
+// if the invalidation has not been applied yet the marker still
+// looks clean against settings that match the claim's again, so
+// the queued stop fires against the new countdown. Either the
+// revalidation completes first (the stop was still valid when
+// checked, and the settings change applies after it) or the
+// settings change completes first (its invalidation is in place
+// and the revalidation aborts). The two never interleave.
+func TestIdleSettingsChangeSerializesWithStopRevalidation(t *testing.T) {
+	e := newTestEnv(t)
+	inst := phase1Fixture(t, e, "bedrock-idle-settings-serial", game.Bedrock,
+		"server-name=Test\nlevel-name=Bedrock level\nallow-list=true\n", nil)
+	settings := limits.Default()
+	settings.IdleEnabled, settings.IdleMinutes = true, 10
+	if err := e.app.saveLimitsSettings(inst.ID, settings); err != nil {
+		t.Fatal(err)
+	}
+	off := settings
+	off.IdleEnabled = false
+	roundTrip := func() error {
+		if err := e.app.saveLimitsSettings(inst.ID, off); err != nil {
+			return err
+		}
+		return e.app.saveLimitsSettings(inst.ID, settings)
+	}
+	countingZero := func() {
+		tr := limits.NewIdleTracker(10)
+		tr.Observe(true, 0, time.Now())
+		e.app.idleMu.Lock()
+		if e.app.idleTrackers == nil {
+			e.app.idleTrackers = map[int64]*limits.IdleTracker{}
+		}
+		e.app.idleTrackers[inst.ID] = tr
+		e.app.idleMu.Unlock()
+	}
+	acquire := func(context.Context) (func(), error) { return func() {}, nil }
+	running := func() (string, string) { return "running", "run-1" }
+
+	// Revalidation first: it pauses mid-check (fresh settings
+	// already read, claim marker not yet checked) while a
+	// settings round-trip is attempted. The round-trip must
+	// wait for the revalidation, not slip between its steps.
+	claim := &idleStopClaim{}
+	e.app.idleClaims = map[int64][]*idleStopClaim{inst.ID: {claim}}
+	countingZero()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enteredOnce sync.Once
+	stopped := false
+	stopDone := make(chan error, 1)
+	go func() {
+		stopDone <- e.app.stopIdleServer(context.Background(), inst, settings, "run-1", claim,
+			acquire,
+			func() (string, string) {
+				enteredOnce.Do(func() { close(entered) })
+				<-release
+				return running()
+			},
+			func(context.Context) error {
+				stopped = true
+				return nil
+			})
+	}()
+	<-entered
+	settingsDone := make(chan error, 1)
+	go func() { settingsDone <- roundTrip() }()
+	select {
+	case err := <-settingsDone:
+		close(release)
+		<-stopDone
+		t.Fatalf("settings change interleaved with stop revalidation (err=%v)", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-stopDone; err != nil || !stopped {
+		t.Fatalf("revalidation-first stop err=%v stopped=%v, want stop", err, stopped)
+	}
+	if err := <-settingsDone; err != nil {
+		t.Fatalf("settings round-trip after revalidation: %v", err)
+	}
+
+	// Settings first: the round-trip completes, a poll starts
+	// the new countdown, and the revalidation that follows
+	// aborts on the invalidated claim even though the final
+	// settings match the claim's again.
+	claim = &idleStopClaim{}
+	e.app.idleClaims = map[int64][]*idleStopClaim{inst.ID: {claim}}
+	if err := roundTrip(); err != nil {
+		t.Fatal(err)
+	}
+	seq := e.app.rosterSequence(inst.ID)
+	if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now()); !applied {
+		t.Fatal("zero observation after round-trip not applied")
+	}
+	stopped = false
+	err := e.app.stopIdleServer(context.Background(), inst, settings, "run-1", claim,
+		acquire, running,
+		func(context.Context) error {
+			stopped = true
+			return nil
+		})
+	if !errors.Is(err, errIdleStopAborted) || stopped {
+		t.Fatalf("settings-first stop err=%v stopped=%v, want abort without stopping", err, stopped)
 	}
 }

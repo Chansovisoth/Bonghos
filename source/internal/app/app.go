@@ -96,14 +96,21 @@ type App struct {
 
 	admissionMu sync.Mutex
 	// playersMu coordinates player join/leave recording with roster
-	// reconciliation, so a roster fetched before a join cannot be
-	// applied over the join record (see reconcileOnlineIfCurrent).
-	// Lock order: playersMu before idleMu, never the reverse.
+	// reconciliation, so a roster fetched before a join or leave
+	// cannot be applied over that record (see
+	// reconcileOnlineIfCurrent).
+	// idleSettingsMu serializes saving limits settings (including
+	// idle claim invalidation) with idle-stop claim/revalidation,
+	// so a settings round-trip cannot interleave between the
+	// revalidation reading fresh settings and checking the claim.
+	// Lock order: playersMu before idleMu and idleSettingsMu
+	// before idleMu, never the reverse.
 	playersMu       sync.Mutex
+	idleSettingsMu  sync.Mutex
 	idleMu          sync.Mutex
 	idleTrackers    map[int64]*limits.IdleTracker
 	idleClaims      map[int64][]*idleStopClaim
-	idleJoinSeq     map[int64]uint64
+	rosterSeq       map[int64]uint64
 	admissions      map[int64]admissionReservation
 	admissionStarts map[int64]admissionBaseline
 	passkeyMu       sync.Mutex
@@ -605,10 +612,10 @@ func (a *App) recordPlayerJoin(instID int64, name string) {
 }
 
 // recordPlayerJoinLocked records a join; caller holds playersMu.
-// The join sequence bump (idleJoin) and the database write are one
-// critical section, so a roster reconcile either sees the bumped
-// sequence and discards its stale roster, or completes before the
-// join is recorded and the join write lands after it.
+// The roster sequence bump (idleJoin) and the database write are
+// one critical section, so a roster reconcile either sees the
+// bumped sequence and discards its stale roster, or completes
+// before the join is recorded and the join write lands after it.
 func (a *App) recordPlayerJoinLocked(instID int64, name string) {
 	a.idleJoin(instID)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -636,7 +643,19 @@ func (a *App) recordPlayerLeave(instID int64, name string) {
 }
 
 // recordPlayerLeaveLocked records a leave; caller holds playersMu.
+// The roster sequence bump and the database write are one critical
+// section under playersMu, like join recording: a roster fetched
+// before the leave still lists the departed player, so applying
+// it after the leave would record them as joined again. Either
+// the leave lands first and the stale roster is discarded, or
+// the roster applies first and the leave write lands after it.
+// A leave alone does not invalidate a claimed idle stop or touch
+// the tracker: an empty server is the claim's premise, only the
+// fetched roster is stale.
 func (a *App) recordPlayerLeaveLocked(instID int64, name string) {
+	a.idleMu.Lock()
+	a.bumpRosterSequenceLocked(instID)
+	a.idleMu.Unlock()
 	now := time.Now().UTC()
 	_, _ = a.DB.Exec(`
 		UPDATE players SET
@@ -654,7 +673,7 @@ func (a *App) recordPlayerLeaveLocked(instID int64, name string) {
 
 // reconcileOnline applies an authoritative roster (a log list
 // event in stream order, a stopped server, presence recovery).
-// Fetched rosters that can predate a join must use
+// Fetched rosters that can predate a join or leave must use
 // reconcileOnlineIfCurrent instead.
 func (a *App) reconcileOnline(instID int64, online []string) {
 	if instID == 0 {
@@ -666,22 +685,25 @@ func (a *App) reconcileOnline(instID int64, online []string) {
 }
 
 // reconcileOnlineIfCurrent applies a fetched roster only if no
-// join was recorded after the fetch started (joinSeq captured
-// before the request). A roster requested before a join but
-// landing after it does not list the joiner, so applying it would
-// mark the just-joined player offline. The sequence check and
-// the roster writes hold playersMu, the same lock join recording
-// holds across its sequence bump and database write, so the two
-// cannot interleave: either the join lands first and the stale
-// roster is discarded, or the roster applies first and the join
-// write lands after it. Returns whether the roster applied.
-func (a *App) reconcileOnlineIfCurrent(instID int64, online []string, joinSeq uint64) bool {
+// join or leave was recorded after the fetch started (rosterSeq
+// captured before the request). A roster requested before a join
+// but landing after it does not list the joiner, so applying it
+// would mark the just-joined player offline; a roster requested
+// before a leave still lists the departed player, so applying
+// it would mark them online again. The sequence check and the
+// roster writes hold playersMu, the same lock join and leave
+// recording hold across their sequence bump and database write,
+// so they cannot interleave: either the join or leave lands
+// first and the stale roster is discarded, or the roster applies
+// first and the join or leave write lands after it. Returns
+// whether the roster applied.
+func (a *App) reconcileOnlineIfCurrent(instID int64, online []string, rosterSeq uint64) bool {
 	if instID == 0 {
 		return false
 	}
 	a.playersMu.Lock()
 	defer a.playersMu.Unlock()
-	if a.idleJoinSequence(instID) != joinSeq {
+	if a.rosterSequence(instID) != rosterSeq {
 		return false
 	}
 	a.reconcileOnlineLocked(instID, online)
