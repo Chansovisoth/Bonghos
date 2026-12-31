@@ -274,7 +274,11 @@ function setButtonLabel(button, label) {
 async function loadSolarIcons() {
   document.querySelectorAll("button").forEach(decorateButton);
   try {
-    const response = await fetch("/solar-icons.json", { credentials: "same-origin" });
+    // Version the icon file with the app.js content hash: an
+    // unversioned URL can serve a stale cached copy (missing newly
+    // added icons) through Cloudflare or the browser cache.
+    const appVersion = document.querySelector('script[src*="/app.js"]')?.src.split("?v=")[1] || "";
+    const response = await fetch("/solar-icons.json" + (appVersion ? "?v=" + appVersion : ""), { credentials: "same-origin" });
     if (!response.ok) throw new Error("icon asset returned " + response.status);
     const collection = await response.json();
     solarIconData = collection.icons || {};

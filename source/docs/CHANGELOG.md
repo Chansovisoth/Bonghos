@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Solar icon file is now versioned with the app build, so a stale cached copy cannot hide newly added icons such as the password eye.
 - Locked Configuration options show a lock icon beside the option name (Minecraft and Bedrock creation settings, Terraria new-world settings and special seeds, unknown-version fields, and owner-only fields), Hover or tap the icon for the reason, for example "Locked: Only editable on a fresh world."
 - Password and secret inputs (Configuration secrets, server passwords, login, account, bot token, Turnstile secret key, activation) use a joined eye toggle instead of a Reveal text button: eye closed while hidden, eye open while shown.
 - The dirty Discard/Save bar in Configuration and the file editor stays on one row on mobile: Discard on the left, Save on the right, equal height.
