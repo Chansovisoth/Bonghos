@@ -154,9 +154,10 @@ func TestIdleDelayedZeroDoesNotOverwriteJoin(t *testing.T) {
 	// Poll starts, then a join is observed in the log while the
 	// player-list request is still in flight.
 	seq := e.app.rosterSequence(inst.ID)
+	settingsSeq := e.app.idleSettingsSequence(inst.ID)
 	e.app.idleJoin(inst.ID)
 	// The delayed reply finally lands, still showing zero.
-	_, stop, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now())
+	_, stop, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, settingsSeq, time.Now())
 	if applied || stop {
 		t.Fatalf("delayed zero applied=%v stop=%v, want discarded", applied, stop)
 	}
@@ -166,7 +167,8 @@ func TestIdleDelayedZeroDoesNotOverwriteJoin(t *testing.T) {
 	// A fresh poll requested after the join applies: the player
 	// has left, so a new countdown starts from this zero.
 	seq = e.app.rosterSequence(inst.ID)
-	_, stop, applied = e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now())
+	settingsSeq = e.app.idleSettingsSequence(inst.ID)
+	_, stop, applied = e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, settingsSeq, time.Now())
 	if !applied || stop {
 		t.Fatalf("fresh zero applied=%v stop=%v, want counting", applied, stop)
 	}
@@ -518,7 +520,8 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 			t.Fatal(err)
 		}
 		seq := e.app.rosterSequence(inst.ID)
-		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now()); !applied {
+		settingsSeq := e.app.idleSettingsSequence(inst.ID)
+		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, settingsSeq, time.Now()); !applied {
 			t.Error("zero observation after re-enable not applied")
 		}
 	}, false)
@@ -532,7 +535,8 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 			t.Fatal(err)
 		}
 		seq := e.app.rosterSequence(inst.ID)
-		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now()); !applied {
+		settingsSeq := e.app.idleSettingsSequence(inst.ID)
+		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, settingsSeq, time.Now()); !applied {
 			t.Error("zero observation after minutes round-trip not applied")
 		}
 	}, false)
@@ -554,7 +558,8 @@ func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
 		// invalidates the claim the same way, so the zero
 		// countdown after they leave cannot revalidate it.
 		seq := e.app.rosterSequence(inst.ID)
-		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 1, seq, time.Now()); !applied {
+		settingsSeq := e.app.idleSettingsSequence(inst.ID)
+		if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 1, seq, settingsSeq, time.Now()); !applied {
 			t.Error("players observation not applied")
 		}
 		tr := limits.NewIdleTracker(10)
@@ -866,7 +871,8 @@ func TestIdleSettingsChangeSerializesWithStopRevalidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	seq := e.app.rosterSequence(inst.ID)
-	if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, time.Now()); !applied {
+	settingsSeq := e.app.idleSettingsSequence(inst.ID)
+	if _, _, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, settingsSeq, time.Now()); !applied {
 		t.Fatal("zero observation after round-trip not applied")
 	}
 	stopped = false
@@ -878,5 +884,97 @@ func TestIdleSettingsChangeSerializesWithStopRevalidation(t *testing.T) {
 		})
 	if !errors.Is(err, errIdleStopAborted) || stopped {
 		t.Fatalf("settings-first stop err=%v stopped=%v, want abort without stopping", err, stopped)
+	}
+}
+
+// An idle observation fetched before the idle settings change must
+// not be applied after it. The poll can read enabled settings,
+// pause while its player-list request is in flight, and land after
+// idle stop was disabled: applying it would recreate a counting
+// tracker that the disable had just deleted, and re-enabling would
+// retain that tracker, so time spent disabled would count toward
+// the shutdown. The same applies to a disable/re-enable round-trip
+// and a minutes change landing while the request is in flight,
+// even when the final settings match the fetched ones again. A
+// settings save that leaves the idle settings untouched does not
+// stale the observation, and a fresh poll after the change counts
+// from its own zero, never from the disabled span.
+func TestIdleObservationFetchedBeforeSettingsChangeRejected(t *testing.T) {
+	e := newTestEnv(t)
+	inst := phase1Fixture(t, e, "bedrock-idle-obs-settings", game.Bedrock,
+		"server-name=Test\nlevel-name=Bedrock level\nallow-list=true\n", nil)
+	settings := limits.Default()
+	settings.IdleEnabled, settings.IdleMinutes = true, 10
+	off := settings
+	off.IdleEnabled = false
+	save := func(s limits.Settings) {
+		t.Helper()
+		if err := e.app.saveLimitsSettings(inst.ID, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Now()
+
+	// Fetched while enabled, applied after the disable landed.
+	save(settings)
+	seq := e.app.rosterSequence(inst.ID)
+	settingsSeq := e.app.idleSettingsSequence(inst.ID)
+	save(off)
+	if _, stop, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, settingsSeq, base); applied || stop {
+		t.Fatalf("observation applied after disable: applied=%v stop=%v, want discarded", applied, stop)
+	}
+	// Re-enable long after the fetched zero: the disabled span
+	// must not count, so the first fresh zero only starts the
+	// countdown instead of stopping the server.
+	save(settings)
+	seq = e.app.rosterSequence(inst.ID)
+	settingsSeq = e.app.idleSettingsSequence(inst.ID)
+	_, stop, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, settingsSeq, base.Add(11*time.Minute))
+	if !applied || stop {
+		t.Fatalf("fresh zero after re-enable applied=%v stop=%v, want counting without stop", applied, stop)
+	}
+	if status := e.app.idleStatusFor(inst); status.State != "counting" || status.Players != 0 {
+		t.Fatalf("fresh zero after re-enable not counting from itself: %+v", status)
+	}
+
+	// Fetched before a disable/re-enable round-trip: the final
+	// settings match the fetched ones again, but the observation
+	// still predates the change and must be discarded.
+	seq = e.app.rosterSequence(inst.ID)
+	settingsSeq = e.app.idleSettingsSequence(inst.ID)
+	save(off)
+	save(settings)
+	if _, stop, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, settingsSeq, base.Add(12*time.Minute)); applied || stop {
+		t.Fatalf("observation applied after disable/re-enable round-trip: applied=%v stop=%v, want discarded", applied, stop)
+	}
+	if status := e.app.idleStatusFor(inst); status.State == "counting" {
+		t.Fatalf("round-trip observation started a countdown: %+v", status)
+	}
+
+	// Fetched before a minutes change: discarded under the old
+	// minutes; a fresh poll under the new minutes applies.
+	seq = e.app.rosterSequence(inst.ID)
+	settingsSeq = e.app.idleSettingsSequence(inst.ID)
+	changed := settings
+	changed.IdleMinutes = 30
+	save(changed)
+	if _, stop, applied := e.app.applyIdleObservation(inst.ID, 10, true, 0, seq, settingsSeq, base.Add(13*time.Minute)); applied || stop {
+		t.Fatalf("observation applied after minutes change: applied=%v stop=%v, want discarded", applied, stop)
+	}
+	seq = e.app.rosterSequence(inst.ID)
+	settingsSeq = e.app.idleSettingsSequence(inst.ID)
+	if _, stop, applied := e.app.applyIdleObservation(inst.ID, 30, true, 0, seq, settingsSeq, base.Add(13*time.Minute)); !applied || stop {
+		t.Fatalf("fresh zero under new minutes applied=%v stop=%v, want counting", applied, stop)
+	}
+
+	// A save that leaves the idle settings untouched (CPU mode
+	// only) does not stale an in-flight observation.
+	seq = e.app.rosterSequence(inst.ID)
+	settingsSeq = e.app.idleSettingsSequence(inst.ID)
+	cpuOnly := changed
+	cpuOnly.CPUMode = "priority"
+	save(cpuOnly)
+	if _, stop, applied := e.app.applyIdleObservation(inst.ID, 30, true, 0, seq, settingsSeq, base.Add(14*time.Minute)); !applied || stop {
+		t.Fatalf("zero after CPU-only save applied=%v stop=%v, want counting", applied, stop)
 	}
 }

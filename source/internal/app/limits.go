@@ -286,6 +286,7 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 	r := a.RunnerFor(inst.ID)
 	_, before := r.State()
 	rosterSeq := a.rosterSequence(inst.ID)
+	settingsSeq := a.idleSettingsSequence(inst.ID)
 	msg, err := console.Request(a.Home, inst.ID, "player_list", "", "", 6*time.Second)
 	known := false
 	count := 0
@@ -298,14 +299,18 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 		return // server changed under us; state is unknown, never stop
 	}
 	// Settings may have changed during the request; never observe
-	// (or stop) under a superseded configuration.
+	// (or stop) under a superseded configuration. This re-read is
+	// only an early exit: applyIdleObservation revalidates under
+	// idleSettingsMu, serialized with settings saves, and rejects
+	// the observation if an idle settings change landed at any
+	// point after the fetch started, including after this re-read.
 	s = limits.Get(a.DB, inst.ID)
 	if !s.IdleEnabled {
 		return
 	}
-	tracker, stop, applied := a.applyIdleObservation(inst.ID, s.IdleMinutes, known, count, rosterSeq, time.Now())
+	tracker, stop, applied := a.applyIdleObservation(inst.ID, s.IdleMinutes, known, count, rosterSeq, settingsSeq, time.Now())
 	if !applied {
-		return // a join or leave landed while the request was in flight; the reply is stale
+		return // a join, leave or idle settings change landed while the request was in flight; the reply is stale
 	}
 	if known && !a.reconcileOnlineIfCurrent(inst.ID, names, rosterSeq) {
 		return // a join or leave landed after the observation; the roster is stale
@@ -520,15 +525,40 @@ func (a *App) bumpRosterSequenceLocked(instID int64) {
 	a.rosterSeq[instID]++
 }
 
-// applyIdleObservation records one poll observation unless a join
-// or leave landed after the poll started (rosterSeq no longer
-// current), in which case the observation is stale and nothing
-// is mutated.
-func (a *App) applyIdleObservation(instID int64, minutes int, known bool, count int,
-	rosterSeq uint64, now time.Time) (tracker *limits.IdleTracker, stop, applied bool) {
+// idleSettingsSequence snapshots the per-server idle settings
+// counter. A player-list request captures it before it starts; if
+// the idle settings change while the request is in flight the
+// counter moves and the reply, fetched under the old settings, is
+// discarded instead of being applied under the new ones.
+func (a *App) idleSettingsSequence(instID int64) uint64 {
 	a.idleMu.Lock()
 	defer a.idleMu.Unlock()
-	if a.rosterSeq[instID] != rosterSeq {
+	return a.idleSettingsSeq[instID]
+}
+
+// applyIdleObservation records one poll observation unless a join
+// or leave landed after the poll started (rosterSeq no longer
+// current) or the idle settings changed after the poll started
+// (settingsSeq no longer current, or fresh settings no longer
+// match), in which case the observation is stale and nothing is
+// mutated. Validation and application run under idleSettingsMu,
+// serialized with saving settings: without that, an observation
+// that read enabled settings could pause, land after a disable
+// deleted the tracker, and recreate a counting tracker that
+// re-enabling then retained, so time spent disabled counted
+// toward the shutdown. Either the observation applies first
+// under the settings it was fetched with and the save then
+// deletes or resets the tracker, or the save completes first and
+// the observation is rejected.
+func (a *App) applyIdleObservation(instID int64, minutes int, known bool, count int,
+	rosterSeq, settingsSeq uint64, now time.Time) (tracker *limits.IdleTracker, stop, applied bool) {
+	a.idleSettingsMu.Lock()
+	defer a.idleSettingsMu.Unlock()
+	fresh := limits.Get(a.DB, instID)
+	a.idleMu.Lock()
+	defer a.idleMu.Unlock()
+	if a.rosterSeq[instID] != rosterSeq || a.idleSettingsSeq[instID] != settingsSeq ||
+		!fresh.IdleEnabled || fresh.IdleMinutes != minutes {
 		return a.idleTrackers[instID], false, false
 	}
 	if a.idleTrackers == nil {
@@ -664,8 +694,14 @@ func (a *App) finishIdleStop(inst *instance.Instance, minutes int, stop func() e
 // player leaves again and a new zero countdown starts before the
 // lock is granted. If the tracker is absent because a stop claimed
 // it, recreate it in the players state as well, so the under-lock
-// revalidation sees the join either way.
+// revalidation sees the join either way. The settings read and
+// tracker recreation run under idleSettingsMu, serialized with
+// settings saves like observation application: reading enabled
+// settings and then recreating the tracker after a disable had
+// deleted it would leave a tracker behind while idle stop is off.
 func (a *App) idleJoin(instID int64) {
+	a.idleSettingsMu.Lock()
+	defer a.idleSettingsMu.Unlock()
 	s := limits.Get(a.DB, instID)
 	a.idleMu.Lock()
 	defer a.idleMu.Unlock()
@@ -725,6 +761,14 @@ func (a *App) applyIdleSettingsChangeLocked(instID int64, prev, next limits.Sett
 	defer a.idleMu.Unlock()
 	if prev.IdleEnabled != next.IdleEnabled || prev.IdleMinutes != next.IdleMinutes {
 		a.invalidateIdleClaimsLocked(instID)
+		// Stale every observation fetched before this change:
+		// it must not recreate the tracker deleted below, or
+		// apply under minutes it was not fetched with, even if
+		// a later save restores the same settings.
+		if a.idleSettingsSeq == nil {
+			a.idleSettingsSeq = map[int64]uint64{}
+		}
+		a.idleSettingsSeq[instID]++
 	}
 	if a.idleTrackers == nil {
 		a.idleTrackers = map[int64]*limits.IdleTracker{}

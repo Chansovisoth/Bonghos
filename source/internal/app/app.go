@@ -100,17 +100,23 @@ type App struct {
 	// cannot be applied over that record (see
 	// reconcileOnlineIfCurrent).
 	// idleSettingsMu serializes saving limits settings (including
-	// idle claim invalidation) with idle-stop claim/revalidation,
-	// so a settings round-trip cannot interleave between the
-	// revalidation reading fresh settings and checking the claim.
-	// Lock order: playersMu before idleMu and idleSettingsMu
-	// before idleMu, never the reverse.
-	playersMu       sync.Mutex
-	idleSettingsMu  sync.Mutex
-	idleMu          sync.Mutex
-	idleTrackers    map[int64]*limits.IdleTracker
-	idleClaims      map[int64][]*idleStopClaim
-	rosterSeq       map[int64]uint64
+	// idle claim invalidation) with idle observation application
+	// and idle-stop claim/revalidation, so a settings round-trip
+	// cannot interleave between a validation reading fresh
+	// settings and the state change it guards.
+	// Lock order: playersMu before idleSettingsMu before idleMu,
+	// never the reverse.
+	playersMu      sync.Mutex
+	idleSettingsMu sync.Mutex
+	idleMu         sync.Mutex
+	idleTrackers   map[int64]*limits.IdleTracker
+	idleClaims     map[int64][]*idleStopClaim
+	rosterSeq      map[int64]uint64
+	// idleSettingsSeq moves on every idle settings change
+	// (enabled or minutes), so an observation fetched before the
+	// change is discarded instead of recreating a tracker the
+	// change deleted. Guarded by idleMu.
+	idleSettingsSeq map[int64]uint64
 	admissions      map[int64]admissionReservation
 	admissionStarts map[int64]admissionBaseline
 	passkeyMu       sync.Mutex
