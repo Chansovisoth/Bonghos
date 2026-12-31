@@ -8116,10 +8116,13 @@ async function pageConfiguration(main) {
       if (next.bootDelaySeconds !== baseline.bootDelaySeconds) instanceChanges.boot_delay_seconds = Number(next.bootDelaySeconds);
       if (next.restartPolicy !== baseline.restartPolicy) {
         instanceChanges.restart_policy = next.restartPolicy;
-        pendingRestart.mark();
       }
       if (Object.keys(instanceChanges).length) {
         await api(`/servers/${inst.id}`, { method: "PATCH", json: instanceChanges });
+        // Mark only after the PATCH lands: marking before it would
+        // warn about a restart for a change that never saved when
+        // the PATCH fails and the user then discards.
+        if ("restart_policy" in instanceChanges) pendingRestart.mark();
         baseline.javaSelection = next.javaSelection;
         baseline.autostartEnabled = next.autostartEnabled;
         baseline.recoverAfterUncleanShutdown = next.recoverAfterUncleanShutdown;

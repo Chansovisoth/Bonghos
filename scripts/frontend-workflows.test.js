@@ -62,6 +62,54 @@ async function simulate(action) {
   // Retry succeeds; nothing new marks, consume still reports it.
   assert.equal(pendingRestart.consume(), true, "retry success keeps restart warning");
   assert.equal(pendingRestart.consume(), false, "warning shown once only");
+  // Server-settings PATCH: the restart warning marks only after
+  // the PATCH succeeds. Behaviourally run the real instanceChanges
+  // block: a failed PATCH must leave nothing pending, so Discard
+  // (which consumes the warning) stays silent, and a successful
+  // restart-policy PATCH warns exactly once. A successful PATCH
+  // without a restart-policy change must not warn.
+  const patchMatch = src.match(/const instanceChanges = \{\};[\s\S]*?savedSteps\.push\("server settings"\);\n      \}/);
+  assert.ok(patchMatch, "server-settings PATCH block must exist");
+  const runPatchBlock = eval(
+    "(async (next, baseline, inst, api, pendingRestart, savedSteps) => { " + patchMatch[0] + " })");
+  const patchState = (restartPolicy) => ({
+    javaSelection: "auto", autostartEnabled: false,
+    recoverAfterUncleanShutdown: false, bootDelaySeconds: "0", restartPolicy,
+  });
+  {
+    const pending = createPendingRestartWarning();
+    const baseline = patchState("never");
+    const savedSteps = [];
+    await assert.rejects(
+      runPatchBlock(patchState("on-crash"), baseline, { id: 7 },
+        async () => { throw new Error("PATCH failed"); }, pending, savedSteps),
+      /PATCH failed/);
+    assert.equal(pending.pending, false, "failed PATCH must not mark restart warning");
+    assert.equal(pending.consume(), false, "Discard after failed PATCH must not warn");
+    assert.deepEqual(savedSteps, [], "failed PATCH saves no step");
+    assert.equal(baseline.restartPolicy, "never", "failed PATCH leaves baseline alone");
+  }
+  {
+    const pending = createPendingRestartWarning();
+    const baseline = patchState("never");
+    const savedSteps = [];
+    let sent = null;
+    await runPatchBlock(patchState("on-crash"), baseline, { id: 7 },
+      async (url, options) => { sent = { url, options }; }, pending, savedSteps);
+    assert.equal(sent.options.method, "PATCH");
+    assert.equal(sent.options.json.restart_policy, "on-crash");
+    assert.equal(pending.consume(), true, "successful restart-policy PATCH warns");
+    assert.equal(pending.consume(), false, "warning shown once only");
+    assert.deepEqual(savedSteps, ["server settings"]);
+  }
+  {
+    const pending = createPendingRestartWarning();
+    const baseline = patchState("never");
+    const next = patchState("never");
+    next.javaSelection = "java-21";
+    await runPatchBlock(next, baseline, { id: 7 }, async () => {}, pending, []);
+    assert.equal(pending.pending, false, "non-restart PATCH must not warn");
+  }
   // Confirmed-limits path marks through the shared result handler.
   assert.match(src, /applyLimitsResult\(await postLimits\(\{ \[flag\]: true \}\)\)/);
   assert.match(src, /applyLimitsResult\(await postLimits\(\{\}\)\)/);

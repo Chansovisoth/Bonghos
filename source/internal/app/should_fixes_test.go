@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/limits"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 )
 
@@ -366,5 +368,134 @@ func TestIdleConfirmRecheckRaces(t *testing.T) {
 	}
 	if e.app.confirmIdleStop(inst, tr, settings, "run-1", reply(zeroLine), running) {
 		t.Fatal("duplicate idle stop confirmed")
+	}
+}
+
+// A claimed idle stop queues behind whatever lifecycle operation
+// holds the server lock. If that operation is a restart, the run
+// it creates must not be killed by the stale stop: run identity
+// and idle state are revalidated once the lock is held. Disable,
+// minutes change and a join during the queue wait abort the same
+// way; an unchanged server (including a poll recreating a
+// counting-zero tracker) still stops.
+func TestIdleStopQueuedBehindRestartRevalidates(t *testing.T) {
+	e := newTestEnv(t)
+	inst := phase1Fixture(t, e, "bedrock-idle-queued", game.Bedrock,
+		"server-name=Test\nlevel-name=Bedrock level\nallow-list=true\n", nil)
+	settings := limits.Default()
+	settings.IdleEnabled, settings.IdleMinutes = true, 10
+	save := func(s limits.Settings) {
+		t.Helper()
+		if err := limits.Save(e.app.DB, inst.ID, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var runMu sync.Mutex
+	run := "run-1"
+	setRun := func(v string) {
+		runMu.Lock()
+		run = v
+		runMu.Unlock()
+	}
+	runCase := func(name string, mutate func(), wantStop bool) {
+		t.Helper()
+		save(settings)
+		setRun("run-1")
+		// Claimed: claimIdleStop already deleted the tracker.
+		e.app.idleTrackers = map[int64]*limits.IdleTracker{}
+		holder, err := operations.ServerLock(e.home, inst.ID)
+		if err != nil {
+			t.Fatalf("%s: holder lock: %v", name, err)
+		}
+		stopped := false
+		done := make(chan error, 1)
+		go func() {
+			done <- e.app.stopIdleServer(context.Background(), inst, settings, "run-1",
+				func(ctx context.Context) (func(), error) {
+					return operations.WaitServerLock(ctx, e.home, inst.ID)
+				},
+				func() (string, string) {
+					runMu.Lock()
+					defer runMu.Unlock()
+					return "running", run
+				},
+				func(context.Context) error {
+					stopped = true
+					return nil
+				})
+		}()
+		// Let the idle stop queue behind the holder, then change
+		// the world the way the queued-ahead operation would.
+		time.Sleep(250 * time.Millisecond)
+		select {
+		case err := <-done:
+			holder()
+			t.Fatalf("%s: finished before the lock was released: %v", name, err)
+		default:
+		}
+		mutate()
+		holder()
+		err = <-done
+		if wantStop {
+			if err != nil || !stopped {
+				t.Fatalf("%s: err=%v stopped=%v, want stop", name, err, stopped)
+			}
+		} else if !errors.Is(err, errIdleStopAborted) || stopped {
+			t.Fatalf("%s: err=%v stopped=%v, want abort without stopping", name, err, stopped)
+		}
+	}
+	runCase("queued restart creates a new run", func() { setRun("run-2") }, false)
+	runCase("idle disabled while queued", func() {
+		off := settings
+		off.IdleEnabled = false
+		save(off)
+	}, false)
+	runCase("idle minutes changed while queued", func() {
+		changed := settings
+		changed.IdleMinutes = 30
+		save(changed)
+	}, false)
+	runCase("player joins while queued", func() { e.app.idleJoin(inst.ID) }, false)
+	runCase("poll recreates counting-zero tracker while queued", func() {
+		tr := limits.NewIdleTracker(10)
+		tr.Observe(true, 0, time.Now())
+		e.app.idleMu.Lock()
+		e.app.idleTrackers[inst.ID] = tr
+		e.app.idleMu.Unlock()
+	}, true)
+	runCase("unchanged while queued", func() {}, true)
+
+	// Queue budget expiring behind a long operation aborts too,
+	// rather than recording a stop failure.
+	save(settings)
+	e.app.idleTrackers = map[int64]*limits.IdleTracker{}
+	holder, err := operations.ServerLock(e.home, inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queueCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	err = e.app.stopIdleServer(queueCtx, inst, settings, "run-1",
+		func(ctx context.Context) (func(), error) {
+			return operations.WaitServerLock(ctx, e.home, inst.ID)
+		},
+		func() (string, string) { return "running", "run-1" },
+		func(context.Context) error {
+			t.Error("stop ran after queue timeout")
+			return nil
+		})
+	cancel()
+	holder()
+	if !errors.Is(err, errIdleStopAborted) {
+		t.Fatalf("queue timeout err=%v, want abort", err)
+	}
+
+	// An aborted stop is not a failure: no idle_stop_failed and no
+	// idle_stopped audit rows.
+	e.app.finishIdleStop(inst, 10, func() error { return errIdleStopAborted })
+	var stopped, failed int
+	e.app.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action='idle_stopped'`).Scan(&stopped)
+	e.app.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action='idle_stop_failed'`).Scan(&failed)
+	if stopped != 0 || failed != 0 {
+		t.Fatalf("audit stopped=%d failed=%d after abort, want 0/0", stopped, failed)
 	}
 }

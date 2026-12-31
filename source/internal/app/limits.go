@@ -337,10 +337,14 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 	// first would delete the tracker, so a join, disable or restart
 	// landing during the request would be invisible and the stop
 	// would act on stale state. Unknown player state (timeout,
-	// unparseable reply) aborts: never stop on a guess. Residual: a
-	// join after the claim, while the stop command queues, can still
-	// be stopped; the game gives no atomic join-versus-stop
-	// guarantee to close that last window.
+	// unparseable reply) aborts: never stop on a guess. The stop
+	// itself queues behind any lifecycle operation already holding
+	// the server lock (a restart, say), so stopIdleServer
+	// revalidates run and idle state once the lock is held, before
+	// stopping. Residual: a join after that revalidation, while
+	// the stop command executes, can still be stopped; the game
+	// gives no atomic join-versus-stop guarantee to close that
+	// last window.
 	confirmed := a.confirmIdleStop(inst, tracker, s, after.StartedAt,
 		func() (*console.Message, error) {
 			return console.Request(a.Home, inst.ID, "player_list", "", "", 6*time.Second)
@@ -356,9 +360,25 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 	if !confirmed {
 		return
 	}
-	stopCtx, cancel := context.WithTimeout(context.Background(), time.Duration(a.configOrDefault().GracefulStopSeconds+40)*time.Second)
+	// Queue budget covers a restart ahead of us (graceful stop
+	// plus start); stopIdleServer starts a fresh stop budget once
+	// the lock is held, so queueing cannot eat the stop itself.
+	queueCtx, cancel := context.WithTimeout(context.Background(),
+		time.Duration(2*a.configOrDefault().GracefulStopSeconds+120)*time.Second)
 	defer cancel()
-	a.finishIdleStop(inst, s.IdleMinutes, func() error { return r.Stop(stopCtx) })
+	a.finishIdleStop(inst, s.IdleMinutes, func() error {
+		return a.stopIdleServer(queueCtx, inst, s, after.StartedAt,
+			r.acquireWait,
+			func() (string, string) {
+				state, ps := r.State()
+				startedAt := ""
+				if ps != nil {
+					startedAt = ps.StartedAt
+				}
+				return state, startedAt
+			},
+			r.stopLocked)
+	})
 }
 
 // confirmIdleStop runs the final player-list recheck and, only if
@@ -430,11 +450,75 @@ func (a *App) claimIdleStop(inst *instance.Instance, tracker *limits.IdleTracker
 	return true
 }
 
+// errIdleStopAborted means the claimed idle stop was called off
+// because the world changed while it queued for the server lock.
+// It is not a stop failure and must not be audited as one.
+var errIdleStopAborted = errors.New("idle stop aborted: server state changed while queued")
+
+// stopIdleServer queues for the runner (server) lock like any
+// lifecycle operation, then revalidates everything the queue wait
+// could have changed before stopping: fresh idle settings (still
+// enabled, minutes unchanged), run identity (still running, same
+// StartedAt the claim was made against), and idle state. The claim
+// deleted the tracker, so a tracker present now was recreated
+// during the wait: by a join (players), a settings save or an
+// unknown observation (unknown), or the next poll still seeing a
+// known zero (counting, which keeps the stop valid). Anything but
+// counting-zero aborts. Holding the lock means no restart, start
+// or stop can interleave between this revalidation and the stop,
+// so a restart queued ahead of the idle stop can no longer create
+// a fresh run that the stale stop then kills. On abort the next
+// poll rebuilds the tracker under the new state, so the countdown
+// restarts rather than resuming.
+func (a *App) stopIdleServer(ctx context.Context, inst *instance.Instance,
+	s limits.Settings, wantStartedAt string,
+	acquire func(context.Context) (func(), error),
+	runState func() (string, string),
+	stopLocked func(context.Context) error) error {
+	release, err := acquire(ctx)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Still queued when the budget ran out: the state
+			// this claim was made against is long gone, and the
+			// next poll decides afresh. Not a stop failure.
+			return errIdleStopAborted
+		}
+		return err
+	}
+	defer release()
+	fresh := limits.Get(a.DB, inst.ID)
+	if !fresh.IdleEnabled || fresh.IdleMinutes != s.IdleMinutes {
+		return errIdleStopAborted
+	}
+	state, startedAt := runState()
+	if state != "running" || startedAt == "" || startedAt != wantStartedAt {
+		return errIdleStopAborted
+	}
+	a.idleMu.Lock()
+	tracker := a.idleTrackers[inst.ID]
+	if tracker != nil {
+		status := tracker.Status(time.Now())
+		if status.State != "counting" || status.Players != 0 {
+			a.idleMu.Unlock()
+			return errIdleStopAborted
+		}
+	}
+	a.idleMu.Unlock()
+	stopCtx, cancel := context.WithTimeout(context.Background(),
+		time.Duration(a.configOrDefault().GracefulStopSeconds+40)*time.Second)
+	defer cancel()
+	return stopLocked(stopCtx)
+}
+
 // finishIdleStop runs the stop and only then records the outcome:
 // idle_stopped on success, idle_stop_failed on error. Recording
 // before the stop asserted stops that never happened.
 func (a *App) finishIdleStop(inst *instance.Instance, minutes int, stop func() error) {
 	if err := stop(); err != nil {
+		if errors.Is(err, errIdleStopAborted) {
+			a.Logf("idle auto-stop %s: %v", inst.Slug, err)
+			return
+		}
 		a.Logf("idle auto-stop %s: %v", inst.Slug, err)
 		a.recordEvent(inst.ID, CatLifecycle, "idle_stop_failed", SevWarning,
 			"Idle auto-stop failed: "+err.Error(), nil)
@@ -449,11 +533,24 @@ func (a *App) finishIdleStop(inst *instance.Instance, minutes int, stop func() e
 }
 
 // idleJoin cancels a countdown as soon as a join is observed in the log,
-// without waiting for the next poll.
+// without waiting for the next poll. If the tracker is absent because
+// an idle stop already claimed it and is queued for the server lock,
+// recreate it in the players state so the under-lock revalidation in
+// stopIdleServer sees the join and aborts instead of stopping a
+// populated server.
 func (a *App) idleJoin(instID int64) {
-	a.idleMu.Lock()
-	if tr := a.idleTrackers[instID]; tr != nil {
-		tr.Join()
+	if !limits.Get(a.DB, instID).IdleEnabled {
+		return
 	}
+	a.idleMu.Lock()
+	if a.idleTrackers == nil {
+		a.idleTrackers = map[int64]*limits.IdleTracker{}
+	}
+	tr := a.idleTrackers[instID]
+	if tr == nil {
+		tr = limits.NewIdleTracker(limits.Get(a.DB, instID).IdleMinutes)
+		a.idleTrackers[instID] = tr
+	}
+	tr.Join()
 	a.idleMu.Unlock()
 }
