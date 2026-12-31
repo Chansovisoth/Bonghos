@@ -163,6 +163,53 @@ function solarIcon(name, className = "") {
   return svg;
 }
 
+// Locked configuration option label: option text with the Solar lock
+// icon on its right. Same icon source as the rest of the panel
+// (solar-icons.json, lock-keyhole-linear, hydrated to the bold cut).
+function lockedFieldLabel(label, reason = "Locked") {
+  return el("span", { class: "field-label-text" }, label,
+    el("span", { class: "locked-field-icon", role: "img", "aria-label": "Locked", title: reason },
+      solarIcon("lock-keyhole-linear")));
+}
+function fieldLabel(label, lockReason) {
+  return lockReason ? lockedFieldLabel(label, lockReason) : label;
+}
+
+// Password input joined to a square eye toggle: eye closed while
+// hidden, eye open while revealed. Solar icons from solar-icons.json
+// (eye-closed-linear / eye-linear, hydrated to the bold cut).
+// onReveal may fetch the real value first (audited secret reveal);
+// returning false keeps the field hidden.
+function passwordField(input, { label = "password", onReveal = null } = {}) {
+  const toggle = el("button", {
+    class: "btn ghost password-toggle", type: "button",
+    "aria-label": "Show " + label, "aria-pressed": "false", title: "Show " + label,
+  }, solarIcon("eye-closed-linear"));
+  const sync = () => {
+    const shown = input.type !== "password";
+    toggle.replaceChildren(solarIcon(shown ? "eye-linear" : "eye-closed-linear"));
+    toggle.setAttribute("aria-label", (shown ? "Hide " : "Show ") + label);
+    toggle.setAttribute("aria-pressed", String(shown));
+    toggle.title = (shown ? "Hide " : "Show ") + label;
+  };
+  toggle.addEventListener("click", async () => {
+    if (input.type === "password" && onReveal) {
+      toggle.disabled = true;
+      try { if (await onReveal() === false) return; }
+      catch (error) { toast(error.message, "err"); return; }
+      finally { toggle.disabled = false; }
+    }
+    input.type = input.type === "password" ? "text" : "password";
+    sync();
+    input.focus();
+  });
+  const field = el("span", { class: "password-field" });
+  if (input.parentNode) input.parentNode.insertBefore(field, input);
+  field.append(input, toggle);
+  sync();
+  return field;
+}
+
 function gameVersionIcon() {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "icon game-version-icon");
@@ -2317,6 +2364,7 @@ async function demoApi(path, opts = {}) {
       if (serverGameType(instance) === "terraria-vanilla") {
         const properties = { ...demoTerrariaConfig(instance.id) };
         return { instance, eula: true, has_java: false, properties, limits: { ...demoLimitsView(), idle_supported: false, idle: { enabled: false, state: "off", players: -1, supported: false } },
+          terraria_world_exists: true,
           configuration_files: ["serverconfig.txt", "banlist.txt"],
           world_files: demoProjectFiles(instance.id).filter(({ path }) => path.endsWith(".wld")).map(({ path }) => path) };
       }
@@ -3182,6 +3230,9 @@ document.addEventListener("click", (event) => {
   event.preventDefault();
   event.stopPropagation();
 }, true);
+
+// Join the static login password input to its eye toggle once.
+if ($("#login-pass") && !$("#login-pass").closest(".password-field")) passwordField($("#login-pass"));
 
 function showLogin() {
   clearHytaleDeviceFlow();
@@ -7116,7 +7167,7 @@ function changeHytaleDiscovery(server, unlink, render) {
     ? el("p", { class: "muted" }, "Unlinking ", el("strong", {}, name), " clears its Discovery token. The server stays online and signed in.")
     : [
       el("p", { class: "muted" }, "Link ", el("strong", {}, name), " to an approved Server Profile on the same Hytale account so players can find it in the public server browser."),
-      el("div", { class: "hytale-discovery-field" }, el("label", {}, "Discovery token", input),
+      el("div", { class: "hytale-discovery-field" }, el("label", {}, "Discovery token", passwordField(input, { label: "discovery token" })),
         el("p", { class: "muted", id: "discovery-hint" }, "Paste the token or the full /discovery link command from the listing.")),
     ]);
   const body = el("div", { class: "hytale-dialog-content" }, form, status);
@@ -7601,15 +7652,17 @@ async function pageConfiguration(main) {
     } else {
       v = el("input", { value: current, ...(k === "password" ? { type: "password", autocomplete: "new-password" } : {}) });
     }
+    let lockReason = "";
     if (bedrock && bedrockEndpointKeys.includes(k)) {
       if (k === "server-udp-ports") v.placeholder = "Unknown (not set)";
       if (k === "server-public-ip") v.placeholder = "Unknown (advertised address behind NAT)";
-      if (S.me?.role !== "owner") { v.disabled = true; v.title = "Owner only"; }
+      if (S.me?.role !== "owner") { v.disabled = true; v.title = "Owner only"; lockReason = "Locked. Owner only."; }
     }
     // Creation settings lock once the world exists (Terraria pattern).
     if (!terraria && worldExists && lockedKeys.has(k)) {
       v.disabled = true;
       v.title = "Locked. Create a new world to change this.";
+      lockReason = v.title;
     }
     // Capability-gated fields: unsupported hidden, unknown preserved.
     const capability = fieldByKey[k]?.capability;
@@ -7620,11 +7673,13 @@ async function pageConfiguration(main) {
       }
       v.disabled = true;
       v.title = capability.note || "Version unknown; existing value preserved.";
+      lockReason = "Locked. " + v.title;
     }
     propInputs[k] = v;
     if (terraria && d.terraria_world_exists && ["autocreate", "difficulty", "worldname", "seed", "worldevil"].includes(k)) {
       v.disabled = true;
-      v.title = "Fixed when the world was created. Create a new world to change this.";
+      v.title = "Locked. Fixed when the world was created. Create a new world to change this.";
+      lockReason = v.title;
     }
     if (terraria && k === "ip") v.placeholder = "0.0.0.0";
     if (terraria && k === "world") {
@@ -7633,9 +7688,9 @@ async function pageConfiguration(main) {
       return el("div", { class: "field-row" }, el("label", {}, terra.labels[k], v),
         el("datalist", { id: "terraria-world-files" }, configurationPaths(d.world_files).map((path) => el("option", { value: path }))));
     }
-    const lockedNote = !terraria && worldExists && lockedKeys.has(k)
-      ? el("span", { class: "hint" }, "Locked.") : null;
-    return el("div", { class: "field-row" }, el("label", {}, terra?.labels[k] || fieldByKey[k]?.label || k, v), lockedNote);
+    return el("div", { class: "field-row" },
+      el("label", {}, fieldLabel(terra?.labels[k] || fieldByKey[k]?.label || k, lockReason),
+        k === "password" ? passwordField(v, { label: "server password" }) : v));
   }).filter(Boolean);
   for (const k of Object.keys(propInputs)) if (!propInputs[k]) delete propInputs[k];
 
@@ -7651,6 +7706,11 @@ async function pageConfiguration(main) {
     } else {
       propInputs.pvp.disabled = true;
       propInputs.pvp.title = pvpCap.note || "";
+      const pvpLabel = propInputs.pvp.closest("label");
+      if (pvpLabel && !pvpLabel.querySelector(".locked-field-icon")) {
+        const text = [...pvpLabel.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.nodeValue.trim());
+        if (text) text.replaceWith(lockedFieldLabel(text.nodeValue.trim(), "Locked. " + (pvpCap.note || "Version unknown; existing value preserved.")));
+      }
     }
     if (pvpCap.note) capabilityNotes.push(pvpCap.note);
   }
@@ -7688,20 +7748,19 @@ async function pageConfiguration(main) {
   // other roles only see that a secret is configured.
   const secretRows = (d.secret_keys || []).filter((key) => !(key in propInputs)).map((key) => {
     const value = el("input", { type: "password", value: props[key] || "", readonly: "", autocomplete: "off" });
-    const reveal = S.me?.role === "owner" ? el("button", {
-      class: "btn ghost small", type: "button",
-      onclick: async () => {
-        try {
+    let revealed = false;
+    const field = S.me?.role === "owner"
+      ? passwordField(value, { label: key, onReveal: async () => {
+          if (revealed) return true;
           const result = await api(configPath("/secrets"));
           value.value = result.secrets?.[key] ?? "";
-          value.type = "text";
-          reveal.disabled = true;
-          reveal.textContent = "Revealed";
-        } catch (error) { toast(error.message, "err"); }
-      },
-    }, "Reveal") : el("span", { class: "hint" }, "Owner only");
+          revealed = true;
+          return true;
+        } })
+      : value;
     return el("div", { class: "field-row" },
-      el("label", {}, key, el("span", { class: "secret-reveal-row" }, value, reveal)));
+      el("label", {}, fieldLabel(key, S.me?.role === "owner" ? "" : "Locked. Owner only."), field),
+      S.me?.role === "owner" ? null : el("span", { class: "hint" }, "Owner only"));
   });
 
   const auto = el("input", { type: "checkbox" }); auto.checked = !!inst.autostart_enabled;
@@ -7717,10 +7776,10 @@ async function pageConfiguration(main) {
   const automationCard = el("div", { class: "card server-properties-card configuration-automation-card" },
     el("section", { class: "flow-section config-group" },
       el("div", { class: "server-properties-fields" },
-        el("div", { class: "field-row" }, el("label", {}, "After a crash", policy)),
-        el("div", { class: "field-row" }, el("label", { class: "check-row" }, "Resume after host reboots", auto)),
-        el("div", { class: "field-row" }, el("label", {}, "Boot delay (seconds)", delay)),
-        el("div", { class: "field-row" }, el("label", { class: "check-row" }, "Resume after power loss", recover)))));
+        el("div", { class: "field-row automation-crash" }, el("label", {}, "After a crash", policy)),
+        el("div", { class: "field-row automation-resume-host" }, el("label", { class: "check-row" }, "Resume after host reboots", auto)),
+        el("div", { class: "field-row automation-boot-delay" }, el("label", {}, "Boot delay (seconds)", delay)),
+        el("div", { class: "field-row automation-resume-power" }, el("label", { class: "check-row" }, "Resume after power loss", recover)))));
 
 
   // Resource limits + idle auto-stop (Phase 4). Lax by design: priority
@@ -8129,7 +8188,7 @@ async function pageConfiguration(main) {
             el("div", { class: "server-properties-fields" }, fields.map(({ label, kind, input }) =>
               el("div", { class: "field-row" }, kind === "checkbox"
                 ? el("label", { class: "check-row" }, label, input)
-                : el("label", {}, label, input)))));
+                : el("label", {}, label, kind === "password" ? passwordField(input, { label: label.toLowerCase() }) : input)))));
       }),
       can("server.files.manage") && !hytaleDocuments.some(({ network, world }) => network === false && !world)
         ? el("p", { class: "muted" }, "Hytale creates its game settings on first start.") : null,
@@ -8161,7 +8220,7 @@ async function pageConfiguration(main) {
               if (d.terraria_world_exists) {
                 box.disabled = true;
                 input.disabled = true;
-                box.title = "Fixed when the world was created. Create a new world to change this.";
+                box.title = "Locked. Fixed when the world was created. Create a new world to change this.";
               }
               box.addEventListener("change", () => {
                 input.value = box.checked ? "1" : "0";
@@ -8169,7 +8228,9 @@ async function pageConfiguration(main) {
               });
               input.addEventListener("change", () => { box.checked = input.value === "1"; });
               return el("div", { class: "field-row" },
-                el("label", { class: "check-row" }, terra.labels[key], box), input);
+                el("label", { class: "check-row" },
+                  fieldLabel(terra.labels[key], d.terraria_world_exists
+                    ? "Locked. Fixed when the world was created. Create a new world to change this." : ""), box), input);
             }))
           : el("div", { class: "server-properties-fields" }, keys.map((key) => propInputs[key].closest(".field-row"))));
       if (journeyOnly) {
@@ -8332,8 +8393,10 @@ async function pageConfiguration(main) {
         el("div", { class: "card" },
           hytale ? null : jvmSourceNote(d.jvm),
           el("div", { class: "configuration-memory-fields" },
-            el("div", { class: "field-row" }, el("label", {}, "Minimum (-Xms)", xms)),
-            el("div", { class: "field-row" }, el("label", {}, "Maximum (-Xmx)", xmx))))),
+            el("div", { class: "field-row" }, el("label", {},
+              fieldLabel("Minimum (-Xms)", jvmEditable ? "" : "Locked. Open the detected JVM source to change this value."), xms)),
+            el("div", { class: "field-row" }, el("label", {},
+              fieldLabel("Maximum (-Xmx)", jvmEditable ? "" : "Locked. Open the detected JVM source to change this value."), xmx))))),
       el("div", { class: "configuration-java-section" },
         el("div", { class: "card" },
           hytale ? null : el("div", { class: "field-row" }, el("label", {}, "Startup script", scriptSel)),
@@ -12617,7 +12680,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     el("div", { class: "grid cols-2" },
       el("label", {}, "Game mode", mode), el("label", {}, "Difficulty", difficulty),
       el("label", {}, "World size", worldSize), el("label", {}, "Difficulty", worldDifficulty),
-      el("label", {}, "Seed", worldSeed), el("label", {}, "World evil", worldEvil), el("label", {}, "Server password", joinPassword),
+      el("label", {}, "Seed", worldSeed), el("label", {}, "World evil", worldEvil), el("label", {}, "Server password", passwordField(joinPassword, { label: "server password" })),
       el("label", {}, "Seed", mcSeed), el("label", {}, "Level type", levelType),
       el("label", {}, "Generator settings", generatorSettings),
       el("label", {}, "Mod loader", loader),
@@ -13555,7 +13618,7 @@ function verifyAccountAction(purpose, hasLocalPasskey, onVerified) {
   };
   modal("Verify it’s you", [
     el("p", { class: "muted" }, "Sensitive account changes require a fresh identity check."),
-    el("div", { class: "field-row" }, el("label", {}, "Current password", password)),
+    el("div", { class: "field-row" }, el("label", {}, "Current password", passwordField(password))),
     el("div", { class: "field-row" }, el("label", {}, "Authenticator or recovery code", code),
       el("span", { class: "hint" }, "A recovery code is one-time and will be consumed.")),
   ], [
@@ -13592,8 +13655,8 @@ function openPasswordChange(hasLocalPasskey) {
     const confirm = el("input", { type: "password", autocomplete: "new-password", minlength: "10", required: "" });
     modal("Change password", [
       el("p", { class: "muted" }, "Identity verified. Enter your new password. Every other signed-in device will be signed out."),
-      el("div", { class: "field-row" }, el("label", {}, "New password", password)),
-      el("div", { class: "field-row" }, el("label", {}, "Confirm new password", confirm)),
+      el("div", { class: "field-row" }, el("label", {}, "New password", passwordField(password, { label: "new password" }))),
+      el("div", { class: "field-row" }, el("label", {}, "Confirm new password", passwordField(confirm, { label: "confirm new password" }))),
     ], [
       ["Cancel", "ghost", (close) => close()],
       ["Change password", "primary", async (close) => {
@@ -13758,7 +13821,7 @@ function openPasskeyEnrollment() {
     el("div", { class: "passkey-enrollment-note" }, solarIcon("key-linear"),
       el("p", {}, "Your browser will let you choose this device, another device, or a USB/NFC security key.")),
     el("div", { class: "field-row" }, el("label", {}, "Passkey name (optional)", name)),
-    el("div", { class: "field-row" }, el("label", {}, "Current password", password)),
+    el("div", { class: "field-row" }, el("label", {}, "Current password", passwordField(password))),
     el("div", { class: "field-row" }, el("label", {}, "Authenticator or recovery code", code),
       el("span", { class: "hint" }, "Confirm your identity before adding a new sign-in method.")),
   ], [
@@ -14487,7 +14550,7 @@ function botEditor(existing = null, currentBots = []) {
     placeholder: existing ? "Leave blank to keep the current token" : "Paste the bot token",
   });
   const tokenField = el("div", { class: "field-row" },
-    el("label", {}, existing ? "New bot token (optional)" : "Bot token", token));
+    el("label", {}, existing ? "New bot token (optional)" : "Bot token", passwordField(token, { label: "bot token" })));
   const dnsServer = el("input", {
     value: existing?.dns_server || "", autocomplete: "off", spellcheck: "false",
     inputmode: "text", placeholder: "System DNS (for example, 1.1.1.1)",
@@ -15479,7 +15542,7 @@ function turnstileSettingsSection(config) {
         "After enabling, keep this session open and test sign-in in a private window."),
       el("div", { class: "turnstile-settings-form" },
         el("label", {}, "Site key", siteKey),
-        el("label", {}, "Secret key", secretKey),
+        el("label", {}, "Secret key", passwordField(secretKey, { label: "secret key" })),
         status)),
   ], [["Done", "primary", (close) => close()]], null, "turnstile-editor-modal");
 
@@ -16024,8 +16087,8 @@ async function activationFlow(token) {
       el("span", { class: "activation-step-kicker" }, "Step 1 of 3"),
       el("h1", { class: "activation-title" }, "Create your account"),
       el("label", {}, "Username", user),
-      el("label", {}, "Password (min 10 chars)", p1),
-      el("label", {}, "Confirm password", p2),
+      el("label", {}, "Password (min 10 chars)", passwordField(p1)),
+      el("label", {}, "Confirm password", passwordField(p2, { label: "confirm password" })),
       nextButton);
     p1.addEventListener("input", () => p2.setCustomValidity(""));
     p2.addEventListener("input", () => p2.setCustomValidity(""));

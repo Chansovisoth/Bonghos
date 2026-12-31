@@ -200,6 +200,9 @@ a:hover{ color: var(--accent-strong)}
 
 label, .field-label, .otp-label{ display: flex; flex-direction: column; gap: var(--space-2); color: var(--muted); font-size: 0.78rem; font-weight: 700}
 .check-row{ flex-direction: row; align-items: center; gap: var(--space-3)}
+.field-label-text{ display: inline-flex; align-items: center; gap: 6px; min-width: 0}
+.locked-field-icon{ display: inline-flex; flex: 0 0 auto; color: var(--muted)}
+.locked-field-icon .icon{ width: 14px; height: 14px}
 .check-row input[type="checkbox"], .server-selection-input{
   appearance: none;
   width: 20px;
@@ -1675,7 +1678,11 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   .page-search-filter-controls .page-search{ width: auto; min-width: 0; flex: 1 1 auto; order: 0}
   .page-filter-menu{ flex: 0 0 38px}
   .page-header > .actions, .page-header > .actions > .row-actions, .toolbar,
-  .configuration-action-bar, .modal .actions{ flex-wrap: wrap}
+  .modal .actions{ flex-wrap: wrap}
+  /* Dirty Discard/Save bar: one row on mobile, Discard left, Save right,
+     equal height, never stacked or overflowing. */
+  .configuration-action-bar{ flex-wrap: nowrap; align-items: stretch}
+  .configuration-action-bar > .btn{ width: auto; min-width: 0; flex: 1 1 0; padding-inline: var(--space-2)}
   .page-header > .actions > .row-actions{ width: 100%}
   .overview-lifecycle-actions > .overview-console-button,
   .overview-lifecycle-actions > .console-overview-button,
@@ -1685,7 +1692,6 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   .page-header > .actions > .row-actions > .btn:not(.mobile-icon-only),
   .toolbar > .btn:not(.mobile-icon-only),
   .console-toolbar > .btn,
-  .configuration-action-bar > .btn,
   .modal .actions > .btn{ width: 100%; flex: 1 1 100%}
   .page-header > .actions > .overview-lifecycle-actions{
     width: 100%; flex-wrap: nowrap; justify-content: flex-end; gap: var(--space-1);
@@ -2391,6 +2397,15 @@ textarea{ min-height: 140px}
 /* No flow-section top margin inside the card: top inset then equals
    the card padding on the sides and bottom. */
 .configuration-automation-card .config-group{margin-top:0}
+/* Mobile Automation order: Boot delay above Resume after host reboots.
+   PC keeps the DOM order in its two-column grid. */
+@media(max-width:1023px){
+  .configuration-automation-card .server-properties-fields{display:flex;flex-direction:column}
+  .configuration-automation-card .automation-crash{order:1}
+  .configuration-automation-card .automation-boot-delay{order:2}
+  .configuration-automation-card .automation-resume-host{order:3}
+  .configuration-automation-card .automation-resume-power{order:4}
+}
 .config-group .field-row>label{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,320px);align-items:center;gap:var(--space-4)}
 .config-group .field-row>label.check-row{display:flex;justify-content:space-between;min-height:38px}
 .config-group .field-row input,.config-group .field-row select{width:100%}
@@ -2773,9 +2788,17 @@ textarea{ min-height: 140px}
   height: 32px; min-height: 32px; max-height: 32px;
   aspect-ratio: 1; padding: 0; flex: 0 0 32px;
 }
-.secret-reveal-row{display:flex;gap:var(--space-2);align-items:stretch}
-.secret-reveal-row input{flex:1;min-width:0}
-.secret-reveal-row .btn{flex:none}
+/* Password input joined to its square eye toggle: outer corners only,
+   seam square, toggle same height as the input at every UI size. */
+.password-field{--password-toggle-size:38px;display:flex;align-items:stretch;min-width:0}
+@media (pointer:coarse){ .password-field{--password-toggle-size:44px} }
+@media (pointer:coarse), (max-width:980px){ :root[data-ui-size="compact"] .password-field{--password-toggle-size:32px} }
+.password-field > input{flex:1;min-width:0;height:var(--password-toggle-size);min-height:var(--password-toggle-size);border-radius:var(--radius) 0 0 var(--radius)}
+.password-field > .password-toggle{
+  flex:0 0 var(--password-toggle-size);width:var(--password-toggle-size);height:var(--password-toggle-size);align-self:stretch;min-height:0;padding:0;
+  border-left:0;border-radius:0 var(--radius) var(--radius) 0;color:var(--muted)}
+.password-field > .password-toggle:hover{color:var(--text)}
+.password-field > .password-toggle .icon{width:20px;height:20px}
 
 
 /* Pagination never wraps: at most 9 square buttons share one row and
