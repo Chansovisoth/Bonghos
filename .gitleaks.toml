@@ -2,7 +2,7 @@
 useDefault = true
 
 [allowlist]
-description = "Vendored upstream fixtures, documented public TOTP examples, and the UI size localStorage name"
+description = "Vendored upstream fixtures, documented public TOTP examples, the UI size localStorage name, and the redaction PEM test fixture"
 paths = [
   '''^source/bin/''',
   '''^source/third_party/''',

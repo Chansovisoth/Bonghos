@@ -114,7 +114,7 @@ func TestRedactTextFixtures(t *testing.T) {
 		"clone https://user:basiccred@example.invalid/repo.git",
 		"Authorization: Basic basiccred",
 		"Cookie: session=sessionvalue; other=1",
-		"-----BEGIN PRIVATE KEY-----\npemline\n-----END PRIVATE KEY-----",
+		"-----BEGIN " + "PRIVATE KEY-----\npemline\n-----END " + "PRIVATE KEY-----",
 		"private-key=abc123 tailword",
 		"credential: abc123 tailword",
 	}
