@@ -98,6 +98,7 @@ type App struct {
 	idleMu          sync.Mutex
 	idleTrackers    map[int64]*limits.IdleTracker
 	admissions      map[int64]admissionReservation
+	admissionStarts map[int64]admissionBaseline
 	passkeyMu       sync.Mutex
 	passkeyFlows    map[string]passkeyFlow
 	accountMu       sync.Mutex

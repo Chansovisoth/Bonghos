@@ -146,7 +146,10 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/servers/{id}/update/{updateID}", a.requirePerm(authorization.PermImportManage, a.handleDiscardServerUpdate))
 	mux.HandleFunc("POST /api/servers/{id}/update/rollback", a.requirePerm(authorization.PermImportManage, a.handleRollbackServerUpdate))
 	mux.HandleFunc("GET /api/servers/{id}/world.zip", a.requirePerm(authorization.PermFilesManage, a.handleWorldDownload))
-	mux.HandleFunc("POST /api/servers/{id}/world/reset", a.requirePerm(authorization.PermConfigManage, a.handleWorldReset))
+	// World reset deletes world data, like duplicate and delete. It uses
+	// the project-management permission the catalog describes, not
+	// configuration management.
+	mux.HandleFunc("POST /api/servers/{id}/world/reset", a.requirePerm(authorization.PermImportManage, a.handleWorldReset))
 	mux.HandleFunc("PATCH /api/servers/{id}", a.requirePerm(authorization.PermConfigManage, a.handleServerUpdate))
 	mux.HandleFunc("DELETE /api/servers/{id}", a.requirePerm(authorization.PermImportManage, a.handleServerDelete))
 	mux.HandleFunc("POST /api/servers/{id}/select", a.requirePerm(authorization.PermConfigManage, a.handleServerSelect))

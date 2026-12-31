@@ -43,5 +43,11 @@ async function simulate(action) {
   assert.match(src, /Roles are panel-wide\. They apply to all servers/);
   assert.match(src, /This role is panel-wide and applies to all servers/);
   assert.match(html, /id="demo-banner"[^>]*>Demo mode\. Sample data only\./);
+  // Config partial save reports saved steps and advances baseline.
+  assert.match(src, /Saved \$\{\[\.\.\.new Set\(savedSteps\)\]/);
+  assert.match(src, /baseline\.limits = \{ \.\.\.next\.limits \}/);
+  assert.match(src, /baseline\.properties\[key\] = value/);
+  // Overview events target the selected server explicitly.
+  assert.match(src, /api\(`\/servers\/\$\{selectedId\}\/events\?limit=25`\)/);
   console.log("frontend workflow tests passed");
 })().catch((error) => { console.error(error); process.exit(1); });

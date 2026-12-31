@@ -334,13 +334,23 @@ func (r *Runner) restart(ctx context.Context, allowStart bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Admission is checked before stopping, and only when the memory
+	// estimate or host size changed since this server started.
+	// Declining the confirmation leaves it running.
+	admissionRelease, err := r.app.checkRestartAdmission(inst, admissionConfirmed(ctx), 0)
+	if err != nil {
+		return err
+	}
+	defer admissionRelease()
 	// A supervisor launched before configuration reload support still has
 	// its original command line. Replace that supervisor on this restart.
+	// Admission was already decided above, so the fresh start must not
+	// prompt again after the stop.
 	if !current.ReloadsLaunch {
 		if err := r.stopLocked(ctx); err != nil {
 			return err
 		}
-		return r.startInstanceLocked(ctx, inst)
+		return r.startInstanceLocked(WithAdmissionConfirmed(ctx), inst)
 	}
 	if err := r.request("control", "restart", "", time.Duration(r.app.Cfg.GracefulStopSeconds+20)*time.Second); err != nil {
 		return err
@@ -368,6 +378,7 @@ func (r *Runner) startInstanceLocked(ctx context.Context, inst *instance.Instanc
 		return err
 	}
 	defer admissionRelease()
+	r.app.recordAdmissionBaseline(inst, decision)
 	if decision.OverWarn {
 		r.app.recordEvent(inst.ID, CatLifecycle, "admission_warning", SevWarning,
 			fmt.Sprintf("Estimated memory %s of %s host RAM (%d%%, %s)",

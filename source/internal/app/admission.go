@@ -255,3 +255,47 @@ func saturateAdd(a, b int64) int64 {
 	}
 	return a + b
 }
+
+// admissionBaseline is the estimate and host size recorded when a
+// server last started or passed a restart admission check.
+type admissionBaseline struct {
+	estimateBytes int64
+	hostBytes     int64
+}
+
+func (a *App) recordAdmissionBaseline(inst *instance.Instance, decision admissionDecision) {
+	a.admissionMu.Lock()
+	defer a.admissionMu.Unlock()
+	if a.admissionStarts == nil {
+		a.admissionStarts = map[int64]admissionBaseline{}
+	}
+	a.admissionStarts[inst.ID] = admissionBaseline{
+		estimateBytes: decision.EstimateBytes, hostBytes: decision.HostBytes}
+}
+
+// checkRestartAdmission runs before a running server is stopped. A
+// restart with the same estimate on the same host needs no fresh
+// confirmation: the server already holds that memory. Only a changed
+// estimate (memory settings edited) or changed host size re-runs the
+// admission gate, and declining leaves the server running. No
+// recorded baseline (panel restarted, older supervisor) counts as
+// changed, so the check still happens before any stop.
+// hostBytes <= 0 reads the real host total.
+func (a *App) checkRestartAdmission(inst *instance.Instance, confirmed bool, hostBytes int64) (func(), error) {
+	if hostBytes <= 0 {
+		hostBytes, _ = monitoring.HostMemory()
+	}
+	estimate := a.admissionEstimate(inst)
+	a.admissionMu.Lock()
+	baseline, known := a.admissionStarts[inst.ID]
+	a.admissionMu.Unlock()
+	if known && baseline.estimateBytes == estimate.Bytes && baseline.hostBytes == hostBytes {
+		return func() {}, nil
+	}
+	release, decision, err := a.reserveAdmission(inst, confirmed, hostBytes)
+	if err != nil {
+		return func() {}, err
+	}
+	a.recordAdmissionBaseline(inst, decision)
+	return release, nil
+}

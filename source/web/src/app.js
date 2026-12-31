@@ -2228,6 +2228,8 @@ async function demoApi(path, opts = {}) {
     }
     return backups;
   }
+  const scopedEvents = clean.match(/^\/servers\/(\d+)\/events$/);
+  if (scopedEvents) return demoApi("/events?limit=25", opts);
   const scopedStatus = clean.match(/^\/servers\/(\d+)\/status$/);
   if (scopedStatus) {
     const id = Number(scopedStatus[1]);
@@ -4210,7 +4212,7 @@ async function pageOverview(main) {
   const showBackups = can("server.backups.view");
   const showSchedules = can("server.schedules.manage");
   const hostRequest = showPerformance && can("host.view") ? api("/host").catch(() => null) : null;
-  const eventsRequest = api("/events?limit=25").catch(() => null);
+  const eventsRequest = api(`/servers/${selectedId}/events?limit=25`).catch(() => null);
   const historyRequest = showPerformance ? api("/metrics?hours=1").catch(() => null) : null;
   const playersRequest = showPlayers ? api("/players").catch(() => null) : null;
   let d;
@@ -8023,6 +8025,7 @@ async function pageConfiguration(main) {
       return;
     }
     const next = currentState();
+    const savedSteps = [];
     saving = true;
     updateActions();
     try {
@@ -8074,13 +8077,19 @@ async function pageConfiguration(main) {
           if (field.key in changes) baseline.hytaleSettings[field.id] = next.hytaleSettings[field.id];
         }
         restartRequired = true;
+        savedSteps.push("game settings");
       }
       if (next.xms !== baseline.xms || next.xmx !== baseline.xmx) {
         await api(configPath("/jvm"), { method: "POST", json: { xms: next.xms, xmx: next.xmx } });
+        baseline.xms = next.xms;
+        baseline.xmx = next.xmx;
+        savedSteps.push("Java memory");
         restartRequired = true;
       }
       if (next.startupScript !== baseline.startupScript) {
         await api(configPath("/startup-script"), { method: "POST", json: { script: next.startupScript } });
+        baseline.startupScript = next.startupScript;
+        savedSteps.push("startup script");
       }
 
       const instanceChanges = {};
@@ -8094,6 +8103,12 @@ async function pageConfiguration(main) {
       }
       if (Object.keys(instanceChanges).length) {
         await api(`/servers/${inst.id}`, { method: "PATCH", json: instanceChanges });
+        baseline.javaSelection = next.javaSelection;
+        baseline.autostartEnabled = next.autostartEnabled;
+        baseline.recoverAfterUncleanShutdown = next.recoverAfterUncleanShutdown;
+        baseline.bootDelaySeconds = next.bootDelaySeconds;
+        baseline.restartPolicy = next.restartPolicy;
+        savedSteps.push("server settings");
       }
 
       if (JSON.stringify(next.limits) !== JSON.stringify(baseline.limits)) {
@@ -8111,14 +8126,20 @@ async function pageConfiguration(main) {
             if (result?.note) toast(result.note, "ok");
           } else throw error;
         }
+        baseline.limits = { ...next.limits };
+        savedSteps.push("resource limits");
       }
 
       const changedProperties = Object.entries(next.properties).filter(([key, value]) => value !== baseline.properties[key]);
       if (terraria && changedProperties.length) {
         await api(configPath("/property"), { method: "POST", json: { properties: Object.fromEntries(changedProperties) } });
+        for (const [key, value] of changedProperties) baseline.properties[key] = value;
+        savedSteps.push("properties");
         restartRequired = true;
       } else for (const [key, value] of changedProperties) {
         await api(configPath("/property"), { method: "POST", json: { key, value } });
+        baseline.properties[key] = value;
+        if (!savedSteps.includes("properties")) savedSteps.push("properties");
         restartRequired = true;
       }
 
@@ -8142,12 +8163,17 @@ async function pageConfiguration(main) {
         }
         pendingIcon = null;
         iconCard.resetPreview();
+        savedSteps.push("icon");
       }
 
       baseline = next;
       toast("Configuration saved" + (restartRequired ? " - restart required to apply some changes" : ""), "ok");
     } catch (e) {
-      toast(e.message, "err");
+      // Baseline already advanced for saved steps, so retrying Save
+      // only sends what is left. Say exactly what landed.
+      toast(savedSteps.length
+        ? `Saved ${[...new Set(savedSteps)].join(", ")}. Failed: ${e.message} Press Save again to finish.`
+        : e.message, "err");
     } finally {
       saving = false;
       updateActions();
@@ -10815,7 +10841,7 @@ function serverActionsMenu(server) {
   if (server.server_directory_id && !server.directory_missing && can("server.import.manage")) items.push(
     el("button", { class: "action-menu-item", type: "button", role: "menuitem", onclick: () => changeLinkedGame(server) },
       gameVersionIcon(), "Correct game type"));
-  if (javaWorld && !server.directory_missing && can("server.configuration.manage")) items.push(
+  if (javaWorld && !server.directory_missing && can("server.import.manage")) items.push(
     el("button", { class: "action-menu-item danger", type: "button", role: "menuitem", onclick: () => resetWorld(server) },
       solarIcon("refresh-linear"), "Reset world"));
   if (can("server.import.manage")) items.push(

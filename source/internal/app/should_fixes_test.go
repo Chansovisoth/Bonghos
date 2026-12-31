@@ -201,3 +201,39 @@ func TestBedrockUpdateClearsShippedSystemLayersOnly(t *testing.T) {
 	}
 	_ = strings.Contains
 }
+
+func TestRestartAdmissionOnlyOnChangedEstimateOrHost(t *testing.T) {
+	e := newTestEnv(t)
+	inst := &instance.Instance{Slug: "adm-restart", DisplayName: "adm-restart",
+		ServerType: game.VanillaJava, SourceType: "existing-directory",
+		ServerDirectory: instance.RelativeDirFor("adm-restart"), JVMXmx: "999M"}
+	if err := e.app.Instances.Create(inst); err != nil {
+		t.Fatal(err)
+	}
+	host := int64(999 << 20) // estimate is 100% of host: over confirm
+	// No baseline: check runs and requires confirmation.
+	if _, err := e.app.checkRestartAdmission(inst, false, host); err == nil {
+		t.Fatal("restart without baseline or confirmation passed admission")
+	}
+	// Confirmed once records the baseline.
+	release, err := e.app.checkRestartAdmission(inst, true, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	// Same estimate and host: no fresh confirmation needed.
+	release, err = e.app.checkRestartAdmission(inst, false, host)
+	if err != nil {
+		t.Fatalf("unchanged restart prompted: %v", err)
+	}
+	release()
+	// Changed host size re-runs the gate.
+	if _, err := e.app.checkRestartAdmission(inst, false, host/2); err == nil {
+		t.Fatal("changed host restart passed without confirmation")
+	}
+	// Changed estimate re-runs the gate.
+	inst.JVMXmx = "1998M"
+	if _, err := e.app.checkRestartAdmission(inst, false, host); err == nil {
+		t.Fatal("changed estimate restart passed without confirmation")
+	}
+}

@@ -323,8 +323,7 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 	// Final guard + claim: re-validate settings, tracker identity and
 	// due state, and run identity, atomically claiming the tracker so
 	// a join, disable/re-enable, minutes change, restart or duplicate
-	// observer in the window cannot stop the wrong thing. Residual:
-	// a join after the claim, while Stop queues, still stops.
+	// observer in the window cannot stop the wrong thing.
 	state, ps := r.State()
 	startedAt := ""
 	if ps != nil {
@@ -332,6 +331,27 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 	}
 	if !a.claimIdleStop(inst, tracker, s, state, startedAt, after.StartedAt, time.Now()) {
 		return
+	}
+	// Recheck the player list as close to the stop as possible. A
+	// join that landed after the claim aborts the stop and restarts
+	// the countdown. Residual: a join after this recheck, while the
+	// stop command queues, can still be stopped; the game gives no
+	// atomic join-versus-stop guarantee to close that last window.
+	if msg, err := console.Request(a.Home, inst.ID, "player_list", "", "", 6*time.Second); err == nil {
+		if count, names, known := minecraft.ParsePlayerList(msg.Line); known && count > 0 {
+			a.reconcileOnline(inst.ID, names)
+			a.idleMu.Lock()
+			if a.idleTrackers == nil {
+				a.idleTrackers = map[int64]*limits.IdleTracker{}
+			}
+			if a.idleTrackers[inst.ID] == nil {
+				fresh := limits.NewIdleTracker(s.IdleMinutes)
+				fresh.Join()
+				a.idleTrackers[inst.ID] = fresh
+			}
+			a.idleMu.Unlock()
+			return
+		}
 	}
 	stopCtx, cancel := context.WithTimeout(context.Background(), time.Duration(a.configOrDefault().GracefulStopSeconds+40)*time.Second)
 	defer cancel()

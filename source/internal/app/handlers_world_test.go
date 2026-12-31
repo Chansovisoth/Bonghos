@@ -237,3 +237,36 @@ func TestWorldResetPartialFailureReturnsSafetyBackup(t *testing.T) {
 		t.Fatalf("safety backup does not verify: %v", err)
 	}
 }
+
+// World reset is a destructive project operation. It follows the
+// catalog: project management, not configuration management.
+func TestWorldResetRequiresImportManageNotConfigManage(t *testing.T) {
+	env := newTestEnv(t)
+	ownerSecret := env.createUser("owner", "correct horse battery", authorization.RoleOwner)
+	adminSecret := env.createUser("admin", "correct horse battery", authorization.RoleAdmin)
+	owner := env.newClient()
+	owner.mustLogin("owner", "correct horse battery", ownerSecret)
+	admin := env.newClient()
+	admin.mustLogin("admin", "correct horse battery", adminSecret)
+	inst := createScopedFixture(t, env.app, "reset-perm")
+	path := fmt.Sprintf("/api/servers/%d/world/reset", inst.ID)
+	grant := func(perms ...authorization.Permission) {
+		t.Helper()
+		list := []string{string(authorization.PermServerView)}
+		for _, perm := range perms {
+			list = append(list, string(perm))
+		}
+		payload := getRolePermissions(t, owner)
+		if status, body := putRolePermissions(owner, "admin", list, payload.Roles["admin"].Revision, nil); status != 200 {
+			t.Fatalf("grant %v = %d %s", perms, status, body)
+		}
+	}
+	grant(authorization.PermConfigManage)
+	if status, body := admin.do(http.MethodPost, path, map[string]bool{"confirm": true}, nil); status != 403 {
+		t.Fatalf("config-only reset = %d %s, want 403", status, body)
+	}
+	grant(authorization.PermImportManage)
+	if status, _ := admin.do(http.MethodPost, path, map[string]bool{"confirm": true}, nil); status == 403 {
+		t.Fatal("import-manage reset still forbidden")
+	}
+}
