@@ -292,9 +292,9 @@ input:disabled, select:disabled, textarea:disabled{ opacity: 0.62; cursor: not-a
 .login-recovery-input{ font-family: var(--font-mono); letter-spacing: 0.08em; text-transform: lowercase}
 .login-recovery-input.error{ border-color: var(--danger)}
 
-.app{ display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); min-height: 100vh}
+.app{ display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); grid-template-rows: auto 1fr; min-height: 100vh}
 .mobile-topbar, .sidebar-scrim, .sidebar-edge{ display: none}
-.sidebar{ position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg-alt); border-right: 1px solid var(--border)}
+.sidebar{ grid-row: 1 / -1; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg-alt); border-right: 1px solid var(--border)}
 nav{ flex: 1; overflow-y: auto; padding: var(--space-2)}
 .nav-section{ color: var(--faint); font-size: 0.68rem; font-weight: 800; letter-spacing: 0.08em; margin: var(--space-4) var(--space-3) var(--space-2); text-transform: uppercase}
 .nav-item{ display: flex; align-items: center; gap: var(--space-3); min-height: 36px; padding: var(--space-2) var(--space-3); color: var(--muted); cursor: pointer; border: 1px solid transparent; user-select: none}
@@ -309,7 +309,7 @@ nav{ flex: 1; overflow-y: auto; padding: var(--space-2)}
 .nav-icon{ width: 20px; height: 20px; display: grid; place-items: center; flex: 0 0 auto; color: var(--accent)}
 .nav-icon .icon{ width: 20px; height: 20px}
 .sidebar-foot{ padding: var(--space-4); border-top: 1px solid var(--border); display: grid; gap: var(--space-2)}
-.demo-banner{ margin: var(--space-4) var(--layout-gutter) 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--warn); border-radius: var(--radius); color: var(--text); background: color-mix(in oklch, var(--warn) 14%, transparent); font-weight: 700; text-align: center}
+.demo-banner{ grid-column: 2; align-self: start; margin: var(--space-4) var(--layout-gutter) 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--warn); border-radius: var(--radius); color: var(--text); background: color-mix(in oklch, var(--warn) 14%, transparent); font-weight: 700; text-align: center}
 .unavailable-card{ display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap}
 .unavailable-card p{ margin: var(--space-1) 0 0}
 .servers-error{ display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-4)}
@@ -341,7 +341,7 @@ nav{ flex: 1; overflow-y: auto; padding: var(--space-2)}
 .server-name.is-overflowing .server-name-track{ gap: var(--ticker-gap); animation: server-name-ticker var(--ticker-duration, 12s) linear infinite}
 .server-name.is-overflowing .server-name-clone{ display: inline}
 @keyframes server-name-ticker{ to{ transform: translateX(calc(-50% - var(--ticker-gap) / 2))} }
-main{ width: min(100%, 1440px); min-width: 0; margin-inline: auto; padding: var(--space-6) var(--layout-gutter)}
+main{ grid-column: 2; width: min(100%, 1440px); min-width: 0; margin-inline: auto; padding: var(--space-6) var(--layout-gutter)}
 main, .page-header, .page-header .title, .grid, .card, .panel{ min-width: 0}
 
 h1, h2, h3, p{ margin-top: 0}

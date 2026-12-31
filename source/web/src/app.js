@@ -12044,12 +12044,12 @@ async function pageServers(main, createServerIfEmpty = false) {
     ], overviewBackButton(), "mobile-header-action-row"),
     el("div", { id: "ops-host" },
       ...browserUploadCards.values(), ...visibleOps.map((op) => opCard(op))),
-    S.serversError ? el("div", { class: "alert danger servers-error", role: "alert" },
+    ...(S.serversError ? [el("div", { class: "alert danger servers-error", role: "alert" },
       el("span", {}, S.servers.length
         ? `Could not refresh servers. Showing the last loaded list. ${S.serversError}`
         : `Could not load servers. ${S.serversError}`),
       el("button", { class: "btn ghost small", type: "button",
-        onclick: () => renderPage() }, "Retry")) : null,
+        onclick: () => renderPage() }, "Retry"))] : []),
     typeStrip,
     selectionBar,
     cardsHost);
