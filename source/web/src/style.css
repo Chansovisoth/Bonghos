@@ -2789,8 +2789,12 @@ textarea{ min-height: 140px}
   aspect-ratio: 1; padding: 0; flex: 0 0 32px;
 }
 /* Password input joined to its square eye toggle: outer corners only,
-   seam square, toggle same height as the input at every UI size. */
-.password-field{--password-toggle-size:38px;display:flex;align-items:stretch;min-width:0}
+   seam square, toggle same height as the input at every UI size. Focus
+   rings the whole joined control, not just the input: the wrapper carries
+   the ring (its radius follows Pointy/Rounded) and the seam stays neutral.
+   Keyboard focus on the toggle adds an inset ring on that segment so the
+   focused part stays distinguishable inside the shared outer ring. */
+.password-field{--password-toggle-size:38px;display:flex;align-items:stretch;min-width:0;border-radius:var(--radius)}
 @media (pointer:coarse){ .password-field{--password-toggle-size:44px} }
 @media (pointer:coarse), (max-width:980px){ :root[data-ui-size="compact"] .password-field{--password-toggle-size:32px} }
 .password-field > input{flex:1;min-width:0;height:var(--password-toggle-size);min-height:var(--password-toggle-size);border-radius:var(--radius) 0 0 var(--radius)}
@@ -2799,6 +2803,14 @@ textarea{ min-height: 140px}
   border-left:0;border-radius:0 var(--radius) var(--radius) 0;color:var(--muted)}
 .password-field > .password-toggle:hover{color:var(--text)}
 .password-field > .password-toggle .icon{width:22px;height:22px}
+/* The shut eye glyph sits high in its box next to the open eye; nudge only
+   the closed state down 1px so both states read centred. */
+.password-field > .password-toggle[aria-pressed="false"] .icon{transform:translateY(1px)}
+.password-field:focus-within{box-shadow:var(--focus)}
+.password-field:focus-within > .password-toggle{border-color:var(--accent)}
+.password-field > input:focus{box-shadow:none;border-color:var(--accent);border-right-color:var(--border)}
+.password-field > .password-toggle:focus-visible{
+  box-shadow:inset 0 0 0 2px var(--accent);border-color:var(--accent);color:var(--text);outline:none;position:relative;z-index:1}
 
 
 /* Pagination never wraps: at most 9 square buttons share one row and
