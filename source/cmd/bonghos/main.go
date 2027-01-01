@@ -683,22 +683,22 @@ func cmdFixPerms(home string) error {
 func cmdExport(home string, args []string) error {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	scope := fs.String("scope", "complete", "complete | configuration_only | system_data | servers | backups")
-	secrets := fs.Bool("include-secrets", false, "include secret.key and the account database")
+	secrets := fs.Bool("include-secrets", false, "include secret.key, the account database and backup archives")
 	output := fs.String("output", "", "output archive path (.tar.zst)")
 	if ok, err := parseFlags(fs, args, 0); !ok {
 		return err
 	}
 
 	if *secrets {
-		fmt.Println("WARNING: the export will contain your secret key and account database.")
+		fmt.Println("WARNING: the export will contain your secret key, account database and backups.")
 		fmt.Println("Anyone holding this file can decrypt stored TOTP secrets. Protect it accordingly.")
 		fmt.Print("Type 'yes' to continue: ")
 		if readLine() != "yes" {
 			return fmt.Errorf("export cancelled")
 		}
 	} else {
-		fmt.Println("Note: without --include-secrets the export excludes secret.key and the account")
-		fmt.Println("database; after import you will re-run setup to create accounts.")
+		fmt.Println("Note: without --include-secrets the export excludes secret.key, the account")
+		fmt.Println("database and backup archives; after import you will re-run setup to create accounts.")
 	}
 	out, err := portability.Export(home, portability.ExportOptions{
 		Scope:          portability.ExportScope(*scope),

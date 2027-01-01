@@ -583,6 +583,21 @@ func exportIncluded(rel string, scope ExportScope, secrets bool) bool {
 		// Database contains accounts/encrypted secrets: only with secrets.
 		return false
 	}
+	if !secrets && (strings.HasSuffix(key, ".tar.zst") || strings.HasSuffix(key, ".tar.gz") ||
+		strings.HasSuffix(key, ".tgz") || strings.HasSuffix(key, ".tar.xz") ||
+		strings.HasSuffix(key, ".tar.bz2") || strings.HasSuffix(key, ".tar")) {
+		// Opaque tar archives anywhere in the home (a previous
+		// secret-inclusive export under a custom name, a stray
+		// backup copy) cannot be redacted entry by entry.
+		return false
+	}
+	if !secrets && (key == config.DirBackups || strings.HasPrefix(key, config.DirBackups+"/")) {
+		// Backup archives are opaque: they cannot be redacted entry
+		// by entry, and a secret-bearing one copied verbatim would
+		// falsify includes_secrets=false. Backups enter an export
+		// only with the explicit secrets opt-in.
+		return false
+	}
 	switch scope {
 	case ScopeConfigurationOnly:
 		return strings.HasPrefix(rel, "system/config")
@@ -605,6 +620,9 @@ func Export(home string, opts ExportOptions) (string, error) {
 	if opts.Scope == "" {
 		opts.Scope = ScopeComplete
 	}
+	if opts.Scope == ScopeBackups && !opts.IncludeSecrets {
+		return "", fmt.Errorf("a backups export requires --include-secrets: backup archives may contain credentials and cannot be redacted")
+	}
 	absHome, err := filepath.Abs(home)
 	if err != nil {
 		return "", err
@@ -622,7 +640,7 @@ func Export(home string, opts ExportOptions) (string, error) {
 		SourceOS:           runtime.GOOS,
 		SourceArchitecture: runtime.GOARCH,
 		IncludesServers:    opts.Scope == ScopeComplete || opts.Scope == ScopeServers,
-		IncludesBackups:    opts.Scope == ScopeComplete || opts.Scope == ScopeBackups,
+		IncludesBackups:    opts.IncludeSecrets && (opts.Scope == ScopeComplete || opts.Scope == ScopeBackups),
 		IncludesSecrets:    opts.IncludeSecrets,
 		Checksums:          map[string]string{},
 	}
@@ -710,7 +728,11 @@ func Export(home string, opts ExportOptions) (string, error) {
 			// text: their values may sit under innocuous key names
 			// redaction cannot classify.
 			if base == "secrets.json" || base == "discoverymodule.json" ||
-				base == "forwarding.secret" || strings.HasPrefix(base, "secrets.") {
+				base == "forwarding.secret" || strings.HasPrefix(base, "secrets.") ||
+				base == "credentials.json" || base == ".hytale-downloader-credentials.json" ||
+				base == "auth.enc" || base == "auth.key" ||
+				strings.HasPrefix(base, "auth.enc.") || strings.HasPrefix(base, "auth.key.") ||
+				strings.HasPrefix(base, "discoverymodule.json.") {
 				continue
 			}
 			switch filepath.Ext(base) {
@@ -733,6 +755,19 @@ func Export(home string, opts ExportOptions) (string, error) {
 		f, err := os.Open(p)
 		if err != nil {
 			continue
+		}
+		if !opts.IncludeSecrets {
+			// Sniff the format, not only the name: a previous
+			// secret-inclusive export (tar.zst) saved under an
+			// arbitrary name must not be copied verbatim into a
+			// default export. Zstd magic is Bonghos's own archive
+			// format; game assets (zip) are unaffected.
+			magic := make([]byte, 4)
+			if n, _ := f.ReadAt(magic, 0); n == 4 &&
+				magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd {
+				f.Close()
+				continue
+			}
 		}
 		h := sha256.New()
 		size := st.Size()
