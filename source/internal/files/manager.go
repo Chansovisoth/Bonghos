@@ -398,9 +398,9 @@ func (m *Manager) replace(name string, r io.Reader, limit int64) (int64, error) 
 func (m *Manager) Search(q string) ([]Entry, error) {
 	q = strings.ToLower(strings.TrimSpace(q))
 	if q == "" {
-		return nil, nil
+		return []Entry{}, nil
 	}
-	var out []Entry
+	out := []Entry{}
 	root, err := os.OpenRoot(m.Root)
 	if err != nil {
 		return nil, err

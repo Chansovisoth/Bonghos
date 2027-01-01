@@ -226,7 +226,7 @@ func ReadBedrockPacks(dir string) BedrockPacksState {
 		}
 	}
 	known := map[string]bool{}
-	var packs []BedrockPack
+	packs := []BedrockPack{}
 	for _, root := range bedrockPackRoots(level) {
 		entries, err := os.ReadDir(filepath.Join(dir, root.rel))
 		if err != nil {

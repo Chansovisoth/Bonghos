@@ -302,7 +302,10 @@ func (a *App) duplicateServer(opID string, source, clone *instance.Instance, sou
 		fail(err)
 		return
 	}
-	a.finishInstall(opID, clone)
+	if err := a.finishInstall(opID, clone); err != nil {
+		fail(err)
+		return
+	}
 }
 
 // Keep credentials and previous update payloads out of the new installation.

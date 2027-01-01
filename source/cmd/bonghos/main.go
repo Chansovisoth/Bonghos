@@ -174,10 +174,20 @@ func main() {
 }
 
 func usage() {
-	fmt.Print(`Bonghos: Game Server Management Panel
+	// --source exists only on the Linux source-checkout updater; the
+	// Windows release updater rejects it, so do not advertise it there.
+	fmt.Print(usageText(runtime.GOOS == "linux"))
+}
+
+func usageText(allowSource bool) string {
+	source := ""
+	if allowSource {
+		source = " [--source DIR]"
+	}
+	return `Bonghos: Game Server Management Panel
 
 Usage: bonghos [--home DIR | --portable] [command]
-  update [--prerelease|--stable] [--check] [--yes] [--source DIR]
+  update [--prerelease|--stable] [--check] [--yes]` + "" + source + "" + `
                             Update this installation (see: bonghos update --help)
 
 Web panel:
@@ -236,7 +246,7 @@ Maintenance:
 
 Environment:
   BONGHOS_HOME      Overrides the default home (~/bonghos)
-`)
+`
 }
 
 // ---------------------------------------------------------------------------

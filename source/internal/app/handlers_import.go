@@ -33,6 +33,10 @@ type importSettings struct {
 	Port          string `json:"port"`
 	MaxPlayers    string `json:"max_players"`
 	JavaSelection string `json:"java_selection"`
+	// AcceptEULA records explicit Minecraft EULA acceptance at import
+	// time, like the official-create checkbox. It is the only way an
+	// import writes eula.txt: pack overrides cannot plant one.
+	AcceptEULA bool `json:"accept_eula"`
 }
 
 func (s importSettings) validate(serverType string) error {
@@ -40,6 +44,9 @@ func (s importSettings) validate(serverType string) error {
 		return nil
 	}
 	if serverType == game.Hytale {
+		if s.AcceptEULA {
+			return errors.New("the Minecraft EULA does not apply to Hytale imports")
+		}
 		if s.MOTD != "" || s.MaxPlayers != "" {
 			return errors.New("these settings are not supported for Hytale imports")
 		}
@@ -51,7 +58,15 @@ func (s importSettings) validate(serverType string) error {
 		}
 		return nil
 	}
-	if s.JavaSelection != "" || (serverType != "" && serverType != game.ModdedJava) {
+	if s.AcceptEULA {
+		switch serverType {
+		case "", game.ModdedJava, game.VanillaJava, game.PaperJava:
+		default:
+			return errors.New("the Minecraft EULA only applies to Minecraft Java imports")
+		}
+	}
+	if s.JavaSelection != "" || ((s.MOTD != "" || s.Port != "" || s.MaxPlayers != "") &&
+		serverType != "" && serverType != game.ModdedJava) {
 		return errors.New("settings require a modded Java server")
 	}
 	if len(s.MOTD) > 160 || strings.ContainsAny(s.MOTD, "\r\n\x00") {
@@ -89,32 +104,53 @@ func (a *App) validateImportSettings(settings importSettings, serverType string)
 	return errors.New("choose an installed Java 25 or newer runtime for Hytale")
 }
 
-func (s importSettings) apply(dir string) error {
-	if s == (importSettings{}) {
-		return nil
+// apply writes import settings into dir. It reports whether it created
+// eula.txt, so acceptance is audited only when the file was written.
+func (s importSettings) apply(dir string) (bool, error) {
+	wroteEULA := false
+	if s.AcceptEULA {
+		// Explicit acceptance only, and never overwrite an existing
+		// eula.txt: an imported server keeps its own recorded choice.
+		f, err := os.OpenFile(filepath.Join(dir, "eula.txt"),
+			os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+		if err == nil {
+			_, err = f.WriteString("eula=true\n")
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+			if err != nil {
+				return false, err
+			}
+			wroteEULA = true
+		} else if !errors.Is(err, os.ErrExist) {
+			return false, err
+		}
+	}
+	if s.MOTD == "" && s.Port == "" && s.MaxPlayers == "" {
+		return wroteEULA, nil
 	}
 	name := filepath.Join(dir, "server.properties")
 	if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
 		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640) // secret-bearing file, never world-readable
 		if err != nil {
-			return err
+			return wroteEULA, err
 		}
 		if err := f.Close(); err != nil {
-			return err
+			return wroteEULA, err
 		}
 	} else if err != nil {
-		return err
+		return wroteEULA, err
 	}
 	for _, property := range []struct{ key, value string }{
 		{"motd", s.MOTD}, {"server-port", s.Port}, {"max-players", s.MaxPlayers},
 	} {
 		if property.value != "" {
 			if err := minecraft.WriteProperty(dir, property.key, property.value); err != nil {
-				return err
+				return wroteEULA, err
 			}
 		}
 	}
-	return nil
+	return wroteEULA, nil
 }
 
 // createProjectForImport validates name+slug and creates the instance row.
@@ -317,7 +353,7 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 	a.audit(u.ID, u.Username, "server_upload", inst.Slug, filename, remoteIP(r))
 
 	_, _ = a.DB.Exec(`UPDATE operations SET instance_id=? WHERE id=?`, inst.ID, op.ID)
-	a.startArchiveImport(op.ID, func(ctx context.Context) {
+	a.startArchiveImport(op.ID, inst, func(ctx context.Context) {
 		defer os.RemoveAll(uploadDir)
 		a.installArchive(ctx, op.ID, inst, archivePath, settings)
 	})
@@ -393,22 +429,25 @@ func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 		"source_host": host, "display_name": inst.DisplayName,
 	})
 	if err != nil {
+		_ = a.Instances.Delete(inst.ID)
 		writeErr(w, 500, err)
 		return
 	}
 	a.audit(u.ID, u.Username, "url_download_started", inst.Slug, host, remoteIP(r))
 
 	// Background: continues after browser disconnect.
-	a.startArchiveImport(op.ID, func(ctx context.Context) {
+	a.startArchiveImport(op.ID, inst, func(ctx context.Context) {
 		uploadDir := filepath.Join(a.Home, config.DirUploads, op.ID)
 		defer os.RemoveAll(uploadDir)
 		if err := os.MkdirAll(uploadDir, 0o700); err != nil {
+			_ = a.Instances.Delete(inst.ID)
 			a.Operations.Finish(op.ID, "failed", err.Error())
 			return
 		}
 		a.Operations.SetStage(op.ID, "connecting", "Connecting to "+host)
 		res, err := a.fetchServerArchive(ctx, op.ID, req.URL, uploadDir)
 		if err != nil {
+			_ = a.Instances.Delete(inst.ID)
 			a.finishArchiveError(ctx, op.ID, err)
 			return
 		}
@@ -462,6 +501,7 @@ func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 		"display_name": inst.DisplayName,
 	})
 	if err != nil {
+		_ = a.Instances.Delete(inst.ID)
 		writeErr(w, 500, err)
 		return
 	}
@@ -469,10 +509,11 @@ func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 	a.opLog(op.ID, "local archive source: %s", src)
 	a.audit(u.ID, u.Username, "server_import_local", inst.Slug, "", remoteIP(r))
 
-	a.startArchiveImport(op.ID, func(ctx context.Context) {
+	a.startArchiveImport(op.ID, inst, func(ctx context.Context) {
 		uploadDir := filepath.Join(a.Home, config.DirUploads, op.ID)
 		defer os.RemoveAll(uploadDir)
 		if err := os.MkdirAll(uploadDir, 0o700); err != nil {
+			_ = a.Instances.Delete(inst.ID)
 			a.Operations.Finish(op.ID, "failed", err.Error())
 			return
 		}
@@ -481,6 +522,7 @@ func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 		if err := copyFileProgress(ctx, src, dst, a.Cfg.MaxArchiveBytes, a.Cfg.FreeSpaceReserveMB<<20, func(done, tot int64) {
 			a.Operations.Progress(op.ID, done, tot)
 		}); err != nil {
+			_ = a.Instances.Delete(inst.ID)
 			a.finishArchiveError(ctx, op.ID, err)
 			return
 		}
@@ -604,6 +646,7 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 		"mode": mode, "display_name": inst.DisplayName,
 	})
 	if err != nil {
+		_ = a.Instances.Delete(inst.ID)
 		writeErr(w, 500, err)
 		return
 	}
@@ -611,15 +654,28 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 	a.audit(u.ID, u.Username, "server_import_directory", inst.Slug, mode, remoteIP(r))
 
 	go func() {
+		// published means the destination tree (or the link) is in place:
+		// a later failure keeps a recoverable project. Before that, a
+		// failure removes the reservation so the name can be retried and
+		// no unusable project is left behind. Source folders are never
+		// deleted here; a same-volume move that already transferred the
+		// original is published, so its data stays reachable.
+		published := false
+		fail := func(err error) {
+			if !published {
+				_ = a.Instances.Delete(inst.ID)
+			}
+			a.Operations.Finish(op.ID, "failed", err.Error())
+		}
 		release, err := operations.WaitServerLock(context.Background(), a.Home, inst.ID)
 		if err != nil {
-			a.Operations.Finish(op.ID, "failed", err.Error())
+			fail(err)
 			return
 		}
 		defer release()
 		unlockSource, err := a.lockImportSource(resolved, mode)
 		if err != nil {
-			a.Operations.Finish(op.ID, "failed", err.Error())
+			fail(err)
 			return
 		}
 		defer unlockSource()
@@ -630,54 +686,64 @@ func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
 		case "link":
 			unlock, err := operations.WaitRuntimeLock(context.Background(), a.Home, 0, ".link.lock")
 			if err != nil {
-				a.Operations.Finish(op.ID, "failed", err.Error())
+				fail(err)
 				return
 			}
 			defer unlock()
 			inst.ServerDirectory = resolved
 			inst.ExternalDirectory = true
 			if err := a.checkDirectoryOwnership(inst); err != nil {
-				a.Operations.Finish(op.ID, "failed", err.Error())
+				fail(err)
 				return
 			}
 			if err := a.recordMount(inst); err != nil {
-				a.Operations.Finish(op.ID, "failed", err.Error())
+				fail(err)
 				return
 			}
 			if err := a.Instances.SetDirectory(inst); err != nil {
-				a.Operations.Finish(op.ID, "failed", err.Error())
+				fail(err)
 				return
 			}
+			published = true
 		case "move":
 			a.Operations.SetStage(op.ID, "moving_to_destination", "Moving directory")
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-				a.Operations.Finish(op.ID, "failed", err.Error())
+				fail(err)
 				return
 			}
 			if err := os.Rename(resolved, dest); err != nil {
 				// Cross-device: fall back to copy, then leave source intact
 				// (never silently delete external data).
 				if err := a.stageImport(ctx, resolved, dest); err != nil {
-					a.Operations.Finish(op.ID, "failed", err.Error())
+					fail(err)
 					return
 				}
 				a.opLog(op.ID, "cross-filesystem move: copied; original left at %s", resolved)
 			}
+			published = true
 		default: // copy
 			a.Operations.SetStage(op.ID, "moving_to_destination", "Copying directory")
 			if err := a.stageImport(ctx, resolved, dest); err != nil {
-				a.Operations.Finish(op.ID, "failed", err.Error())
+				fail(err)
 				return
 			}
+			published = true
 		}
-		a.finishInstall(op.ID, inst, req.Settings)
+		if err := a.finishInstall(op.ID, inst, req.Settings); err != nil {
+			fail(err)
+			return
+		}
 	}()
 	writeJSON(w, 200, map[string]any{"operation_id": op.ID, "server": inst})
 }
 
 // startArchiveImport carries cancellation through download, unpacking and
 // validation, and accounts for the whole operation against the host limit.
-func (a *App) startArchiveImport(id string, run func(context.Context)) {
+// startArchiveImport runs one archive setup job. inst is the unpublished
+// reservation owned by the job, or nil when the project is only created
+// later (Hytale download); a worker-slot failure removes it so a failed
+// or cancelled setup never leaves an unusable project behind.
+func (a *App) startArchiveImport(id string, inst *instance.Instance, run func(context.Context)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	unregister := a.Operations.RegisterCancel(id, cancel)
 	go func() {
@@ -685,6 +751,9 @@ func (a *App) startArchiveImport(id string, run func(context.Context)) {
 		defer unregister()
 		release, err := a.workSlot(ctx)
 		if err != nil {
+			if inst != nil {
+				_ = a.Instances.Delete(inst.ID)
+			}
 			_ = os.RemoveAll(filepath.Join(a.Home, config.DirUploads, id))
 			a.finishArchiveError(ctx, id, err)
 			return
@@ -706,16 +775,25 @@ func (a *App) finishArchiveError(ctx context.Context, id string, err error) {
 func (a *App) installArchive(ctx context.Context, opID string, inst *instance.Instance, archivePath string, settings importSettings) {
 	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
-		a.Operations.Finish(opID, "failed", err.Error())
+		_ = a.Instances.Delete(inst.ID)
+		a.finishArchiveError(ctx, opID, err)
 		return
 	}
 	defer release()
+	published := false
 	fail := func(err error) {
+		// An unpublished reservation is removed so the name can be
+		// retried; a published tree keeps its project for recovery.
+		// The operation row survives as a recent failed setup either way.
+		if !published {
+			_ = a.Instances.Delete(inst.ID)
+		}
 		a.finishArchiveError(ctx, opID, err)
 		if ctx.Err() == nil {
 			a.opLog(opID, "import failed: %v", err)
 		}
 	}
+	markPublished := func() { published = true }
 
 	a.Operations.SetStage(opID, "verifying_download", "Detecting archive type")
 	format, err := files.DetectFormat(archivePath)
@@ -749,7 +827,7 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 				fail(errors.New("a Modrinth .mrpack installs as a Modded Java server; choose Minecraft Java Modded and import it again"))
 				return
 			}
-			a.installMrpackArchive(ctx, opID, inst, archivePath, staging, inspection, settings, fail)
+			a.installMrpackArchive(ctx, opID, inst, archivePath, staging, inspection, settings, fail, markPublished)
 			return
 		}
 	}
@@ -813,16 +891,24 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 		}
 	}
 
-	a.publishImportedRoot(ctx, opID, inst, root, settings, fail)
+	a.publishImportedRoot(ctx, opID, inst, root, settings, fail, markPublished)
 }
 
 // publishImportedRoot validates and moves a staged server root into
 // its destination, then finishes the install.
 func (a *App) publishImportedRoot(ctx context.Context, opID string, inst *instance.Instance,
-	root string, settings importSettings, fail func(error)) {
+	root string, settings importSettings, fail func(error), markPublished func()) {
 	if err := files.ValidateTree(root); err != nil {
 		fail(err)
 		return
+	}
+	// Reject an archive missing its game files while it is still staged:
+	// publishing first would retain an unusable project and directory.
+	if profile, err := game.Lookup(inst.ServerType); err == nil {
+		if err := profile.ValidateInstall(root); err != nil {
+			fail(err)
+			return
+		}
 	}
 	a.Operations.SetStage(opID, "validating_installation", "Validating destination")
 	dest := inst.AbsoluteDir(a.Home)
@@ -849,7 +935,11 @@ func (a *App) publishImportedRoot(ctx context.Context, opID string, inst *instan
 			return
 		}
 	}
-	a.finishInstall(opID, inst, settings)
+	markPublished()
+	if err := a.finishInstall(opID, inst, settings); err != nil {
+		fail(err)
+		return
+	}
 }
 
 // installMrpackArchive installs a .mrpack as a Modded Java server:
@@ -857,7 +947,7 @@ func (a *App) publishImportedRoot(ctx context.Context, opID string, inst *instan
 // server-overrides, loader adapter, pack lock manifest.
 func (a *App) installMrpackArchive(ctx context.Context, opID string, inst *instance.Instance,
 	archivePath, staging string, inspection minecraft.PackInspection,
-	settings importSettings, fail func(error)) {
+	settings importSettings, fail func(error), markPublished func()) {
 	packDir := filepath.Join(staging, "pack")
 	limits := files.Limits{
 		MaxBytes: a.Cfg.MaxArchiveBytes, MaxFiles: a.Cfg.MaxArchiveFiles,
@@ -898,23 +988,40 @@ func (a *App) installMrpackArchive(ctx context.Context, opID string, inst *insta
 	if major, known := minecraft.RequiredJavaForMinecraft(lock.MinecraftVersion); known {
 		inst.JavaSelection = fmt.Sprintf("java-%d", major)
 	}
-	a.publishImportedRoot(ctx, opID, inst, root, settings, fail)
+	a.publishImportedRoot(ctx, opID, inst, root, settings, fail, markPublished)
 }
 
-func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...importSettings) {
+// finishInstall finalizes a published server tree. It returns errors to
+// the caller, which owns operation finishing and cleanup decisions: a
+// published tree is retained for recovery, an unpublished reservation
+// is removed by the caller.
+func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...importSettings) error {
 	dir := inst.AbsoluteDir(a.Home)
 	p, _ := game.Lookup(inst.ServerType)
 	var settings importSettings
 	if len(overrides) > 0 {
 		settings = overrides[0]
 	}
-	if p.ID == game.ModdedJava {
-		if err := settings.apply(dir); err != nil {
-			a.Operations.Finish(opID, "failed", "could not apply server settings: "+err.Error())
-			return
+	if inst.ExternalDirectory {
+		// A linked source folder is used in place and is never written
+		// to at import time, EULA acceptance and property overrides
+		// included. The owner can change them later in Configuration.
+		settings.AcceptEULA = false
+		settings.MOTD, settings.Port, settings.MaxPlayers = "", "", ""
+	}
+	if p.MinecraftJava {
+		wroteEULA, err := settings.apply(dir)
+		if wroteEULA {
+			if op, opErr := a.Operations.Get(opID); opErr == nil && op.CreatedBy != 0 {
+				if user, userErr := a.Auth.UserByID(op.CreatedBy); userErr == nil {
+					a.auditServer(inst.ID, user.ID, user.Username, "eula_accepted", inst.Slug, "import", "")
+				}
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("could not apply server settings: %w", err)
 		}
 	}
-	// Re-run detection against final location.
 	if inst.ServerType == game.ModdedJava && inst.StartupScript == "" {
 		if cands, _ := minecraft.DetectStartupScripts(dir, 3); len(cands) > 0 {
 			inst.StartupScript = cands[0].Path
@@ -926,15 +1033,13 @@ func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...i
 	}
 	if p.ID != game.ModdedJava {
 		if err := p.Prepare(dir); err != nil {
-			a.Operations.Finish(opID, "failed", err.Error())
-			return
+			return err
 		}
 	}
 	if p.ID == game.Hytale {
 		if settings.Port != "" {
 			if err := minecraft.WritePropertyFile(dir, "hytale-network.properties", "port", settings.Port); err != nil {
-				a.Operations.Finish(opID, "failed", "could not save the Hytale UDP port: "+err.Error())
-				return
+				return fmt.Errorf("could not save the Hytale UDP port: %w", err)
 			}
 		}
 		if settings.JavaSelection != "" && settings.JavaSelection != "auto" {
@@ -948,10 +1053,10 @@ func (a *App) finishInstall(opID string, inst *instance.Instance, overrides ...i
 		}
 	}
 	if err := a.Instances.Update(inst); err != nil {
-		a.Operations.Finish(opID, "failed", err.Error())
-		return
+		return err
 	}
 	a.reportInstalled(opID, inst)
+	return nil
 }
 
 func (a *App) fillModpackVersions(inst *instance.Instance) {
@@ -1064,13 +1169,19 @@ func (a *App) handleOperationList(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("serverID") != "" {
 		id = a.requestServerID(r)
 	}
-	ops, err := a.Operations.ListFor(id, activeOnly)
+	u := currentUser(r)
+	canManage := a.hasPermission(u.Role, authorization.PermImportManage)
+	var ops []*operations.Operation
+	var err error
+	if r.URL.Query().Get("recent_failed") == "true" && id == 0 {
+		ops, err = a.Operations.ListRecentFailedSetup(u.ID, canManage)
+	} else {
+		ops, err = a.Operations.ListForViewer(id, activeOnly, u.ID, canManage)
+	}
 	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
-	u := currentUser(r)
-	canManage := a.hasPermission(u.Role, authorization.PermImportManage)
 	out := make([]operations.Operation, 0, len(ops))
 	for _, op := range ops {
 		out = append(out, op.ForViewer(canManage))
@@ -1275,12 +1386,14 @@ func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir, se
 		"mode": "copy", "display_name": inst.DisplayName,
 	})
 	if err != nil {
+		_ = a.Instances.Delete(inst.ID)
 		return nil, err
 	}
 	a.opLog(op.ID, "existing directory source: %s (mode copy, via CLI)", resolved)
 
 	release, err := operations.WaitServerLock(ctx, a.Home, inst.ID)
 	if err != nil {
+		_ = a.Instances.Delete(inst.ID)
 		a.Operations.Finish(op.ID, "failed", err.Error())
 		return nil, err
 	}
@@ -1288,15 +1401,20 @@ func (a *App) ImportDirectoryCLI(ctx context.Context, displayName, slug, dir, se
 
 	dest := inst.AbsoluteDir(a.Home)
 	if entries, _ := os.ReadDir(dest); len(entries) > 0 {
+		_ = a.Instances.Delete(inst.ID)
 		a.Operations.Finish(op.ID, "failed", "destination already contains files")
 		return nil, errors.New("destination already contains files; refusing to overwrite")
 	}
 	a.Operations.SetStage(op.ID, "moving_to_destination", "Copying directory")
 	if err := a.stageImport(ctx, resolved, dest); err != nil {
+		_ = a.Instances.Delete(inst.ID)
 		a.Operations.Finish(op.ID, "failed", err.Error())
 		return nil, err
 	}
-	a.finishInstall(op.ID, inst)
+	if err := a.finishInstall(op.ID, inst); err != nil {
+		a.Operations.Finish(op.ID, "failed", err.Error())
+		return nil, err
+	}
 	return a.Instances.ByID(inst.ID)
 }
 

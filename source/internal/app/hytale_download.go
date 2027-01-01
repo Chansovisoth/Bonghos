@@ -86,7 +86,7 @@ func (a *App) handleHytaleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(u.ID, u.Username, "hytale_download_started", op.ID, "official release", remoteIP(r))
-	a.startArchiveImport(op.ID, func(ctx context.Context) {
+	a.startArchiveImport(op.ID, nil, func(ctx context.Context) {
 		dir := filepath.Join(a.Home, config.DirUploads, op.ID)
 		defer os.RemoveAll(dir)
 		defer a.hytaleDownloadCodes.Delete(op.ID)

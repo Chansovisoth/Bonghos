@@ -34,10 +34,26 @@ func TestApplyPreferIPv4(t *testing.T) {
 		"bedrock":         {Launch{Args: []string{"bedrock_server"}}, bedrock, "", true},
 		"hytale":          {Launch{Args: []string{"/usr/bin/java", "-jar", "HytaleServer.jar"}}, hytale, "", true},
 		"flag already":    {Launch{Args: []string{"/usr/bin/java", "-Djava.net.preferIPv4Stack=false", "-jar", "server.jar"}}, vanilla, "", true},
-		"env already set": {Launch{Args: []string{"/bin/bash", "--", "run.sh"}, Env: []string{"JAVA_TOOL_OPTIONS=-Xmx1G"}}, modded, "", true},
+		"env flag set":    {Launch{Args: []string{"/bin/bash", "--", "run.sh"}, Env: []string{"JAVA_TOOL_OPTIONS=-Xmx1G -Djava.net.preferIPv4Stack=false"}}, modded, "", true},
+		"env quoted flag": {Launch{Args: []string{"/bin/bash", "--", "run.sh"}, Env: []string{`JAVA_TOOL_OPTIONS="-Djava.net.preferIPv4Stack=false"`}}, modded, "", true},
 	} {
 		if _, applied := ApplyPreferIPv4(tc.launch, tc.profile, tc.serverIP, tc.ipv4Only); applied {
 			t.Errorf("%s: flag applied but should not be", name)
 		}
+	}
+}
+
+func TestApplyPreferIPv4AppendsToolOptionsAndMatchesExactProperty(t *testing.T) {
+	vanilla, _ := Lookup(VanillaJava)
+	modded, _ := Lookup(ModdedJava)
+	script := Launch{Args: []string{"/bin/bash", "--", "run.sh"}, Env: []string{"JAVA_TOOL_OPTIONS=-Xmx1G"}}
+	got, applied := ApplyPreferIPv4(script, modded, "", true)
+	if !applied || !slices.Contains(got.Env, "JAVA_TOOL_OPTIONS=-Xmx1G "+PreferIPv4Flag) {
+		t.Fatalf("existing JAVA_TOOL_OPTIONS not preserved and appended: applied=%v env=%v", applied, got.Env)
+	}
+	longer := Launch{Args: []string{"/usr/bin/java", "-Djava.net.preferIPv4StackExtra=false", "-jar", "server.jar"}}
+	got, applied = ApplyPreferIPv4(longer, vanilla, "", true)
+	if !applied || got.Args[1] != PreferIPv4Flag {
+		t.Fatalf("longer property name blocked exact flag: applied=%v args=%v", applied, got.Args)
 	}
 }

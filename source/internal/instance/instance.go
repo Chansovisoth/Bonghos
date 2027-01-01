@@ -282,7 +282,7 @@ func (s *Store) list(where string) ([]*Instance, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*Instance
+	out := []*Instance{}
 	for rows.Next() {
 		i, err := scan(rows)
 		if err != nil {

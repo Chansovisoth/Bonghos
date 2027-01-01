@@ -429,6 +429,12 @@ func (a *App) installMrpackInto(ctx context.Context, opID, packDir, root string,
 	hosts := append(append([]string{}, minecraft.MrpackDownloadHosts...),
 		"objects.githubusercontent.com", "release-assets.githubusercontent.com")
 	for i, file := range install {
+		if protectedPackPath(file.Path) {
+			// Indexed files get the same protection as overrides: a pack
+			// cannot plant EULA acceptance or Bonghos-internal files.
+			lock.Warnings = append(lock.Warnings, "Skipped protected pack file "+file.Path+".")
+			continue
+		}
 		a.Operations.SetStage(opID, "downloading_pack_files",
 			fmt.Sprintf("Downloading pack file %d of %d: %s", i+1, len(install), file.Path))
 		dest := filepath.Join(root, filepath.FromSlash(file.Path))
@@ -499,6 +505,14 @@ func (a *App) installMrpackInto(ctx context.Context, opID, packDir, root string,
 	return lock, nil
 }
 
+func protectedPackPath(relSlash string) bool {
+	// Case-insensitive: on Windows a differently cased entry is the
+	// same file the EULA check reads.
+	lower := strings.ToLower(relSlash)
+	return lower == "eula.txt" || strings.HasPrefix(lower, ".bonghos/") ||
+		lower == "forwarding.secret"
+}
+
 func copyOverrideLayer(src, root string, maxBytes int64) (int, []string, error) {
 	info, err := os.Lstat(src)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -528,8 +542,7 @@ func copyOverrideLayer(src, root string, maxBytes int64) (int, []string, error) 
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("pack overrides contain a non-regular file (%s); refusing", relSlash)
 		}
-		if relSlash == "eula.txt" || strings.HasPrefix(relSlash, ".bonghos/") ||
-			relSlash == "forwarding.secret" {
+		if protectedPackPath(relSlash) {
 			warnings = append(warnings, "Skipped protected override file "+relSlash+".")
 			return nil
 		}

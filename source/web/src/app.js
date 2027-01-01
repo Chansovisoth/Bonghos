@@ -2464,7 +2464,7 @@ async function demoApi(path, opts = {}) {
       { id: 1, name: "Nightly verified backup", enabled: true, action: "backup", schedule_type: "daily", schedule_expression: "04:00", timezone: "Asia/Phnom_Penh", next_run_at: new Date(Date.now() + 3 * 3600000).toISOString(), last_result: "success" },
       { id: 2, name: "Weekly restart", enabled: false, action: "restart_server", schedule_type: "weekly", schedule_expression: "sun 05:00", timezone: "Asia/Phnom_Penh", next_run_at: null, last_result: "skipped" },
     ];
-    case "/operations": return demoMoveOperations(0, query.get("active") === "true");
+    case "/operations": return query.get("recent_failed") === "true" ? [] : demoMoveOperations(0, query.get("active") === "true");
     case "/activity": {
       const demoEvents = [
         { at: new Date(Date.now() - 4 * 60000).toISOString(), username: SCREENSHOT_MODE ? "klaude" : "demo-user", action: "login_success", target: "", detail: "", remote_addr: "192.168.1.24" },
@@ -2730,7 +2730,7 @@ setInterval(updateUptimeDisplay, 1000);
 
 let wsRetry = 1000;
 
-const BASE_TOPICS = ["overview", "servers", "backups"];
+const BASE_TOPICS = ["overview", "servers", "backups", "operations"];
 const OVERVIEW_INTERVAL_SECONDS = 5;
 const PERFORMANCE_STORAGE_INTERVAL_SECONDS = 15;
 
@@ -2790,6 +2790,7 @@ function pageTopicSubscription(topic) {
 function baseTopicAllowed(topic) {
   if (topic === "overview_performance") return can("server.performance.view");
   if (topic === "backups") return can("server.backups.view");
+  if (topic === "operations") return can("server.import.manage");
   return can("server.view");
 }
 
@@ -2961,6 +2962,11 @@ function handleEvent(m) {
     else if (S.page === "overview") refreshOverviewPlayers();
     else refreshPlayerCount();
   } else if (topic === "servers" && (type === "operation" || type === "installed")) {
+    updateOperation(data, type);
+  } else if (topic === "operations" && type === "operation" &&
+      isSetupOperation(data) && ["failed", "cancelled"].includes(data.stage)) {
+    // Terminal setup failures are manager-only live; other operation
+    // updates already arrive on the servers topic.
     updateOperation(data, type);
   } else if (topic === "backups") {
     if (type === "created") { toast("Backup completed: " + data.backup_id, "ok"); if (S.page === "backups") renderPage(); }
@@ -11736,9 +11742,10 @@ function serverGameType(server) {
 }
 
 async function pageServers(main, createServerIfEmpty = false) {
-  const [, ops] = await Promise.all([
+  const [, ops, failedOps] = await Promise.all([
     refreshServers(),
     api("/operations?active=true").catch(() => []),
+    api("/operations?recent_failed=true").catch(() => []),
   ]);
   if (!main.isConnected || S.page !== "servers") return;
   const counts = new Map();
@@ -12064,7 +12071,10 @@ async function pageServers(main, createServerIfEmpty = false) {
       card.setAttribute("aria-pressed", String(card.dataset.serverType === S.serverType));
     }
   }
-  const visibleOps = (ops || []).filter((op) => op.stage !== "update_review" && !browserUploadOwnsProgress(op));
+  const activeVisibleOps = (ops || []).filter((op) => op.stage !== "update_review" && !browserUploadOwnsProgress(op));
+  const visibleOps = [...activeVisibleOps,
+    ...(failedOps || []).filter((op) => !failedSetupDismissed(op) &&
+      !activeVisibleOps.some((active) => active.id === op.id))];
   for (const id of [...activeOperations.keys()]) {
     if (!String(id).startsWith("browser-upload-") && !(ops || []).some((op) => op.id === id)) {
       activeOperations.delete(id);
@@ -12187,6 +12197,28 @@ function removeBrowserUpload(key) {
   renderGlobalOpsTray();
 }
 
+const isSetupOperation = (op) => /^(install-|import-)/.test(op?.kind || "") || op?.kind === "duplicate-server";
+const failedSetupDismissalKey = () =>
+  `bonghos.dismissedFailedSetup.${S.me?.id ?? S.me?.username ?? "account"}`;
+function dismissedFailedSetup() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(failedSetupDismissalKey()) || "{}");
+    const now = Date.now();
+    return Object.fromEntries(Object.entries(stored).filter(([, expiry]) => Number(expiry) > now));
+  } catch { return {}; }
+}
+function failedSetupDismissed(op) {
+  return isSetupOperation(op) && ["failed", "cancelled"].includes(op.stage) &&
+    !!dismissedFailedSetup()[op.id];
+}
+function dismissFailedSetup(id) {
+  try {
+    const dismissed = dismissedFailedSetup();
+    dismissed[id] = Date.now() + 7 * 24 * 60 * 60 * 1000;
+    localStorage.setItem(failedSetupDismissalKey(), JSON.stringify(dismissed));
+  } catch {}
+}
+
 function watchServerOperation(op, reveal = false) {
   trackActiveOperation(op);
   if (!op?.id || !S.me || S.page !== "servers" || operationDone(op.stage) || op.stage === "update_review") return;
@@ -12204,7 +12236,7 @@ function watchServerOperation(op, reveal = false) {
     if (isUpdateOperation(op) && !reveal) current.revision++;
     return;
   }
-  const watch = { revision: 0 };
+  const watch = { revision: 0, missing: 0, failures: 0 };
   watchedServerOperations.set(op.id, watch);
 
   const poll = async () => {
@@ -12214,7 +12246,24 @@ function watchServerOperation(op, reveal = false) {
       return;
     }
     const revision = watch.revision;
-    const snapshots = await api(`/servers/${op.instance_id}/operations`).catch(() => []);
+    let snapshots;
+    try {
+      snapshots = await api(`/servers/${op.instance_id}/operations`);
+      watch.failures = 0;
+    } catch (error) {
+      // A deleted project or a persistent failure must not poll forever,
+      // and must not leave stale progress in the card or tray.
+      if (error.status === 404 || ++watch.failures >= 5) {
+        watchedServerOperations.delete(op.id);
+        activeOperations.delete(op.id);
+        renderGlobalOpsTray();
+        const stale = $("#ops-host")?.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
+        if (stale) { clearScreenCaption(stale); stale.remove(); }
+        return;
+      }
+      setTimeout(poll, 900);
+      return;
+    }
     // A live update can arrive while an older snapshot is still in flight.
     if (watchedServerOperations.get(op.id) !== watch) return;
     if (watch.revision !== revision) {
@@ -12228,7 +12277,21 @@ function watchServerOperation(op, reveal = false) {
       if (S.me) updateOperation(next, "server_operation_snapshot");
       return;
     }
-    if (next) updateOperation(next, "server_operation_snapshot");
+    if (next) {
+      watch.missing = 0;
+      updateOperation(next, "server_operation_snapshot");
+    } else if (++watch.missing >= 3) {
+      // The operation is no longer listed for this server, for example
+      // because a failed setup removed its unpublished project. Drop
+      // the stale card; a failed setup reappears via recent_failed.
+      watchedServerOperations.delete(op.id);
+      activeOperations.delete(op.id);
+      renderGlobalOpsTray();
+      const stale = $("#ops-host")?.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
+      if (stale) { clearScreenCaption(stale); stale.remove(); }
+      if (S.page === "servers") renderPage();
+      return;
+    }
     setTimeout(poll, 900);
   };
   setTimeout(poll, 250);
@@ -12291,6 +12354,13 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
       }
     } }, solarIcon("close-linear")),
     () => cancel.getAttribute("aria-label"));
+  const dismiss = attachScreenCaption(el("button", { class: "btn ghost icon-button", type: "button",
+    "aria-label": "Dismiss failed setup",
+    onclick: () => {
+      dismissFailedSetup(current.id);
+      clearScreenCaption(card);
+      card.remove();
+    } }, solarIcon("close-linear")), "Dismiss failed setup");
   const applyUpdate = hytaleUpdate ? attachScreenCaption(el("button", {
     class: "btn primary icon-button operation-apply", type: "button", "aria-label": "Apply update",
     onclick: () => {
@@ -12304,7 +12374,7 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
     class: "btn primary icon-button", type: "button", "aria-label": "Sign in to download Hytale",
     onclick: () => showHytaleDownload(op.id),
   }, solarIcon("key-linear")), "Sign in to download Hytale") : null;
-  const controls = el("div", { class: "operation-controls" }, signIn, pause, cancel, applyUpdate);
+  const controls = el("div", { class: "operation-controls" }, signIn, pause, cancel, dismiss, applyUpdate);
   const card = el("div", { class: "card list-card operation-card transfer-pixels"
     + (updating ? " operation-update" : ""), "data-op": op.id },
     artwork, el("div", { class: "operation-body" },
@@ -12379,6 +12449,7 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
       ? can("server.console.use") && canCancelHytaleUpdate(next)
       : canManage && (abortPreparation || next.cancellable);
     cancel.hidden = finished || !canCancel;
+    dismiss.hidden = !(isSetupOperation(next) && ["failed", "cancelled"].includes(next.stage));
     if (applyUpdate) {
       const serverState = S.serverStates[serverID];
       const running = next.running ?? (serverState?.state === "running");
@@ -12387,7 +12458,7 @@ function opCard(op, { abortPreparation = null, cancelUpload = null } = {}) {
         || !can("server.console.use") || !can("server.restart");
     }
     if (signIn) signIn.hidden = next.stage !== "awaiting_authorization" || !canManage;
-    controls.hidden = pause.hidden && cancel.hidden && (!applyUpdate || applyUpdate.hidden) && (!signIn || signIn.hidden);
+    controls.hidden = pause.hidden && cancel.hidden && dismiss.hidden && (!applyUpdate || applyUpdate.hidden) && (!signIn || signIn.hidden);
     const pauseLabel = paused ? "Resume download" : "Pause download";
     if (pause.getAttribute("aria-label") !== pauseLabel) {
       pause.setAttribute("aria-label", pauseLabel);
@@ -12450,11 +12521,13 @@ function updateOperation(op, type) {
   }
   const host = $("#ops-host");
   if (!host) return;
+  if (failedSetupDismissed(op)) return;
   const existing = host.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
   const card = existing || opCard(op);
   if (existing) operationCardUpdates.get(existing)?.(op);
   else host.prepend(card);
-  if (["completed", "failed", "cancelled"].includes(op.stage)) {
+  if (["completed", "failed", "cancelled"].includes(op.stage) &&
+      !(isSetupOperation(op) && ["failed", "cancelled"].includes(op.stage))) {
     const removeCard = () => {
       // Do not pull a finished card out from under keyboard focus.
       if (card.contains(document.activeElement)) { setTimeout(removeCard, 8000); return; }
@@ -12702,6 +12775,12 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     el("label", {}, "MOTD", moddedMotd),
     el("div", { class: "grid cols-2" },
       el("label", {}, "Game port", moddedPort), el("label", {}, "Max players", moddedPlayers)));
+  const importLicense = el("input", { type: "checkbox" });
+  const importEULA = el("div", { class: "field-row hidden" },
+    el("label", { class: "inline-option check-row" }, importLicense, el("span", {},
+      "I accept the ", el("a", { href: "https://www.minecraft.net/eula", target: "_blank", rel: "noopener noreferrer" }, "Minecraft EULA"),
+      " for this imported server.")),
+    el("span", { class: "hint" }, "Optional. Leave unchecked to accept later in Configuration. Existing eula.txt files are kept."));
   const javaID = "minecraft-java-vanilla";
   const paperID = "minecraft-java-paper";
   const moddedID = "minecraft-java-modded";
@@ -12815,6 +12894,13 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       hytaleJavaStatus.textContent = "Couldn’t look up installed Java runtimes.";
     }
   }
+  const syncImportEULA = () => {
+    const javaLike = [javaID, paperID, moddedID].includes(game.value);
+    const importing = ["upload", "url", "local", "dir"].includes(method.value);
+    const link = method.value === "dir" && dirMode.value === "link";
+    importEULA.classList.toggle("hidden", !javaLike || !importing || link);
+    if (!javaLike || !importing || link) importLicense.checked = false;
+  };
   const syncHytaleSource = () => {
     const hytale = game.value === hytaleID;
     hytaleSourceHint.hidden = !hytale;
@@ -12832,7 +12918,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
         el("a", { href: "https://support.hytale.com/hc/en-us/articles/45326769420827-Hytale-Server-Manual", target: "_blank", rel: "noopener noreferrer" }, "official Hytale Downloader guide"),
         ". The archive needs the server JAR and ", el("code", {}, "Assets.zip"), "."]));
   };
-  dirMode.addEventListener("change", syncHytaleSource);
+  dirMode.addEventListener("change", () => { syncHytaleSource(); syncImportEULA(); });
 
   let catalogRequest = 0;
   const catalogs = new Map();
@@ -12933,6 +13019,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     serverPathRow.classList.toggle("hidden", game.value === hytaleID || (!DEMO_MODE && !official && !local));
     rowVersion.classList.toggle("hidden", !official && !local);
     moddedSettings.classList.toggle("hidden", game.value !== "minecraft-java-modded" || official);
+    syncImportEULA();
     versionRow.hidden = local;
     zipRow.hidden = !local;
     olderRow.hidden = !local;
@@ -12973,7 +13060,7 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
     el("div", { class: "field-row create-server-name" }, el("label", {}, "Server folder name", name), slugPrev),
     serverPathRow,
     el("div", { class: "field-row" }, el("label", {}, "Method", method), hytaleSourceHint),
-    rowVersion, ...Object.values(rows), moddedSettings, hytaleSetup,
+    rowVersion, ...Object.values(rows), moddedSettings, importEULA, hytaleSetup,
   ], [
     ["Cancel", "ghost", (c) => c()],
     ["Create Server", "primary", async (c, event) => {
@@ -12987,9 +13074,14 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
           if (method.value === "dir" && !absoluteHostPath(dirPath.value.trim())) throw new Error("Enter the absolute path of the Hytale folder.");
           if (!link && !hytalePort.checkValidity()) throw new Error("Enter a valid Hytale UDP port.");
         }
-        const settings = modded ? {
+        const javaLike = [javaID, paperID, moddedID].includes(game.value);
+        let settings = modded ? {
           motd: moddedMotd.value, port: moddedPort.value, max_players: moddedPlayers.value,
         } : hytale ? { port: link ? "" : hytalePort.value, java_selection: hytaleJava.value } : undefined;
+        if (javaLike && importLicense.checked && !link &&
+            ["upload", "url", "local", "dir"].includes(method.value)) {
+          settings = { ...(settings || {}), accept_eula: true };
+        }
         if (modded && ![moddedPort, moddedPlayers].every((input) => input.checkValidity())) {
           throw new Error("Enter a valid game port and player limit.");
         }

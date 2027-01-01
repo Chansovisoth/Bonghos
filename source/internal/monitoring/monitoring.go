@@ -182,7 +182,7 @@ func History(db *sql.DB, instanceID int64, since time.Time, limit int) ([]Sample
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Sample
+	out := []Sample{}
 	for rows.Next() {
 		var s Sample
 		if err := rows.Scan(&s.CollectedAt, &s.CPUPercent, &s.RSSBytes, &s.HostMemTotal,
@@ -213,7 +213,7 @@ func HostHistory(db *sql.DB, since time.Time, limit int) ([]Sample, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var history []Sample
+	history := []Sample{}
 	for rows.Next() {
 		var sample Sample
 		if err = rows.Scan(&sample.CollectedAt, &sample.HostCPUPercent, &sample.CPUTempCelsius,

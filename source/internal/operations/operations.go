@@ -294,6 +294,13 @@ func (s *Store) List(activeOnly bool) ([]*Operation, error) {
 }
 
 func (s *Store) ListFor(id int64, activeOnly bool) ([]*Operation, error) {
+	return s.ListForViewer(id, activeOnly, 0, true)
+}
+
+// ListForViewer applies the failed-setup audience in SQL, before the
+// cap: a terminal setup failure is visible only to its creator or an
+// import manager, matching ListRecentFailedSetup.
+func (s *Store) ListForViewer(id int64, activeOnly bool, viewerID int64, canManage bool) ([]*Operation, error) {
 	q := `SELECT id, kind, COALESCE(instance_id,0), stage, status_message,
 		bytes_processed, total_bytes, COALESCE(created_by,0), created_at,
 		COALESCE(started_at,''), COALESCE(last_progress_at,''), COALESCE(finished_at,''),
@@ -307,6 +314,12 @@ func (s *Store) ListFor(id int64, activeOnly bool) ([]*Operation, error) {
 	if activeOnly {
 		predicates = append(predicates, `stage NOT IN ('completed','failed','cancelled')`)
 	}
+	if !canManage {
+		predicates = append(predicates, `NOT (stage IN ('failed','cancelled')
+			AND (kind LIKE 'install-%' OR kind LIKE 'import-%' OR kind = 'duplicate-server')
+			AND COALESCE(created_by,0) <> ?)`)
+		args = append(args, viewerID)
+	}
 	if len(predicates) > 0 {
 		q += " WHERE " + strings.Join(predicates, " AND ")
 	}
@@ -316,13 +329,51 @@ func (s *Store) ListFor(id int64, activeOnly bool) ([]*Operation, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*Operation
+	out := []*Operation{}
 	for rows.Next() {
 		op, err := scanOp(rows)
 		if err != nil {
 			return nil, err
 		}
 		s.addLiveProgress(op)
+		out = append(out, op)
+	}
+	return out, rows.Err()
+}
+
+// ListRecentFailedSetup returns bounded recent failed or cancelled
+// setup operations (install, import, duplicate), newest first. A failed
+// setup deletes its unpublished project, which nulls instance_id, so
+// without this query the failure vanishes from the Servers page after a
+// refresh. Kind and finish-time bounds keep historical operations for
+// long-deleted servers out. Only the creator, or a caller the handler
+// has authorized as an import manager, sees a failure.
+func (s *Store) ListRecentFailedSetup(viewerID int64, canManage bool) ([]*Operation, error) {
+	since := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	q := `SELECT id, kind, COALESCE(instance_id,0), stage, status_message,
+		bytes_processed, total_bytes, COALESCE(created_by,0), created_at,
+		COALESCE(started_at,''), COALESCE(last_progress_at,''), COALESCE(finished_at,''),
+		error, detail_json FROM operations
+		WHERE stage IN ('failed','cancelled')
+			AND (kind LIKE 'install-%' OR kind LIKE 'import-%' OR kind = 'duplicate-server')
+			AND finished_at >= ?`
+	args := []any{since}
+	if !canManage {
+		q += ` AND created_by = ?`
+		args = append(args, viewerID)
+	}
+	q += ` ORDER BY finished_at DESC LIMIT 20`
+	rows, err := s.DB.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Operation{}
+	for rows.Next() {
+		op, err := scanOp(rows)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, op)
 	}
 	return out, rows.Err()

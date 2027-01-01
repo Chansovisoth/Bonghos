@@ -107,3 +107,12 @@ func TestCheckoutVersion(t *testing.T) {
 		t.Fatal("missing checkout version accepted")
 	}
 }
+
+func TestUsageSourceFlagMatchesPlatform(t *testing.T) {
+	if strings.Contains(usageText(false), "--source") {
+		t.Fatal("usage advertises --source where update rejects it")
+	}
+	if !strings.Contains(usageText(true), "[--source DIR]") {
+		t.Fatal("usage hides --source where update accepts it")
+	}
+}

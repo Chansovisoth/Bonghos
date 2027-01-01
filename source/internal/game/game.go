@@ -562,6 +562,14 @@ func (p Profile) Endpoints(dir string) ([]Endpoint, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	return p.EndpointsFromSettings(props)
+}
+
+// EndpointsFromSettings validates endpoints from an already-read settings
+// snapshot, so launch decisions and endpoint checks cannot disagree if
+// the file changes or becomes unreadable between reads.
+func (p Profile) EndpointsFromSettings(props map[string]string) ([]Endpoint, error) {
+	var err error
 	var result []Endpoint
 	add := func(protocol, address, key string, fallback int) error {
 		port := fallback
@@ -744,7 +752,10 @@ func applyAdvertised(props map[string]string, result []Endpoint) ([]Endpoint, er
 
 // Prepare checks installed artifacts and enables execution of known native
 // binaries. The game runs later under the supervisor.
-func (p Profile) Prepare(dir string) error {
+// ValidateInstall checks that dir holds this profile's server files
+// without writing anything, so staged imports can be rejected before
+// they are published into a project.
+func (p Profile) ValidateInstall(dir string) error {
 	// Name a wrong-platform package explicitly. hasFiles folds this into
 	// a plain "missing" result, which sent copy/move imports hunting for
 	// files that were present but built for the other OS.
@@ -752,15 +763,24 @@ func (p Profile) Prepare(dir string) error {
 		return err
 	}
 	if p.ID == Hytale {
-		if err := ValidateHytaleInstall(dir); err != nil {
-			return err
-		}
-	} else if !p.hasFiles(dir) {
+		return ValidateHytaleInstall(dir)
+	}
+	if p.ID == ModdedJava {
+		return nil
+	}
+	if !p.hasFiles(dir) {
 		if root := p.Root(dir); root != dir {
 			return fmt.Errorf("%s server files are in the %q subfolder; import that folder instead",
 				p.Name, filepath.Base(root))
 		}
 		return fmt.Errorf("%s server files are missing from the import", p.Name)
+	}
+	return nil
+}
+
+func (p Profile) Prepare(dir string) error {
+	if err := p.ValidateInstall(dir); err != nil {
+		return err
 	}
 	var executable string
 	var err error

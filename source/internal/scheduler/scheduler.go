@@ -351,7 +351,7 @@ func (sc *Scheduler) List(instanceID int64) ([]*Schedule, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*Schedule
+	out := []*Schedule{}
 	for rows.Next() {
 		s, err := scanSched(rows)
 		if err != nil {
@@ -723,7 +723,7 @@ func (sc *Scheduler) RunHistory(scheduleID int64, limit int) ([]map[string]any, 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []map[string]any
+	out := []map[string]any{}
 	for rows.Next() {
 		var planned, started, finished, status, detail string
 		if err := rows.Scan(&planned, &started, &finished, &status, &detail); err != nil {

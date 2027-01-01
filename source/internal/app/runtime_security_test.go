@@ -150,7 +150,9 @@ func TestViewerCannotReadBackupOrImportDetails(t *testing.T) {
 	if code, body := c.do("GET", prefix+"/overview", nil, nil); code != 200 || strings.Contains(body, "last_backup") {
 		t.Fatalf("viewer overview %d %s", code, body)
 	}
-	if code, body := c.do("GET", prefix+"/operations", nil, nil); code != 200 || strings.Contains(body, "secret-fixture") || !strings.Contains(body, op.ID) {
+	// A failed setup operation is visible only to its creator or an
+	// import manager, so the viewer does not even see it redacted.
+	if code, body := c.do("GET", prefix+"/operations", nil, nil); code != 200 || strings.Contains(body, "secret-fixture") || strings.Contains(body, op.ID) {
 		t.Fatalf("viewer operations %d %s", code, body)
 	}
 }

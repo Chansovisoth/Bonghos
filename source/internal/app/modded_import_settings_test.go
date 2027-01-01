@@ -19,7 +19,7 @@ func TestModdedImportSettingsPreservePackValues(t *testing.T) {
 	if err := settings.validate(game.ModdedJava); err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.apply(dir); err != nil {
+	if _, err := settings.apply(dir); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)

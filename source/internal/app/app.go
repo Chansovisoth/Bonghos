@@ -201,7 +201,16 @@ func New(home string, webFS fs.FS) (*App, error) {
 	a.Sched = &scheduler.Scheduler{DB: db, Exec: &executor{app: a}, Log: a.Logf, Authorize: a.authorizeSchedule}
 
 	a.Operations.OnUpdate(func(op *operations.Operation) {
-		a.Hub.Broadcast("servers", "operation", op.ForViewer(false))
+		// Terminal setup failures go only to the operations topic
+		// (import managers); the shared servers topic would otherwise
+		// keep a dismissible failure card in front of every viewer.
+		// Creators still see it after refresh via recent_failed.
+		setupFailure := (op.Stage == "failed" || op.Stage == "cancelled") &&
+			(strings.HasPrefix(op.Kind, "install-") || strings.HasPrefix(op.Kind, "import-") ||
+				op.Kind == "duplicate-server")
+		if !setupFailure {
+			a.Hub.Broadcast("servers", "operation", op.ForViewer(false))
+		}
 		a.Hub.Broadcast("operations", "operation", op.ForViewer(true))
 	})
 	a.Lifecycle = make(chan LifecycleRequest, 1)

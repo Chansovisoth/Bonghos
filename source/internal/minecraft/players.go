@@ -233,11 +233,24 @@ type AdminFiles struct {
 }
 
 func ReadAdminFiles(serverDir string) *AdminFiles {
-	a := &AdminFiles{}
+	a := &AdminFiles{Whitelist: []WhitelistEntry{}, Ops: []OpEntry{}, Banned: []BanEntry{}, BannedIPs: []BanEntry{}}
 	readJSON(serverDir, "whitelist.json", &a.Whitelist)
 	readJSON(serverDir, "ops.json", &a.Ops)
 	readJSON(serverDir, "banned-players.json", &a.Banned)
 	readJSON(serverDir, "banned-ips.json", &a.BannedIPs)
+	// A file containing JSON null must not turn a list back into null.
+	if a.Whitelist == nil {
+		a.Whitelist = []WhitelistEntry{}
+	}
+	if a.Ops == nil {
+		a.Ops = []OpEntry{}
+	}
+	if a.Banned == nil {
+		a.Banned = []BanEntry{}
+	}
+	if a.BannedIPs == nil {
+		a.BannedIPs = []BanEntry{}
+	}
 	return a
 }
 

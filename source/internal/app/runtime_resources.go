@@ -385,8 +385,17 @@ func PrepareSupervisorLaunch(ctx context.Context, home string, db *sql.DB, origi
 		// IPv6-disabled hosts crash a fresh Java server with an empty
 		// server-ip on the IPv6 wildcard bind; force the IPv4 stack for
 		// that launch only, without editing pack files or bind settings.
-		settings, _ := game.ReadSettings(inst.AbsoluteDir(home), profile)
+		// One settings snapshot drives both decisions: an unreadable
+		// server.properties must not be treated as an empty server-ip.
+		settings, err := game.ReadSettings(inst.AbsoluteDir(home), profile)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return game.Launch{}, nil, err
+		}
 		launch, _ = game.ApplyPreferIPv4(launch, profile, settings["server-ip"], game.IPv4OnlyHost())
+		launch.Endpoints, err = profile.EndpointsFromSettings(settings)
+		if err != nil {
+			return game.Launch{}, nil, err
+		}
 	}
 	if profile.ID == game.Hytale {
 		// Use a private directory per server, outside the live tree being archived.

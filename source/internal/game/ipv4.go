@@ -50,14 +50,29 @@ func ApplyPreferIPv4(launch Launch, profile Profile, serverIP string, ipv4Only b
 		return launch, false
 	}
 	for _, arg := range launch.Args {
-		if strings.HasPrefix(arg, "-Djava.net.preferIPv4Stack") {
+		if hasPreferIPv4Stack(arg) {
 			return launch, false
 		}
 	}
-	for _, env := range launch.Env {
-		if strings.HasPrefix(env, "JAVA_TOOL_OPTIONS=") {
-			return launch, false
+	for i, env := range launch.Env {
+		if !strings.HasPrefix(env, "JAVA_TOOL_OPTIONS=") {
+			continue
 		}
+		value := strings.TrimSpace(strings.TrimPrefix(env, "JAVA_TOOL_OPTIONS="))
+		for _, token := range strings.Fields(value) {
+			if hasPreferIPv4Stack(strings.Trim(token, `"'`)) {
+				return launch, false
+			}
+		}
+		if slices.Contains(launch.Args, "-jar") && len(launch.Args) > 0 {
+			launch.Args = slices.Insert(launch.Args, 1, PreferIPv4Flag)
+			return launch, true
+		}
+		if value != "" {
+			value += " "
+		}
+		launch.Env[i] = "JAVA_TOOL_OPTIONS=" + value + PreferIPv4Flag
+		return launch, true
 	}
 	if slices.Contains(launch.Args, "-jar") && len(launch.Args) > 0 {
 		launch.Args = slices.Insert(launch.Args, 1, PreferIPv4Flag)
@@ -65,6 +80,11 @@ func ApplyPreferIPv4(launch Launch, profile Profile, serverIP string, ipv4Only b
 	}
 	launch.Env = append(launch.Env, "JAVA_TOOL_OPTIONS="+PreferIPv4Flag)
 	return launch, true
+}
+
+func hasPreferIPv4Stack(token string) bool {
+	return token == "-Djava.net.preferIPv4Stack" ||
+		strings.HasPrefix(token, "-Djava.net.preferIPv4Stack=")
 }
 
 // ipv6Unavailable reports whether a listen error establishes that the

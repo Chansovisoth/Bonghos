@@ -1484,7 +1484,7 @@ func (m *Manager) List(instanceID int64) ([]*Record, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*Record
+	out := []*Record{}
 	for rows.Next() {
 		r, err := scanRec(rows)
 		if err != nil {

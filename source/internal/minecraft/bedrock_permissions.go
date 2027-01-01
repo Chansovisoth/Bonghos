@@ -78,9 +78,9 @@ func writeBedrockJSONList(dir, name string, entries []json.RawMessage) error {
 func ReadBedrockPermissions(dir string) []BedrockPermission {
 	entries, err := readBedrockJSONList(dir, "permissions.json")
 	if err != nil {
-		return nil
+		return []BedrockPermission{}
 	}
-	var out []BedrockPermission
+	out := []BedrockPermission{}
 	seen := map[string]int{}
 	for _, raw := range entries {
 		var entry BedrockPermission
