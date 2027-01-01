@@ -846,7 +846,8 @@ function renderGlobalOpsTray() {
 const THEME_KEY = "bonghos.theme";
 const CORNERS_KEY = "bonghos.corners";
 // v2: Huge was removed and the old Compact became Comfortable, so
-// the old key is ignored and everyone starts on Comfortable.
+// the old key is ignored. With no saved choice, mobile widths start
+// on Compact and PC widths on Comfortable; a saved choice always wins.
 const UI_SIZE_PREF = "bonghos.ui-size.v2";
 
 function cornersChoice() {
@@ -867,7 +868,9 @@ function setCorners(choice) {
   });
 }
 function uiSizeChoice() {
-  return localStorage.getItem(UI_SIZE_PREF) === "compact" ? "compact" : "comfortable";
+  const saved = localStorage.getItem(UI_SIZE_PREF);
+  if (saved === "compact" || saved === "comfortable") return saved;
+  return window.matchMedia("(max-width: 980px)").matches ? "compact" : "comfortable";
 }
 
 function applyUiSize(choice = uiSizeChoice()) {

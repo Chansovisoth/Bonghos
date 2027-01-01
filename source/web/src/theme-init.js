@@ -5,5 +5,8 @@
   document.documentElement.dataset.theme = choice;
   document.documentElement.dataset.resolvedTheme = dark ? "dark" : "light";
   document.documentElement.dataset.corners = localStorage.getItem("bonghos.corners") === "pointy" ? "pointy" : "rounded";
-  document.documentElement.dataset.uiSize = localStorage.getItem("bonghos.ui-size.v2") === "compact" ? "compact" : "comfortable";
+  const uiSize = localStorage.getItem("bonghos.ui-size.v2");
+  document.documentElement.dataset.uiSize = uiSize === "compact" || uiSize === "comfortable"
+    ? uiSize
+    : matchMedia("(max-width: 980px)").matches ? "compact" : "comfortable";
 })();

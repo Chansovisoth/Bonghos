@@ -2568,9 +2568,10 @@ textarea{ min-height: 140px}
   .playit-agent-logout{ margin-inline-start: 0}
 }
 
-/* Mobile UI size (Appearance, mobile only): Comfortable (default)
-   restores the PC sizes (38px controls, square single-icon buttons,
-   20px checkboxes, 56px topbar) on phones; Compact below is smaller
+/* Mobile UI size (Appearance, mobile only): Compact is the mobile
+   default; Comfortable restores the PC sizes (38px controls, square
+   single-icon buttons, 20px checkboxes, 56px topbar) on phones;
+   Compact below is smaller
    still (32px controls, 48px topbar). This block is last so it wins
    over the 44px touch invariant above. */
 .ui-size-choice{ grid-template-columns: repeat(2, minmax(0, 1fr)); align-self: center}
