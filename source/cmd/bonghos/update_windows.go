@@ -253,7 +253,7 @@ func applyUpdate(home string, args []string) (failure error) {
 		SafetyDir:       safety, PanelWasActive: true, Desktop: plan.Desktop,
 		Games: plan.Games,
 	}
-	if err = writeUpdateJournal(home, journal); err != nil {
+	if err = createUpdateJournal(home, journal); err != nil {
 		return fmt.Errorf("could not write the update journal, refusing to update: %w", err)
 	}
 	published := false
@@ -293,7 +293,13 @@ func applyUpdate(home string, args []string) (failure error) {
 		}
 		return problems
 	}
-	defer func() { failure = errors.Join(failure, restart()) }()
+	defer func() {
+		restartErr := restart()
+		if healthy && restartErr == nil {
+			_ = removeUpdateJournal(home)
+		}
+		failure = errors.Join(failure, restartErr)
+	}()
 	var release func()
 	for attempt := 0; attempt < 100; attempt++ {
 		release, err = operations.RuntimeLock(home, 0, ".lifecycle.lock")
@@ -343,6 +349,8 @@ func applyUpdate(home string, args []string) (failure error) {
 			_ = removeUpdateJournal(home)
 			return err
 		} else {
+			published = true // journal must survive for recover-update
+			canResume = false
 			return errors.Join(err, restoreErr)
 		}
 	}
@@ -372,8 +380,8 @@ func applyUpdate(home string, args []string) (failure error) {
 	}
 	if err == nil {
 		healthy = true
+		// Journal cleared by the restart defer once games are back.
 		setPhase(updatePhaseHealthy)
-		_ = removeUpdateJournal(home)
 		return nil
 	}
 	canResume = false

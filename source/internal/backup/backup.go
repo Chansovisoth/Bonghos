@@ -1257,6 +1257,32 @@ func staleScopeEntries(root, stagingDir string, profile game.Profile, scope stri
 // merged tree atomically. Hardlinks keep it cheap; session locks and
 // symlinks are never carried over.
 func mergeLiveIntoStaging(root, stagingDir string, names []string) error {
+	// Archived restrictive directories (0555) would refuse live-only
+	// files during the merge. Relax staged directories, merge, then
+	// reapply their modes deepest-first before publish.
+	dirModes := map[string]os.FileMode{}
+	for _, name := range names {
+		staged := filepath.Join(stagingDir, name)
+		_ = filepath.WalkDir(staged, func(path string, entry os.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				if info, err := entry.Info(); err == nil {
+					dirModes[path] = info.Mode().Perm()
+					_ = os.Chmod(path, 0o700)
+				}
+			}
+			return nil
+		})
+	}
+	defer func() {
+		dirs := make([]string, 0, len(dirModes))
+		for dir := range dirModes {
+			dirs = append(dirs, dir)
+		}
+		sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+		for _, dir := range dirs {
+			_ = os.Chmod(dir, dirModes[dir]&0o755)
+		}
+	}()
 	for _, name := range names {
 		live := filepath.Join(root, name)
 		staged := filepath.Join(stagingDir, name)

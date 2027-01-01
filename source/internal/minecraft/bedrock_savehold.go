@@ -172,7 +172,7 @@ func CopyInactiveBedrockWorlds(ctx context.Context, serverDir, destDir, activeLe
 			continue
 		}
 		if info.Mode().IsRegular() {
-			n, err := copyInactiveFile(ctx, worldsRoot, entry.Name(), dst, info.Mode())
+			n, err := copyInactiveFile(ctx, worldsRoot, entry.Name(), dst, info.Mode(), maxBytes-copied)
 			copied += n
 			if err != nil {
 				return err
@@ -201,7 +201,7 @@ func CopyInactiveBedrockWorlds(ctx context.Context, serverDir, destDir, activeLe
 			case info.IsDir():
 				return os.MkdirAll(target, info.Mode().Perm()&0o755|0o700)
 			case info.Mode().IsRegular():
-				n, err := copyInactiveFile(ctx, worldsRoot, rel, target, info.Mode())
+				n, err := copyInactiveFile(ctx, worldsRoot, rel, target, info.Mode(), maxBytes-copied)
 				copied += n
 				return err
 			default:
@@ -215,7 +215,7 @@ func CopyInactiveBedrockWorlds(ctx context.Context, serverDir, destDir, activeLe
 	return nil
 }
 
-func copyInactiveFile(ctx context.Context, worldsRoot, rel, dst string, mode os.FileMode) (int64, error) {
+func copyInactiveFile(ctx context.Context, worldsRoot, rel, dst string, mode os.FileMode, remaining int64) (int64, error) {
 	source, err := security.OpenRegular(worldsRoot, filepath.ToSlash(rel))
 	if err != nil {
 		return 0, fmt.Errorf("inactive world copy of %s: %w", rel, err)
@@ -232,7 +232,14 @@ func copyInactiveFile(ctx context.Context, worldsRoot, rel, dst string, mode os.
 	if err != nil {
 		return 0, err
 	}
-	n, err := io.Copy(dest, cancelReader{ctx: ctx, source: source})
+	var reader io.Reader = cancelReader{ctx: ctx, source: source}
+	if remaining > 0 {
+		reader = io.LimitReader(reader, remaining+1)
+	}
+	n, err := io.Copy(dest, reader)
+	if err == nil && remaining > 0 && n > remaining {
+		err = fmt.Errorf("inactive worlds exceed the backup size limit")
+	}
 	if err != nil {
 		dest.Close()
 		os.Remove(dst)

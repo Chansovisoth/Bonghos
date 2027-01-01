@@ -76,6 +76,35 @@ func writeUpdateJournal(home string, journal *updateJournal) error {
 	return config.AtomicWrite(updateJournalPath(home), append(data, '\n'), 0o600)
 }
 
+// createUpdateJournal writes the initial journal exclusively: two
+// update helpers racing must not overwrite each other's record.
+func createUpdateJournal(home string, journal *updateJournal) error {
+	if journal.StartedAt == "" {
+		journal.StartedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	journal.Version = 1
+	data, err := json.MarshalIndent(journal, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(updateJournalPath(home)), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(updateJournalPath(home), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func readUpdateJournal(home string) (*updateJournal, error) {
 	data, err := os.ReadFile(updateJournalPath(home))
 	if err != nil {
@@ -150,6 +179,22 @@ func panelExited(home string) bool {
 	}
 	release()
 	return true
+}
+
+// moveFile renames, falling back to copy+remove across devices
+// (the executable and the home may live on different volumes).
+func moveFile(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if err := copyFileAtomic(src, dst, info.Mode().Perm()); err != nil {
+		return err
+	}
+	return os.Remove(src)
 }
 
 func copyFileAtomic(src, dst string, mode os.FileMode) error {
@@ -279,6 +324,19 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 		return restart(journal, "The interrupted update had not replaced the installed binary; journal cleared."), nil
 	}
 
+	if journal.Phase == updatePhasePrepared {
+		_, prevErr := os.Stat(journal.Previous)
+		_, snapErr := os.Stat(filepath.Join(journal.SafetyDir, "bonghos.db"))
+		if errors.Is(prevErr, os.ErrNotExist) && errors.Is(snapErr, os.ErrNotExist) {
+			// Interrupted before safety copies existed; a
+			// byte-identical rebuild matching the candidate hash
+			// does not mean anything was published.
+			if err := removeUpdateJournal(home); err != nil {
+				return "", err
+			}
+			return restart(journal, "The interrupted update had not replaced the installed binary; journal cleared."), nil
+		}
+	}
 	// Stop a candidate panel before touching its binary or database.
 	if hooks.stopPanel != nil {
 		if err := hooks.stopPanel(home); err != nil {
@@ -308,7 +366,7 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 	if !binaryMissing {
 		failed := filepath.Join(journal.SafetyDir, "failed-binary")
 		if _, err := os.Stat(failed); errors.Is(err, os.ErrNotExist) {
-			if err := os.Rename(journal.Binary, failed); err != nil {
+			if err := moveFile(journal.Binary, failed); err != nil {
 				return "", fmt.Errorf("could not move the candidate binary aside: %w (journal kept for retry)", err)
 			}
 		}
@@ -341,7 +399,7 @@ func restoreSafetyCopies(home string, journal *updateJournal) error {
 			if _, err := os.Stat(failed); err == nil {
 				continue
 			}
-			if err := os.Rename(db+suffix, failed); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := moveFile(db+suffix, failed); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("could not move the candidate database aside: %w", err)
 			}
 		}
@@ -394,6 +452,8 @@ func cmdUpdateJournal(home string, args []string) error {
 		journal = &updateJournal{Platform: "linux"}
 	} else if err != nil {
 		return err
+	} else if phase == updatePhasePrepared && journal.Phase != updatePhasePrepared {
+		return errors.New("an update journal already exists; run bonghos recover-update first")
 	}
 	journal.Phase = phase
 	rest := args[1:]

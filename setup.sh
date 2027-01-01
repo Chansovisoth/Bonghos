@@ -668,6 +668,10 @@ rollback_update() {
     err "Another lifecycle operation is in progress; journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
     exit 1
   fi
+  if ! flock -n "$BONGHOS_HOME/system/runtime/0.panel.lock" true; then
+    err "A panel is still serving this home; journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
+    exit 1
+  fi
   if [ "${SYSTEMD_OK:-0}" = "1" ]; then
     systemctl --user stop bonghos.service "${running_units[@]}" 2>/dev/null || true
     if systemctl --user is-active --quiet bonghos.service; then
@@ -866,8 +870,10 @@ mode_update() {
   resume_on_failure=()
   # Migrations, service repair and diagnostics.
   info "Applying migrations and checking the installation ..."
-  "$BIN_PATH" --home "$BONGHOS_HOME" update-journal candidate-started \
-    || warn "could not update the update journal phase; recovery will decide from the installed version"
+  if ! "$BIN_PATH" --home "$BONGHOS_HOME" update-journal candidate-started; then
+    err "Could not record the candidate-started phase; refusing to migrate."
+    rollback_update
+  fi
   if ! "$BIN_PATH" --home "$BONGHOS_HOME" doctor --repair; then
     err "Post-update verification failed."
     rollback_update
@@ -914,12 +920,8 @@ mode_update() {
     ok "Panel health check passed"
   fi
   # The candidate is verified: doctor passed and, when the panel was
-  # running, its listener answers. Clear the journal before game
-  # restarts so a game failure does not block the next update.
-  if [ "$cp_was_active" = 1 ] || [ "${#restart_failures[@]}" -eq 0 ]; then
-    "$BIN_PATH" --home "$BONGHOS_HOME" update-journal complete \
-      || warn "could not clear the update journal; run bonghos recover-update --accept"
-  fi
+  # running, its listener answers. The journal is cleared after game
+  # restarts below, so an interruption there keeps a restart record.
   if [ "$mc_was_active" = "1" ]; then
     info "Restarting the legacy server through the new supervisor ..."
     if [[ "$legacy_id" =~ ^[1-9][0-9]*$ ]]; then
@@ -939,6 +941,10 @@ mode_update() {
   done
 
   remember_checkout
+  if [ "${#restart_failures[@]}" -eq 0 ]; then
+    "$BIN_PATH" --home "$BONGHOS_HOME" update-journal complete \
+      || warn "could not clear the update journal; run bonghos recover-update --accept"
+  fi
   if [ "${#restart_failures[@]}" -gt 0 ]; then
     err "Bonghos $BONGHOS_VERSION is installed, but restoring services failed:"
     local failure
