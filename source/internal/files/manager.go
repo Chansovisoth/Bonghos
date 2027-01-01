@@ -82,8 +82,14 @@ func (m *Manager) List(rel string) ([]Entry, error) {
 }
 
 func (m *Manager) ReadText(rel string) (string, error) {
+	return m.ReadTextChecked(rel, nil)
+}
+
+// ReadTextChecked is ReadText with classification of the resolved
+// target at open time (see security.OpenRegularChecked).
+func (m *Manager) ReadTextChecked(rel string, allow func(resolved string) bool) (string, error) {
 	relative := strings.TrimPrefix(strings.TrimSpace(rel), "/")
-	data, err := security.ReadRegular(m.Root, relative, m.MaxEditBytes)
+	data, err := security.ReadRegularChecked(m.Root, relative, m.MaxEditBytes, allow)
 	if err != nil {
 		return "", err
 	}
@@ -156,6 +162,12 @@ func (m *Manager) Rename(fromRel, toRel string) error {
 
 // Copy copies one file or folder inside this project without overwriting.
 func (m *Manager) Copy(fromRel, toRel string) error {
+	return m.CopyChecked(fromRel, toRel, nil)
+}
+
+// CopyChecked is Copy with classification of each resolved source
+// target at open time (see security.OpenRegularChecked).
+func (m *Manager) CopyChecked(fromRel, toRel string, allow func(resolved string) bool) error {
 	from, err := localName(fromRel)
 	if err != nil {
 		return err
@@ -174,7 +186,7 @@ func (m *Manager) Copy(fromRel, toRel string) error {
 		return err
 	}
 	if !info.IsDir() {
-		return m.CopyFile(fromRel, toRel)
+		return m.CopyFileChecked(fromRel, toRel, allow)
 	}
 	if to == from || strings.HasPrefix(to, from+string(filepath.Separator)) {
 		return errors.New("cannot copy a folder into itself")
@@ -235,7 +247,7 @@ func (m *Manager) Copy(fromRel, toRel string) error {
 		if entry.IsDir() {
 			return root.MkdirAll(target, entryInfo.Mode().Perm())
 		}
-		in, _, err := m.Open(filepath.ToSlash(filepath.Join(from, rel)))
+		in, _, err := m.OpenChecked(filepath.ToSlash(filepath.Join(from, rel)), allow)
 		if err != nil {
 			return err
 		}
@@ -258,12 +270,17 @@ func (m *Manager) Copy(fromRel, toRel string) error {
 
 // CopyFile copies one regular file inside this project without overwriting.
 func (m *Manager) CopyFile(from, to string) error {
+	return m.CopyFileChecked(from, to, nil)
+}
+
+// CopyFileChecked is CopyFile with resolved-target classification.
+func (m *Manager) CopyFileChecked(from, to string, allow func(resolved string) bool) error {
 	root, err := os.OpenRoot(m.Root)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	in, info, err := m.Open(from)
+	in, info, err := m.OpenChecked(from, allow)
 	if err != nil {
 		return err
 	}
@@ -310,11 +327,17 @@ func (m *Manager) Delete(rel string) error {
 }
 
 func (m *Manager) Open(rel string) (*os.File, os.FileInfo, error) {
+	return m.OpenChecked(rel, nil)
+}
+
+// OpenChecked is Open with classification of the resolved target at
+// open time (see security.OpenRegularChecked).
+func (m *Manager) OpenChecked(rel string, allow func(resolved string) bool) (*os.File, os.FileInfo, error) {
 	name, err := localName(rel)
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := security.OpenRegular(m.Root, name)
+	f, err := security.OpenRegularChecked(m.Root, name, allow)
 	if err != nil {
 		return nil, nil, err
 	}

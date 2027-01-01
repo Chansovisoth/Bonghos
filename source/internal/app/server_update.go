@@ -1036,7 +1036,7 @@ func (a *App) applyServerUpdate(ctx context.Context, id string, inst *instance.I
 }
 
 func (a *App) extractUpdateBackup(ctx context.Context, id, backupID string, serverID int64, dest string) error {
-	rec, err := a.Backups.Get(backupID)
+	rec, err := a.Backups.GetMetadata(backupID)
 	if err != nil {
 		return err
 	}
