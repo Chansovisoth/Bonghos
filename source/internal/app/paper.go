@@ -30,7 +30,12 @@ import (
 
 const paperFillBase = "https://fill.papermc.io/v3/projects/paper"
 
+// Metadata (Fill JSON) stays on a short total timeout. The server jar is
+// tens of megabytes, so the artifact client gets the same generous bound
+// as the other official downloads instead of dying mid-body on slower
+// links; the install/update operation context still bounds the transfer.
 var paperHTTP = download.ProviderClient(30*time.Second, true)
+var paperArtifactHTTP = download.ProviderClient(10*time.Minute, true)
 
 var paperVersionPattern = regexp.MustCompile(`^[0-9][0-9A-Za-z.+_-]{0,31}$`)
 
@@ -86,6 +91,16 @@ func paperURLAllowed(u *url.URL) bool {
 }
 
 func fetchPaper(ctx context.Context, raw string) (*http.Response, error) {
+	return fetchPaperWith(ctx, raw, paperHTTP)
+}
+
+// fetchPaperArtifact downloads the server jar from fill-data; see
+// paperArtifactHTTP for why it does not share the metadata timeout.
+func fetchPaperArtifact(ctx context.Context, raw string) (*http.Response, error) {
+	return fetchPaperWith(ctx, raw, paperArtifactHTTP)
+}
+
+func fetchPaperWith(ctx context.Context, raw string, client *http.Client) (*http.Response, error) {
 	u, err := url.Parse(raw)
 	if err != nil || !paperURLAllowed(u) {
 		return nil, errors.New("invalid PaperMC download URL")
@@ -96,7 +111,7 @@ func fetchPaper(ctx context.Context, raw string) (*http.Response, error) {
 	}
 	// Fill requires a descriptive User-Agent.
 	req.Header.Set("User-Agent", "Bonghos/1.0 (+https://github.com/Chansovisoth/Bonghos)")
-	res, err := paperHTTP.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -35,7 +35,7 @@ const bedrockCatalog = "https://net-secondary.web.minecraft-services.net/api/v1.
 var bedrockVersion = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,4}){3}$`)
 
 var mojangHTTP = &http.Client{
-	Timeout:   5 * time.Minute,
+	Timeout:   10 * time.Minute,
 	Transport: download.ProviderTransport(download.PublicProviderDialer()),
 	CheckRedirect: func(r *http.Request, previous []*http.Request) error {
 		if len(previous) >= 4 || !mojangURL(r.URL) {
@@ -143,7 +143,7 @@ func parseBedrockURL(u *url.URL) (id, channel string, ok bool) {
 
 const terrariaAPI = "https://terraria.org/api/"
 
-var terrariaHTTP = download.ProviderClient(5*time.Minute, true)
+var terrariaHTTP = download.ProviderClient(10*time.Minute, true)
 
 var terrariaRelease = regexp.MustCompile(`^terraria-server-([0-9]{4,8})\.zip$`)
 
@@ -881,15 +881,22 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 	return nil
 }
 
+// officialFetch picks the artifact download client for an official
+// artifact URL. Paper jars must go through the artifact client, not the
+// short-timeout Fill metadata client.
+func officialFetch(raw string) (func(context.Context, string) (*http.Response, error), string) {
+	if strings.HasPrefix(raw, terrariaAPI) {
+		return fetchTerraria, "Terraria"
+	}
+	if strings.HasPrefix(raw, "https://fill-data.papermc.io/") ||
+		strings.HasPrefix(raw, "https://fill.papermc.io/") {
+		return fetchPaperArtifact, "Paper"
+	}
+	return fetchMojang, "Minecraft"
+}
+
 func (a *App) downloadOfficial(ctx context.Context, opID string, artifact officialArtifact, filename string) error {
-	fetch, provider := fetchMojang, "Minecraft"
-	if strings.HasPrefix(artifact.URL, terrariaAPI) {
-		fetch, provider = fetchTerraria, "Terraria"
-	}
-	if strings.HasPrefix(artifact.URL, "https://fill-data.papermc.io/") ||
-		strings.HasPrefix(artifact.URL, "https://fill.papermc.io/") {
-		fetch, provider = fetchPaper, "Paper"
-	}
+	fetch, provider := officialFetch(artifact.URL)
 	a.Operations.SetStage(opID, operations.StageConnecting, "Connecting to "+provider)
 	response, err := fetch(ctx, artifact.URL)
 	if err != nil {
