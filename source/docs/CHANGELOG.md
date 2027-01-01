@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.1-rc.9](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.9)
+
+- Linux resource limits launch correctly again: only validated systemd session variables reach `systemd-run`, they are stripped before the game execs, launch environment assignments apply after the strip, and limits stay pending until the scope exists instead of claiming applied. Scope failures surface in Start and Console. A slow scope confirmation no longer makes Start report failure for a server that keeps running, literal `$` in game paths and launch assignments is not expanded by newer systemd, and the console history shown after a scope failure goes through the same secret and operator filtering as live history. Hosts without a usable systemd user manager still launch with limits labelled ignored.
+- Failed or cancelled setup operations stay visible: the Servers page restores up to 20 failed or cancelled install, import and duplicate operations from the last seven days for their creator or an import manager, instead of the failure vanishing after a refresh. Unpublished import reservations are removed on early and staged failures, and archives are validated before publishing; published trees are retained for recovery, and generic Modded Java archives can still require manual launcher selection.
+- Java imports can record explicit Minecraft EULA acceptance for managed copies, without writing into linked folders or overwriting an existing `eula.txt`. Modrinth `.mrpack` imports filter protected files from overrides.
+- Empty API lists return `[]` instead of `null` for the affected list endpoints (backups, operations, servers, schedules and related lists). Some Configuration fields can still return `null`.
+- Windows top-level CLI help no longer advertises the Linux-only `update --source` option.
+- Gate fixes: Minecraft Java launches with an empty bind address on hosts without IPv6 loopback force the IPv4 stack so Forge and NeoForge start; Paper server jar downloads get a ten-minute artifact timeout instead of the 30-second metadata timeout; Minecraft 26.x `System chat:` player-list replies parse again so idle auto-stop sees the roster.
+- UI: mobile widths up to 980 px default to Compact when no UI size preference is saved (a saved choice always wins), and the Playit tunnel delete button matches the edit button size.
+
+- Known limitation: Terraria player appearances stay dormant (initials fallback) until TShock supports Terraria 1.4.6.
+- This is a prerelease. Real-client joins, stock Windows 11 and soak time are still open gates before a stable release; no stable claim is made for rc.9.
+- Back up your Bonghos home and external game folders before upgrading.
+
 ## [0.3.1-rc.8](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.8)
 
 - The Solar icon file is now versioned with the app build, so a stale cached copy cannot hide newly added icons such as the password eye.
