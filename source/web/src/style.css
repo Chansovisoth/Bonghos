@@ -28,7 +28,7 @@
   --surface-2: oklch(24% 0.012 63);
   --surface-3: oklch(28% 0.012 63);
   --inset: oklch(12% 0.012 63);
-  --border: oklch(34% 0.015 63);
+  --border: oklch(46% 0.015 63);
   --border-strong: oklch(48% 0.02 63);
   --text: oklch(94% 0.01 80);
   --muted: oklch(70% 0.018 76);
@@ -55,7 +55,7 @@
   --example-tile-base: #141414;
   --success: oklch(68% 0.11 146);
   --warn: oklch(73% 0.16 67);
-  --danger: oklch(63% 0.16 29);
+  --danger: oklch(72% 0.15 29);
   --info: oklch(67% 0.08 240);
   --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
@@ -91,12 +91,12 @@
   --surface-2: oklch(94% 0.008 75);
   --surface-3: oklch(90% 0.01 75);
   --inset: oklch(91% 0.008 75);
-  --border: oklch(76% 0.014 75);
+  --border: oklch(62% 0.014 75);
   --border-strong: oklch(57% 0.018 75);
   --text: oklch(18% 0.012 70);
   --muted: oklch(42% 0.018 70);
   --faint: oklch(47% 0.014 70);
-  --accent: oklch(54% 0.14 65);
+  --accent: oklch(47% 0.14 65);
   --accent-strong: oklch(47% 0.15 55);
   --accent-ink: oklch(98% 0.005 75);
   --checkbox-check: #fff;
@@ -163,7 +163,7 @@ a:hover{ color: var(--accent-strong)}
 .brand-name{ white-space: nowrap}
 .brand-symbol{ width: 1.05em; height: 1.05em; display: block; flex: 0 0 auto; color: currentColor}
 
-.login-wrap{ min-height: 100vh; display: grid; place-items: center; padding: var(--space-5); background: var(--bg)}
+.login-wrap{ min-height: 100dvh; display: grid; place-items: center; padding: var(--space-5); background: var(--bg)}
 .login-card{ width: min(430px, 100%); background: var(--surface); border: 1px solid var(--border); padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow)}
 .login-card .brand + .muted{ margin-top: calc(-1 * var(--space-2))}
 .login-card p{ margin-bottom: 0}
@@ -201,7 +201,7 @@ a:hover{ color: var(--accent-strong)}
 label, .field-label, .otp-label{ display: flex; flex-direction: column; gap: var(--space-2); color: var(--muted); font-size: 0.78rem; font-weight: 700}
 .check-row{ flex-direction: row; align-items: center; gap: var(--space-3)}
 .field-label-text{ display: inline-flex; align-items: center; gap: 6px; min-width: 0}
-.locked-field-icon{ display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 20px; height: 20px; margin: -3px -3px -3px 0; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer}
+.locked-field-icon{ display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 24px; height: 24px; margin: -5px -5px -5px 0; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer}
 .locked-field-icon .icon{ width: 14px; height: 14px}
 .check-row input[type="checkbox"], .server-selection-input{
   appearance: none;
@@ -292,9 +292,9 @@ input:disabled, select:disabled, textarea:disabled{ opacity: 0.62; cursor: not-a
 .login-recovery-input{ font-family: var(--font-mono); letter-spacing: 0.08em; text-transform: lowercase}
 .login-recovery-input.error{ border-color: var(--danger)}
 
-.app{ display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); grid-template-rows: auto 1fr; min-height: 100vh}
+.app{ display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); grid-template-rows: auto 1fr; min-height: 100dvh}
 .mobile-topbar, .sidebar-scrim, .sidebar-edge{ display: none}
-.sidebar{ grid-row: 1 / -1; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg-alt); border-right: 1px solid var(--border)}
+.sidebar{ grid-row: 1 / -1; position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--bg-alt); border-right: 1px solid var(--border)}
 nav{ flex: 1; overflow-y: auto; padding: var(--space-2)}
 .nav-section{ color: var(--faint); font-size: 0.68rem; font-weight: 800; letter-spacing: 0.08em; margin: var(--space-4) var(--space-3) var(--space-2); text-transform: uppercase}
 .nav-item{ display: flex; align-items: center; gap: var(--space-3); min-height: 36px; padding: var(--space-2) var(--space-3); color: var(--muted); cursor: pointer; border: 1px solid transparent; user-select: none}
@@ -467,6 +467,9 @@ h3{ font-size: 0.82rem; margin-bottom: var(--space-2); color: var(--muted); font
 .server-type-logo{ position: absolute; bottom: -22px; left: 3%; display: block; width: 94%; height: auto}
 .server-type-card[data-server-type="hytale"] .server-type-logo{ bottom: -40px; left: 9%; width: 82%}
 .server-type-name{ font-size: 0.85rem; line-height: 1.2; overflow-wrap: anywhere}
+.server-type-card.has-art .server-type-name{ display: block; position: relative; z-index: 1; padding: 2px 4px; background: #000a; color: #fff}
+.server-type-card.logo-loaded .server-type-name{ display: none}
+.server-type-card.logo-failed .server-type-logo{ display: none}
 .server-directory-groups{ display: grid; gap: var(--space-6)}
 .server-directory-group{ display: grid; gap: var(--space-3); min-width: 0}
 .server-directory-group > p{ margin: 0}
@@ -739,7 +742,7 @@ tr:hover td{ background: var(--surface-2)}
 .file-location-bar{ min-height: 30px; display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3)}
 .breadcrumb{ min-width: 0; display: flex; flex: 1 1 auto; gap: var(--space-2); align-items: center; flex-wrap: wrap; font-size: 0.84rem}
 .breadcrumb span{ color: var(--accent); cursor: pointer; font-family: var(--font-mono)}
-.breadcrumb .breadcrumb-copy{ display: inline-flex; align-items: center; color: var(--accent); line-height: 0}
+.breadcrumb .breadcrumb-copy{ display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; color: var(--accent); line-height: 0}
 .breadcrumb .breadcrumb-copy:hover, .breadcrumb .breadcrumb-copy:focus-visible{ color: var(--accent)}
 .breadcrumb .breadcrumb-copy:focus-visible{ outline: 2px solid var(--accent); outline-offset: 3px}
 .breadcrumb .breadcrumb-copy .icon{ width: 15px; height: 15px}
@@ -1221,7 +1224,7 @@ body.security-page-active .btn.small{ height: 34px; min-height: 34px}
 .bot-route-body[hidden]{ display: none}
 .bot-route-actions{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2)}
 .bot-route-buttons{ display: flex; align-items: stretch; gap: var(--space-2); margin-inline-start: auto}
-.bot-route-remove.btn{ width: 32px; height: 32px; padding: 0}
+.bot-route-remove.btn{ width: 38px; height: 38px; padding: 0}
 /* Picker (select/input + add) is one joined control: outer corners
    rounded, seam square, container clips child backgrounds. */
 .bot-route-picker{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--inset); overflow: hidden}
@@ -1413,7 +1416,7 @@ main:has(> .file-editor-action-bar:not(.hidden)) > .syntax-editor{ margin-bottom
 .toast-controls{ display: grid; place-items: center; width: 28px; height: 28px}
 .toast-countdown, .toast-close{ grid-area: 1 / 1}
 .toast-countdown{ color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums}
-.toast-close{ opacity: 0; display: grid; place-items: center; width: 28px; height: 28px; padding: 4px; border: 0; background: transparent; color: var(--muted); cursor: pointer}
+.toast-close{ opacity: 0.65; display: grid; place-items: center; width: 28px; height: 28px; padding: 4px; border: 0; background: transparent; color: var(--muted); cursor: pointer}
 .toast-close .icon{ width: 18px; height: 18px}
 .toast-notification:hover .toast-close, .toast-notification:focus-within .toast-close{ opacity: 1}
 .toast-notification:hover .toast-countdown, .toast-notification:focus-within .toast-countdown{ visibility: hidden}
@@ -2581,13 +2584,13 @@ textarea{ min-height: 140px}
 @media (pointer: coarse), (max-width: 980px){
   :root[data-ui-size="comfortable"] input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
   :root[data-ui-size="comfortable"] select,
-  :root[data-ui-size="comfortable"] textarea{ font-size: inherit; min-height: 38px}
+  :root[data-ui-size="comfortable"] textarea{ font-size: 16px; height: 38px; min-height: 38px}
   :root[data-ui-size="comfortable"] textarea{ min-height: 140px}
   :root[data-ui-size="comfortable"] .editor-surface,
   :root[data-ui-size="comfortable"] .editor-surface .editor,
   :root[data-ui-size="comfortable"] .editor-highlight,
   :root[data-ui-size="comfortable"] .editor-gutter,
-  :root[data-ui-size="comfortable"] .editor-line-measure{ font-size: 0.82rem}
+  :root[data-ui-size="comfortable"] .editor-line-measure{ font-size: 16px}
   :root[data-ui-size="comfortable"] .btn{ min-height: 38px}
   :root[data-ui-size="comfortable"] .btn.small{ min-height: 30px}
   :root[data-ui-size="comfortable"] .segmented-choice > .btn{ min-height: 34px}
@@ -2661,13 +2664,13 @@ textarea{ min-height: 140px}
 @media (pointer: coarse), (max-width: 980px){
   :root[data-ui-size="compact"] input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
   :root[data-ui-size="compact"] select,
-  :root[data-ui-size="compact"] textarea{ font-size: inherit; min-height: 32px}
+  :root[data-ui-size="compact"] textarea{ font-size: 16px; height: 32px; min-height: 32px}
   :root[data-ui-size="compact"] textarea{ min-height: 120px}
   :root[data-ui-size="compact"] .editor-surface,
   :root[data-ui-size="compact"] .editor-surface .editor,
   :root[data-ui-size="compact"] .editor-highlight,
   :root[data-ui-size="compact"] .editor-gutter,
-  :root[data-ui-size="compact"] .editor-line-measure{ font-size: 0.78rem}
+  :root[data-ui-size="compact"] .editor-line-measure{ font-size: 16px}
   :root[data-ui-size="compact"] .btn{ min-height: 32px; padding-top: var(--space-1); padding-bottom: var(--space-1)}
   :root[data-ui-size="compact"] .btn.small{ min-height: 26px}
   :root[data-ui-size="compact"] .segmented-choice > .btn{ min-height: 28px}
@@ -2799,7 +2802,7 @@ textarea{ min-height: 140px}
    Keyboard focus on the toggle adds an inset ring on that segment so the
    focused part stays distinguishable inside the shared outer ring. */
 .password-field{--password-toggle-size:38px;display:flex;align-items:stretch;min-width:0;border-radius:var(--radius)}
-@media (pointer:coarse){ .password-field{--password-toggle-size:44px} }
+@media (pointer:coarse){ .password-field{--password-toggle-size:44px} :root[data-ui-size="comfortable"] .password-field{--password-toggle-size:38px} }
 @media (pointer:coarse), (max-width:980px){ :root[data-ui-size="compact"] .password-field{--password-toggle-size:32px} }
 .password-field > input{flex:1;min-width:0;height:var(--password-toggle-size);min-height:var(--password-toggle-size);border-radius:var(--radius) 0 0 var(--radius)}
 .password-field > .password-toggle{
@@ -2885,3 +2888,9 @@ main > h2{ margin-top: var(--space-7); margin-bottom: var(--space-3) }
 
 .sr-only{ position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0}
 .lifecycle-loading-icon{ animation: operation-spin 1s linear infinite}
+
+@media (forced-colors: active){
+  :focus-visible{ outline: 2px solid Highlight !important; outline-offset: 2px}
+  .btn, input, select, textarea, .nav-item, .server-type-card{ border: 1px solid ButtonText}
+  .server-type-card[aria-pressed="true"], .nav-item.active{ outline: 2px solid Highlight}
+}

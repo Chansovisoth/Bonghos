@@ -469,7 +469,8 @@ function toast(msg, kind = "", iconName = "") {
   const message = typeof msg === "string" ? msg.trim() : msg;
   const variant = ({ ok: "success", success: "success", warn: "warning", warning: "warning", err: "error", error: "error", deny: "error", stopped: "stopped" })[kind] || "notice";
   const icons = { notice: "document-text-linear", warning: "danger-triangle-linear", success: "check-circle-linear", error: "close-circle-linear", stopped: "stop-bold" };
-  const countdown = el("span", { class: "toast-countdown", "aria-hidden": "true" }, "6s");
+  const duration = variant === "error" || variant === "warning" ? 12000 : 6000;
+  const countdown = el("span", { class: "toast-countdown", "aria-hidden": "true" }, `${duration / 1000}s`);
   const close = el("button", { type: "button", class: "toast-close", "aria-label": "Dismiss notification" }, solarIcon("close-linear"));
   const t = el("div", { class: `toast toast-notification toast-${variant}`, role: variant === "error" ? "alert" : "status" },
     solarIcon(iconName || icons[variant], "toast-icon"),
@@ -477,7 +478,7 @@ function toast(msg, kind = "", iconName = "") {
     el("span", { class: "toast-controls" }, countdown, close));
   $("#toast-host").append(t);
   t.querySelectorAll(".toast-server-name").forEach(observeServerNameTicker);
-  const state = { remaining: 6000, startedAt: 0, timer: 0, ticker: 0 };
+  const state = { remaining: duration, startedAt: 0, timer: 0, ticker: 0 };
   const updateCountdown = () => { countdown.textContent = `${Math.ceil(Math.max(0, state.remaining - (state.timer ? performance.now() - state.startedAt : 0)) / 1000)}s`; };
   state.dismiss = () => {
     clearTimeout(state.timer); clearInterval(state.ticker);
@@ -507,6 +508,9 @@ function toast(msg, kind = "", iconName = "") {
   close.addEventListener("click", state.dismiss);
   t.addEventListener("mouseenter", hold);
   t.addEventListener("mouseleave", release);
+  t.addEventListener("pointerdown", hold);
+  t.addEventListener("pointerup", release);
+  t.addEventListener("pointercancel", release);
   t.addEventListener("focusin", hold);
   t.addEventListener("focusout", () => setTimeout(() => {
     if (!t.contains(document.activeElement)) release();
@@ -904,7 +908,7 @@ function syncThemeToggles(dark = document.documentElement.dataset.resolvedTheme 
     const label = dark ? "Switch to light mode" : "Switch to dark mode";
     button.setAttribute("aria-label", label);
     button.setAttribute("title", label);
-    button.setAttribute("aria-pressed", String(dark));
+    button.removeAttribute("aria-pressed");
   });
 }
 
@@ -3405,10 +3409,7 @@ async function boot() {
     S.perf = [...DEMO_METRICS];
     enterApp();
     if (!SCREENSHOT_MODE) setTimeout(() => {
-      toast("Demo mode uses local mock data. No server changes are made.");
-      toast("Warning toast preview", "warn");
-      toast("Success toast preview", "ok");
-      toast("Error toast preview", "err");
+toast("Demo mode uses local mock data. No server changes are made.");
     }, 200);
     return;
   }
@@ -3552,7 +3553,7 @@ const PAGES = [
   { section: "System", id: "activity", label: "Activity", icon: "history-linear", perm: "activity.view" },
   { section: "System", id: "users", label: "Users", icon: "users-group-two-rounded-linear", anyPerm: ["users.manage", "Users"] },
   { section: "System", id: "settings", label: "Settings", icon: "settings-linear", anyPerm: ["host.view", "Settings", "bots.manage", "security.manage"] },
-  { section: "Account", id: "account", label: "Account", icon: "users-group-rounded-linear", fallbackOnly: true, accountPage: true },
+  { section: "Account", id: "account", label: "Account", icon: "key-linear", fallbackOnly: true, accountPage: true },
   { section: "Account", id: "security", label: "Security", icon: "shield-keyhole-linear", accountPage: true },
   { section: "Account", id: "appearance", label: "Appearance", icon: "sun-2-linear", accountPage: true },
 ];
@@ -3598,6 +3599,9 @@ function buildNav() {
       class: "nav-item" + (S.page === page.id ? " active" : ""),
       "data-page": page.id,
       href: disabled ? null : `#${page.id}`,
+      tabindex: disabled ? "0" : null,
+      title: disabled ? "Select a server first" : null,
+      "aria-label": disabled ? `${page.label}. Select a server first` : null,
       "aria-current": S.page === page.id ? "page" : null,
       "aria-disabled": disabled ? "true" : null,
       onclick: disabled ? null : (e) => { e.preventDefault(); openPage(); },
@@ -3797,6 +3801,11 @@ function navigate(page, opts = {}) {
   // Async renderers on the previous page can no longer replace this view.
   clearScreenCaption(previous);
   previous.replaceWith(main);
+  if (previousPage && previousPage !== next) {
+    main.setAttribute("tabindex", "-1");
+    main.setAttribute("aria-label", title);
+    main.focus({ preventScroll: true });
+  }
   renderPage({ createServerIfEmpty: opts.createServerIfEmpty });
 }
 
@@ -3805,8 +3814,13 @@ function serverScopedPath(path) {
   return `${path}${path.includes("?") ? "&" : "?"}server_id=${encodeURIComponent(S.managedServerId)}`;
 }
 
+let lastHashNavigation = { key: "", at: 0 };
 function navigateFromHash() {
   if (!S.me) return;
+  const key = `${location.hash}|${JSON.stringify(history.state?.bonghosRoute || null)}|${history.length}`;
+  const now = performance.now();
+  if (key === lastHashNavigation.key && now - lastHashNavigation.at < 50) return;
+  lastHashNavigation = { key, at: now };
   closeAllModals();
   const page = hashPage();
   const route = history.state?.bonghosRoute;
@@ -4129,7 +4143,10 @@ async function renderPage({ createServerIfEmpty = false } = {}) {
   } catch (err) {
     if (!main.isConnected) return;
     main.innerHTML = "";
-    main.append(el("h1", {}, "Something went wrong"), el("p", { class: "muted" }, err.message));
+    main.append(el("h1", {}, "Something went wrong"),
+      el("div", { class: "alert danger", role: "alert" },
+        el("span", {}, err.message || "The page could not be loaded."),
+        el("button", { class: "btn ghost small", type: "button", onclick: () => renderPage() }, "Retry")));
   }
 }
 
@@ -4186,10 +4203,10 @@ function pageHeader(title, subtitle, actions = [], leading = null, actionClassNa
 
 function projectContextSubtitle(prefix, project, isActive, includeArticle = true) {
   if (!project) return "No server project selected.";
-  const state = isActive ? "Active" : "Non-Active";
+  const state = isActive ? "Selected" : "Not selected";
   return el("span", { class: "project-context" },
     prefix,
-    includeArticle ? (isActive ? " an " : " a ") : " ",
+    includeArticle ? " a " : " ",
     el("strong", { class: "project-context-state" }, state),
     " project “",
     el("a", { class: "project-context-name", href: "#servers", onclick: (event) => { event.preventDefault(); navigate("servers", { serverTargetId: project.id }); } }, project.display_name),
@@ -5297,7 +5314,7 @@ async function pagePlayers(main) {
         el("thead", {}, el("tr", {},
           el("th", {}, "Player"), el("th", {}, "Status"),
           el("th", { class: "mobile-hide" }, "First seen"), el("th", { class: "mobile-hide" }, "Last seen"),
-          el("th", { class: "mobile-hide player-observed-playtime" }, "Playtime"), el("th", {}, ""))),
+          el("th", { class: "mobile-hide player-observed-playtime" }, "Playtime"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))),
         tbody)),
     ...(bedrockAccess ? [el("h2", {}, "Bedrock access"), bedrockAccess] : []));
   update(d);
@@ -5833,7 +5850,7 @@ function parentFileLocation(path) {
 
 function fileContextSubtitle(scope) {
   if (scope.project) {
-    const state = scope.project.id === S.activeId ? "Active" : "Non-Active";
+    const state = scope.project.id === S.activeId ? "Selected" : "Not selected";
     return el("span", { class: "project-context" },
       el("strong", { class: "project-context-state" }, state),
       " project “",
@@ -6460,7 +6477,7 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
   ];
   fileList = el("div", { class: "file-list" },
     el("table", {},
-      el("thead", {}, el("tr", {}, nameHeader, el("th", { class: "file-size-column" }, "Size"), el("th", { class: "mobile-hide" }, "Created"), el("th", { class: "mobile-hide" }, "Modified"), el("th", {}, ""))),
+      el("thead", {}, el("tr", {}, nameHeader, el("th", { class: "file-size-column" }, "Size"), el("th", { class: "mobile-hide" }, "Created"), el("th", { class: "mobile-hide" }, "Modified"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))),
       tbody));
   surface.append(
     dropHint,
@@ -6538,7 +6555,7 @@ function fileViewerBack(main, returnTo) {
 }
 
 // Viewing/editing a file keeps the Files page header: back button left of
-// the FILES title, Active/Non-Active project label underneath, then the
+// the FILES title, selected project label underneath, then the
 // file path. Actions (Download/Save) stay on the right.
 function fileViewerHeader(rel, scope, back, returnTo, actions) {
   const backLabel = returnTo ? "Back to Configuration" : "Back to files";
@@ -8609,8 +8626,10 @@ function serverGameFilter(types, results, gameType, label, controls, onChange) {
       el("span", { class: "server-type-badges", "aria-hidden": "true" },
         type.badge ? el("span", { class: "server-type-badge" }, type.badge) : null,
         el("span", { class: "server-type-badge server-type-count" }, count)),
-      type.logo ? el("img", { class: "server-type-logo", src: type.logo, alt: "", draggable: "false" })
-        : type.id === "all" ? null : el("strong", { class: "server-type-name" }, type.name)), type.name);
+      type.logo ? el("img", { class: "server-type-logo", src: type.logo, alt: "", draggable: "false",
+          onload: (e) => e.currentTarget.closest(".server-type-card")?.classList.add("logo-loaded"),
+          onerror: (e) => e.currentTarget.closest(".server-type-card")?.classList.add("logo-failed") }) : null,
+      type.id === "all" ? null : el("strong", { class: "server-type-name" }, type.name)), type.name);
     }));
   return typeStrip;
 }
@@ -8841,7 +8860,7 @@ async function pageBackups(main) {
         error ? el("p", { class: "muted server-record-message" }, `Could not load backups: ${error.message}`) :
         !backupCount ? el("p", { class: "muted server-record-message" }, "No backups yet.") :
         el("div", { class: "table-wrap backups-table" }, el("table", {},
-          el("thead", {}, el("tr", {}, el("th", { "aria-label": "ID" }, el("span", { class: "backup-id-heading" }, "ID")), el("th", {}, "Type"), el("th", { class: "mobile-hide" }, "State"), el("th", {}, "Size"), el("th", { class: "mobile-hide" }, "Created"), el("th", {}, ""))),
+          el("thead", {}, el("tr", {}, el("th", { "aria-label": "ID" }, el("span", { class: "backup-id-heading" }, "ID")), el("th", {}, "Type"), el("th", { class: "mobile-hide" }, "State"), el("th", {}, "Size"), el("th", { class: "mobile-hide" }, "Created"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))),
           el("tbody", {}, ...(visible.length ? visible.map((backup) => backupRow(backup, server)) :
             [el("tr", {}, el("td", { colspan: "6", class: "muted backup-empty-cell" }, el("span", {}, "No matching backups.")))])))));
     };
@@ -9151,7 +9170,7 @@ async function pageSchedules(main) {
       error || !visible.length
         ? el("p", { class: "muted server-record-message" }, error ? `Could not load schedules: ${error.message}` : count ? "No matching schedules." : "No schedules yet.")
         : el("div", { class: "table-wrap schedules-table" }, el("table", {},
-          el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Action"), el("th", {}, "When"), el("th", {}, "Next run"), el("th", { class: "schedule-last-result" }, "Last result"), el("th", {}, ""))),
+          el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Action"), el("th", {}, "When"), el("th", {}, "Next run"), el("th", { class: "schedule-last-result" }, "Last result"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))),
           el("tbody", {}, ...visible.map((schedule) => scheduleRow(schedule, server))))));
   };
   const draw = (query = "") => {
@@ -12091,8 +12110,10 @@ async function pageServers(main, createServerIfEmpty = false) {
       el("span", { class: "server-type-badges", "aria-hidden": "true" },
         type.badge ? el("span", { class: "server-type-badge" }, type.badge) : null,
         el("span", { class: "server-type-badge server-type-count" }, count)),
-      type.logo ? el("img", { class: "server-type-logo", src: type.logo, alt: "", draggable: "false" })
-        : type.id === "all" ? null : el("strong", { class: "server-type-name" }, type.name)), type.name);
+      type.logo ? el("img", { class: "server-type-logo", src: type.logo, alt: "", draggable: "false",
+          onload: (e) => e.currentTarget.closest(".server-type-card")?.classList.add("logo-loaded"),
+          onerror: (e) => e.currentTarget.closest(".server-type-card")?.classList.add("logo-failed") }) : null,
+      type.id === "all" ? null : el("strong", { class: "server-type-name" }, type.name)), type.name);
     }));
   function syncServerTypes() {
     for (const card of typeStrip.children) {
@@ -13086,7 +13107,10 @@ async function createServerWizard(initialType, sourcePage = $("#main")) {
       } },
       el("span", { class: `server-type-art ${art.theme || "other"}`, "aria-hidden": "true" }),
       art.badge ? el("span", { class: "server-type-badges", "aria-hidden": "true" }, el("span", { class: "server-type-badge" }, art.badge)) : null,
-      art.logo ? el("img", { class: "server-type-logo", src: art.logo.replace("-logo.png", "-modal-logo.webp"), alt: "", draggable: "false" }) : el("strong", { class: "server-type-name" }, type.name));
+      art.logo ? el("img", { class: "server-type-logo", src: art.logo.replace("-logo.png", "-modal-logo.webp"), alt: "", draggable: "false",
+          onload: (e) => e.currentTarget.closest(".server-type-card")?.classList.add("logo-loaded"),
+          onerror: (e) => e.currentTarget.closest(".server-type-card")?.classList.add("logo-failed") }) : null,
+      el("strong", { class: "server-type-name" }, type.name));
     attachScreenCaption(button, type.name);
     gameStrip.append(button);
   }
@@ -13212,8 +13236,7 @@ function importWizard() {
     el("option", { value: "link" }, "Link in place (advanced, excluded from migration)"));
   const fileInput = el("input", { type: "file", accept: ".zip,.mrpack,.tar,.gz,.tgz,.zst", style: "display:none" });
   const chosen = el("div", { class: "hint mono" }, "");
-  const dropzone = el("div", { class: "dropzone", tabindex: "0", role: "button",
-    "aria-label": "Drag a server-pack archive here, or choose one" },
+  const dropzone = el("div", { class: "dropzone", onclick: () => fileInput.click() },
     el("p", {}, "Drag a server-pack archive here"),
     el("p", { class: "muted" }, "or"),
     el("button", { class: "btn ghost", type: "button", onclick: (e) => { e.preventDefault(); fileInput.click(); } }, "Choose Archive"),
@@ -13229,9 +13252,6 @@ function importWizard() {
     }
   }
   fileInput.addEventListener("change", () => setChosen(fileInput.files[0]));
-  dropzone.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); }
-  });
   ["dragenter", "dragover"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
     e.preventDefault(); e.stopPropagation(); dropzone.classList.add("dragover");
   }));
@@ -13655,7 +13675,7 @@ async function pageUsers(main) {
     ], null, "users-header-actions"),
     canManageUsers ? el("div", { class: "table-wrap users-table" },
       el("table", {},
-        el("thead", {}, el("tr", {}, el("th", {}, "Username"), el("th", {}, "Role"), el("th", {}, "Status"), el("th", {}, ""))),
+        el("thead", {}, el("tr", {}, el("th", {}, "Username"), el("th", {}, "Role"), el("th", {}, "Status"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))),
         tbody)) : null,
     canManageUsers ? pagination : null,
     canManageUsers ? invitations : null);
