@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -243,6 +244,12 @@ func wrapLaunch(args, launchEnv []string, s *Supervisor) ([]string, string, limi
 	}
 	unit := fmt.Sprintf("bonghos-game-%d-%d.scope", s.cfg.InstanceID, time.Now().UnixNano())
 	wrapped := []string{"systemd-run", "--user", "--scope", "--quiet", "--collect", "--unit=" + unit}
+	if systemdRunExpandFlag() {
+		// systemd 258 expands $ variables in scope payload arguments by
+		// default; game paths and launch assignments are literal and
+		// must reach env/the game unrewritten.
+		wrapped = append(wrapped, "--expand-environment=no")
+	}
 	for _, prop := range cfg.LinuxProperties(s.cfg.HostSwapDefaultMB) {
 		wrapped = append(wrapped, "-p", prop)
 	}
@@ -266,6 +273,17 @@ func wrapLaunch(args, launchEnv []string, s *Supervisor) ([]string, string, limi
 	return wrapped, unit, limits.Status{State: "pending", Platform: "linux-systemd-scope", Unit: unit,
 		Note: "waiting for the systemd scope to be created"}, wrapperEnv, len(wrapped) - len(args)
 }
+
+// systemdRunExpandFlag reports whether this systemd-run accepts
+// --expand-environment (systemd 254+). Older versions do not expand
+// scope payload arguments, so omitting the flag there is correct and
+// passing it would break the launch.
+var systemdRunExpandFlag = sync.OnceValue(func() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "systemd-run", "--help").CombinedOutput()
+	return err == nil && strings.Contains(string(out), "--expand-environment")
+})
 
 func validEnvAssignment(assignment string) bool {
 	key, _, ok := strings.Cut(assignment, "=")

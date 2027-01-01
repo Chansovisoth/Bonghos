@@ -508,11 +508,26 @@ func (s *Supervisor) confirmLimitsScope(pid int) {
 			s.persist()
 			return
 		}
-		if processIdentity(pid) == "" || time.Now().After(deadline) {
+		if processIdentity(pid) == "" {
+			// The wrapper exited before the scope could be confirmed:
+			// that is a real scope failure, surfaced in Start/Console.
 			s.mu.Lock()
 			if s.limitsStatus.State == "pending" {
 				s.limitsStatus.State = "failed"
 				s.limitsStatus.Note = "limits scope was not created; see the console output"
+			}
+			s.mu.Unlock()
+			s.persist()
+			return
+		}
+		if time.Now().After(deadline) {
+			// The game is still running; a slow or failing status probe
+			// must not turn into a terminal failure. Stay pending: the
+			// periodic sample resolves this to applied once the scope
+			// is readable.
+			s.mu.Lock()
+			if s.limitsStatus.State == "pending" {
+				s.limitsStatus.Note = "limits scope confirmation is still pending; status updates while the server runs"
 			}
 			s.mu.Unlock()
 			s.persist()

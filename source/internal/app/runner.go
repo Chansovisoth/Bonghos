@@ -434,6 +434,7 @@ func (r *Runner) waitForStart(ctx context.Context, previousStart string) error {
 	defer deadline.Stop()
 	poll := time.NewTicker(200 * time.Millisecond)
 	defer poll.Stop()
+	var pendingSince time.Time
 	for {
 		st, ps := r.State()
 		if ps != nil && ps.StartedAt != previousStart {
@@ -441,12 +442,27 @@ func (r *Runner) waitForStart(ctx context.Context, previousStart string) error {
 				(st == string(supervisor.StateRestarting) && ps.ScriptPID == 0) {
 				return errors.New("server failed to start; review its console")
 			}
-			if ps.LimitsStatus != nil && ps.LimitsStatus.State == "failed" {
-				return errors.New("systemd-run could not create the limits scope; review its console")
-			}
 			if ps.ScriptPID > 0 && r.Online() &&
 				(ps.LimitsStatus == nil || ps.LimitsStatus.State != "pending") {
+				// A running game is a successful start even if the
+				// limits status is failed; that state stays visible
+				// in Configuration and the console instead of making
+				// Start report failure for a live server.
 				return nil
+			}
+			if ps.LimitsStatus != nil && ps.LimitsStatus.State == "failed" && !r.Online() {
+				return errors.New("systemd-run could not create the limits scope; review its console")
+			}
+			if ps.ScriptPID > 0 && r.Online() && ps.LimitsStatus != nil &&
+				ps.LimitsStatus.State == "pending" {
+				if pendingSince.IsZero() {
+					pendingSince = time.Now()
+				} else if time.Since(pendingSince) > 6*time.Second {
+					// Scope confirmation is slow but the game is up;
+					// do not fail Start for a running server. The
+					// pending status resolves via periodic sampling.
+					return nil
+				}
 			}
 		}
 		select {

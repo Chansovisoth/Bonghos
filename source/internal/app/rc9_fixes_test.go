@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,8 +11,11 @@ import (
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
+	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
+	"github.com/Chansovisoth/Bonghos/internal/limits"
+	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
 // Gate A rc.8: the backups list API returned null instead of [] when
@@ -313,5 +317,39 @@ func TestProtectedPackPath(t *testing.T) {
 		if protectedPackPath(path) {
 			t.Errorf("%s wrongly protected", path)
 		}
+	}
+}
+
+// The console-history fallback after a limits-scope failure reads the
+// durable log; it must apply the same secret/operator filtering as
+// live history instead of returning raw log lines to Console View.
+func TestConsoleHistoryFallbackFiltersLog(t *testing.T) {
+	env := newTestEnv(t)
+	inst := env.newServerProject(t, "console-fallback")
+	logDir := filepath.Join(inst.AbsoluteDir(env.app.Home), "logs")
+	if err := os.MkdirAll(logDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	logBody := "rcon.password=fallbacksecret\nServer started\n"
+	if err := os.WriteFile(filepath.Join(logDir, "bonghos-console.log"), []byte(logBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ps := supervisor.PersistedState{InstanceID: inst.ID,
+		LimitsStatus: &limits.Status{State: "failed", Platform: "linux-systemd-scope"}}
+	b, _ := json.Marshal(ps)
+	if err := config.AtomicWrite(config.SupervisorState(env.home, inst.ID), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := env.newClient()
+	c.mustLogin("owner", "correct horse battery", env.createUser("owner", "correct horse battery", authorization.RoleOwner))
+	status, body := c.do("GET", fmt.Sprintf("/api/servers/%d/console/history", inst.ID), nil, nil)
+	if status != 200 {
+		t.Fatalf("console history = %d %s", status, body)
+	}
+	if strings.Contains(body, "fallbacksecret") {
+		t.Fatalf("console fallback leaked secret: %s", body)
+	}
+	if !strings.Contains(body, "Server started") || !strings.Contains(body, "could not create the limits scope") {
+		t.Fatalf("console fallback missing log/failure lines: %s", body)
 	}
 }

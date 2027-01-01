@@ -1610,33 +1610,27 @@ func (a *App) handleConsoleHistory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
+	p, _ := game.Lookup(inst.ServerType)
+	canUse := a.hasPermission(currentUser(r).Role, authorization.PermConsoleUse)
 	msg, err := console.Request(a.Home, inst.ID, "history", "", "", 5*time.Second)
+	var raw []string
 	if err != nil {
 		// The supervisor may already have exited after a limits-scope
 		// failure. Surface the persisted failure and the durable console
-		// log tail instead of an empty console.
-		lines := []string{}
+		// log tail instead of an empty console. The log goes through
+		// the same secret/operator filtering as live history: the
+		// writer redacts secrets but keeps operator-only lines, and
+		// older or imported logs may contain raw secrets.
+		raw = []string{}
 		if ps, psErr := supervisor.LoadServerState(a.Home, inst.ID); psErr == nil &&
 			ps.LimitsStatus != nil && ps.LimitsStatus.State == "failed" {
-			if data, readErr := os.ReadFile(filepath.Join(inst.AbsoluteDir(a.Home), "logs", "bonghos-console.log")); readErr == nil {
-				all := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-				if len(all) > 100 {
-					all = all[len(all)-100:]
-				}
-				for _, line := range all {
-					if line != "" {
-						lines = append(lines, line)
-					}
-				}
-			}
-			lines = append(lines, "[bonghos] systemd-run could not create the limits scope, so the server exited without limits applied.")
+			raw = append(raw, consoleLogTail(inst.AbsoluteDir(a.Home), 100)...)
+			raw = append(raw, "[bonghos] systemd-run could not create the limits scope, so the server exited without limits applied.")
 		}
-		writeJSON(w, 200, lines)
-		return
+	} else {
+		raw = msg.Lines
 	}
-	p, _ := game.Lookup(inst.ServerType)
-	canUse := a.hasPermission(currentUser(r).Role, authorization.PermConsoleUse)
-	lines := filterConsoleHistory(msg.Lines, p, canUse)
+	lines := filterConsoleHistory(raw, p, canUse)
 	// Honour the requested limit (the supervisor keeps 500; the UI
 	// asks for up to 1000 and trims to what it receives).
 	limit := 1000
@@ -1649,6 +1643,43 @@ func (a *App) handleConsoleHistory(w http.ResponseWriter, r *http.Request) {
 		lines = lines[len(lines)-limit:]
 	}
 	writeJSON(w, 200, lines)
+}
+
+// consoleLogTail reads the last lines of the durable console log with a
+// bounded, project-confined read (no symlink escape, no whole-file load).
+func consoleLogTail(root string, maxLines int) []string {
+	file, err := security.OpenRegular(root, "logs/bonghos-console.log")
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil
+	}
+	const maxBytes = 256 << 10
+	start := info.Size() - maxBytes
+	if start < 0 {
+		start = 0
+	}
+	data := make([]byte, info.Size()-start)
+	if _, err := file.ReadAt(data, start); err != nil && len(data) == 0 {
+		return nil
+	}
+	all := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if start > 0 && len(all) > 0 {
+		all = all[1:] // first line may be truncated mid-line
+	}
+	if len(all) > maxLines {
+		all = all[len(all)-maxLines:]
+	}
+	lines := []string{}
+	for _, line := range all {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // filterConsoleHistory redacts supervisor history into a fresh slice.

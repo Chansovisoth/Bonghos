@@ -197,3 +197,60 @@ func TestDisposableSystemdScopeEnforced(t *testing.T) {
 		}
 	}
 }
+
+// systemd 258 expands $ variables in scope payload arguments by
+// default. The wrapper must disable expansion where supported so
+// literal game paths and launch assignments reach env unrewritten.
+func TestWrapLaunchDisablesSystemdExpansion(t *testing.T) {
+	runtimeDir := t.TempDir()
+	if err := os.Chmod(runtimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(runtimeDir, "bus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(runtimeDir, "bus"))
+	oldCheck := systemdUserAvailableCheck
+	systemdUserAvailableCheck = func() bool { return true }
+	defer func() { systemdUserAvailableCheck = oldCheck }()
+	oldFlag := systemdRunExpandFlag
+	systemdRunExpandFlag = func() bool { return true }
+	defer func() { systemdRunExpandFlag = oldFlag }()
+
+	sup := New(Config{InstanceID: 43, Limits: limits.Settings{
+		CPUMode: "hard", CPUHardCores: 0.5, RAMMode: "hard", RAMMB: 512, SwapMode: "none",
+	}})
+	wrapped, _, status, _, _ := wrapLaunch(
+		[]string{"/srv/$HOME/game", "--name=${SERVER}"},
+		[]string{"LD_LIBRARY_PATH=/srv/$LIB"}, sup)
+	if status.State != "pending" {
+		t.Fatalf("status = %+v, want pending", status)
+	}
+	joined := strings.Join(wrapped, " ")
+	for _, want := range []string{"--expand-environment=no", "LD_LIBRARY_PATH=/srv/$LIB", "/srv/$HOME/game", "--name=${SERVER}"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("wrapped missing %q: %s", want, joined)
+		}
+	}
+	if i := strings.Index(joined, "--expand-environment=no"); i > strings.Index(joined, " -- ") {
+		t.Errorf("expand flag must precede --: %s", joined)
+	}
+}
+
+// A scope-confirmation timeout while the game process is alive must
+// stay pending, never failed: failed made Start report an error for a
+// server that kept running.
+func TestConfirmLimitsScopeTimeoutStaysPendingWhileAlive(t *testing.T) {
+	sup := New(Config{Home: t.TempDir(), InstanceID: 44, RuntimeID: 44, Limits: limits.Settings{
+		CPUMode: "hard", CPUHardCores: 0.5, RAMMode: "hard", RAMMB: 512, SwapMode: "none",
+	}})
+	sup.limitsUnit = "bonghos-game-nonexistent.scope"
+	sup.limitsStatus = limits.Status{State: "pending", Platform: "linux-systemd-scope", Unit: sup.limitsUnit}
+	sup.confirmLimitsScope(os.Getpid())
+	if sup.limitsStatus.State != "pending" {
+		t.Fatalf("limits state = %q, want pending while process alive", sup.limitsStatus.State)
+	}
+}
