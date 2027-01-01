@@ -2,12 +2,15 @@ package minecraft
 
 import (
 	"archive/zip"
+	"context"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Chansovisoth/Bonghos/internal/files"
 )
 
 // PackKind classifies an imported Minecraft pack by inspection only.
@@ -194,23 +197,38 @@ func InspectPackDir(root string) PackInspection {
 }
 
 // InspectZipPack sniffs a zip/.mrpack by its central directory only.
-// Nothing is extracted or executed.
-func InspectZipPack(archivePath string) (PackInspection, bool) {
+// Nothing is extracted or executed. The central-directory preflight
+// runs before archive/zip allocates its file slice, with the same
+// entry limit extraction will enforce (maxFiles <= 0 is
+// unlimited by count, bounded by directory bytes), so a hostile
+// directory cannot allocate
+// first and be rejected later. The preflight bounds the entry
+// count and directory size before archive/zip allocates, so a
+// valid pack above 100k entries (a large .mrpack) is still
+// recognised instead of falling through to the generic importer.
+func InspectZipPack(archivePath string, maxFiles int64) (PackInspection, bool) {
+	// maxFiles <= 0 is extraction's unlimited-by-count setting;
+	// the preflight still bounds directory bytes and counts
+	// actual records, so inspection follows the same limit.
 	info, err := os.Lstat(archivePath)
 	if err != nil || !info.Mode().IsRegular() {
 		return PackInspection{}, false
 	}
-	reader, err := zip.OpenReader(archivePath)
+	file, err := os.Open(archivePath)
 	if err != nil {
 		return PackInspection{}, false
 	}
-	defer reader.Close()
+	defer file.Close()
+	if err := files.CheckZIPDirectory(context.Background(), file, info.Size(), maxFiles); err != nil {
+		return PackInspection{}, false
+	}
+	reader, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		return PackInspection{}, false
+	}
 	names := make([]string, 0, len(reader.File))
 	for _, entry := range reader.File {
 		names = append(names, entry.Name)
-		if len(names) > 100000 {
-			break
-		}
 	}
 	return InspectPackNames(names), true
 }

@@ -2,6 +2,7 @@ package minecraft
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/security"
 )
 
@@ -40,14 +42,22 @@ func unknownVersion() VersionDetection { return VersionDetection{Confidence: Con
 // confirmed evidence for imported vanilla servers with no stored version.
 func DetectVanillaVersion(root string) VersionDetection {
 	path := filepath.Join(root, "server.jar")
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return unknownVersion()
 	}
-	jar, err := zip.OpenReader(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return unknownVersion()
 	}
-	defer jar.Close()
+	defer file.Close()
+	if err := files.CheckZIPDirectoryAllowTrailing(context.Background(), file, info.Size(), 100000); err != nil {
+		return unknownVersion()
+	}
+	jar, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		return unknownVersion()
+	}
 	if f, err := jar.Open("version.json"); err == nil {
 		defer f.Close()
 		var data struct{ ID string }

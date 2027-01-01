@@ -86,11 +86,42 @@ func TestZIPDirectoryChecksActualCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkZIPDirectory(t.Context(), bytes.NewReader(z), int64(len(z)), 1); !errors.Is(err, ErrTooMany) {
+	if err := CheckZIPDirectory(t.Context(), bytes.NewReader(z), int64(len(z)), 1); !errors.Is(err, ErrTooMany) {
 		t.Fatal(err)
 	}
 	binary.LittleEndian.PutUint16(z[len(z)-12:], 1)
-	if err := checkZIPDirectory(t.Context(), bytes.NewReader(z), int64(len(z)), 1); !errors.Is(err, ErrTooMany) {
+	if err := CheckZIPDirectory(t.Context(), bytes.NewReader(z), int64(len(z)), 1); !errors.Is(err, ErrTooMany) {
 		t.Fatal(err)
+	}
+}
+
+func TestUploadThroughDirectorySymlink(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "real"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	m := &Manager{Root: root}
+	if _, err := m.SaveUpload("link/a.txt", strings.NewReader("hello")); err != nil {
+		t.Fatalf("upload through in-root symlink: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "real", "a.txt"))
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("symlink upload content=%q err=%v", data, err)
+	}
+}
+
+func TestZIPDirectoryTrailingIncompleteSignature(t *testing.T) {
+	// Appended bytes ending in an incomplete end-of-directory
+	// signature: archive/zip skips it, so the preflight must too.
+	z, err := os.ReadFile(writeZip(t, map[string]string{"one": "a"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	z = append(z, []byte("junkPK\x05\x06short")...)
+	if err := CheckZIPDirectoryAllowTrailing(t.Context(), bytes.NewReader(z), int64(len(z)), 10); err != nil {
+		t.Fatalf("trailing incomplete signature rejected: %v", err)
 	}
 }

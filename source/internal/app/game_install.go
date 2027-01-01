@@ -592,6 +592,11 @@ func (a *App) handleCreateOfficial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) queueOfficialInstall(w http.ResponseWriter, r *http.Request, legacy bool) {
+	releaseGate, ok := a.gateOperationCreation(w)
+	if !ok {
+		return
+	}
+	defer releaseGate()
 	var setup officialSetup
 	if err := readJSON(r, &setup, 1<<14); err != nil {
 		writeErr(w, 400, err)
@@ -896,6 +901,10 @@ func officialFetch(raw string) (func(context.Context, string) (*http.Response, e
 }
 
 func (a *App) downloadOfficial(ctx context.Context, opID string, artifact officialArtifact, filename string) error {
+	// The stall reader below cancels this context, so it must be the
+	// context the request itself runs under.
+	ctx, cancelDownload := context.WithCancel(ctx)
+	defer cancelDownload()
 	fetch, provider := officialFetch(artifact.URL)
 	a.Operations.SetStage(opID, operations.StageConnecting, "Connecting to "+provider)
 	response, err := fetch(ctx, artifact.URL)
@@ -928,7 +937,11 @@ func (a *App) downloadOfficial(ctx context.Context, opID string, artifact offici
 	hash := sha1.New() // Minecraft supplies SHA-1 for the official Java archive.
 	sha256Hash := sha256.New()
 	writer := io.MultiWriter(file, hash, sha256Hash)
-	reader := download.ControlledReader(ctx, io.LimitReader(response.Body, limit+1), func(ctx context.Context) error {
+	// Same body-progress deadline as archive downloads: a stalled
+	// official download fails instead of holding its slot. The pause
+	// wait stays outside the stall reader.
+	reader := download.ControlledReader(ctx, download.StallReader(ctx, cancelDownload,
+		io.LimitReader(response.Body, limit+1), download.DefaultOptions().IdleTimeout), func(ctx context.Context) error {
 		return a.Operations.WaitForDownload(ctx, opID)
 	})
 	buffer := make([]byte, 1<<20)

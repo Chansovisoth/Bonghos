@@ -522,7 +522,7 @@ func (x *extraction) zip(src string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkZIPDirectory(x.ctx, file, info.Size(), x.limits.MaxFiles); err != nil {
+	if err := CheckZIPDirectory(x.ctx, file, info.Size(), x.limits.MaxFiles); err != nil {
 		return err
 	}
 	zr, err := zip.NewReader(file, info.Size())

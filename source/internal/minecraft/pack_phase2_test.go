@@ -59,7 +59,7 @@ func TestInspectZipPackReadsNamesOnly(t *testing.T) {
 	}
 	_ = w.Close()
 	_ = f.Close()
-	got, ok := InspectZipPack(archive)
+	got, ok := InspectZipPack(archive, 100)
 	if !ok || !got.Refuse {
 		t.Fatalf("got %+v ok=%v", got, ok)
 	}

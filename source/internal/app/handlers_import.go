@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -184,6 +183,11 @@ func (a *App) createProjectForImport(displayName, slug, sourceType, sourceHost, 
 // handleImportUpload streams a multipart archive upload to temp storage and
 // runs the import pipeline in the background.
 func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
+	releaseGate, ok := a.gateOperationCreation(w)
+	if !ok {
+		return
+	}
+	defer releaseGate()
 	u := currentUser(r)
 	r.Body = http.MaxBytesReader(w, r.Body, a.Cfg.MaxUploadBytes)
 
@@ -206,6 +210,23 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 	var uploadDir, archivePath string
 	var written int64
 	total := r.ContentLength
+	// From operation creation until the background import takes over,
+	// every rejection must finish the operation and remove the staged
+	// archive. A settings part sent after the archive previously
+	// returned 400 leaving the operation active forever (and its
+	// upload on disk), which also blocked lifecycle admission.
+	handedOff := false
+	defer func() {
+		if op == nil || handedOff {
+			return
+		}
+		if current, err := a.Operations.Get(op.ID); err == nil && !operations.Terminal(current.Stage) {
+			a.Operations.Finish(op.ID, "failed", "upload rejected")
+		}
+		if uploadDir != "" {
+			_ = os.RemoveAll(uploadDir)
+		}
+	}()
 
 	for {
 		part, err := mr.NextPart()
@@ -237,7 +258,7 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 			}
 		case "settings":
 			b, err := io.ReadAll(io.LimitReader(part, 4097))
-			if err != nil || len(b) > 4096 || json.Unmarshal(b, &settings) != nil {
+			if err != nil || len(b) > 4096 || decodeJSONBytes(b, &settings) != nil {
 				writeErr(w, 400, errors.New("invalid server settings"))
 				return
 			}
@@ -353,6 +374,7 @@ func (a *App) handleImportUpload(w http.ResponseWriter, r *http.Request) {
 	a.audit(u.ID, u.Username, "server_upload", inst.Slug, filename, remoteIP(r))
 
 	_, _ = a.DB.Exec(`UPDATE operations SET instance_id=? WHERE id=?`, inst.ID, op.ID)
+	handedOff = true
 	a.startArchiveImport(op.ID, inst, func(ctx context.Context) {
 		defer os.RemoveAll(uploadDir)
 		a.installArchive(ctx, op.ID, inst, archivePath, settings)
@@ -398,6 +420,11 @@ func (a *App) fetchServerArchive(ctx context.Context, id, rawURL, dest string) (
 
 // handleImportURL starts a server-side download; the Linux host performs it.
 func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
+	releaseGate, ok := a.gateOperationCreation(w)
+	if !ok {
+		return
+	}
+	defer releaseGate()
 	u := currentUser(r)
 	var req struct {
 		URL         string         `json:"url"`
@@ -458,6 +485,11 @@ func (a *App) handleImportURL(w http.ResponseWriter, r *http.Request) {
 
 // handleImportLocal imports an archive already on the Linux machine.
 func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
+	releaseGate, ok := a.gateOperationCreation(w)
+	if !ok {
+		return
+	}
+	defer releaseGate()
 	u := currentUser(r)
 	var req struct {
 		Path        string         `json:"path"`
@@ -533,6 +565,11 @@ func (a *App) handleImportLocal(w http.ResponseWriter, r *http.Request) {
 
 // handleImportExisting imports (copy/move/link) an existing directory.
 func (a *App) handleImportExisting(w http.ResponseWriter, r *http.Request) {
+	releaseGate, ok := a.gateOperationCreation(w)
+	if !ok {
+		return
+	}
+	defer releaseGate()
 	u := currentUser(r)
 	var req struct {
 		Path        string         `json:"path"`
@@ -813,7 +850,7 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 
 	// Client-pack sniff from the zip central directory only. Pack
 	// scripts/installers are never run during inspection or import.
-	inspection, isZip := minecraft.InspectZipPack(archivePath)
+	inspection, isZip := minecraft.InspectZipPack(archivePath, a.Cfg.MaxArchiveFiles)
 	if isZip && inst.ServerType != game.Hytale && inst.ServerType != game.Terraria && inst.ServerType != game.Bedrock {
 		for _, warning := range inspection.Warnings {
 			a.opLog(opID, "pack inspection: %s", warning)
@@ -1244,27 +1281,27 @@ func (a *App) handleIconGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.checkStorage(inst); err != nil {
-		http.NotFound(w, r)
+		writeErr(w, 404, errors.New("server icon not found"))
 		return
 	}
 	file, err := security.OpenRegular(inst.AbsoluteDir(a.Home), "server-icon.png")
 	if err != nil {
-		http.NotFound(w, r)
+		writeErr(w, 404, errors.New("server icon not found"))
 		return
 	}
 	defer file.Close()
 	st, err := file.Stat()
 	if err != nil || st.Size() > image.MaxUploadBytes {
-		http.NotFound(w, r)
+		writeErr(w, 404, errors.New("server icon not found"))
 		return
 	}
 	var magic [8]byte
 	if _, err := io.ReadFull(file, magic[:]); err != nil || string(magic[:]) != "\x89PNG\r\n\x1a\n" {
-		http.NotFound(w, r)
+		writeErr(w, 404, errors.New("server icon not found"))
 		return
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		http.NotFound(w, r)
+		writeErr(w, 404, errors.New("server icon not found"))
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")

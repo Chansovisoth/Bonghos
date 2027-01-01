@@ -30,6 +30,7 @@ var (
 	ErrTooLarge       = errors.New("download exceeds the maximum archive size")
 	ErrDiskSpace      = errors.New("not enough free disk space for this download")
 	ErrHostNotAllowed = errors.New("host is not on the trusted download allowlist")
+	ErrStalled        = errors.New("download stalled: no data received within the idle timeout")
 )
 
 // Options configures one download.
@@ -245,6 +246,47 @@ func (r controlledReader) Read(buffer []byte) (int, error) {
 	return n, err
 }
 
+type stallReader struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	body    io.Reader
+	timeout time.Duration
+}
+
+// StallReader fails a read that makes no progress for timeout and
+// cancels ctx so the transport aborts. The timer only runs while the
+// underlying body read is in flight: a caller pause wait outside this
+// reader (ControlledReader) is intentional and never counts as a
+// stall. timeout <= 0 disables the check.
+func StallReader(ctx context.Context, cancel context.CancelFunc, body io.Reader, timeout time.Duration) io.Reader {
+	if timeout <= 0 || cancel == nil {
+		return body
+	}
+	return &stallReader{ctx: ctx, cancel: cancel, body: body, timeout: timeout}
+}
+
+func (r *stallReader) Read(buffer []byte) (int, error) {
+	stalled := make(chan struct{}, 1)
+	timer := time.AfterFunc(r.timeout, func() {
+		stalled <- struct{}{}
+		r.cancel()
+	})
+	n, err := r.body.Read(buffer)
+	if !timer.Stop() {
+		// The timer fired: this read stalled (or raced the deadline
+		// with data). Data already read is kept; the next read fails.
+		select {
+		case <-stalled:
+		default:
+		}
+		if n == 0 {
+			return 0, ErrStalled
+		}
+		return n, nil
+	}
+	return n, err
+}
+
 // Fetch streams the URL to destDir/download.partial then renames it to
 // download.complete. progress receives (downloaded, total|-1).
 func Fetch(ctx context.Context, rawURL, destDir string, o Options,
@@ -254,11 +296,13 @@ func Fetch(ctx context.Context, rawURL, destDir string, o Options,
 	if err != nil {
 		return nil, err
 	}
+	var cancel context.CancelFunc
 	if o.TotalTimeout > 0 {
-		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, o.TotalTimeout)
-		defer cancel()
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
 	}
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
@@ -293,7 +337,11 @@ func Fetch(ctx context.Context, rawURL, destDir string, o Options,
 	_ = f.Chmod(0o600)
 
 	var done int64
-	reader := ControlledReader(ctx, resp.Body, o.WaitForTransfer)
+	// IdleTimeout is a body-progress deadline, not just a pooled
+	// connection timeout: a stalled body fails here instead of
+	// holding its import slot until TotalTimeout. The pause wait
+	// sits outside the stall reader, so pausing never trips it.
+	reader := ControlledReader(ctx, StallReader(ctx, cancel, resp.Body, o.IdleTimeout), o.WaitForTransfer)
 	if progress != nil {
 		progress(0, total)
 	}

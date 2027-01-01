@@ -146,7 +146,7 @@ func (a *App) prepareUpdateSource(ctx context.Context, p *preparedServerUpdate, 
 	}
 
 	if source.Method != "dir" {
-		if inspection, isZip := minecraft.InspectZipPack(archive); isZip {
+		if inspection, isZip := minecraft.InspectZipPack(archive, a.Cfg.MaxArchiveFiles); isZip {
 			if inspection.Refuse {
 				return errors.New(inspection.Reason)
 			}

@@ -84,6 +84,11 @@ func (a *App) handleHytaleDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	releaseGate, ok := a.gateOperationCreation(w)
+	if !ok {
+		return
+	}
+	defer releaseGate()
 	op, err := a.Operations.Create("install-hytale", 0, u.ID, map[string]string{"display_name": req.DisplayName, "server_type": game.Hytale})
 	if err != nil {
 		writeErr(w, 500, err)
