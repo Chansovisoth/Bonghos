@@ -15289,7 +15289,7 @@ function playitSettingsSection(initialConfig) {
       }, solarIcon(changingTarget ? "close-linear" : "pen-new-square-linear")),
         changingTarget ? "Cancel" : "Change target") : null,
       !changingTarget && (route.external || editable) && (hasTarget || route.named) ? attachScreenCaption(el("button", {
-        class: "btn danger small bot-route-remove", type: "button", "aria-label": removeLabel,
+        class: "btn danger small icon-button bot-route-remove", type: "button", "aria-label": removeLabel,
         onclick: () => removeRoute(server, route),
       }, solarIcon("trash-bin-trash-linear")), removeLabel) : null);
     panel.append(
