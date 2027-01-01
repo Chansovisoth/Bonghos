@@ -352,6 +352,7 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 	queueCtx, cancel := context.WithTimeout(context.Background(),
 		time.Duration(2*a.configOrDefault().GracefulStopSeconds+120)*time.Second)
 	defer cancel()
+	claimRosterSeq := a.rosterSequence(inst.ID)
 	a.finishIdleStop(inst, s.IdleMinutes, func() error {
 		return a.stopIdleServer(queueCtx, inst, s, after.StartedAt, claim,
 			r.acquireWait,
@@ -363,7 +364,34 @@ func (a *App) idleObserve(inst *instance.Instance, s limits.Settings) {
 				}
 				return state, startedAt
 			},
-			r.stopLocked)
+			func(ctx context.Context) error {
+				// Final recheck under the server lock: a join
+				// while this stop queued (recorded or not)
+				// must call it off. Unknown also aborts.
+				if a.rosterSequence(inst.ID) != claimRosterSeq {
+					return errIdleStopAborted
+				}
+				msg, err := console.Request(a.Home, inst.ID, "player_list", "", "", 6*time.Second)
+				if err != nil || msg == nil {
+					return errIdleStopAborted
+				}
+				count, names, known := minecraft.ParsePlayerList(msg.Line)
+				if !known || count > 0 || a.rosterSequence(inst.ID) != claimRosterSeq {
+					if known && count > 0 {
+						a.reconcileOnlineIfCurrent(inst.ID, names, claimRosterSeq)
+					}
+					return errIdleStopAborted
+				}
+				// The RPC window could have changed settings or
+				// invalidated the claim without touching the
+				// roster sequence (idle disabled mid-RPC):
+				// revalidate everything stopIdleServer checked
+				// before the RPC.
+				if !a.revalidateIdleClaim(inst, s, after.StartedAt, claim) {
+					return errIdleStopAborted
+				}
+				return r.stopLocked(ctx)
+			})
 	})
 }
 
@@ -583,6 +611,34 @@ func (a *App) applyIdleObservation(instID int64, minutes int, known bool, count 
 // because the world changed while it queued for the server lock.
 // It is not a stop failure and must not be audited as one.
 var errIdleStopAborted = errors.New("idle stop aborted: server state changed while queued")
+
+// revalidateIdleClaim rechecks fresh idle settings, run identity,
+// claim invalidation and tracker state, serialized with settings
+// saves like stopIdleServer's under-lock revalidation.
+func (a *App) revalidateIdleClaim(inst *instance.Instance, s limits.Settings, wantStartedAt string, claim *idleStopClaim) bool {
+	a.idleSettingsMu.Lock()
+	defer a.idleSettingsMu.Unlock()
+	fresh := limits.Get(a.DB, inst.ID)
+	if !fresh.IdleEnabled || fresh.IdleMinutes != s.IdleMinutes {
+		return false
+	}
+	state, ps := a.RunnerFor(inst.ID).State()
+	if state != "running" || ps == nil || ps.StartedAt == "" || ps.StartedAt != wantStartedAt {
+		return false
+	}
+	a.idleMu.Lock()
+	defer a.idleMu.Unlock()
+	if claim != nil && claim.invalidated {
+		return false
+	}
+	if tracker := a.idleTrackers[inst.ID]; tracker != nil {
+		status := tracker.Status(time.Now())
+		if status.State != "counting" || status.Players != 0 {
+			return false
+		}
+	}
+	return true
+}
 
 // stopIdleServer queues for the runner (server) lock like any
 // lifecycle operation, then revalidates everything the queue wait

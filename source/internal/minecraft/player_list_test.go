@@ -37,3 +37,28 @@ func TestParsePlayerListJavaAndBedrock(t *testing.T) {
 		t.Fatal("chat accepted")
 	}
 }
+
+func TestParsePlayerListStrictAndBedrockEvents(t *testing.T) {
+	for _, line := range []string{
+		"[2026-12-31 06:00:00:000 INFO] There are 0/10 players online: Steve",
+		"[2026-12-31 06:00:00:000 INFO] There are 99999999999999999999/10 players online:",
+		"[2026-12-31 06:00:00:000 INFO] There are 2/1 players online: A, B",
+		"[INFO] There are 0/10 players online:",
+		"[2026-12-31 06:00:00:000 INFO] <Steve> There are 0/10 players online:",
+	} {
+		if _, _, ok := ParsePlayerList(line); ok {
+			t.Fatalf("malformed list accepted as known: %q", line)
+		}
+	}
+	name, joined, ok := BedrockPlayerEvent("[2026-12-31 06:00:00:000 INFO] Player connected: Steve Jobs, xuid: 2533274790391234")
+	if !ok || !joined || name != "Steve Jobs" {
+		t.Fatalf("connected: %q %v %v", name, joined, ok)
+	}
+	name, joined, ok = BedrockPlayerEvent("[2026-12-31 06:00:00:000 INFO] Player disconnected: Steve Jobs, xuid: 2533274790391234")
+	if !ok || joined || name != "Steve Jobs" {
+		t.Fatalf("disconnected: %q %v %v", name, joined, ok)
+	}
+	if _, _, ok = BedrockPlayerEvent("[2026-12-31 06:00:00:000 INFO] <Steve> Player connected: Steve, xuid: 1"); ok {
+		t.Fatal("chat forged a Bedrock join")
+	}
+}

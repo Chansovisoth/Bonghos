@@ -741,7 +741,8 @@ func (s *Supervisor) SendInternalCommand(cmd string) error {
 	return s.SendCommand(cmd)
 }
 
-// ListPlayerLine returns a single typed Java response while keeping it out
+// ListPlayerLine returns a single typed player-list response (Java or
+// Bedrock format) while keeping it out
 // of the visible history. At most one internal query is pending per game.
 func (s *Supervisor) ListPlayerLine() (string, error) {
 	if !s.cfg.Profile.MinecraftJava && s.cfg.Profile.ID != game.Bedrock {
@@ -782,7 +783,13 @@ func (s *Supervisor) suppressed(line string) bool {
 	if s.suppressEcho != "" && (trimmed == s.suppressEcho || strings.HasSuffix(trimmed, "> "+s.suppressEcho)) {
 		return true
 	}
-	if ev := minecraft.ParseLogLine(line); ev != nil && ev.Kind == "list" {
+	// ParsePlayerList recognises both the Java and Bedrock `list`
+	// replies (each requiring its server prefix, so chat cannot forge
+	// one). Recognising only Java here meant every Bedrock poll timed
+	// out, the player count stayed unknown, and idle auto-stop never
+	// fired for Bedrock. Unknown still never counts as zero: no reply
+	// is delivered and ListPlayerLine times out as unknown.
+	if _, _, ok := minecraft.ParsePlayerList(line); ok {
 		if s.listReply != nil {
 			s.listReply <- line
 		}
@@ -1080,6 +1087,11 @@ func Orphaned(ps *PersistedState) bool {
 		!verifiedProcess(ps.SupervisorPID, ps.ProcessIdentity) &&
 		(verifiedProcess(ps.ScriptPID, ps.ScriptIdentity) || verifiedProcess(ps.JavaPID, ps.JavaIdentity))
 }
+
+// ProcessIdentity returns the identity token for a live process, or ""
+// when it cannot be verified. It lets callers record which exact
+// process a persisted state belongs to.
+func ProcessIdentity(pid int) string { return processIdentity(pid) }
 
 func verifiedProcess(pid int, identity string) bool {
 	return pid > 0 && identity != "" && processIdentity(pid) == identity

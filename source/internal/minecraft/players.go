@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -71,11 +72,19 @@ func ParseLogLine(line string) *LogEvent {
 	// leave or Done events.
 	if m := reListHeader.FindStringSubmatch(strings.TrimPrefix(body, "System chat: ")); m != nil {
 		ev := &LogEvent{Kind: "list"}
-		fmt.Sscanf(m[1], "%d", &ev.Count)
-		fmt.Sscanf(m[2], "%d", &ev.Max)
-		for _, name := range strings.Split(m[3], ",") {
-			name = strings.TrimSpace(name)
-			if validPlayerName(name) {
+		var err error
+		if ev.Count, err = strconv.Atoi(m[1]); err != nil {
+			return nil
+		}
+		if ev.Max, err = strconv.Atoi(m[2]); err != nil || ev.Max < ev.Count {
+			return nil
+		}
+		if strings.TrimSpace(m[3]) != "" {
+			for _, name := range strings.Split(m[3], ",") {
+				name = strings.TrimSpace(name)
+				if !validPlayerName(name) {
+					return nil
+				}
 				ev.Online = append(ev.Online, name)
 			}
 		}
@@ -94,7 +103,28 @@ func ParseLogLine(line string) *LogEvent {
 
 // Bedrock Dedicated Server answers `list` as:
 // [2026-12-31 06:00:00:000 INFO] There are 1/10 players online: Steve
-var reBedrockList = regexp.MustCompile(`^\[[^\]]*INFO\] There are (\d+)/(\d+) players online:?\s*(.*)$`)
+// The prefix is the full BDS timestamp, not any bracketed INFO tag:
+// a looser match would let other log sources forge a known zero.
+var reBedrockList = regexp.MustCompile(`^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}:\d{3} INFO\] There are (\d+)/(\d+) players online:?\s*(.*)$`)
+
+var reBedrockPlayerEvent = regexp.MustCompile(`^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}:\d{3} INFO\] Player (connected|disconnected): (.+), xuid: \d+$`)
+
+// BedrockPlayerEvent parses a BDS join/leave line. Idle auto-stop
+// depends on it: without a recorded join, a player connecting while
+// a claimed stop queues for the server lock never invalidates the
+// claim. Chat cannot forge it (chat lines carry <name> after the
+// prefix, never the Player connected form).
+func BedrockPlayerEvent(line string) (name string, joined bool, ok bool) {
+	m := reBedrockPlayerEvent.FindStringSubmatch(strings.TrimSpace(line))
+	if m == nil {
+		return "", false, false
+	}
+	name = strings.TrimSpace(m[2])
+	if name == "" || len(name) > 64 || strings.ContainsAny(name, "<>[]") {
+		return "", false, false
+	}
+	return name, m[1] == "connected", true
+}
 
 // ParsePlayerList parses a `list` reply from Java or Bedrock and returns
 // the authoritative online count plus best-effort names. ok=false means
@@ -109,17 +139,29 @@ func ParsePlayerList(line string) (count int, names []string, ok bool) {
 	if m == nil {
 		return 0, nil, false
 	}
-	fmt.Sscanf(m[1], "%d", &count)
+	// Strict: an overflowing or inconsistent count is unknown,
+	// never a known zero. The name list must match the count
+	// exactly, so "0/10 players online: Steve" cannot read as
+	// an empty server.
+	var err error
+	if count, err = strconv.Atoi(m[1]); err != nil {
+		return 0, nil, false
+	}
+	max, err := strconv.Atoi(m[2])
+	if err != nil || max < count {
+		return 0, nil, false
+	}
 	rest := strings.TrimSpace(m[3])
 	if rest != "" {
 		for _, name := range strings.Split(rest, ",") {
-			if name = strings.TrimSpace(name); name != "" {
-				names = append(names, name)
+			if name = strings.TrimSpace(name); name == "" {
+				return 0, nil, false
 			}
+			names = append(names, name)
 		}
 	}
-	if count == 0 {
-		names = nil
+	if len(names) != count {
+		return 0, nil, false
 	}
 	return count, names, true
 }
