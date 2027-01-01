@@ -65,7 +65,11 @@ func ParseLogLine(line string) *LogEvent {
 	if m := reUUID.FindStringSubmatch(line); m != nil {
 		return &LogEvent{Kind: "uuid", Player: m[1], UUID: strings.ToLower(m[2])}
 	}
-	if m := reListHeader.FindStringSubmatch(body); m != nil {
+	// Minecraft 26.x prefixes command feedback with "System chat: ",
+	// including the `list` reply idle auto-stop depends on. Strip it
+	// for the list match only, so system messages cannot forge join,
+	// leave or Done events.
+	if m := reListHeader.FindStringSubmatch(strings.TrimPrefix(body, "System chat: ")); m != nil {
 		ev := &LogEvent{Kind: "list"}
 		fmt.Sscanf(m[1], "%d", &ev.Count)
 		fmt.Sscanf(m[2], "%d", &ev.Max)
