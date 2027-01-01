@@ -184,7 +184,7 @@ func syncRestoreDirectories(root string, entries []restoreEntry) error {
 func rollbackRestore(root, work string, entries []restoreEntry, terraria bool) error {
 	original := filepath.Join(work, "original")
 	for _, entry := range entries {
-		if filepath.Dir(entry.Name) != "." && filepath.Dir(entry.Name) != "Server" && !terraria {
+		if dir := filepath.Dir(entry.Name); dir != "." && dir != "Server" && dir != "worlds" && !terraria {
 			return errors.New("invalid nested restore journal entry")
 		}
 		if err := ensureRestoreParent(root, entry.Name, false); err != nil {

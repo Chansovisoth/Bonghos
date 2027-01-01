@@ -139,3 +139,92 @@ func CopySaveHoldSnapshot(serverDir, destDir, level string, files []SaveHoldFile
 	}
 	return nil
 }
+
+// CopyInactiveBedrockWorlds copies every worlds/ entry except the
+// active level into destDir/worlds. Inactive levels are not loaded by
+// BDS, so a plain copy is consistent; without this an online backup
+// silently contained only the active level while claiming to be a
+// world or full backup. Symlinks and special files are skipped, as
+// in the backup archiver, and reads go through OpenRegular so a
+// swapped symlink cannot pull files from outside worlds/.
+func CopyInactiveBedrockWorlds(serverDir, destDir, activeLevel string) error {
+	worldsRoot := filepath.Join(serverDir, "worlds")
+	entries, err := os.ReadDir(worldsRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == activeLevel {
+			continue
+		}
+		src := filepath.Join(worldsRoot, entry.Name())
+		dst := filepath.Join(destDir, "worlds", entry.Name())
+		info, err := os.Lstat(src)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
+			continue
+		}
+		if info.Mode().IsRegular() {
+			if err := copyInactiveFile(worldsRoot, entry.Name(), dst, info.Mode()); err != nil {
+				return err
+			}
+			continue
+		}
+		err = filepath.Walk(src, func(path string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(worldsRoot, path)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(destDir, "worlds", rel)
+			switch {
+			case info.IsDir():
+				return os.MkdirAll(target, info.Mode().Perm()&0o755|0o700)
+			case info.Mode().IsRegular():
+				return copyInactiveFile(worldsRoot, rel, target, info.Mode())
+			default:
+				return nil // symlinks and special files are not archived
+			}
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyInactiveFile(worldsRoot, rel, dst string, mode os.FileMode) error {
+	source, err := security.OpenRegular(worldsRoot, filepath.ToSlash(rel))
+	if err != nil {
+		return fmt.Errorf("inactive world copy of %s: %w", rel, err)
+	}
+	defer source.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return err
+	}
+	perm := mode.Perm() & 0o755
+	if perm == 0 {
+		perm = 0o640
+	}
+	dest, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm|0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dest, source); err != nil {
+		dest.Close()
+		os.Remove(dst)
+		return err
+	}
+	if err := dest.Sync(); err != nil {
+		dest.Close()
+		return err
+	}
+	return dest.Close()
+}

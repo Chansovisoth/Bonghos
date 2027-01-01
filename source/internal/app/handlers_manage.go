@@ -1294,11 +1294,6 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("restore requires explicit confirmation"))
 		return
 	}
-	scope, err := backup.NormalizeScope(req.Scope)
-	if err != nil {
-		writeErr(w, 400, err)
-		return
-	}
 	mode, err := backup.NormalizeMode(req.Mode)
 	if err != nil {
 		writeErr(w, 400, err)
@@ -1307,6 +1302,14 @@ func (a *App) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	rec, err := a.Backups.GetMetadata(r.PathValue("id"))
 	if err != nil {
 		writeErr(w, 404, err)
+		return
+	}
+	// Resolve against the archive type before any emergency backup:
+	// an omitted scope derives from the archive, a broader explicit
+	// scope is rejected here and again in RestoreMode.
+	scope, err := backup.ResolveRestoreScope(rec.BackupType, req.Scope)
+	if err != nil {
+		writeErr(w, 400, err)
 		return
 	}
 	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)

@@ -57,7 +57,7 @@ func TestRestoreScopeAndTarget(t *testing.T) {
 		args       []string
 		ref, scope string
 	}{
-		{[]string{"backup-1"}, "", "full_server"},
+		{[]string{"backup-1"}, "", ""}, // omitted scope derives from archive type
 		{[]string{"backup-1", "--scope", "world_only", "--server=realm"}, "realm", "world_only"},
 		{[]string{"--scope=configuration_only", "--server", "2", "backup-1"}, "2", "configuration_only"},
 	} {

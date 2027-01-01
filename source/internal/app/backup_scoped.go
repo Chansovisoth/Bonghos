@@ -305,6 +305,10 @@ func (a *App) RestoreBackup(ctx context.Context, inst *instance.Instance, rec *b
 	if rec.InstanceID != inst.ID {
 		return nil, errors.New("this backup belongs to a different server")
 	}
+	scope, err = backup.ResolveRestoreScope(rec.BackupType, scope)
+	if err != nil {
+		return nil, err
+	}
 	offline, err := a.lockOffline(inst.ID)
 	if err != nil {
 		return nil, err

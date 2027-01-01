@@ -14,6 +14,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 
@@ -263,7 +265,10 @@ func extract(ctx context.Context, src, format string, backup io.Reader, dest str
 	if err != nil {
 		return err
 	}
-	return ValidateTree(dest)
+	if err := ValidateTree(dest); err != nil {
+		return err
+	}
+	return x.applyDirModes()
 }
 
 type extraction struct {
@@ -273,6 +278,58 @@ type extraction struct {
 	progress     func(int64)
 	expected     int64
 	total, count int64
+	// dirModes records validated directory modes to apply after
+	// extraction: a restrictive directory (0700) must still accept
+	// its contents while extracting, but must not publish widened.
+	dirModes map[string]os.FileMode
+}
+
+// validatedArchiveMode caps an archived mode so extraction never
+// widens it and never grants group/other write or special bits from
+// an archive. A zero mode means the format recorded none (for
+// example a Windows-created ZIP) and gets the usual default.
+func validatedArchiveMode(mode os.FileMode, dir bool) os.FileMode {
+	perm := mode.Perm()
+	if perm == 0 {
+		if dir {
+			return 0o755
+		}
+		return 0o644
+	}
+	return perm & 0o755
+}
+
+func applyArchiveMode(path string, mode os.FileMode) error {
+	if runtime.GOOS == "windows" {
+		return nil // POSIX modes have no Windows equivalent here
+	}
+	return os.Chmod(path, mode)
+}
+
+func (x *extraction) recordDirMode(out string, mode os.FileMode) {
+	if out == x.dest {
+		return
+	}
+	if x.dirModes == nil {
+		x.dirModes = map[string]os.FileMode{}
+	}
+	x.dirModes[out] = validatedArchiveMode(mode, true)
+}
+
+func (x *extraction) applyDirModes() error {
+	dirs := make([]string, 0, len(x.dirModes))
+	for dir := range x.dirModes {
+		dirs = append(dirs, dir)
+	}
+	// Deepest first: chmodding a parent restrictive first could
+	// block access to its children.
+	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+	for _, dir := range dirs {
+		if err := applyArchiveMode(dir, x.dirModes[dir]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // StageDirectory gives a host folder the same size, file count, and link
@@ -324,6 +381,11 @@ func StageIntoEmpty(ctx context.Context, src, dest string, limits Limits, progre
 		}
 		switch {
 		case entry.IsDir():
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			x.recordDirMode(out, info.Mode())
 			return os.Mkdir(out, 0o755)
 		case entry.Type()&os.ModeSymlink != 0:
 			target, err := root.Readlink(name)
@@ -351,7 +413,10 @@ func StageIntoEmpty(ctx context.Context, src, dest string, limits Limits, progre
 	if err != nil {
 		return err
 	}
-	return ValidateTree(dest)
+	if err := ValidateTree(dest); err != nil {
+		return err
+	}
+	return x.applyDirModes()
 }
 
 func (x *extraction) entry(name string) (string, error) {
@@ -379,7 +444,7 @@ func (x *extraction) regular(out string, r io.Reader, mode os.FileMode, size int
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm()|0o600)
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -406,6 +471,9 @@ func (x *extraction) regular(out string, r io.Reader, mode os.FileMode, size int
 		}
 	}
 	closeErr := f.Close()
+	if err == nil && closeErr == nil {
+		closeErr = applyArchiveMode(out, validatedArchiveMode(mode, false))
+	}
 	if err != nil || closeErr != nil {
 		_ = os.Remove(out)
 		return errors.Join(err, closeErr)
@@ -466,6 +534,7 @@ func (x *extraction) zip(src string) error {
 		mode := f.Mode()
 		switch {
 		case mode.IsDir():
+			x.recordDirMode(out, mode)
 			err = os.MkdirAll(out, 0o755)
 		case mode&os.ModeSymlink != 0:
 			if f.UncompressedSize64 > 4096 {
@@ -561,6 +630,7 @@ func (x *extraction) tar(src io.Reader) error {
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			x.recordDirMode(out, os.FileMode(hdr.Mode))
 			err = os.MkdirAll(out, 0o755)
 		case tar.TypeSymlink:
 			err = safeSymlink(out, hdr.Linkname)

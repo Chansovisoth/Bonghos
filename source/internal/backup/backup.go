@@ -875,12 +875,16 @@ const (
 )
 
 // NormalizeScope maps accepted aliases onto canonical scope names. An empty
-// scope defaults to a full restore. Unknown values are rejected rather than
+// scope stays empty: it means "whatever this archive contains" and is
+// resolved against the archive type by ResolveRestoreScope, never silently
+// widened to a full restore. Unknown values are rejected rather than
 // silently treated as "full_server", because guessing wrong here overwrites a
 // live world.
 func NormalizeScope(scope string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(scope)) {
-	case "", "full", "full_server", "all":
+	case "":
+		return "", nil
+	case "full", "full_server", "all":
 		return ScopeFull, nil
 	case "world", "world_only", "world_and_player_data":
 		return ScopeWorld, nil
@@ -889,6 +893,36 @@ func NormalizeScope(scope string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown restore scope %q (use full_server, world_only or configuration_only)", scope)
 	}
+}
+
+// ResolveRestoreScope is the shared restore-scope boundary for the API,
+// the CLI and RestoreMode itself. An omitted scope derives from the
+// archive type; an explicit scope broader than (or disjoint from) what
+// the archive contains is rejected, so a configuration-only archive can
+// never drive a full-server replacement that deletes the world and jar.
+func ResolveRestoreScope(backupType, requested string) (string, error) {
+	scope, err := NormalizeScope(requested)
+	if err != nil {
+		return "", err
+	}
+	var contained string
+	switch Type(backupType) {
+	case TypeFull:
+		contained = ScopeFull
+	case TypeWorld:
+		contained = ScopeWorld
+	case TypeConfig:
+		contained = ScopeConfig
+	default:
+		return "", fmt.Errorf("unknown backup type %q; refusing to guess a restore scope", backupType)
+	}
+	if scope == "" {
+		return contained, nil
+	}
+	if contained != ScopeFull && scope != contained {
+		return "", fmt.Errorf("a %s backup cannot be restored with %s scope; it only contains %s", backupType, scope, contained)
+	}
+	return scope, nil
 }
 
 // Restore modes name the semantics explicitly. Replacement (the default,
@@ -940,7 +974,7 @@ func (m *Manager) Restore(ctx context.Context, rec *Record, target *instance.Ins
 
 // RestoreMode is Restore with explicit merge/replacement semantics.
 func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance.Instance, scope, mode string) (_ *RestoreResult, resultErr error) {
-	scope, err := NormalizeScope(scope)
+	scope, err := ResolveRestoreScope(rec.BackupType, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -1019,6 +1053,16 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 		if err != nil {
 			return nil, err
 		}
+		if profile.ID == game.Bedrock && rec.ConsistencyMode == "online" {
+			// A save-hold snapshot captures only the active level.
+			// The replacement boundary is the captured levels, not
+			// the whole worlds/ tree: inactive levels (and levels
+			// created after the backup) must survive the restore.
+			names, err = expandCapturedBedrockLevels(stagingDir, names)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if profile.ID == game.Hytale && scope != ScopeFull {
 			names, err = stageHytaleRestore(stagingDir, root, profile, scope, names)
 			if err != nil {
@@ -1059,7 +1103,7 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 		result.RemovedEntries = len(stale)
 	}
 	for _, name := range names {
-		if err := ensureRestoreParent(root, name, profile.ID == game.Terraria); err != nil {
+		if err := ensureRestoreParent(root, name, profile.ID == game.Terraria || profile.ID == game.Bedrock); err != nil {
 			return nil, err
 		}
 		if err := os.MkdirAll(filepath.Join(work, "original", filepath.Dir(name)), 0o700); err != nil {
@@ -1126,6 +1170,33 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 // archive does not contain. Replacement-restore removes exactly these;
 // merge-restore keeps them. Runtime by-products (logs, caches) are never
 // scope entries, even for a full restore.
+// expandCapturedBedrockLevels replaces a top-level "worlds" restore
+// entry with one entry per level actually present in the staged
+// archive, so replacement swaps exactly the captured levels.
+func expandCapturedBedrockLevels(stagingDir string, names []string) ([]string, error) {
+	var out []string
+	for _, name := range names {
+		if name != "worlds" {
+			out = append(out, name)
+			continue
+		}
+		children, err := os.ReadDir(filepath.Join(stagingDir, "worlds"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range children {
+			if IsRestoreWorkspace(child.Name()) {
+				continue
+			}
+			out = append(out, filepath.Join("worlds", child.Name()))
+		}
+	}
+	return out, nil
+}
+
 func staleScopeEntries(root, stagingDir string, profile game.Profile, scope string, names []string, archiveScope ...string) []string {
 	taken := map[string]bool{}
 	for _, name := range names {
@@ -1147,6 +1218,19 @@ func staleScopeEntries(root, stagingDir string, profile game.Profile, scope stri
 	var stale []string
 	for _, name := range live {
 		if taken[name] || IsRestoreWorkspace(name) {
+			continue
+		}
+		// An ancestor of a taken nested entry (worlds/ for a captured
+		// Bedrock level) is partially replaced, never stale: removing
+		// it would erase the siblings the restore must preserve.
+		ancestor := false
+		for takenName := range taken {
+			if strings.HasPrefix(takenName, name+string(filepath.Separator)) {
+				ancestor = true
+				break
+			}
+		}
+		if ancestor {
 			continue
 		}
 		switch name {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/app"
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
+	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
@@ -581,7 +582,10 @@ func backupVerify(a *app.App, args []string) error {
 }
 
 func parseRestoreArgs(args []string) (target, id, scope string, err error) {
-	scope = "full_server"
+	// No default scope: omitted means "what the archive contains",
+	// resolved against the backup type in backupRestore. Defaulting
+	// to full_server here let a scoped archive erase the rest.
+	scope = ""
 	seenScope, seenServer := false, false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -619,7 +623,7 @@ func parseRestoreArgs(args []string) (target, id, scope string, err error) {
 		return "", "", "", errors.New("backup ID is required")
 	}
 	switch scope {
-	case "full_server", "world_only", "configuration_only":
+	case "", "full_server", "world_only", "configuration_only":
 	default:
 		return "", "", "", errors.New("scope must be full_server, world_only or configuration_only")
 	}
@@ -644,6 +648,10 @@ func backupRestore(a *app.App, args []string) error {
 	}
 	if rec.InstanceID != inst.ID {
 		return errors.New("this backup belongs to a different server")
+	}
+	scope, err = backup.ResolveRestoreScope(rec.BackupType, scope)
+	if err != nil {
+		return err
 	}
 	fmt.Printf("\nRestore %s (%s, created %s) into %s\n", rec.BackupID, rec.BackupType, rec.CreatedAt, inst.Slug)
 	fmt.Printf("Scope: %s\n", scope)

@@ -118,7 +118,7 @@ func TestWebRestoreCreatesEmergencyPreRestoreBackup(t *testing.T) {
 // normalized rather than falling through.
 func TestRestoreScopeAliasesAreNormalized(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
-		{"", backup.ScopeFull},
+		{"", ""}, // omitted: derived from archive type, never widened
 		{"full", backup.ScopeFull},
 		{"full_server", backup.ScopeFull},
 		{"world", backup.ScopeWorld},
