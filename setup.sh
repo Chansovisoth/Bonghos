@@ -700,12 +700,21 @@ rollback_update() {
     mv -- "$db.restore" "$db"
   fi
   if [ -f "$safety/bonghos.toml" ]; then cp -p "$safety/bonghos.toml" "$config_file"; fi
-  "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" update-journal recovered 2>/dev/null || true
+  if ! "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" update-journal recovered; then
+    err "Could not record recovery completion; services not restarted, journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
+    exit 1
+  fi
   flock -u 9 || true
-  if [ "$cp_was_active" = 1 ]; then systemctl --user start bonghos.service || true; fi
-  if [ "$mc_was_active" = 1 ]; then systemctl --user start bonghos-minecraft.service || true; fi
-  for unit in "${running_units[@]}"; do systemctl --user start "$unit" || true; done
-  rm -f "$BONGHOS_HOME/system/runtime/update-journal.json"
+  local restart_failed=0
+  if [ "$cp_was_active" = 1 ]; then systemctl --user start bonghos.service || restart_failed=1; fi
+  if [ "$mc_was_active" = 1 ]; then systemctl --user start bonghos-minecraft.service || restart_failed=1; fi
+  if [ "${playit_was_active:-0}" = 1 ]; then systemctl --user start bonghos-playit.service || restart_failed=1; fi
+  for unit in "${running_units[@]}"; do systemctl --user start "$unit" || restart_failed=1; done
+  if [ "$restart_failed" = 0 ]; then
+    rm -f "$BONGHOS_HOME/system/runtime/update-journal.json"
+  else
+    err "Some services did not restart; journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
+  fi
   exit 1
 }
 
@@ -938,8 +947,11 @@ mode_update() {
     ok "Panel health check passed"
   fi
   # The candidate is verified: doctor passed and, when the panel was
-  # running, its listener answers. The journal is cleared after game
-  # restarts below, so an interruption there keeps a restart record.
+  # running, its listener answers. Record healthy before game
+  # restarts so an interruption there cannot roll back a verified
+  # candidate; the journal is cleared after restarts succeed.
+  "$BIN_PATH" --home "$BONGHOS_HOME" update-journal healthy \
+    || warn "could not record the healthy phase in the update journal"
   if [ "$mc_was_active" = "1" ]; then
     info "Restarting the legacy server through the new supervisor ..."
     if [[ "$legacy_id" =~ ^[1-9][0-9]*$ ]]; then

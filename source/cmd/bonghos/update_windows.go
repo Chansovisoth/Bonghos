@@ -262,11 +262,11 @@ func applyUpdate(home string, args []string) (failure error) {
 			_ = removeUpdateJournal(home)
 		}
 	}()
-	setPhase := func(phase string) {
+	setPhase := func(phase string) error {
 		journal.Phase = phase
 		// A failed phase update leaves the journal lagging reality;
 		// recovery decides from the filesystem and binary hash.
-		_ = writeUpdateJournal(home, journal)
+		return writeUpdateJournal(home, journal)
 	}
 	if _, err = control(home, "shutdown", plan.Games); err != nil {
 		return err
@@ -347,7 +347,7 @@ func applyUpdate(home string, args []string) (failure error) {
 		_ = removeUpdateJournal(home)
 		return err
 	}
-	setPhase(updatePhasePreviousMoved)
+	_ = setPhase(updatePhasePreviousMoved)
 	if err = host.Rename(temp, plan.Binary); err != nil {
 		if restoreErr := host.Rename(previous, plan.Binary); restoreErr == nil {
 			_ = removeUpdateJournal(home)
@@ -359,9 +359,9 @@ func applyUpdate(home string, args []string) (failure error) {
 		}
 	}
 	published = true
-	setPhase(updatePhaseCandidatePublished)
+	_ = setPhase(updatePhaseCandidatePublished)
 	// The candidate may migrate the database from here on.
-	setPhase(updatePhaseCandidateStarted)
+	_ = setPhase(updatePhaseCandidateStarted)
 	if err = exec.Command(plan.Binary, "--home", home, "user", "list").Run(); err == nil {
 		err = exec.Command(plan.Binary, "--home", home, "web", "start").Run()
 	}
@@ -385,7 +385,7 @@ func applyUpdate(home string, args []string) (failure error) {
 	if err == nil {
 		healthy = true
 		// Journal cleared by the restart defer once games are back.
-		setPhase(updatePhaseHealthy)
+		_ = setPhase(updatePhaseHealthy)
 		return nil
 	}
 	canResume = false
@@ -399,8 +399,8 @@ func applyUpdate(home string, args []string) (failure error) {
 	}
 	rollback := errors.Join(copyFileAtomic(snapshot, db, 0o600), host.Rename(plan.Binary, temp), copyFileAtomic(previous, plan.Binary, 0o755))
 	canResume = rollback == nil
-	if canResume {
-		setPhase(updatePhaseRecovered)
+	if canResume && setPhase(updatePhaseRecovered) != nil {
+		canResume = false
 	}
 	return errors.Join(fmt.Errorf("update failed, recovery files in %s: %w", safety, err), rollback)
 }

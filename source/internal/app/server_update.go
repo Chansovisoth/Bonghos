@@ -349,7 +349,7 @@ func (a *App) handlePrepareServerUpdate(w http.ResponseWriter, r *http.Request) 
 		err = ctx.Err()
 	}
 	if err != nil {
-		_ = os.RemoveAll(stage)
+		_ = files.RemoveTree(stage)
 		a.finishArchiveError(ctx, op.ID, err)
 		writeErr(w, 400, err)
 		return

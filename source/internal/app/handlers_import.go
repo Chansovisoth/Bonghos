@@ -809,7 +809,7 @@ func (a *App) installArchive(ctx context.Context, opID string, inst *instance.In
 		fail(err)
 		return
 	}
-	defer os.RemoveAll(staging)
+	defer files.RemoveTree(staging)
 
 	// Client-pack sniff from the zip central directory only. Pack
 	// scripts/installers are never run during inspection or import.
@@ -1432,7 +1432,7 @@ func (a *App) stageImport(ctx context.Context, src, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer files.RemoveTree(tmp)
 	staged := filepath.Join(tmp, "project")
 	if err := files.StageDirectory(ctx, src, staged, a.archiveLimits(), nil); err != nil {
 		return err

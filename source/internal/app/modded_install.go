@@ -140,7 +140,7 @@ func (a *App) downloadStaged(ctx context.Context, opID, rawURL, dest string,
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	defer files.RemoveTree(stage)
 	opts := a.archiveDownloadOptions()
 	opts.TrustedHosts = allowedHosts
 	opts.AllowInsecureHTTP = false

@@ -767,7 +767,7 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
+	defer files.RemoveTree(staging)
 	root := filepath.Join(staging, "server")
 	if err := os.Mkdir(root, 0o750); err != nil {
 		return err
@@ -868,11 +868,11 @@ func (a *App) installOfficial(ctx context.Context, opID string, inst *instance.I
 			return err
 		}
 		if err := files.StageIntoEmpty(ctx, root, dest, a.archiveLimits(), nil, nil); err != nil {
-			_ = os.RemoveAll(dest)
+			_ = files.RemoveTree(dest)
 			return err
 		}
 		if err := a.recordMount(inst); err != nil {
-			_ = os.RemoveAll(dest)
+			_ = files.RemoveTree(dest)
 			return err
 		}
 	} else if err := os.Rename(root, dest); err != nil {

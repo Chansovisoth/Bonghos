@@ -61,7 +61,7 @@ func (a *App) hytaleSnapshot(ctx context.Context, r *Runner, inst *instance.Inst
 	if err != nil {
 		return "", nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(tmp) }
+	cleanup := func() { _ = files.RemoveTree(tmp) }
 	limits := files.Limits{MaxBytes: a.Cfg.MaxArchiveBytes, MaxFiles: a.Cfg.MaxArchiveFiles, FreeSpaceReserve: a.Cfg.FreeSpaceReserveMB << 20}
 	if err := files.ExtractContext(ctx, src, tmp, limits, nil); err != nil {
 		cleanup()

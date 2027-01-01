@@ -1080,6 +1080,12 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 			}
 		}
 	}
+	if scope == ScopeConfig {
+		names = slices.DeleteFunc(names, func(name string) bool {
+			info, err := os.Lstat(filepath.Join(root, name, "level.dat"))
+			return err == nil && info.Mode().IsRegular()
+		})
+	}
 	if len(names) == 0 {
 		return nil, fmt.Errorf("nothing in this backup matched the %s scope; no files were changed", scope)
 	}

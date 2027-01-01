@@ -493,6 +493,10 @@ func stopJournalGames(home string, journal *updateJournal) error {
 	}
 	var problems error
 	for _, game := range journal.Games {
+		if release, err := operations.RuntimeLock(home, game.ID, ".supervisor.lock"); err == nil {
+			release()
+			continue // not running; do not open the database to ask
+		}
 		cmd := exec.Command(exe, "--home", home, "server", "stop", "--server", fmt.Sprint(game.ID))
 		output, err := cmd.CombinedOutput()
 		if err != nil && !strings.Contains(string(output), "not running") {
@@ -510,14 +514,30 @@ func waitDatabaseFree(home string) error {
 		return nil
 	}
 	deadline := time.Now().Add(30 * time.Second)
+	var lastSize int64 = -1
+	var stableSince time.Time
 	for {
+		var size int64
+		for _, suffix := range []string{"", "-wal"} {
+			if info, err := os.Stat(dbPath + suffix); err == nil {
+				size += info.Size()
+			}
+		}
+		if size != lastSize {
+			lastSize = size
+			stableSince = time.Now()
+		}
 		db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=200")
 		if err == nil {
 			_, err = db.Exec("BEGIN EXCLUSIVE")
 			if err == nil {
 				_, _ = db.Exec("ROLLBACK")
 				db.Close()
-				return nil
+				if time.Since(stableSince) >= 2*time.Second {
+					return nil
+				}
+				time.Sleep(250 * time.Millisecond)
+				continue
 			}
 			db.Close()
 			if err != nil && !strings.Contains(err.Error(), "locked") && !strings.Contains(err.Error(), "busy") {
