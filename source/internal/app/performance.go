@@ -111,6 +111,10 @@ type internetTarget struct {
 }
 
 func (a *App) handlePerformanceInternet(w http.ResponseWriter, r *http.Request) {
+	if !isReadMethod(r) && r.Method != http.MethodPost {
+		methodNotAllowed(w)
+		return
+	}
 	a.performance.internetMu.Lock()
 	defer a.performance.internetMu.Unlock()
 	if a.performance.internet != nil && time.Since(a.performance.internetAt) < 15*time.Second && r.Method != http.MethodPost {

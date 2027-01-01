@@ -42,13 +42,17 @@ func (a *App) handleLifecycle(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, errors.New("Panel controls require an Owner outside monitoring mode"))
 		return
 	}
-	if r.Method == http.MethodGet {
+	if isReadMethod(r) {
 		games, err := a.RunningGames()
 		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}
 		writeJSON(w, 200, games)
+		return
+	}
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w)
 		return
 	}
 	var req struct {

@@ -219,6 +219,10 @@ func (a *App) activeAccountSessions(tx *sql.Tx, id int64, current string, reveal
 }
 
 func (a *App) handleAccountSessions(w http.ResponseWriter, r *http.Request) {
+	if !isReadMethod(r) && r.Method != http.MethodDelete {
+		methodNotAllowed(w)
+		return
+	}
 	tx, err := a.DB.Begin()
 	if err != nil {
 		accountManagementError(w, err)
@@ -242,7 +246,7 @@ func (a *App) handleAccountSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == http.MethodGet {
+	if isReadMethod(r) {
 		if err := tx.Commit(); err != nil {
 			accountManagementError(w, err)
 			return

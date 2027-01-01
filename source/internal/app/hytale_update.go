@@ -269,6 +269,10 @@ func (r *Runner) pollHytaleUpdate(state string, runtime *supervisor.PersistedSta
 }
 
 func (a *App) handleHytaleUpdate(w http.ResponseWriter, req *http.Request) {
+	if !isReadMethod(req) && req.Method != http.MethodPost {
+		methodNotAllowed(w)
+		return
+	}
 	inst, err := a.pathInstance(req)
 	if err != nil || inst.ServerType != game.Hytale {
 		writeErr(w, 404, errors.New("Hytale server not found"))
@@ -278,7 +282,8 @@ func (a *App) handleHytaleUpdate(w http.ResponseWriter, req *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
-	if action := req.PathValue("action"); action == "repair-layout" || action == "rollback" {
+	if action := req.PathValue("action"); req.Method == http.MethodPost &&
+		(action == "repair-layout" || action == "rollback") {
 		a.hytaleMaintenance(w, req, inst, action)
 		return
 	}
@@ -294,7 +299,7 @@ func (a *App) handleHytaleUpdate(w http.ResponseWriter, req *http.Request) {
 	if version != "" && details.Stage != "downloading" && details.Stage != "applying_update" && details.Stage != "starting_after_update" {
 		details.Stage, details.Version = "staged", version
 	}
-	if req.Method == http.MethodGet {
+	if isReadMethod(req) {
 		writeJSON(w, 200, details)
 		return
 	}

@@ -1113,6 +1113,10 @@ func (a *App) handlePlayitNamedTunnel(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.playitTunnelAccess(w, r, secret, config.AgentID); !ok {
 		return
 	}
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		methodNotAllowed(w)
+		return
+	}
 	if r.Method == http.MethodDelete {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id < 1 {
@@ -1783,6 +1787,10 @@ func (a *App) handlePlayitExternal(w http.ResponseWriter, r *http.Request) {
 	store, serverID := a.playitStore(r.Context())
 	if r.URL.Query().Get("server_id") == "" || serverID == 0 {
 		writeErr(w, http.StatusBadRequest, errors.New("select a game server for this external address"))
+		return
+	}
+	if r.Method != http.MethodPut && r.Method != http.MethodDelete {
+		methodNotAllowed(w)
 		return
 	}
 	var err error

@@ -277,7 +277,7 @@ func (a *App) routes() http.Handler {
 	// --- frontend -----------------------------------------------------------
 	mux.Handle("/", a.spaHandler())
 
-	return a.secureHeaders(a.restrictTrustedLAN(a.proxyIdentity(a.csrfProtect(mux))))
+	return a.secureHeaders(a.restrictTrustedLAN(a.proxyIdentity(a.csrfProtect(headAsRead(mux)))))
 }
 
 // ---------------------------------------------------------------------------

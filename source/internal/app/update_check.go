@@ -116,10 +116,14 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current := "v" + strings.TrimPrefix(Version, "v")
-	if r.Method == http.MethodGet {
+	if isReadMethod(r) {
 		writeJSON(w, 200, map[string]any{
 			"current": current, "channel": effectiveUpdateChannel(cfg.UpdateChannel),
 		})
+		return
+	}
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w)
 		return
 	}
 	var req struct {

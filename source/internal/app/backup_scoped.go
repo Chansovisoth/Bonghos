@@ -38,13 +38,17 @@ func (a *App) handleRetention(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, errors.New("server not found"))
 		return
 	}
-	if r.Method == http.MethodGet {
+	if isReadMethod(r) {
 		p, err := a.retention(id)
 		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}
 		writeJSON(w, 200, p)
+		return
+	}
+	if r.Method != http.MethodPatch {
+		methodNotAllowed(w)
 		return
 	}
 	var p retentionSettings
@@ -102,6 +106,14 @@ func (a *App) pruneBackups(id int64) {
 }
 
 func (a *App) lockBackupRecord(r *http.Request) (*backup.Record, func(), error) {
+	return a.lockBackupRecordClassified(r, false)
+}
+
+// lockBackupRecordClassified locks a backup for a handler; only the
+// download handler needs the classified secret flag (classify=true),
+// which may scan a legacy archive once. Other handlers get metadata
+// only and never trigger decompression.
+func (a *App) lockBackupRecordClassified(r *http.Request, classify bool) (*backup.Record, func(), error) {
 	id := int64(0)
 	if r.PathValue("serverID") != "" {
 		id = a.requestServerID(r)
@@ -109,11 +121,11 @@ func (a *App) lockBackupRecord(r *http.Request) (*backup.Record, func(), error) 
 			return nil, nil, errors.New("server not found")
 		}
 	}
-	return a.lockBackup(r.PathValue("id"), id)
+	return a.lockBackup(r.PathValue("id"), id, classify)
 }
 
 func (a *App) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
-	rec, release, err := a.lockBackupRecord(r)
+	rec, release, err := a.lockBackupRecordClassified(r, true)
 	if err != nil {
 		writeErr(w, backupLockStatus(err), err)
 		return
@@ -153,8 +165,8 @@ func (a *App) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, info.ModTime(), file)
 }
 
-func (a *App) lockBackup(backupID string, id int64) (*backup.Record, func(), error) {
-	rec, err := a.Backups.Get(backupID)
+func (a *App) lockBackup(backupID string, id int64, classify bool) (*backup.Record, func(), error) {
+	rec, err := a.Backups.GetMetadata(backupID)
 	if err != nil || (id > 0 && rec.InstanceID != id) {
 		return nil, nil, errors.New("backup not found for this server")
 	}
@@ -162,7 +174,12 @@ func (a *App) lockBackup(backupID string, id int64) (*backup.Record, func(), err
 	if err != nil {
 		return nil, nil, err
 	}
-	current, err := a.Backups.Get(backupID)
+	var current *backup.Record
+	if classify {
+		current, err = a.Backups.Get(backupID)
+	} else {
+		current, err = a.Backups.GetMetadata(backupID)
+	}
 	if err != nil || current.InstanceID != rec.InstanceID {
 		release()
 		return nil, nil, errors.New("backup not found for this server")
@@ -171,7 +188,7 @@ func (a *App) lockBackup(backupID string, id int64) (*backup.Record, func(), err
 }
 
 func (a *App) VerifyBackup(ctx context.Context, id string, serverID int64) error {
-	rec, release, err := a.lockBackup(id, serverID)
+	rec, release, err := a.lockBackup(id, serverID, false)
 	if err != nil {
 		return err
 	}
@@ -190,7 +207,7 @@ func (a *App) handleRestoreAsNew(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	rec, releaseSource, err := a.lockBackup(r.PathValue("id"), source.ID)
+	rec, releaseSource, err := a.lockBackup(r.PathValue("id"), source.ID, false)
 	if err != nil {
 		writeErr(w, backupLockStatus(err), err)
 		return

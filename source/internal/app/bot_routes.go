@@ -56,6 +56,9 @@ func (a *App) handleBotRoute(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		err = a.BotNotify.TestRoute(ctx, id, routeID)
 		action = "notification_route_tested"
+	default:
+		methodNotAllowed(w)
+		return
 	}
 	if err != nil {
 		switch {

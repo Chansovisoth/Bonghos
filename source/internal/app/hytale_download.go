@@ -51,7 +51,7 @@ func (a *App) cleanHytaleCredentials() {
 
 func (a *App) handleHytaleDownload(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	if r.Method == http.MethodGet {
+	if isReadMethod(r) {
 		op, err := a.Operations.Get(r.PathValue("id"))
 		if err != nil || op.Kind != "install-hytale" || op.CreatedBy != u.ID {
 			writeErr(w, 404, errors.New("installation not found"))
@@ -62,6 +62,10 @@ func (a *App) handleHytaleDownload(w http.ResponseWriter, r *http.Request) {
 		device, _ := value.(hytaleDevicePrompt)
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 200, map[string]any{"stage": op.Stage, "error": op.Error, "code": device.Code, "verification_url": device.URL})
+		return
+	}
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w)
 		return
 	}
 	if runtime.GOARCH != "amd64" {

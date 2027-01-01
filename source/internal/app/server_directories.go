@@ -381,12 +381,16 @@ func (a *App) handleDiscoverDirectory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, errors.New("linked directory not found"))
 		return
 	}
+	if !isReadMethod(r) && r.Method != http.MethodPost {
+		methodNotAllowed(w)
+		return
+	}
 	result, err := a.scanLinkedDirectory(dir, r.Method == http.MethodPost)
 	if err != nil {
 		writeErr(w, 422, err)
 		return
 	}
-	if r.Method == http.MethodGet {
+	if isReadMethod(r) {
 		projects, err := a.Instances.List()
 		if err != nil {
 			writeErr(w, 500, err)

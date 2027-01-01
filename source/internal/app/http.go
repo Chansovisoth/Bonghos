@@ -81,6 +81,46 @@ func (a *App) secureHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// headAsRead normalizes HEAD to GET at the routing boundary. Go's mux
+// already routes HEAD to GET handlers, but handlers that dispatch on
+// r.Method saw "HEAD", fell into their write branch, and wrote with
+// only the GET route's permission (and no CSRF, since HEAD is exempt).
+// After this, a HEAD request is indistinguishable from the GET it was
+// routed as, body included: reads never write. Multi-verb handlers
+// also check their write verb explicitly as defense in depth.
+func headAsRead(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Download/preview/websocket GET handlers are single-verb
+		// and already safe under HEAD; preserving the verb there
+		// keeps ServeContent from reading and discarding bodies
+		// and keeps the websocket upgrader's GET check meaningful.
+		if r.Method == http.MethodHead && !headPreservedPath(r.URL.Path) {
+			r2 := r.Clone(r.Context())
+			r2.Method = http.MethodGet
+			r2.Body = http.NoBody
+			r2.ContentLength = 0
+			r = r2
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func headPreservedPath(path string) bool {
+	return strings.HasSuffix(path, "/ws") || strings.HasSuffix(path, ".zip") ||
+		strings.Contains(path, "/download") || strings.Contains(path, "/preview") ||
+		strings.HasSuffix(path, "/icon")
+}
+
+// isReadMethod reports whether the request may only read.
+func isReadMethod(r *http.Request) bool {
+	return r.Method == http.MethodGet || r.Method == http.MethodHead
+}
+
+// methodNotAllowed refuses a verb the handler does not register.
+func methodNotAllowed(w http.ResponseWriter) {
+	writeErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+}
+
 // csrfProtect enforces double-submit cookie CSRF on mutating requests.
 func (a *App) csrfProtect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
