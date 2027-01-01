@@ -508,9 +508,11 @@ function toast(msg, kind = "", iconName = "") {
   close.addEventListener("click", state.dismiss);
   t.addEventListener("mouseenter", hold);
   t.addEventListener("mouseleave", release);
-  t.addEventListener("pointerdown", hold);
-  t.addEventListener("pointerup", release);
-  t.addEventListener("pointercancel", release);
+  t.addEventListener("pointerdown", () => {
+    hold();
+    window.addEventListener("pointerup", release, { once: true });
+    window.addEventListener("pointercancel", release, { once: true });
+  });
   t.addEventListener("focusin", hold);
   t.addEventListener("focusout", () => setTimeout(() => {
     if (!t.contains(document.activeElement)) release();
