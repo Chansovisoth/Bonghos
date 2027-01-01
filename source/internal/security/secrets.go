@@ -324,8 +324,10 @@ func RedactText(s string) string {
 	s = privateKeyBlock.ReplaceAllString(s, "[redacted private key]")
 	s = webhookURL.ReplaceAllString(s, "[redacted]")
 	s = urlCredentials.ReplaceAllString(s, "${1}[redacted]@")
-	s = secretHeader.ReplaceAllString(s, "${1}${2}[redacted]")
+	// Block scalars first: the header pass would replace an
+	// x-api-key block marker and orphan its indented body.
 	s = redactBlockScalars(s)
+	s = secretHeader.ReplaceAllString(s, "${1}${2}[redacted]")
 	s = redactAssignments(s)
 	return bearerToken.ReplaceAllString(s, "${1}[redacted]")
 }
@@ -402,7 +404,7 @@ func redactBlockScalars(s string) string {
 		trimmed := strings.TrimLeft(line, " \t")
 		indent := len(line) - len(trimmed)
 		if blockIndent >= 0 {
-			if trimmed == "" || indent > blockIndent {
+			if strings.TrimSpace(line) == "" || indent > blockIndent {
 				continue // block body: dropped, header already redacted
 			}
 			blockIndent = -1

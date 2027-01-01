@@ -125,7 +125,7 @@ func (a *App) lockBackupRecordClassified(r *http.Request, classify bool) (*backu
 }
 
 func (a *App) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
-	rec, release, err := a.lockBackupRecordClassified(r, true)
+	rec, release, err := a.lockBackupRecordClassified(r, r.URL.Query().Get("preview") != "true")
 	if err != nil {
 		writeErr(w, backupLockStatus(err), err)
 		return

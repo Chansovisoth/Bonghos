@@ -714,6 +714,26 @@ func Export(home string, opts ExportOptions) (string, error) {
 		if err != nil {
 			continue
 		}
+		// One open for sniff, redaction and copy: the bytes checked
+		// are the bytes exported.
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		if !opts.IncludeSecrets {
+			// Sniff the format, not only the name: a previous
+			// secret-inclusive export (tar.zst) saved under an
+			// arbitrary name must not be copied verbatim into a
+			// default export, including under a text extension in
+			// a protected directory. Zstd magic is Bonghos's own
+			// archive format; game assets (zip) are unaffected.
+			magic := make([]byte, 4)
+			if n, _ := f.ReadAt(magic, 0); n == 4 &&
+				magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd {
+				f.Close()
+				continue
+			}
+		}
 		// Exports are redacted by default: secret-bearing text config
 		// is written with values redacted, credential files (Bedrock
 		// keys/, private keys) are omitted. IncludeSecrets is the
@@ -733,6 +753,7 @@ func Export(home string, opts ExportOptions) (string, error) {
 				base == "auth.enc" || base == "auth.key" ||
 				strings.HasPrefix(base, "auth.enc.") || strings.HasPrefix(base, "auth.key.") ||
 				strings.HasPrefix(base, "discoverymodule.json.") {
+				f.Close()
 				continue
 			}
 			switch filepath.Ext(base) {
@@ -740,34 +761,20 @@ func Export(home string, opts ExportOptions) (string, error) {
 				".toml", ".cfg", ".conf", ".ini":
 			default:
 				if !strings.HasPrefix(base, ".env") {
+					f.Close()
 					continue
 				}
 			}
 			if st.Size() > 2<<20 {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				continue
-			}
-			redacted = []byte(security.RedactText(string(data)))
-		}
-		f, err := os.Open(p)
-		if err != nil {
-			continue
-		}
-		if !opts.IncludeSecrets {
-			// Sniff the format, not only the name: a previous
-			// secret-inclusive export (tar.zst) saved under an
-			// arbitrary name must not be copied verbatim into a
-			// default export. Zstd magic is Bonghos's own archive
-			// format; game assets (zip) are unaffected.
-			magic := make([]byte, 4)
-			if n, _ := f.ReadAt(magic, 0); n == 4 &&
-				magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd {
 				f.Close()
 				continue
 			}
+			data, err := io.ReadAll(io.LimitReader(f, 2<<20))
+			if err != nil {
+				f.Close()
+				continue
+			}
+			redacted = []byte(security.RedactText(string(data)))
 		}
 		h := sha256.New()
 		size := st.Size()

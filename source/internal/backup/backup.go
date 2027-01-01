@@ -718,7 +718,7 @@ func fileChecksum(path string) (string, int64, error) {
 
 // Verify re-checks an existing backup's checksum and archive readability.
 func (m *Manager) Verify(backupID string) error {
-	rec, err := m.Get(backupID)
+	rec, err := m.GetMetadata(backupID)
 	if err != nil {
 		return err
 	}

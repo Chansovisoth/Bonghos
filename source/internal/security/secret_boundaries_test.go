@@ -162,3 +162,15 @@ func TestRedactTextProsePrefixAndSequenceBlock(t *testing.T) {
 		t.Errorf("sequence block redaction wrong: %q", out)
 	}
 }
+
+func TestRedactTextHeaderBlockAndCRLF(t *testing.T) {
+	for _, in := range []string{
+		"x-api-key: |\n  fixture-header-block\nother: visible",
+		"api-key: |\r\n  fixture-crlf-one\r\n\r\n  fixture-crlf-two\r\nother: visible",
+	} {
+		out := RedactText(in)
+		if strings.Contains(out, "fixture-") || !strings.Contains(out, "visible") {
+			t.Errorf("block redaction leaked in %q -> %q", in, out)
+		}
+	}
+}
