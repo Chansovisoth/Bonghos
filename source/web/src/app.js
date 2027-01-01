@@ -12259,6 +12259,14 @@ function watchServerOperation(op, reveal = false) {
         renderGlobalOpsTray();
         const stale = $("#ops-host")?.querySelector(`[data-op="${CSS.escape(op.id)}"]`);
         if (stale) { clearScreenCaption(stale); stale.remove(); }
+        // A 404 means the instance itself is gone, for example a
+        // failed setup removed its unpublished project before this
+        // poll saw the terminal stage. Reload so recent_failed can
+        // show the failure card instead of dropping it silently.
+        // Ordinary failures do not reload: the active list may
+        // still carry the operation, and re-watching it with a
+        // fresh failure counter would rebuild the page in a loop.
+        if (error.status === 404 && S.me && S.page === "servers") renderPage();
         return;
       }
       setTimeout(poll, 900);

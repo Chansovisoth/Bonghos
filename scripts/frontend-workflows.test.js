@@ -150,5 +150,66 @@ async function simulate(action) {
   assert.match(src, /minecraft-java-paper", "minecraft-bedrock-vanilla"/);
   assert.doesNotMatch(src, /member: \["server\.view", "Servers"/);
   assert.match(src, /viewer: \["server\.view", "server\.players\.view", "server\.console\.view"\]/);
+  // Operation poll 404, behaviourally: the instance is gone (for
+  // example a failed setup deleted its unpublished project), so
+  // dropping the stale card must reload the page, which refetches
+  // recent_failed and shows the failure card. Five ordinary poll
+  // failures drop the card without reloading, so a scoped-endpoint
+  // outage cannot rebuild the page in a loop.
+  const watchMatch = src.match(/function watchServerOperation\(op, reveal = false\) \{[\s\S]*?\n\}/);
+  assert.ok(watchMatch, "watchServerOperation must exist");
+  {
+    const S = { me: {}, page: "servers" };
+    const cards = new Map();
+    const host = {
+      querySelector: (sel) => cards.get(sel.match(/data-op="([^"]+)"/)[1]),
+      prepend: (card) => cards.set(card.id, card),
+    };
+    const $ = () => host;
+    const CSS = { escape: (id) => id };
+    const activeOperations = new Map();
+    const watchedServerOperations = new Map();
+    const operationCardUpdates = new WeakMap();
+    const trackActiveOperation = (op) => activeOperations.set(op.id, op);
+    const operationDone = (stage) => ["completed", "failed", "cancelled"].includes(stage);
+    const isUpdateOperation = (op) => ["update-server", "rollback-server-update"].includes(op.kind);
+    const opCard = (op) => ({ id: op.id, remove: () => cards.delete(op.id) });
+    const clearScreenCaption = () => {};
+    const renderGlobalOpsTray = () => {};
+    const updateOperation = () => {};
+    const rerenderServerDirectories = async () => {};
+    let refreshes = 0;
+    const renderPage = () => { refreshes++; };
+    let apiError = null;
+    const api = async () => { throw apiError; };
+    const timers = [];
+    const realSetTimeout = global.setTimeout;
+    global.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+    try {
+      const watchServerOperation = eval("(" + watchMatch[0] + ")");
+      const runPolls = async (n) => {
+        for (let i = 0; i < n; i++) {
+          assert.ok(timers.length, "poll must be scheduled");
+          await timers.shift()();
+        }
+      };
+      apiError = Object.assign(new Error("instance missing"), { status: 404 });
+      watchServerOperation({ id: "gone", kind: "move-server", stage: "queued", instance_id: 7 });
+      assert.equal(cards.has("gone"), true);
+      await runPolls(1);
+      assert.equal(cards.has("gone"), false, "404 drops the stale card");
+      assert.equal(watchedServerOperations.has("gone"), false);
+      assert.equal(activeOperations.has("gone"), false);
+      assert.equal(refreshes, 1, "404 reloads recent failures");
+      apiError = Object.assign(new Error("boom"), { status: 500 });
+      watchServerOperation({ id: "flaky", kind: "move-server", stage: "queued", instance_id: 8 });
+      await runPolls(5);
+      assert.equal(cards.has("flaky"), false, "five failures drop the stale card");
+      assert.equal(watchedServerOperations.has("flaky"), false);
+      assert.equal(refreshes, 1, "ordinary poll failures do not reload the page");
+    } finally {
+      global.setTimeout = realSetTimeout;
+    }
+  }
   console.log("frontend workflow tests passed");
 })().catch((error) => { console.error(error); process.exit(1); });
