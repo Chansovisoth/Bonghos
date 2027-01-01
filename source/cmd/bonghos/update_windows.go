@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -236,6 +238,36 @@ func applyUpdate(home string, args []string) (failure error) {
 	if installed, verr := execBinaryVersion(plan.Binary); verr == nil && semver.Compare(installed, plan.Tag) >= 0 {
 		return fmt.Errorf("installed Bonghos %s is not older than %s; refusing to downgrade", installed, plan.Tag)
 	}
+	// Journal before stopping anything, so a hard kill in the gap
+	// still leaves a recovery record with the restart state.
+	safety, err := os.MkdirTemp(filepath.Join(home, config.DirTemp), "upgrade-")
+	if err != nil {
+		return err
+	}
+	previous := filepath.Join(executableDir(), "previous.exe")
+	candidateSum := sha256.Sum256(candidate)
+	journal := &updateJournal{
+		Platform: "windows", Phase: updatePhasePrepared, Tag: plan.Tag,
+		Binary: plan.Binary, Previous: previous, Candidate: temp,
+		CandidateSHA256: hex.EncodeToString(candidateSum[:]),
+		SafetyDir:       safety, PanelWasActive: true, Desktop: plan.Desktop,
+		Games: plan.Games,
+	}
+	if err = writeUpdateJournal(home, journal); err != nil {
+		return fmt.Errorf("could not write the update journal, refusing to update: %w", err)
+	}
+	published := false
+	defer func() {
+		if failure != nil && !published {
+			_ = removeUpdateJournal(home)
+		}
+	}()
+	setPhase := func(phase string) {
+		journal.Phase = phase
+		// A failed phase update leaves the journal lagging reality;
+		// recovery decides from the filesystem and binary hash.
+		_ = writeUpdateJournal(home, journal)
+	}
 	if _, err = control(home, "shutdown", plan.Games); err != nil {
 		return err
 	}
@@ -278,10 +310,6 @@ func applyUpdate(home string, args []string) (failure error) {
 		return fmt.Errorf("installed Bonghos %s is not older than %s; refusing to downgrade", installed, plan.Tag)
 	}
 	db := filepath.Join(home, config.FileDatabase)
-	safety, err := os.MkdirTemp(filepath.Join(home, config.DirTemp), "upgrade-")
-	if err != nil {
-		return err
-	}
 	snapshot := filepath.Join(safety, "bonghos.db")
 	if err = database.Snapshot(db, snapshot); err != nil {
 		return err
@@ -297,22 +325,6 @@ func applyUpdate(home string, args []string) (failure error) {
 		if e = os.WriteFile(filepath.Join(safety, filepath.Base(item)), data, 0600); e != nil {
 			return e
 		}
-	}
-	previous := filepath.Join(executableDir(), "previous.exe")
-	journal := &updateJournal{
-		Platform: "windows", Phase: updatePhasePrepared, Tag: plan.Tag,
-		Binary: plan.Binary, Previous: previous, Candidate: temp,
-		SafetyDir: safety, PanelWasActive: true, Desktop: plan.Desktop,
-		Games: plan.Games,
-	}
-	if err = writeUpdateJournal(home, journal); err != nil {
-		return fmt.Errorf("could not write the update journal, refusing to replace the binary: %w", err)
-	}
-	setPhase := func(phase string) {
-		journal.Phase = phase
-		// A failed phase update leaves the journal lagging reality;
-		// recovery decides from the filesystem and binary version.
-		_ = writeUpdateJournal(home, journal)
 	}
 	for attempt := 0; attempt < 150; attempt++ {
 		err = host.Rename(plan.Binary, previous)
@@ -334,6 +346,7 @@ func applyUpdate(home string, args []string) (failure error) {
 			return errors.Join(err, restoreErr)
 		}
 	}
+	published = true
 	setPhase(updatePhaseCandidatePublished)
 	// The candidate may migrate the database from here on.
 	setPhase(updatePhaseCandidateStarted)
@@ -349,7 +362,7 @@ func applyUpdate(home string, args []string) (failure error) {
 			// not retake it; then confirm exit before rollback.
 			if _, e = control(home, "stop-web-for-update", nil); e == nil {
 				for i := 0; i < 300; i++ {
-					if _, e = control(home, "list", nil); e != nil {
+					if _, e = control(home, "list", nil); e != nil && panelExited(home) {
 						break
 					}
 					time.Sleep(100 * time.Millisecond)
@@ -364,7 +377,7 @@ func applyUpdate(home string, args []string) (failure error) {
 		return nil
 	}
 	canResume = false
-	if _, e := control(home, "list", nil); e == nil {
+	if _, e := control(home, "list", nil); e == nil || !panelExited(home) {
 		return fmt.Errorf("new panel still active, preserved recovery copy at %s; stop it and run bonghos recover-update: %w", safety, err)
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {

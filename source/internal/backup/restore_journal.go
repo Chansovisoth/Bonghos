@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
@@ -105,7 +106,7 @@ func (m *Manager) RecoverRestore(target *instance.Instance) error {
 			return err
 		}
 	}
-	if err := os.RemoveAll(work); err != nil {
+	if err := files.RemoveTree(work); err != nil {
 		return err
 	}
 	if err := os.Remove(path); err != nil {
@@ -130,10 +131,8 @@ func ensureRestoreParent(root, name string, allowCreate bool) error {
 	}
 	parent := root
 	parts := strings.Split(name, string(filepath.Separator))
-	for _, part := range parts {
-		if IsRestoreWorkspace(part) {
-			return errors.New("reserved restore path")
-		}
+	if IsRestoreWorkspace(parts[0]) {
+		return errors.New("reserved restore path")
 	}
 	for _, part := range parts[:len(parts)-1] {
 		parent = filepath.Join(parent, part)
@@ -197,7 +196,7 @@ func rollbackRestore(root, work string, entries []restoreEntry, terraria bool) e
 	for _, entry := range entries {
 		dest := filepath.Join(root, entry.Name)
 		if !entry.HadOriginal {
-			if err := os.RemoveAll(dest); err != nil {
+			if err := files.RemoveTree(dest); err != nil {
 				return err
 			}
 			continue
@@ -208,7 +207,7 @@ func rollbackRestore(root, work string, entries []restoreEntry, terraria bool) e
 		} else if err != nil {
 			return err
 		}
-		if err := os.RemoveAll(dest); err != nil {
+		if err := files.RemoveTree(dest); err != nil {
 			return err
 		}
 		if err := os.Rename(old, dest); err != nil {

@@ -99,7 +99,7 @@ func (a *App) bedrockHotSnapshot(ctx context.Context, runner *Runner, inst *inst
 	}
 	// Inactive levels are not loaded, so copy them plainly while the
 	// hold is still on: the backup must contain every world it claims.
-	if err := minecraft.CopyInactiveBedrockWorlds(dir, snapshot, level); err != nil {
+	if err := minecraft.CopyInactiveBedrockWorlds(ctx, dir, snapshot, level, a.archiveLimits().MaxBytes); err != nil {
 		cleanup()
 		return fail(err)
 	}

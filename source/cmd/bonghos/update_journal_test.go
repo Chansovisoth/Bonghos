@@ -196,3 +196,47 @@ func TestRecoverUpdatePreparedNoPreviousYet(t *testing.T) {
 		t.Error("journal not cleared")
 	}
 }
+
+func TestParseBinaryVersion(t *testing.T) {
+	for in, want := range map[string]string{
+		"bonghos 0.3.1-rc.9\n": "v0.3.1-rc.9",
+		"bonghos v0.3.1":       "v0.3.1",
+		"0.3.1":                "v0.3.1",
+		"":                     "",
+	} {
+		if got := parseBinaryVersion(in); got != want {
+			t.Errorf("parseBinaryVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Equal-version rebuild: identity is the candidate hash, so accept
+// before publication is refused and prepared recovery clears.
+func TestRecoverUpdateHashIdentity(t *testing.T) {
+	f := newJournalFixture(t, updatePhasePrepared, "old-binary")
+	journal, err := readUpdateJournal(f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := fileSHA256(f.candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.CandidateSHA256 = hash
+	journal.Tag = "v0.3.1-rc.9" // same version as installed
+	if err := writeUpdateJournal(f.home, journal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recoverUpdate(f.home, true, f.hooks()); err == nil {
+		t.Error("accept succeeded before candidate publication")
+	}
+	if _, err := recoverUpdate(f.home, false, f.hooks()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.read(t, f.binary); got != "old-binary" {
+		t.Errorf("binary = %q", got)
+	}
+	if !f.restarted {
+		t.Error("prepared recovery did not restart recorded state")
+	}
+}

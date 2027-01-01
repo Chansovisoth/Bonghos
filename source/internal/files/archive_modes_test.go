@@ -30,6 +30,7 @@ func TestExtractDoesNotWidenModes(t *testing.T) {
 		{"shared/", 0o777, "", true},
 		{"shared/open.txt", 0o666, "o", false},
 		{"plain.txt", 0o644, "p", false},
+		{"zero.txt", 0, "z", false},
 	}
 	for _, e := range entries {
 		hdr := &tar.Header{Name: e.name, Mode: e.mode, Size: int64(len(e.body))}
@@ -67,6 +68,7 @@ func TestExtractDoesNotWidenModes(t *testing.T) {
 		"shared":             0o755, // group/other write stripped
 		"shared/open.txt":    0o644,
 		"plain.txt":          0o644,
+		"zero.txt":           0,
 	} {
 		info, err := os.Stat(filepath.Join(dest, path))
 		if err != nil {
@@ -75,5 +77,27 @@ func TestExtractDoesNotWidenModes(t *testing.T) {
 		if info.Mode().Perm() != want {
 			t.Errorf("%s mode = %o, want %o", path, info.Mode().Perm(), want)
 		}
+	}
+}
+
+func TestRemoveTreeRestrictiveDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	root := filepath.Join(t.TempDir(), "tree")
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "f"), []byte("x"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "sub"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveTree(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Error("tree still exists")
 	}
 }

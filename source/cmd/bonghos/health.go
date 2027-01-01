@@ -28,6 +28,9 @@ func panelURL(home string) string {
 // cmdPanelHealth is the bounded listener check setup.sh runs after
 // starting the updated panel: exit 0 only when /api/health answers.
 func cmdPanelHealth(home string) error {
+	if panelExited(home) {
+		return errors.New("no panel is serving this home")
+	}
 	if panelHealthy(panelURL(home)) {
 		fmt.Println("panel healthy")
 		return nil

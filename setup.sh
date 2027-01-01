@@ -48,8 +48,15 @@ die()   { err "$*"; exit 1; }
 # Temporary workspace, always cleaned.
 TMP_ROOT=""
 declare -a resume_on_failure=()
+UPDATE_JOURNAL_HOME=""
+UPDATE_BINARY_REPLACED=0
 cleanup() {
   local rc=$?
+  # A failed update that never replaced the binary needs no journal;
+  # a hard kill leaves it behind for recover-update, as intended.
+  if (( rc != 0 )) && [ -n "$UPDATE_JOURNAL_HOME" ] && [ "$UPDATE_BINARY_REPLACED" = 0 ]; then
+    rm -f "$UPDATE_JOURNAL_HOME/system/runtime/update-journal.json"
+  fi
   if (( rc != 0 && ${#resume_on_failure[@]} )); then
     flock -u 9 || true
     systemctl --user start "${resume_on_failure[@]}" || warn "Check previously running services."
@@ -654,8 +661,26 @@ upgradable_game_units() {
 # may predate the update-journal command.
 rollback_update() {
   err "Rolling back to the previous executable."
+  # Never replace the database under a live panel or game: retake
+  # the lifecycle lock and confirm the stops, or keep the journal
+  # for recover-update instead.
+  if ! flock -n 9; then
+    err "Another lifecycle operation is in progress; journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
+    exit 1
+  fi
   if [ "${SYSTEMD_OK:-0}" = "1" ]; then
-    systemctl --user stop bonghos.service 2>/dev/null || true
+    systemctl --user stop bonghos.service "${running_units[@]}" 2>/dev/null || true
+    if systemctl --user is-active --quiet bonghos.service; then
+      err "bonghos.service is still running; journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
+      exit 1
+    fi
+    local unit
+    for unit in "${running_units[@]}"; do
+      if systemctl --user is-active --quiet "$unit"; then
+        err "$unit is still running; journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
+        exit 1
+      fi
+    done
   fi
   if [ -f "$safety/bonghos.previous" ]; then
     install_binary "$safety/bonghos.previous"
@@ -675,7 +700,6 @@ rollback_update() {
   flock -u 9 || true
   if [ "$cp_was_active" = 1 ]; then systemctl --user start bonghos.service || true; fi
   if [ "$mc_was_active" = 1 ]; then systemctl --user start bonghos-minecraft.service || true; fi
-  local unit
   for unit in "${running_units[@]}"; do systemctl --user start "$unit" || true; done
   exit 1
 }
@@ -769,6 +793,17 @@ mode_update() {
   stamp="$(date +%Y-%m-%d_%H-%M-%S)"
   safety="$BONGHOS_HOME/system/temp/update-$stamp"
   (umask 077; mkdir "$safety") || die "could not create the safety copy directory"
+  # Durable journal before stopping anything, so a hard kill in the
+  # gap still leaves a recovery record with the restart state.
+  local -a journal_args=(prepared --binary "$BIN_PATH" --previous "$safety/bonghos.previous"
+    --candidate "$TMP_ROOT/bonghos" --safety "$safety" --tag "v$BONGHOS_VERSION"
+    --candidate-sha256 "$(sha256sum "$TMP_ROOT/bonghos" | awk '{print $1}')")
+  if [ "$cp_was_active" = 1 ]; then journal_args+=(--panel-was-active); fi
+  if [ "$mc_was_active" = 1 ]; then journal_args+=(--game-unit bonghos-minecraft.service); fi
+  for unit in "${running_units[@]}"; do journal_args+=(--game-unit "$unit"); done
+  "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" update-journal "${journal_args[@]}" \
+    || die "could not write the update journal; refusing to update"
+  UPDATE_JOURNAL_HOME="$BONGHOS_HOME"
   # Restore services if any pre-install stop, snapshot or copy fails.
   if [ "$cp_was_active" = 1 ]; then resume_on_failure+=(bonghos.service); fi
   if [ "$mc_was_active" = 1 ]; then resume_on_failure+=(bonghos-minecraft.service); fi
@@ -823,15 +858,8 @@ mode_update() {
   fi
 
   head1 "Installing the new version"
-  # Durable journal before the binary is touched, so an interruption
-  # from here on is recoverable with bonghos recover-update.
-  local -a journal_args=(prepared --binary "$BIN_PATH" --previous "$safety/bonghos.previous"
-    --candidate "$TMP_ROOT/bonghos" --safety "$safety" --tag "v$BONGHOS_VERSION")
-  if [ "$cp_was_active" = 1 ]; then journal_args+=(--panel-was-active); fi
-  for unit in "${running_units[@]}"; do journal_args+=(--game-unit "$unit"); done
-  "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" update-journal "${journal_args[@]}" \
-    || die "could not write the update journal; refusing to replace the binary"
   install_binary "$TMP_ROOT/bonghos"
+  UPDATE_BINARY_REPLACED=1
   "$BIN_PATH" --home "$BONGHOS_HOME" update-journal candidate-published \
     || warn "could not update the update journal phase; recovery will decide from the installed version"
 
@@ -864,12 +892,18 @@ mode_update() {
     if systemctl --user start bonghos.service; then
       # Bounded listener health check: systemctl start returns once
       # exec'd, which says nothing about the panel answering.
+      local health_passes=0
       for _attempt in $(seq 1 30); do
-        if "$BIN_PATH" --home "$BONGHOS_HOME" panel-health >/dev/null 2>&1; then
-          panel_healthy=1
-          break
-        fi
         systemctl --user is-active --quiet bonghos.service || break
+        if "$BIN_PATH" --home "$BONGHOS_HOME" panel-health >/dev/null 2>&1; then
+          health_passes=$((health_passes + 1))
+          if [ "$health_passes" -ge 2 ]; then
+            panel_healthy=1
+            break
+          fi
+        else
+          health_passes=0
+        fi
         sleep 1
       done
     fi

@@ -123,22 +123,24 @@ func localControls(a *app.App) (func(), error) { return func() {}, nil }
 func platformRecoveryHooks() recoveryHooks {
 	return recoveryHooks{
 		stopPanel: func(home string) error {
-			if !panelHealthy(panelURL(home)) {
-				return nil
-			}
+			ours := false
 			if out, err := exec.Command("systemctl", "--user", "show", "--property=WorkingDirectory", "--value", "bonghos.service").Output(); err == nil &&
 				strings.TrimSpace(string(out)) == home {
+				ours = true
+			}
+			active := exec.Command("systemctl", "--user", "is-active", "--quiet", "bonghos.service").Run() == nil
+			if ours && active {
 				if err := exec.Command("systemctl", "--user", "stop", "bonghos.service").Run(); err != nil {
 					return err
 				}
-				for i := 0; i < 300 && panelHealthy(panelURL(home)); i++ {
-					time.Sleep(100 * time.Millisecond)
-				}
-				if !panelHealthy(panelURL(home)) {
+			}
+			for i := 0; i < 300; i++ {
+				if panelExited(home) {
 					return nil
 				}
+				time.Sleep(100 * time.Millisecond)
 			}
-			return errors.New("the panel is still answering; stop it first, then rerun recover-update")
+			return errors.New("the panel is still running; stop it first, then rerun recover-update")
 		},
 		restart: func(home string, journal *updateJournal) error {
 			var problems error

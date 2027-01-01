@@ -1,6 +1,7 @@
 package minecraft
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -147,7 +148,8 @@ func CopySaveHoldSnapshot(serverDir, destDir, level string, files []SaveHoldFile
 // world or full backup. Symlinks and special files are skipped, as
 // in the backup archiver, and reads go through OpenRegular so a
 // swapped symlink cannot pull files from outside worlds/.
-func CopyInactiveBedrockWorlds(serverDir, destDir, activeLevel string) error {
+func CopyInactiveBedrockWorlds(ctx context.Context, serverDir, destDir, activeLevel string, maxBytes int64) error {
+	var copied int64
 	worldsRoot := filepath.Join(serverDir, "worlds")
 	entries, err := os.ReadDir(worldsRoot)
 	if errors.Is(err, os.ErrNotExist) {
@@ -170,14 +172,25 @@ func CopyInactiveBedrockWorlds(serverDir, destDir, activeLevel string) error {
 			continue
 		}
 		if info.Mode().IsRegular() {
-			if err := copyInactiveFile(worldsRoot, entry.Name(), dst, info.Mode()); err != nil {
+			n, err := copyInactiveFile(ctx, worldsRoot, entry.Name(), dst, info.Mode())
+			copied += n
+			if err != nil {
 				return err
+			}
+			if maxBytes > 0 && copied > maxBytes {
+				return fmt.Errorf("inactive worlds exceed the backup size limit (%d bytes)", maxBytes)
 			}
 			continue
 		}
 		err = filepath.Walk(src, func(path string, info os.FileInfo, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if maxBytes > 0 && copied > maxBytes {
+				return fmt.Errorf("inactive worlds exceed the backup size limit (%d bytes)", maxBytes)
 			}
 			rel, err := filepath.Rel(worldsRoot, path)
 			if err != nil {
@@ -188,7 +201,9 @@ func CopyInactiveBedrockWorlds(serverDir, destDir, activeLevel string) error {
 			case info.IsDir():
 				return os.MkdirAll(target, info.Mode().Perm()&0o755|0o700)
 			case info.Mode().IsRegular():
-				return copyInactiveFile(worldsRoot, rel, target, info.Mode())
+				n, err := copyInactiveFile(ctx, worldsRoot, rel, target, info.Mode())
+				copied += n
+				return err
 			default:
 				return nil // symlinks and special files are not archived
 			}
@@ -200,14 +215,14 @@ func CopyInactiveBedrockWorlds(serverDir, destDir, activeLevel string) error {
 	return nil
 }
 
-func copyInactiveFile(worldsRoot, rel, dst string, mode os.FileMode) error {
+func copyInactiveFile(ctx context.Context, worldsRoot, rel, dst string, mode os.FileMode) (int64, error) {
 	source, err := security.OpenRegular(worldsRoot, filepath.ToSlash(rel))
 	if err != nil {
-		return fmt.Errorf("inactive world copy of %s: %w", rel, err)
+		return 0, fmt.Errorf("inactive world copy of %s: %w", rel, err)
 	}
 	defer source.Close()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		return err
+		return 0, err
 	}
 	perm := mode.Perm() & 0o755
 	if perm == 0 {
@@ -215,16 +230,29 @@ func copyInactiveFile(worldsRoot, rel, dst string, mode os.FileMode) error {
 	}
 	dest, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm|0o600)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := io.Copy(dest, source); err != nil {
+	n, err := io.Copy(dest, cancelReader{ctx: ctx, source: source})
+	if err != nil {
 		dest.Close()
 		os.Remove(dst)
-		return err
+		return n, err
 	}
 	if err := dest.Sync(); err != nil {
 		dest.Close()
-		return err
+		return n, err
 	}
-	return dest.Close()
+	return n, dest.Close()
+}
+
+type cancelReader struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (r cancelReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.source.Read(p)
 }

@@ -1020,7 +1020,7 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 		if armed {
 			err = m.RecoverRestore(target)
 		} else {
-			err = os.RemoveAll(work)
+			err = files.RemoveTree(work)
 		}
 		if err != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("restore recovery: %w", err))
@@ -1100,6 +1100,11 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 		}
 	} else {
 		stale = staleScopeEntries(root, stagingDir, profile, scope, names, m.archiveWorldScope(rec, stagingDir)...)
+		if profile.ID == game.Bedrock && rec.ConsistencyMode == "online" {
+			// Captured levels replace individually; worlds/ itself
+			// is never stale, even if the snapshot captured none.
+			stale = slices.DeleteFunc(stale, func(name string) bool { return name == "worlds" })
+		}
 		result.RemovedEntries = len(stale)
 	}
 	for _, name := range names {
@@ -1188,9 +1193,6 @@ func expandCapturedBedrockLevels(stagingDir string, names []string) ([]string, e
 			return nil, err
 		}
 		for _, child := range children {
-			if IsRestoreWorkspace(child.Name()) {
-				continue
-			}
 			out = append(out, filepath.Join("worlds", child.Name()))
 		}
 	}

@@ -102,3 +102,34 @@ func TestBedrockOnlineRestoreKeepsInactiveWorlds(t *testing.T) {
 		}
 	}
 }
+
+func TestBedrockOnlineRestoreReservedLevelName(t *testing.T) {
+	m, target, root := scopeFixture(t, game.Bedrock, map[string]string{
+		"server.properties":                      "level-name=.bonghos-restore-test\n",
+		"worlds/.bonghos-restore-test/level.dat": "live",
+		"worlds/Other/level.dat":                 "other",
+	})
+	snapshot := t.TempDir()
+	snapFile := filepath.Join(snapshot, "worlds", ".bonghos-restore-test", "level.dat")
+	if err := os.MkdirAll(filepath.Dir(snapFile), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(snapFile, []byte("snap"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	m.BedrockSnapshot = snapshot
+	rec, err := m.Create(target, TypeWorld, "online", "manual", 0, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.BedrockSnapshot = ""
+	if _, err := m.RestoreMode(t.Context(), rec, target, ScopeWorld, ModeReplacement); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "worlds/.bonghos-restore-test/level.dat")); string(data) != "snap" {
+		t.Errorf("reserved-name level = %q", data)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "worlds/Other/level.dat")); string(data) != "other" {
+		t.Errorf("other level = %q", data)
+	}
+}

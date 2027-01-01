@@ -23,7 +23,7 @@ func TestCopyInactiveBedrockWorlds(t *testing.T) {
 		}
 	}
 	dest := t.TempDir()
-	if err := CopyInactiveBedrockWorlds(dir, dest, "Active"); err != nil {
+	if err := CopyInactiveBedrockWorlds(t.Context(), dir, dest, "Active", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "worlds/Active/level.dat")); !os.IsNotExist(err) {

@@ -286,17 +286,11 @@ type extraction struct {
 
 // validatedArchiveMode caps an archived mode so extraction never
 // widens it and never grants group/other write or special bits from
-// an archive. A zero mode means the format recorded none (for
-// example a Windows-created ZIP) and gets the usual default.
+// an archive. An explicit 0000 stays 0000; formats that record no
+// mode (ZIP without Unix attributes) synthesize a default before
+// this point.
 func validatedArchiveMode(mode os.FileMode, dir bool) os.FileMode {
-	perm := mode.Perm()
-	if perm == 0 {
-		if dir {
-			return 0o755
-		}
-		return 0o644
-	}
-	return perm & 0o755
+	return mode.Perm() & 0o755
 }
 
 func applyArchiveMode(path string, mode os.FileMode) error {
@@ -325,6 +319,13 @@ func (x *extraction) applyDirModes() error {
 	// block access to its children.
 	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
 	for _, dir := range dirs {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			continue // a symlink at this path must not redirect the chmod
+		}
 		if err := applyArchiveMode(dir, x.dirModes[dir]); err != nil {
 			return err
 		}
@@ -417,6 +418,20 @@ func StageIntoEmpty(ctx context.Context, src, dest string, limits Limits, progre
 		return err
 	}
 	return x.applyDirModes()
+}
+
+// RemoveTree removes a tree that may contain restrictive directory
+// modes (a restored 0555 directory): owner write is restored on
+// directories first, without following symlinks, so rollback and
+// staging cleanup cannot strand contents they own.
+func RemoveTree(path string) error {
+	_ = filepath.WalkDir(path, func(p string, entry os.DirEntry, err error) error {
+		if err == nil && entry.IsDir() && runtime.GOOS != "windows" {
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
 }
 
 func (x *extraction) entry(name string) (string, error) {

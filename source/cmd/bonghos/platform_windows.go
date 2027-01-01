@@ -441,8 +441,8 @@ func localControls(a *app.App) (func(), error) {
 func platformRecoveryHooks() recoveryHooks {
 	return recoveryHooks{
 		stopPanel: func(home string) error {
-			if _, err := control(home, "list", nil); err != nil {
-				return nil // no panel answering
+			if _, err := control(home, "list", nil); err != nil && panelExited(home) {
+				return nil // no panel answering or holding the lease
 			}
 			if _, err := control(home, "stop-web-for-update", nil); err != nil {
 				// An older candidate may not know the action; the
@@ -453,7 +453,7 @@ func platformRecoveryHooks() recoveryHooks {
 				}
 			}
 			for i := 0; i < 300; i++ {
-				if _, err := control(home, "list", nil); err != nil {
+				if _, err := control(home, "list", nil); err != nil && panelExited(home) {
 					return nil
 				}
 				time.Sleep(100 * time.Millisecond)
