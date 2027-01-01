@@ -19,7 +19,8 @@ func TestBackupAndRestoreLimits(t *testing.T) {
 	create := func(lim files.Limits) (string, error) {
 		name := filepath.Join(t.TempDir(), "backup.tar.zst")
 		var manifest []files.ArchiveEntry
-		_, _, err := writeTarZst(t.Context(), name, root, []string{"a", "b"}, 0, &manifest, nil, "", "", lim)
+		var secret bool
+		_, _, err := writeTarZst(t.Context(), name, root, []string{"a", "b"}, 0, &manifest, &secret, nil, "", "", lim)
 		return name, err
 	}
 	name, err := create(files.Limits{MaxBytes: 8, MaxFiles: 2})

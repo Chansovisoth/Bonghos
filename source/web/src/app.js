@@ -8920,7 +8920,7 @@ function backupTypeLabel(type) {
 function backupActions(backup, server) {
   const backupPath = `/servers/${server.id}/backups/${encodeURIComponent(backup.backup_id)}`;
   const actions = [];
-  if (can("server.files.manage") && (!backup.secret_bearing || S.me?.role === "owner")) {
+  if (can("server.files.manage") && (!backup.secret_bearing || backup.secret_bearing_unknown || S.me?.role === "owner")) {
     const sample = DEMO_MODE && backup.backup_type === "world_and_player_data";
     const label = `Download ${backupTypeLabel(backup.backup_type).toLowerCase()}`;
     actions.push({

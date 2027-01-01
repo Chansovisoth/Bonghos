@@ -18,6 +18,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -58,12 +59,19 @@ type Record struct {
 	Checksum           string `json:"checksum"`
 	VerificationStatus string `json:"verification_status"`
 	Protected          bool   `json:"protected"`
-	// SecretBearing flags archives whose scope may contain credentials
-	// (server.properties, Bedrock keys/config, ...). Downloading one is
-	// owner-only; the flag is derived from the recorded included paths.
-	SecretBearing bool   `json:"secret_bearing"`
-	CreatedAt     string `json:"created_at"`
-	CompletedAt   string `json:"completed_at,omitempty"`
+	// SecretBearing flags archives containing credentials
+	// (server.properties, Bedrock keys/config, a nested .env, ...).
+	// Downloading one is owner-only. The flag is computed from every
+	// archived entry at creation and persisted; legacy archives with
+	// no stored verdict are scanned once on read.
+	SecretBearing bool `json:"secret_bearing"`
+	// SecretBearingUnknown marks a legacy archive whose flag has not
+	// been classified yet: listings fail closed (SecretBearing true)
+	// but the download endpoint classifies on demand, so the UI may
+	// still offer the action to non-owners.
+	SecretBearingUnknown bool   `json:"secret_bearing_unknown,omitempty"`
+	CreatedAt            string `json:"created_at"`
+	CompletedAt          string `json:"completed_at,omitempty"`
 }
 
 // Manager coordinates backup operations for a Bonghos home.
@@ -79,6 +87,11 @@ type Manager struct {
 	// worlds/ tree for one online Bedrock world/full backup.
 	BedrockSnapshot string
 }
+
+// legacyScanMu serializes one-time legacy archive classification so
+// concurrent readers do not decompress the same archive twice. It is
+// package-level because Manager values are copied by callers.
+var legacyScanMu sync.Mutex
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
@@ -368,7 +381,8 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 			return nil, err
 		}
 	}
-	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, &entries, progress, world, snapshot, m.archiveLimits())
+	var walkedSecrets bool
+	uncompressed, count, err := writeTarZst(ctx, stagingArchive, serverDir, paths, total, &entries, &walkedSecrets, progress, world, snapshot, m.archiveLimits())
 	if err != nil {
 		m.DB.Exec(`UPDATE backups SET verification_status='failed' WHERE backup_id=?`, backupID)
 		return nil, err
@@ -381,7 +395,7 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 	if err != nil {
 		return nil, err
 	}
-	vCount, vBytes, err := verifyArchive(stagingArchive)
+	vCount, vBytes, archiveSecrets, err := verifyArchive(stagingArchive)
 	if err != nil || vCount != count || vBytes != uncompressed {
 		m.DB.Exec(`UPDATE backups SET verification_status='failed' WHERE backup_id=?`, backupID)
 		if err == nil {
@@ -420,6 +434,7 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 		}
 		_ = os.Remove(stagingArchive)
 	}
+	rec.SecretBearing = rec.SecretBearing || archiveSecrets || walkedSecrets
 	rec.CompressedSize = csize
 	rec.UncompressedSize = uncompressed
 	rec.FileCount = count
@@ -428,8 +443,8 @@ func (m *Manager) CreateChecked(ctx context.Context, inst *instance.Instance, t 
 	rec.CompletedAt = now()
 	manifest, _ := json.Marshal(entries)
 	if _, err := m.DB.Exec(`UPDATE backups SET compressed_size=?, uncompressed_size=?, file_count=?,
-		checksum=?, verification_status='verified', completed_at=?, included_paths=? WHERE backup_id=?`,
-		csize, uncompressed, count, sum, rec.CompletedAt, string(manifest), backupID); err != nil {
+		checksum=?, verification_status='verified', completed_at=?, included_paths=?, secret_bearing=? WHERE backup_id=?`,
+		csize, uncompressed, count, sum, rec.CompletedAt, string(manifest), b2i(rec.SecretBearing), backupID); err != nil {
 		_ = os.Remove(finalPath)
 		return nil, err
 	}
@@ -461,7 +476,7 @@ func (r cancelReader) Read(b []byte) (int, error) {
 }
 
 func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, total int64, included *[]files.ArchiveEntry,
-	progress func(string, int64, int64), world, snapshot string, limits files.Limits) (uncompressed int64, count int64, err error) {
+	secretBearing *bool, progress func(string, int64, int64), world, snapshot string, limits files.Limits) (uncompressed int64, count int64, err error) {
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, 0, err
@@ -559,12 +574,32 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, tota
 					isDir := info.IsDir()
 					*included = append(*included, files.ArchiveEntry{Path: filepath.ToSlash(rel), IsDir: &isDir})
 				}
+				if secretBearing != nil && archiveEntrySecret(filepath.ToSlash(rel), link) {
+					*secretBearing = true
+				}
 				if info.Mode().IsRegular() {
 					source, name := baseDir, rel
 					if snapshot != "" && root == snapshot {
 						source, name = snapshot, suffix
 					}
-					in, err := security.OpenRegular(source, name)
+					// Classify the resolved target actually opened,
+					// not only the walked name: an entry swapped
+					// for a symlink to a secret file must flag the
+					// archive even under an innocuous header.
+					in, err := security.OpenRegularChecked(source, name, func(resolved string) bool {
+						if secretBearing != nil {
+							if relToBase, err := filepath.Rel(baseDir, resolved); err == nil &&
+								security.IsSecretPath(filepath.ToSlash(relToBase)) {
+								*secretBearing = true
+							} else if snapshot != "" && root == snapshot {
+								if relToSnap, err := filepath.Rel(snapshot, resolved); err == nil &&
+									security.IsSecretPath(filepath.ToSlash(filepath.Join(world, relToSnap))) {
+									*secretBearing = true
+								}
+							}
+						}
+						return true
+					})
 					if err != nil {
 						return err
 					}
@@ -604,31 +639,62 @@ func writeTarZst(ctx context.Context, dest, baseDir string, paths []string, tota
 	return uncompressed, count, f.Sync()
 }
 
-// verifyArchive opens the archive and validates the complete file listing.
-func verifyArchive(path string) (count int64, bytes int64, err error) {
+// archiveEntrySecret classifies one archived entry by its archive
+// path, and a symlink entry by its target resolved against the
+// entry's directory.
+func archiveEntrySecret(name, linkname string) bool {
+	if security.IsSecretPath(name) {
+		return true
+	}
+	if linkname != "" {
+		target := linkname
+		if !strings.HasPrefix(target, "/") {
+			dir := name
+			if i := strings.LastIndex(dir, "/"); i >= 0 {
+				dir = dir[:i]
+			} else {
+				dir = ""
+			}
+			if dir != "" {
+				target = dir + "/" + target
+			}
+		}
+		return security.IsSecretPath(target)
+	}
+	return false
+}
+
+// verifyArchive opens the archive and validates the complete file
+// listing, classifying every entry for secrets along the way: a
+// nested world/data/.env flags the archive even when its top-level
+// included roots are clean.
+func verifyArchive(path string) (count int64, bytes int64, secretBearing bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	defer f.Close()
 	zr, err := zstd.NewReader(f)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	defer zr.Close()
 	tr := tar.NewReader(zr)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return count, bytes, nil
+			return count, bytes, secretBearing, nil
 		}
 		if err != nil {
-			return count, bytes, err
+			return count, bytes, secretBearing, err
+		}
+		if archiveEntrySecret(hdr.Name, hdr.Linkname) {
+			secretBearing = true
 		}
 		if hdr.Typeflag == tar.TypeReg {
 			n, err := io.Copy(io.Discard, tr)
 			if err != nil {
-				return count, bytes, err
+				return count, bytes, secretBearing, err
 			}
 			bytes += n
 			count++
@@ -669,7 +735,7 @@ func (m *Manager) Verify(backupID string) error {
 	}
 	if err == nil {
 		var count int64
-		count, _, err = verifyArchive(full)
+		count, _, _, err = verifyArchive(full)
 		if err == nil && count != rec.FileCount {
 			err = fmt.Errorf("file count mismatch: stored %d, found %d", rec.FileCount, count)
 		}
@@ -1372,7 +1438,7 @@ func (m *Manager) Prune(instanceID int64, p RetentionPolicy) ([]string, error) {
 
 // Delete removes an archive (path-validated) and its metadata.
 func (m *Manager) Delete(backupID string) error {
-	rec, err := m.Get(backupID)
+	rec, err := m.GetMetadata(backupID)
 	if err != nil {
 		return err
 	}
@@ -1405,35 +1471,125 @@ func (m *Manager) Get(backupID string) (*Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	m.fillSecretBearing([]*Record{rec})
+	m.fillSecretBearing([]*Record{rec}, true)
 	return rec, nil
 }
 
-// fillSecretBearing derives the secret-bearing flag from each backup's
-// recorded included paths, so archives created before the flag existed
-// are classified too. An unreadable manifest fails closed (flagged).
-func (m *Manager) fillSecretBearing(recs []*Record) {
+// GetMetadata is Get without legacy archive classification: the flag
+// fails closed for unclassified archives. Use it where the flag is
+// not the decision (ownership checks, deletion) so those paths never
+// decompress an archive.
+func (m *Manager) GetMetadata(backupID string) (*Record, error) {
+	rec, err := scanRec(m.DB.QueryRow(`SELECT `+recCols+` FROM backups WHERE backup_id=?`, backupID))
+	if err != nil {
+		return nil, err
+	}
+	m.fillSecretBearing([]*Record{rec}, false)
+	return rec, nil
+}
+
+// fillSecretBearing resolves each backup's secret-bearing flag. The
+// stored per-entry verdict (migration 0045) is authoritative, with the
+// recorded top-level included paths as a floor. A legacy archive with
+// no stored verdict and a clean top-level manifest fails closed in
+// listings (scan=false: listing must not decompress archives) and is
+// scanned entry by entry once on single-record read (scan=true), the
+// verdict persisted; an unreadable manifest or archive fails closed
+// (flagged, verdict not persisted).
+func (m *Manager) fillSecretBearing(recs []*Record, scan bool) {
 	for _, rec := range recs {
 		var manifest string
-		if err := m.DB.QueryRow("SELECT included_paths FROM backups WHERE backup_id=?", rec.BackupID).Scan(&manifest); err != nil {
+		var stored *int64
+		if err := m.DB.QueryRow("SELECT included_paths, secret_bearing FROM backups WHERE backup_id=?",
+			rec.BackupID).Scan(&manifest, &stored); err != nil {
 			rec.SecretBearing = true
 			continue
 		}
-		var entries []files.ArchiveEntry
-		if err := json.Unmarshal([]byte(manifest), &entries); err == nil {
-			paths := make([]string, 0, len(entries))
-			for _, entry := range entries {
-				paths = append(paths, entry.Path)
+		manifestSecret, manifestOK := manifestSecretBearing(manifest)
+		if stored != nil {
+			rec.SecretBearing = *stored != 0 || manifestSecret
+			continue
+		}
+		if !manifestOK || manifestSecret {
+			rec.SecretBearing = true
+			if manifestOK {
+				m.persistSecretBearing(rec.BackupID, true)
 			}
-			rec.SecretBearing = security.SecretBearingPaths(paths)
 			continue
 		}
-		var paths []string
-		if err := json.Unmarshal([]byte(manifest), &paths); err != nil {
+		if !scan {
+			rec.SecretBearing = true
+			rec.SecretBearingUnknown = true
+			continue
+		}
+		legacyScanMu.Lock()
+		// Another reader may have classified it while we waited.
+		var again *int64
+		if err := m.DB.QueryRow("SELECT secret_bearing FROM backups WHERE backup_id=?",
+			rec.BackupID).Scan(&again); err == nil && again != nil {
+			legacyScanMu.Unlock()
+			rec.SecretBearing = *again != 0
+			continue
+		}
+		secret, err := m.scanArchiveSecrets(rec)
+		if err == nil {
+			m.persistSecretBearing(rec.BackupID, secret)
+		}
+		legacyScanMu.Unlock()
+		if err != nil {
 			rec.SecretBearing = true
 			continue
 		}
-		rec.SecretBearing = security.SecretBearingPaths(paths)
+		rec.SecretBearing = secret
+	}
+}
+
+func manifestSecretBearing(manifest string) (secret, ok bool) {
+	var entries []files.ArchiveEntry
+	if err := json.Unmarshal([]byte(manifest), &entries); err == nil {
+		paths := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			paths = append(paths, entry.Path)
+		}
+		return security.SecretBearingPaths(paths), true
+	}
+	var paths []string
+	if err := json.Unmarshal([]byte(manifest), &paths); err != nil {
+		return true, false
+	}
+	return security.SecretBearingPaths(paths), true
+}
+
+func (m *Manager) persistSecretBearing(backupID string, secret bool) {
+	_, _ = m.DB.Exec(`UPDATE backups SET secret_bearing=? WHERE backup_id=? AND secret_bearing IS NULL`,
+		b2i(secret), backupID)
+}
+
+// scanArchiveSecrets classifies every entry header of a stored
+// archive, stopping at the first secret-bearing entry.
+func (m *Manager) scanArchiveSecrets(rec *Record) (bool, error) {
+	file, err := m.OpenArchive(rec)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	zr, err := zstd.NewReader(file)
+	if err != nil {
+		return false, err
+	}
+	defer zr.Close()
+	tr := tar.NewReader(zr)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if archiveEntrySecret(hdr.Name, hdr.Linkname) {
+			return true, nil
+		}
 	}
 }
 
@@ -1495,7 +1651,7 @@ func (m *Manager) List(instanceID int64) ([]*Record, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	m.fillSecretBearing(out)
+	m.fillSecretBearing(out, false)
 	return out, nil
 }
 
