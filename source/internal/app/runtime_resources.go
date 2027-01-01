@@ -150,16 +150,54 @@ func canonicalPathAllowMissing(path string) (string, error) {
 }
 
 // lockOffline excludes a supervisor startup or an automatic game restart.
+// It also registers the caller as an active offline workflow, so
+// panel lifecycle admission (restart/shutdown) can see backup,
+// restore, reset and every other offline holder instead of exiting
+// mid-work, and new offline work is refused once a transition is
+// pending.
 func (a *App) lockOffline(id int64) (func(), error) {
+	workflow, err := a.registerWorkflow()
+	if err != nil {
+		return nil, err
+	}
 	release, err := operations.RuntimeLock(a.Home, id, ".supervisor.lock")
 	if err != nil {
+		workflow()
 		return nil, fmt.Errorf("server must be stopped for this operation: %w", err)
 	}
 	if a.RunnerFor(id).Online() {
 		release()
+		workflow()
 		return nil, errors.New("server must be stopped for this operation")
 	}
-	return release, nil
+	return func() {
+		release()
+		workflow()
+	}, nil
+}
+
+// lockOfflineRecovery is lockOffline for startup journal recovery:
+// see registerWorkflowRecovery for why a busy lifecycle lease (the
+// Windows updater health-checking this candidate) must not block it.
+func (a *App) lockOfflineRecovery(id int64) (func(), error) {
+	workflow, err := a.registerWorkflowRecovery()
+	if err != nil {
+		return nil, err
+	}
+	release, err := operations.RuntimeLock(a.Home, id, ".supervisor.lock")
+	if err != nil {
+		workflow()
+		return nil, fmt.Errorf("server must be stopped for this operation: %w", err)
+	}
+	if a.RunnerFor(id).Online() {
+		release()
+		workflow()
+		return nil, errors.New("server must be stopped for this operation")
+	}
+	return func() {
+		release()
+		workflow()
+	}, nil
 }
 
 func (a *App) lockImportSource(dir, mode string) (func(), error) {

@@ -12,6 +12,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
 	"github.com/Chansovisoth/Bonghos/internal/monitoring"
+	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
 // Admission (roadmap Phase 1) is game-independent: the summed estimate
@@ -157,13 +158,20 @@ func (a *App) reserveAdmission(inst *instance.Instance, confirmed bool, hostByte
 		if other.ID == inst.ID {
 			continue
 		}
+		peer := int64(0)
 		if res, ok := a.admissions[other.ID]; ok {
-			used = saturateAdd(used, res.bytes)
-			continue
+			peer = res.bytes
 		}
-		if state, _ := a.RunnerFor(other.ID).State(); runtimeOnline(state) {
-			used = saturateAdd(used, a.admissionEstimate(other).Bytes)
+		if state, ps := a.RunnerFor(other.ID).State(); runtimeOnline(state) {
+			// A restarting peer still holds its old heap while
+			// draining: count the larger of the reservation and
+			// the launch estimate, never just the new smaller
+			// reservation.
+			if launch := a.launchEstimate(other, ps); launch > peer {
+				peer = launch
+			}
 		}
+		used = saturateAdd(used, peer)
 	}
 	// Saturate instead of wrapping: absurd Xmx estimates must read
 	// as over-confirm, never wrap to a small total.
@@ -257,20 +265,45 @@ func saturateAdd(a, b int64) int64 {
 }
 
 // admissionBaseline is the estimate and host size recorded when a
-// server last successfully started or restarted.
+// server last successfully started or restarted, tied to that run's
+// StartedAt so a later run never inherits it.
 type admissionBaseline struct {
 	estimateBytes int64
 	hostBytes     int64
+	startedAt     string
 }
 
 func (a *App) recordAdmissionBaseline(inst *instance.Instance, decision admissionDecision) {
+	// Capture the run identity now: callers record only after the
+	// start/restart actually came up, so the persisted state is the
+	// run this estimate launched.
+	startedAt := ""
+	if _, ps := a.RunnerFor(inst.ID).State(); ps != nil {
+		startedAt = ps.StartedAt
+	}
 	a.admissionMu.Lock()
 	defer a.admissionMu.Unlock()
 	if a.admissionStarts == nil {
 		a.admissionStarts = map[int64]admissionBaseline{}
 	}
 	a.admissionStarts[inst.ID] = admissionBaseline{
-		estimateBytes: decision.EstimateBytes, hostBytes: decision.HostBytes}
+		estimateBytes: decision.EstimateBytes, hostBytes: decision.HostBytes,
+		startedAt: startedAt}
+}
+
+// launchEstimate is what a running peer actually holds: the estimate
+// recorded for this exact run, not the saved configuration. Lowering
+// -Xmx without a restart must not free accounted RAM while the JVM
+// keeps its old heap. A run with no matching baseline (panel
+// restarted, started outside admission) falls back to the saved
+// estimate, the best available figure.
+// Caller holds admissionMu.
+func (a *App) launchEstimate(inst *instance.Instance, ps *supervisor.PersistedState) int64 {
+	if baseline, ok := a.admissionStarts[inst.ID]; ok && ps != nil &&
+		baseline.startedAt != "" && baseline.startedAt == ps.StartedAt {
+		return baseline.estimateBytes
+	}
+	return a.admissionEstimate(inst).Bytes
 }
 
 // checkRestartAdmission runs before a running server is stopped. A
@@ -294,8 +327,18 @@ func (a *App) checkRestartAdmission(inst *instance.Instance, confirmed bool, hos
 	a.admissionMu.Lock()
 	baseline, known := a.admissionStarts[inst.ID]
 	a.admissionMu.Unlock()
-	if known && baseline.estimateBytes == estimate.Bytes && baseline.hostBytes == hostBytes {
-		return func() {}, func() {}, nil
+	// The baseline must belong to the current run: after an
+	// automatic restart reloads a smaller heap, restoring the
+	// original larger heap must not match the old baseline and
+	// skip confirmation.
+	_, ps := a.RunnerFor(inst.ID).State()
+	sameRun := ps != nil && baseline.startedAt != "" && baseline.startedAt == ps.StartedAt
+	if known && sameRun && baseline.estimateBytes == estimate.Bytes && baseline.hostBytes == hostBytes {
+		// Commit still records: the restart changes StartedAt, and
+		// without a fresh baseline the next heap edit would be
+		// counted against this run as if already launched.
+		decision := admissionDecision{EstimateBytes: estimate.Bytes, HostBytes: hostBytes}
+		return func() {}, func() { a.recordAdmissionBaseline(inst, decision) }, nil
 	}
 	release, decision, err := a.reserveAdmission(inst, confirmed, hostBytes)
 	if err != nil {

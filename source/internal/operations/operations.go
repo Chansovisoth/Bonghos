@@ -531,6 +531,15 @@ func RuntimeLock(home string, id int64, suffix string) (func(), error) {
 func StartLease(home string) (func(), error) {
 	return runtimeLock(home, 0, ".lifecycle.lock", host.TryShared)
 }
+
+// WorkflowLease is the shared lifecycle lease for offline workflows
+// (backup, restore, reset): they may overlap each other, but a
+// lifecycle transition holding the exclusive lock refuses them, and
+// their shared lease refuses a lifecycle transition in any process
+// (panel or CLI) until the workflow finishes.
+func WorkflowLease(home string) (func(), error) {
+	return runtimeLock(home, 0, ".lifecycle.lock", host.TryShared)
+}
 func runtimeLock(home string, id int64, suffix string, lock func(*os.File) error) (func(), error) {
 	f, err := os.OpenFile(config.ServerRuntimePath(home, id, suffix), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

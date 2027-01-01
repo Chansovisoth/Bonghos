@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -277,7 +278,7 @@ func (a *App) routes() http.Handler {
 	// --- frontend -----------------------------------------------------------
 	mux.Handle("/", a.spaHandler())
 
-	return a.secureHeaders(a.restrictTrustedLAN(a.proxyIdentity(a.csrfProtect(headAsRead(mux)))))
+	return a.secureHeaders(a.restrictTrustedLAN(a.proxyIdentity(apiMethodGuard(mux, a.csrfProtect(bodyProgressDeadline(bodyStallTimeout, headAsRead(mux)))))))
 }
 
 // ---------------------------------------------------------------------------
@@ -372,7 +373,10 @@ func (a *App) handleInvitationTOTP(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 	}
-	_ = readJSON(r, &req, 1<<14)
+	if err := readJSON(r, &req, 1<<14); err != nil {
+		writeErr(w, 400, errors.New("invalid request"))
+		return
+	}
 	secret, err := a.Auth.BeginEnrollment(r.PathValue("token"), req.Username)
 	if err != nil {
 		writeErr(w, 400, errors.New("check your username and invitation"))
@@ -442,8 +446,12 @@ func (a *App) handleUserInvite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, errors.New("only an Owner can invite an Admin"))
 		return
 	}
-	inv, err := a.Auth.CreateInvitation(u.ID, role, 72*time.Hour)
+	inv, err := a.Auth.CreateInvitationBySession(u.ID, a.actorSession(r), role, 72*time.Hour)
 	if err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			writeErr(w, 401, err)
+			return
+		}
 		if errors.Is(err, auth.ErrGrantDenied) {
 			writeErr(w, 403, err)
 			return
@@ -487,7 +495,11 @@ func (a *App) handleUserRole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, errors.New("permission denied"))
 		return
 	}
-	if err := a.Auth.SetRoleBy(actor.ID, target.ID, newRole); err != nil {
+	if err := a.Auth.SetRoleBySession(actor.ID, a.actorSession(r), target.ID, newRole); err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			writeErr(w, 401, err)
+			return
+		}
 		if errors.Is(err, auth.ErrGrantDenied) {
 			writeErr(w, 403, err)
 			return
@@ -518,7 +530,11 @@ func (a *App) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, errors.New("permission denied"))
 		return
 	}
-	if err := a.Auth.SetDisabledBy(actor.ID, target.ID, req.Disabled); err != nil {
+	if err := a.Auth.SetDisabledBySession(actor.ID, a.actorSession(r), target.ID, req.Disabled); err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			writeErr(w, 401, err)
+			return
+		}
 		if errors.Is(err, auth.ErrGrantDenied) {
 			writeErr(w, 403, err)
 			return
@@ -542,7 +558,15 @@ func (a *App) handleUserRevoke(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, errors.New("permission denied"))
 		return
 	}
-	if err := a.Auth.RevokeAllSessions(target.ID); err != nil {
+	if err := a.Auth.RevokeAllSessionsBySession(actor.ID, a.actorSession(r), target.ID); err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			writeErr(w, 401, err)
+			return
+		}
+		if errors.Is(err, auth.ErrGrantDenied) {
+			writeErr(w, 403, err)
+			return
+		}
 		writeErr(w, 500, err)
 		return
 	}
@@ -562,7 +586,15 @@ func (a *App) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, errors.New("permission denied"))
 		return
 	}
-	if err := a.Auth.DeleteUser(target.ID); err != nil {
+	if err := a.Auth.DeleteUserBySession(actor.ID, a.actorSession(r), target.ID); err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			writeErr(w, 401, err)
+			return
+		}
+		if errors.Is(err, auth.ErrGrantDenied) {
+			writeErr(w, 403, err)
+			return
+		}
 		writeErr(w, 400, err)
 		return
 	}
@@ -1019,8 +1051,13 @@ func admissionRequestContext(w http.ResponseWriter, r *http.Request) (context.Co
 	var req struct {
 		ConfirmAdmission bool `json:"confirm_admission"`
 	}
-	// An empty body is a plain start; only a malformed one is refused.
-	_ = readJSON(r, &req, 1<<14)
+	// An empty body is a plain start. Any other decode failure is
+	// refused: a confirmation flag populated before an unknown-field
+	// or trailing-value error must never confirm admission.
+	if err := readJSON(r, &req, 1<<14); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, 400, errors.New("invalid request"))
+		return r.Context(), false
+	}
 	if req.ConfirmAdmission {
 		return WithAdmissionConfirmed(r.Context()), true
 	}
@@ -1047,7 +1084,10 @@ func (a *App) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
-	base, _ := admissionRequestContext(w, r)
+	base, ok := admissionRequestContext(w, r)
+	if !ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(base, 60*time.Second)
 	defer cancel()
 	if err := runner.Start(ctx); err != nil {
@@ -1087,7 +1127,10 @@ func (a *App) handleRestart(w http.ResponseWriter, r *http.Request) {
 	}
 	runner := a.RunnerFor(inst.ID)
 	u := currentUser(r)
-	base, _ := admissionRequestContext(w, r)
+	base, ok := admissionRequestContext(w, r)
+	if !ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(base, time.Duration(a.Cfg.GracefulStopSeconds+120)*time.Second)
 	defer cancel()
 	if err := runner.Restart(ctx); err != nil {

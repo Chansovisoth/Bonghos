@@ -281,8 +281,12 @@ func (a *App) handleRolePermissionsUpdate(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusConflict, errors.New("role permissions changed elsewhere; reload and try again"))
 		return
 	}
-	var live authorization.Role
-	if err := tx.QueryRow("SELECT role FROM users WHERE id=? AND disabled=0", actor.ID).Scan(&live); err != nil || live != actor.Role {
+	live, _, err := a.currentAccountRole(tx, r)
+	if err != nil {
+		accountManagementError(w, err)
+		return
+	}
+	if live != actor.Role {
 		writeErr(w, 403, errors.New("permission denied"))
 		return
 	}
@@ -412,6 +416,10 @@ func (a *App) handleRolePermissionsUpdate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+func (a *App) canManageUsers(tx *sql.Tx, actor authorization.Role) bool {
+	return a.requireUserManager(tx, actor) == nil
 }
 
 func (a *App) canDelegate(tx *sql.Tx, actor, target authorization.Role) bool {

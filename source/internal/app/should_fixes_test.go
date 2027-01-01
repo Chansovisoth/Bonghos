@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,11 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Chansovisoth/Bonghos/internal/config"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/limits"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
+	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
 func TestAdmissionNilConfigAndExactThreshold(t *testing.T) {
@@ -271,6 +274,21 @@ func TestRestartAdmissionOnlyOnChangedEstimateOrHost(t *testing.T) {
 	if _, _, err := e.app.checkRestartAdmission(inst, false, host); err == nil {
 		t.Fatal("retry after failed restart skipped admission")
 	}
+	// Persist the running state the successful restart produces, so
+	// the baseline commit ties to this run's StartedAt.
+	state := supervisor.PersistedState{
+		InstanceID: inst.ID, State: supervisor.StateRunning,
+		ScriptPID: os.Getpid(), ScriptIdentity: supervisor.ProcessIdentity(os.Getpid()),
+		StartedAt: "2027-01-01T00:00:00Z",
+	}
+	data, _ := json.Marshal(state)
+	statePath := config.SupervisorState(e.home, inst.ID)
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, data, 0o640); err != nil {
+		t.Fatal(err)
+	}
 	// Confirmed check plus successful restart (commit) records it.
 	release, commit, err := e.app.checkRestartAdmission(inst, true, host)
 	if err != nil {
@@ -285,6 +303,22 @@ func TestRestartAdmissionOnlyOnChangedEstimateOrHost(t *testing.T) {
 	}
 	commit()
 	release()
+	// A baseline from a previous run must not skip the gate: an
+	// automatic restart into a smaller heap, then restoring the
+	// larger heap, faces admission again.
+	state.StartedAt = "2027-01-02T00:00:00Z"
+	data, _ = json.Marshal(state)
+	if err := os.WriteFile(statePath, data, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.app.checkRestartAdmission(inst, false, host); err == nil {
+		t.Fatal("previous-run baseline skipped admission")
+	}
+	state.StartedAt = "2027-01-01T00:00:00Z"
+	data, _ = json.Marshal(state)
+	if err := os.WriteFile(statePath, data, 0o640); err != nil {
+		t.Fatal(err)
+	}
 	// Changed host size re-runs the gate.
 	if _, _, err := e.app.checkRestartAdmission(inst, false, host/2); err == nil {
 		t.Fatal("changed host restart passed without confirmation")

@@ -182,6 +182,14 @@ func (r *Runner) startAtBoot(ctx context.Context, queued *instance.Instance, pre
 }
 
 func (r *Runner) validateStartable(ctx context.Context, inst *instance.Instance, current *supervisor.PersistedState) error {
+	// A pending move/update journal must recover before the game
+	// starts on a possibly half-swapped tree; this also stops the
+	// Windows updater restarting games ahead of deferred recovery.
+	for _, suffix := range []string{serverMoveSuffix, config.ServerUpdateJournal} {
+		if _, err := os.Lstat(config.ServerRuntimePath(r.app.Home, inst.ID, suffix)); err == nil {
+			return errors.New("server files are being recovered after an interrupted move or update; wait for recovery to finish, then start again")
+		}
+	}
 	if err := r.app.checkStorage(inst); err != nil {
 		return err
 	}
@@ -795,6 +803,29 @@ func (r *Runner) handleConsoleLine(line string, live bool) {
 			}
 			if p.Ready(line) {
 				a.reconcileOnline(r.id, nil)
+			}
+		}
+		if p.ID == game.Bedrock && live {
+			if name, joined, ok := minecraft.BedrockPlayerEvent(line); ok {
+				var online bool
+				err := a.DB.QueryRow("SELECT is_online FROM players WHERE instance_id=? AND username=?", r.id, name).Scan(&online)
+				known := err == nil || errors.Is(err, sql.ErrNoRows)
+				if joined {
+					// Always record: recordPlayerJoin bumps the
+					// roster sequence and invalidates any claimed
+					// idle stop queued for the server lock.
+					a.recordPlayerJoin(r.id, name)
+					if known && !online {
+						a.notifyBotEvent(bot.EventPlayerJoined, r.id, name)
+						a.broadcastServer(r.id, "players", "joined", map[string]any{"username": name})
+					}
+				} else {
+					a.recordPlayerLeave(r.id, name)
+					if known && online {
+						a.notifyBotEvent(bot.EventPlayerLeft, r.id, name)
+						a.broadcastServer(r.id, "players", "left", map[string]any{"username": name})
+					}
+				}
 			}
 		}
 		// A running supervisor may predate secret redaction.

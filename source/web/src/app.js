@@ -6084,7 +6084,12 @@ async function pageFiles(main, path = filePath, root = fileBrowseRoot) {
       const saved = result?.saved?.length || 0;
       if (saved !== files.length) throw new Error(`Uploaded ${saved} of ${countLabel}. Check the directory before retrying.`);
       toast(`Uploaded ${countLabel}`, "ok");
-    } catch (e) { toast(e.message, "err"); }
+    } catch (e) {
+      const savedNames = e.data?.saved || [];
+      if (savedNames.length) {
+        toast(`Saved ${savedNames.length} of ${countLabel} (${savedNames.join(", ")}). ${e.message}`, "err");
+      } else toast(e.message, "err");
+    }
     finally {
       uploading = false;
       uploadButton.disabled = false;
@@ -8105,12 +8110,55 @@ async function pageConfiguration(main) {
         pendingRestart.mark();
         savedSteps.push("game settings");
       }
-      if (next.xms !== baseline.xms || next.xmx !== baseline.xmx) {
+      // Heap and RAM cap cross-validate against each other's stored
+      // value, so order the writes so every intermediate pair is
+      // valid: raising the cap goes first (the new heap then fits),
+      // lowering it goes last (the lowered heap fits the new cap).
+      // Posting JVM first unconditionally made a valid combined
+      // raise fail and skip the cap.
+      const saveJvm = async () => {
+        if (next.xms === baseline.xms && next.xmx === baseline.xmx) return;
         await api(configPath("/jvm"), { method: "POST", json: { xms: next.xms, xmx: next.xmx } });
         baseline.xms = next.xms;
         baseline.xmx = next.xmx;
         savedSteps.push("Java memory");
         pendingRestart.mark();
+      };
+      const saveLimits = async () => {
+        if (JSON.stringify(next.limits) === JSON.stringify(baseline.limits)) return;
+        const postLimits = (extra) => api(configPath("/limits"), { method: "POST", json: { ...next.limits, ...extra } });
+        const applyLimitsResult = (result) => {
+          if (result?.note) toast(result.note, "ok");
+          if (result?.applied === "restart-required") pendingRestart.mark();
+        };
+        // Both confirmations can apply to one save (above the
+        // ceiling and below current usage): accumulate flags and
+        // retry until the server accepts or the user cancels.
+        const confirmFlags = {};
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            applyLimitsResult(await postLimits(confirmFlags));
+            break;
+          } catch (error) {
+            if (error.code !== "limits_ceiling_confirm_required" && error.code !== "limits_lowering_confirm_required") throw error;
+            const flag = error.code === "limits_ceiling_confirm_required" ? "confirm_above_ceiling" : "confirm_lowering";
+            if (confirmFlags[flag]) throw error;
+            const confirmed = await confirmPromise("Resource limits", error.message, "Apply anyway");
+            if (!confirmed) throw new Error("Resource limits not saved. Confirmation cancelled.");
+            confirmFlags[flag] = true;
+            if (attempt === 3) throw error;
+          }
+        }
+        baseline.limits = { ...next.limits };
+        savedSteps.push("resource limits");
+      };
+      const effectiveCapMB = (limits) => limits.ram_mode === "unrestricted" ? Infinity : Number(limits.ram_mb) || 4096;
+      if (effectiveCapMB(next.limits) > effectiveCapMB(baseline.limits)) {
+        await saveLimits();
+        await saveJvm();
+      } else {
+        await saveJvm();
+        await saveLimits();
       }
       if (next.startupScript !== baseline.startupScript) {
         await api(configPath("/startup-script"), { method: "POST", json: { script: next.startupScript } });
@@ -8138,26 +8186,6 @@ async function pageConfiguration(main) {
         baseline.bootDelaySeconds = next.bootDelaySeconds;
         baseline.restartPolicy = next.restartPolicy;
         savedSteps.push("server settings");
-      }
-
-      if (JSON.stringify(next.limits) !== JSON.stringify(baseline.limits)) {
-        const postLimits = (extra) => api(configPath("/limits"), { method: "POST", json: { ...next.limits, ...extra } });
-        const applyLimitsResult = (result) => {
-          if (result?.note) toast(result.note, "ok");
-          if (result?.applied === "restart-required") pendingRestart.mark();
-        };
-        try {
-          applyLimitsResult(await postLimits({}));
-        } catch (error) {
-          if (error.code === "limits_ceiling_confirm_required" || error.code === "limits_lowering_confirm_required") {
-            const flag = error.code === "limits_ceiling_confirm_required" ? "confirm_above_ceiling" : "confirm_lowering";
-            const confirmed = await confirmPromise("Resource limits", error.message, "Apply anyway");
-            if (!confirmed) throw new Error("Resource limits not saved. Confirmation cancelled.");
-            applyLimitsResult(await postLimits({ [flag]: true }));
-          } else throw error;
-        }
-        baseline.limits = { ...next.limits };
-        savedSteps.push("resource limits");
       }
 
       const changedProperties = Object.entries(next.properties).filter(([key, value]) => value !== baseline.properties[key]);

@@ -34,9 +34,12 @@ type Store struct {
 	Idle time.Duration
 	// CanDelegate checks customized permissions in the same transaction as the grant.
 	CanDelegate func(*sql.Tx, authorization.Role, authorization.Role) bool
-	DB          *sql.DB
-	SecretKey   []byte
-	Sessions    time.Duration
+	// CanManageUsers checks the actor role still holds users.manage
+	// (and web mode still allows it) in the mutation transaction.
+	CanManageUsers func(*sql.Tx, authorization.Role) bool
+	DB             *sql.DB
+	SecretKey      []byte
+	Sessions       time.Duration
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
@@ -199,10 +202,52 @@ func guardLastOwner(tx *sql.Tx, targetID int64) error {
 	return nil
 }
 
+// ActorSession identifies the acting session for in-transaction
+// revalidation. Key is the hashed session id. A zero value means
+// local maintenance with no session to recheck.
+type ActorSession struct {
+	Key string
+}
+
+// checkActorSession revalidates the acting session and users.manage
+// inside the mutation transaction: middleware snapshots go stale
+// while a request body is still arriving, so a revoked session or
+// a removed permission must stop the write.
+func (s *Store) checkActorSession(tx *sql.Tx, actorID int64, actor authorization.Role, session ActorSession) error {
+	if session.Key != "" {
+		// Idle cutoff computed here, inside the transaction, so a
+		// mutation that waited for the SQLite connection cannot
+		// cross the actor's idle expiry and still pass.
+		at := time.Now().UTC()
+		cutoff := ""
+		if s.Idle > 0 {
+			cutoff = at.Add(-s.Idle).Format(time.RFC3339)
+		}
+		var one int
+		err := tx.QueryRow(`SELECT 1 FROM sessions s JOIN users u ON s.user_id=u.id
+			WHERE s.id=? AND u.id=? AND u.disabled=0 AND s.revoked=0 AND s.expires_at>? AND s.last_seen_at>?`,
+			session.Key, actorID, at.Format(time.RFC3339), cutoff).Scan(&one)
+		if err != nil {
+			return ErrInvalidCredentials
+		}
+	}
+	if s.CanManageUsers != nil && !s.CanManageUsers(tx, actor) {
+		return ErrGrantDenied
+	}
+	return nil
+}
+
 func (s *Store) authorizeGrant(tx *sql.Tx, actorID, targetID int64, role authorization.Role) error {
+	return s.authorizeGrantSession(tx, actorID, ActorSession{}, targetID, role)
+}
+
+func (s *Store) authorizeGrantSession(tx *sql.Tx, actorID int64, session ActorSession, targetID int64, role authorization.Role) error {
 	var actor, current authorization.Role
 	if err := tx.QueryRow("SELECT role FROM users WHERE id=? AND disabled=0", actorID).Scan(&actor); err != nil {
 		return ErrGrantDenied
+	}
+	if err := s.checkActorSession(tx, actorID, actor, session); err != nil {
+		return err
 	}
 	if targetID != 0 {
 		if err := tx.QueryRow("SELECT role FROM users WHERE id=?", targetID).Scan(&current); err != nil {
@@ -223,12 +268,50 @@ func (s *Store) authorizeGrant(tx *sql.Tx, actorID, targetID int64, role authori
 	return nil
 }
 
+// authorizeManage rechecks, inside the write transaction, that the
+// actor still exists, is enabled, and may manage the target's
+// current role. Handler-side snapshots go stale: a target promoted
+// mid-flight must not be disabled, deleted or session-revoked by a
+// lower-role actor. Unlike authorizeGrant this is not a grant, so
+// no delegation check applies. Self-management is allowed only
+// where allowSelf says so (session revoke).
+func (s *Store) authorizeManage(tx *sql.Tx, actorID, targetID int64, allowSelf bool) error {
+	return s.authorizeManageSession(tx, actorID, ActorSession{}, targetID, allowSelf)
+}
+
+func (s *Store) authorizeManageSession(tx *sql.Tx, actorID int64, session ActorSession, targetID int64, allowSelf bool) error {
+	var actor, current authorization.Role
+	if err := tx.QueryRow("SELECT role FROM users WHERE id=? AND disabled=0", actorID).Scan(&actor); err != nil {
+		return ErrGrantDenied
+	}
+	if err := s.checkActorSession(tx, actorID, actor, session); err != nil {
+		return err
+	}
+	if err := tx.QueryRow("SELECT role FROM users WHERE id=?", targetID).Scan(&current); err != nil {
+		return ErrGrantDenied
+	}
+	if actorID == targetID {
+		if allowSelf {
+			return nil
+		}
+		return ErrGrantDenied
+	}
+	if !authorization.CanManageUser(actor, actorID, current, targetID, nil) {
+		return ErrGrantDenied
+	}
+	return nil
+}
+
 func (s *Store) SetRole(targetID int64, role authorization.Role) error {
 	return s.SetRoleBy(0, targetID, role)
 }
 
 // SetRoleBy rechecks a delegated change. Actor zero is reserved for local maintenance.
 func (s *Store) SetRoleBy(actorID, targetID int64, role authorization.Role) error {
+	return s.SetRoleBySession(actorID, ActorSession{}, targetID, role)
+}
+
+func (s *Store) SetRoleBySession(actorID int64, session ActorSession, targetID int64, role authorization.Role) error {
 	if !authorization.ValidRole(role) {
 		return errors.New("invalid role")
 	}
@@ -238,7 +321,7 @@ func (s *Store) SetRoleBy(actorID, targetID int64, role authorization.Role) erro
 	}
 	defer tx.Rollback()
 	if actorID != 0 {
-		if err := s.authorizeGrant(tx, actorID, targetID, role); err != nil {
+		if err := s.authorizeGrantSession(tx, actorID, session, targetID, role); err != nil {
 			return err
 		}
 	}
@@ -257,13 +340,23 @@ func (s *Store) SetDisabled(targetID int64, disabled bool) error {
 	return s.SetDisabledBy(0, targetID, disabled)
 }
 func (s *Store) SetDisabledBy(actorID, targetID int64, disabled bool) error {
+	return s.SetDisabledBySession(actorID, ActorSession{}, targetID, disabled)
+}
+
+func (s *Store) SetDisabledBySession(actorID int64, session ActorSession, targetID int64, disabled bool) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if !disabled && actorID != 0 {
-		if err := s.authorizeGrant(tx, actorID, targetID, ""); err != nil {
+	if actorID != 0 {
+		// Both directions: enabling is a grant, disabling a
+		// promoted target is exactly the stale-snapshot race.
+		if disabled {
+			if err := s.authorizeManageSession(tx, actorID, session, targetID, false); err != nil {
+				return err
+			}
+		} else if err := s.authorizeGrantSession(tx, actorID, session, targetID, ""); err != nil {
 			return err
 		}
 	}
@@ -283,11 +376,26 @@ func (s *Store) SetDisabledBy(actorID, targetID int64, disabled bool) error {
 }
 
 func (s *Store) DeleteUser(targetID int64) error {
+	return s.DeleteUserBy(0, targetID)
+}
+
+// DeleteUserBy rechecks the actor against the target's current role
+// inside the delete transaction. Actor zero is local maintenance.
+func (s *Store) DeleteUserBy(actorID, targetID int64) error {
+	return s.DeleteUserBySession(actorID, ActorSession{}, targetID)
+}
+
+func (s *Store) DeleteUserBySession(actorID int64, session ActorSession, targetID int64) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if actorID != 0 {
+		if err := s.authorizeManageSession(tx, actorID, session, targetID, false); err != nil {
+			return err
+		}
+	}
 	if err := guardLastOwner(tx, targetID); err != nil {
 		return err
 	}
@@ -564,8 +672,31 @@ func (s *Store) RevokeSession(token string) error {
 }
 
 func (s *Store) RevokeAllSessions(userID int64) error {
-	_, err := s.DB.Exec(`UPDATE sessions SET revoked=1 WHERE user_id=?`, userID)
-	return err
+	return s.RevokeAllSessionsBy(0, userID)
+}
+
+// RevokeAllSessionsBy rechecks the actor against the target's
+// current role inside the write transaction. Actor zero is local
+// maintenance; self-revoke stays allowed.
+func (s *Store) RevokeAllSessionsBy(actorID, userID int64) error {
+	return s.RevokeAllSessionsBySession(actorID, ActorSession{}, userID)
+}
+
+func (s *Store) RevokeAllSessionsBySession(actorID int64, session ActorSession, userID int64) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if actorID != 0 {
+		if err := s.authorizeManageSession(tx, actorID, session, userID, true); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE sessions SET revoked=1 WHERE user_id=?`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ----- invitations -----------------------------------------------------------
@@ -578,6 +709,10 @@ type Invitation struct {
 }
 
 func (s *Store) CreateInvitation(createdBy int64, role authorization.Role, ttl time.Duration) (*Invitation, error) {
+	return s.CreateInvitationBySession(createdBy, ActorSession{}, role, ttl)
+}
+
+func (s *Store) CreateInvitationBySession(createdBy int64, session ActorSession, role authorization.Role, ttl time.Duration) (*Invitation, error) {
 	if role == authorization.RoleOwner {
 		return nil, errors.New("invitations cannot grant the Owner role")
 	}
@@ -594,7 +729,7 @@ func (s *Store) CreateInvitation(createdBy int64, role authorization.Role, ttl t
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = s.authorizeGrant(tx, createdBy, 0, role); err != nil {
+	if err = s.authorizeGrantSession(tx, createdBy, session, 0, role); err != nil {
 		return nil, err
 	}
 	res, err := tx.Exec(`INSERT INTO invitations (token_hash, role, created_by, created_at, expires_at)

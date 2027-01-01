@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -17,7 +18,14 @@ import (
 // Manager exposes constrained file operations inside one server root.
 // Every path is canonically validated; the manager can never reach outside.
 type Manager struct {
-	Root             string
+	Root string
+	// UploadDirLock, when set, serializes staging's destination
+	// directory creation with multi-file publish validation.
+	UploadDirLock func() func()
+
+	rootMu sync.Mutex
+	roots  map[string]*stagedRoot
+
 	MaxEditBytes     int64 // refuse text-editing larger files
 	MaxUploadFile    int64
 	MaxCopyBytes     int64
@@ -350,54 +358,244 @@ func (m *Manager) OpenChecked(rel string, allow func(resolved string) bool) (*os
 }
 
 func (m *Manager) SaveUpload(rel string, r io.Reader) (int64, error) {
-	name, err := localName(rel)
+	staged, err := m.StageUpload(rel, r)
 	if err != nil {
 		return 0, err
+	}
+	if err := staged.Publish(); err != nil {
+		staged.Discard()
+		return staged.Size, err
+	}
+	return staged.Size, nil
+}
+
+// StagedUpload is a fully written, validated upload that has not yet
+// replaced its destination. Multi-file uploads stage the whole batch
+// first, so a later failure publishes nothing.
+// stagedRoot is a destination-directory handle shared by every
+// part of one upload batch, refcounted so a million-file batch
+// holds one handle, not one per part.
+type stagedRoot struct {
+	root *os.Root
+	refs int
+}
+
+func (m *Manager) acquireRoot(dir string, open func() (*os.Root, error)) (*stagedRoot, error) {
+	m.rootMu.Lock()
+	defer m.rootMu.Unlock()
+	if m.roots == nil {
+		m.roots = map[string]*stagedRoot{}
+	}
+	if shared, ok := m.roots[dir]; ok {
+		shared.refs++
+		return shared, nil
+	}
+	root, err := open()
+	if err != nil {
+		return nil, err
+	}
+	shared := &stagedRoot{root: root, refs: 1}
+	m.roots[dir] = shared
+	return shared, nil
+}
+
+func (m *Manager) releaseRoot(dir string, shared *stagedRoot) {
+	m.rootMu.Lock()
+	defer m.rootMu.Unlock()
+	shared.refs--
+	if shared.refs <= 0 {
+		if m.roots[dir] == shared {
+			delete(m.roots, dir)
+		}
+		_ = shared.root.Close()
+	}
+}
+
+type StagedUpload struct {
+	// root is an open handle on the destination directory, so
+	// Publish/Discard follow the directory inode even if the
+	// folder is renamed while the batch is staging.
+	shared  *stagedRoot
+	manager *Manager
+	dir     string // destination directory, local to manager root
+	name    string // destination base name inside root
+	tmp     string // staged file base name inside root
+	Size    int64
+	done    bool
+}
+
+// StageUpload validates the destination and writes the upload to a
+// fresh inode beside it, without touching the destination.
+func (m *Manager) StageUpload(rel string, r io.Reader) (*StagedUpload, error) {
+	name, err := localName(rel)
+	if err != nil {
+		return nil, err
 	}
 	limit := m.MaxUploadFile
 	if limit <= 0 {
 		limit = 4 << 30
 	}
-	return m.replace(name, r, limit)
+	return m.stage(name, r, limit)
+}
+
+// Publish atomically renames the staged file over its destination,
+// revalidating that the destination is still a regular file or
+// absent.
+// Validate rechecks the destination without publishing, so a
+// multi-file batch can revalidate every destination before the
+// first rename: a destination that became a directory after
+// staging then fails the whole batch, not half of it.
+func (s *StagedUpload) Validate() error {
+	if s.done {
+		return errors.New("upload already published or discarded")
+	}
+	if info, err := s.shared.root.Lstat(s.name); err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("destination must be a regular file")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := s.shared.root.Lstat(s.tmp); err != nil {
+		return err
+	}
+	// The destination directory must still be the directory the
+	// upload staged into: if it was renamed and recreated, this
+	// handle points at the old path and publishing would report
+	// success at the wrong location.
+	managerRoot, err := os.OpenRoot(s.manager.Root)
+	if err != nil {
+		return err
+	}
+	defer managerRoot.Close()
+	// Resolve through any in-root directory symlink: staging
+	// followed the link, so compare target identities, not the
+	// link's own Lstat identity.
+	currentRoot, err := managerRoot.OpenRoot(s.dir)
+	if err != nil {
+		return err
+	}
+	defer currentRoot.Close()
+	currentDir, err := currentRoot.Open(".")
+	if err != nil {
+		return err
+	}
+	defer currentDir.Close()
+	current, err := currentDir.Stat()
+	if err != nil {
+		return err
+	}
+	stagedDir, err := s.shared.root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer stagedDir.Close()
+	stagedInfo, err := stagedDir.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(current, stagedInfo) {
+		return errors.New("destination directory changed during upload")
+	}
+	return nil
+}
+
+func (s *StagedUpload) Publish() error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	if err := s.shared.root.Rename(s.tmp, s.name); err != nil {
+		return err
+	}
+	s.done = true
+	s.manager.releaseRoot(s.dir, s.shared)
+	return nil
+}
+
+// Discard removes the staged file without publishing it.
+func (s *StagedUpload) Discard() {
+	if s.done {
+		return
+	}
+	s.done = true
+	_ = s.shared.root.Remove(s.tmp)
+	s.manager.releaseRoot(s.dir, s.shared)
+}
+
+func (m *Manager) replace(name string, r io.Reader, limit int64) (int64, error) {
+	staged, err := m.stage(name, r, limit)
+	if err != nil {
+		return 0, err
+	}
+	if err := staged.Publish(); err != nil {
+		staged.Discard()
+		return staged.Size, err
+	}
+	return staged.Size, nil
 }
 
 // Write into a fresh inode. Never truncate an existing link or leave a
 // partially written upload at the destination.
-func (m *Manager) replace(name string, r io.Reader, limit int64) (int64, error) {
-	root, err := os.OpenRoot(m.Root)
+func (m *Manager) stage(name string, r io.Reader, limit int64) (*StagedUpload, error) {
+	managerRoot, err := os.OpenRoot(m.Root)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	defer root.Close()
+	defer managerRoot.Close()
 	dir := filepath.Dir(name)
-	if err := root.MkdirAll(dir, 0755); err != nil {
-		return 0, err
+	unlockDir := func() {}
+	if m.UploadDirLock != nil {
+		unlockDir = m.UploadDirLock()
 	}
+	mkdirErr := managerRoot.MkdirAll(dir, 0755)
+	unlockDir()
+	if mkdirErr != nil {
+		return nil, mkdirErr
+	}
+	shared, err := m.acquireRoot(dir, func() (*os.Root, error) {
+		return managerRoot.OpenRoot(dir)
+	})
+	if err != nil {
+		return nil, err
+	}
+	root := shared.root
+	keepRoot := false
+	defer func() {
+		if !keepRoot {
+			m.releaseRoot(dir, shared)
+		}
+	}()
+	base := filepath.Base(name)
 	mode := os.FileMode(0644)
 	if security.IsSecretPath(filepath.ToSlash(name)) {
 		mode = 0o640 // secret-bearing files are never world-readable
 	}
-	if info, err := root.Lstat(name); err == nil {
+	if info, err := root.Lstat(base); err == nil {
 		if !info.Mode().IsRegular() {
-			return 0, errors.New("destination must be a regular file")
+			return nil, errors.New("destination must be a regular file")
 		}
 		mode = info.Mode().Perm()
 		if security.IsSecretPath(filepath.ToSlash(name)) {
 			mode &^= 0o027 // tighten, never downgrade
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return 0, err
+		return nil, err
 	}
 	token, err := security.RandomToken(16)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	tmp := filepath.Join(dir, ".bonghos-upload-"+token)
+	tmp := ".bonghos-upload-" + token
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	defer root.Remove(tmp)
+	keep := false
+	defer func() {
+		if !keep {
+			_ = root.Remove(tmp)
+		}
+	}()
 	if limit > 0 && limit < 1<<63-1 {
 		r = io.LimitReader(r, limit+1)
 	}
@@ -412,9 +610,11 @@ func (m *Manager) replace(name string, r io.Reader, limit int64) (int64, error) 
 		err = f.Sync()
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
-		return n, err
+		return nil, err
 	}
-	return n, root.Rename(tmp, name)
+	keep = true
+	keepRoot = true
+	return &StagedUpload{shared: shared, manager: m, dir: dir, name: base, tmp: tmp, Size: n}, nil
 }
 
 // Search finds filenames containing q (case-insensitive), capped at 500 hits.
@@ -483,6 +683,22 @@ func MoveTree(src, dst string) error {
 	return os.RemoveAll(src)
 }
 
+// isUploadStagingName matches only actual upload staging files
+// (.bonghos-upload- plus the 32-character random token), never
+// ordinary data sharing the prefix.
+func isUploadStagingName(name string) bool {
+	token, ok := strings.CutPrefix(name, ".bonghos-upload-")
+	if !ok || len(token) != 32 {
+		return false
+	}
+	for _, c := range token {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // CopyTree copies a directory tree preserving modes; symlinks are copied as
 // links (already validated during extraction).
 func CopyTree(src, dst string) error {
@@ -503,6 +719,12 @@ func CopyTreeFiltered(src, dst string, onWrite func(int64), exclude func(string)
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
 			return err
+		}
+		// Never copy in-flight upload staging files into a
+		// replacement tree: a rejected batch must not leave its
+		// staged copy behind under the staging name.
+		if !info.IsDir() && isUploadStagingName(filepath.Base(rel)) {
+			return nil
 		}
 		if exclude != nil && exclude(filepath.ToSlash(rel)) {
 			if info.IsDir() {

@@ -119,6 +119,16 @@ type App struct {
 	idleSettingsSeq map[int64]uint64
 	admissions      map[int64]admissionReservation
 	admissionStarts map[int64]admissionBaseline
+	// workflowMu guards the offline-workflow registry lifecycle
+	// admission consults: backup/restore/reset and every other
+	// lockOffline holder register here, and lifecyclePending refuses
+	// new workflows once a panel transition is admitted.
+	workflowMu       sync.Mutex
+	activeWorkflows  int
+	lifecyclePending bool
+	// filePublishMu serializes panel file mutations with the
+	// validate+publish phase of multi-file uploads.
+	filePublishMu   sync.Mutex
 	passkeyMu       sync.Mutex
 	passkeyFlows    map[string]passkeyFlow
 	accountMu       sync.Mutex
@@ -180,7 +190,7 @@ func New(home string, webFS fs.FS) (*App, error) {
 			logger.Print(security.RedactText(fmt.Sprintf(format, args...)))
 		},
 	}
-	a.Auth = &auth.Store{CanDelegate: a.canDelegate, DB: db, SecretKey: key, Idle: time.Duration(cfg.SessionIdleMinutes) * time.Minute, Sessions: time.Duration(cfg.SessionHours) * time.Hour}
+	a.Auth = &auth.Store{CanDelegate: a.canDelegate, CanManageUsers: a.canManageUsers, DB: db, SecretKey: key, Idle: time.Duration(cfg.SessionIdleMinutes) * time.Minute, Sessions: time.Duration(cfg.SessionHours) * time.Hour}
 	a.Instances = &instance.Store{DB: db}
 	a.Turnstile = &turnstile.Service{Store: &turnstile.Store{DB: db, SecretKey: key}}
 	a.Bots = &bot.Store{DB: db, SecretKey: key}
@@ -277,6 +287,7 @@ func (a *App) ServeReady(ctx context.Context, ready chan<- struct{}) error {
 	go a.bootAutostart(ctx)
 	go a.watchRuntimes(ctx)
 	go a.watchLinkedDirectories(ctx)
+	go a.recoveryRetryLoop(ctx)
 
 	srv := &http.Server{
 		Addr:              addr,

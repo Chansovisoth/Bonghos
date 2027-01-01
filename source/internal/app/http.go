@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Chansovisoth/Bonghos/internal/auth"
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
@@ -54,13 +55,116 @@ func writeErr(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
+// readJSON decodes exactly one JSON value from the whole body. The
+// limit covers the entire body (trailing padding counts), a second
+// value after the first is rejected, and duplicate object keys at
+// any depth are rejected instead of silently keeping the last one:
+// a request the panel half-understands must not be acted on.
 func readJSON(r *http.Request, v any, maxBytes int64) error {
 	if maxBytes <= 0 {
 		maxBytes = 1 << 20
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxBytes))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(body)) > maxBytes {
+		return errors.New("request body too large")
+	}
+	return decodeJSONBytes(body, v)
+}
+
+// decodeJSONBytes is readJSON for an already-buffered body (for
+// example a multipart settings part): same strictness.
+func decodeJSONBytes(body []byte, v any) error {
+	if err := rejectDuplicateJSONKeys(body); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	return dec.Decode(v)
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	// Nothing but whitespace may follow the single value.
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("request body must contain a single JSON value")
+		}
+		return err
+	}
+	return nil
+}
+
+func rejectDuplicateJSONKeys(body []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	err := scanJSONValue(dec)
+	if err == io.EOF && len(bytes.TrimSpace(body)) > 0 {
+		// Unfinished value: must not read as an empty body to
+		// start/restart, which accept EOF as unconfirmed.
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+// foldJSONKey canonicalizes a key the way encoding/json binds
+// struct fields: Unicode simple folding, not just lowercasing.
+func foldJSONKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		min := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < min {
+				min = f
+			}
+		}
+		return min
+	}, key)
+}
+
+func scanJSONValue(dec *json.Decoder) error {
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil // scalar
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			keyToken, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := keyToken.(string)
+			// Go binds struct fields case-insensitively, so
+			// "confirm_admission" and "Confirm_Admission" are
+			// the same field with conflicting values.
+			folded := foldJSONKey(key)
+			if seen[folded] {
+				return errors.New("duplicate JSON key: " + key)
+			}
+			seen[folded] = true
+			if err := scanJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token() // closing brace
+		return err
+	case '[':
+		for dec.More() {
+			if err := scanJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token() // closing bracket
+		return err
+	default:
+		return errors.New("unexpected JSON delimiter")
+	}
 }
 
 // secureHeaders sets standard security headers and a CSP suitable for the
@@ -119,6 +223,92 @@ func isReadMethod(r *http.Request) bool {
 // methodNotAllowed refuses a verb the handler does not register.
 func methodNotAllowed(w http.ResponseWriter) {
 	writeErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+}
+
+// apiMethodGuard turns a wrong verb on a known API route into
+// 405 + Allow. The SPA catch-all would otherwise answer 404, hiding
+// that the route exists. Allowed verbs are probed from the mux
+// itself, so the list can never drift from the registered routes.
+// It wraps the CSRF check: a wrong verb is 405 + Allow whether or
+// not the request carries a CSRF token.
+func apiMethodGuard(mux *http.ServeMux, next http.Handler) http.Handler {
+	verbs := []string{http.MethodGet, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			if _, pattern := mux.Handler(r); pattern == "/" || pattern == "" {
+				var allow []string
+				for _, verb := range verbs {
+					probe := r.Clone(r.Context())
+					probe.Method = verb
+					if _, p := mux.Handler(probe); p != "/" && p != "" {
+						allow = append(allow, verb)
+						if verb == http.MethodGet {
+							allow = append(allow, http.MethodHead)
+						}
+					}
+				}
+				if len(allow) > 0 {
+					w.Header().Set("Allow", strings.Join(allow, ", "))
+					methodNotAllowed(w)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// bodyProgressDeadline bounds how long a request body may stall
+// without progress. A stalled upload previously held its disk-work
+// slot (and any server lock) until the client gave up. The deadline
+// refreshes on every successful read, so a slow but progressing
+// upload is never cut; only silence is. Handlers that pause reading
+// intentionally do not exist on the request-body path (download
+// pausing is server-side), so no pause exclusion is needed here.
+const bodyStallTimeout = 60 * time.Second
+
+type progressBody struct {
+	body    io.ReadCloser
+	rc      *http.ResponseController
+	timeout time.Duration
+}
+
+func (b *progressBody) Read(p []byte) (int, error) {
+	// Only progress refreshes the deadline (set initially by the
+	// middleware): resetting it on every Read would let 0-byte
+	// reads push the deadline out forever.
+	n, err := b.body.Read(p)
+	if err == io.EOF {
+		// Body fully received: clear the deadline. Re-arming it
+		// here (data and EOF in one Read) would cancel the
+		// request during long post-body processing, when Go's
+		// background disconnect check is watching the socket.
+		_ = b.rc.SetReadDeadline(time.Time{})
+	} else if n > 0 && err == nil {
+		_ = b.rc.SetReadDeadline(time.Now().Add(b.timeout))
+	}
+	return n, err
+}
+
+func (b *progressBody) Close() error { return b.body.Close() }
+
+func bodyProgressDeadline(timeout time.Duration, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+			rc := http.NewResponseController(w)
+			_ = rc.SetReadDeadline(time.Now().Add(timeout))
+			r2 := r.Clone(r.Context())
+			r2.Body = &progressBody{body: r.Body, rc: rc, timeout: timeout}
+			r = r2
+			// The deadline is deliberately left in place when the
+			// handler returns: clearing it would let the server's
+			// drain of an unread stalled body block forever. The
+			// server's IdleTimeout resets the read deadline before
+			// the next keep-alive request.
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // csrfProtect enforces double-submit cookie CSRF on mutating requests.

@@ -37,6 +37,16 @@ func (a *App) currentAccountRole(tx *sql.Tx, r *http.Request) (authorization.Rol
 	return role, key, err
 }
 
+// actorSession captures the acting session for in-transaction
+// revalidation by account mutations.
+func (a *App) actorSession(r *http.Request) auth.ActorSession {
+	token, err := currentSessionToken(r)
+	if err != nil {
+		return auth.ActorSession{Key: "invalid"}
+	}
+	return auth.ActorSession{Key: auth.HashToken(token)}
+}
+
 func (a *App) requireUserManager(tx *sql.Tx, role authorization.Role) error {
 	state, err := loadRolePermissionState(tx, role)
 	if err != nil {

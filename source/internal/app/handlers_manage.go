@@ -249,7 +249,10 @@ func (a *App) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 	if !guardSecretPath(w, r, fm.Root, req.Path) {
 		return
 	}
-	if err := fm.WriteText(req.Path, req.Content); err != nil {
+	a.filePublishMu.Lock()
+	err = fm.WriteText(req.Path, req.Content)
+	a.filePublishMu.Unlock()
+	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -273,7 +276,10 @@ func (a *App) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 	if !guardSecretPath(w, r, fm.Root, req.Path) {
 		return
 	}
-	if err := fm.Mkdir(req.Path); err != nil {
+	a.filePublishMu.Lock()
+	err = fm.Mkdir(req.Path)
+	a.filePublishMu.Unlock()
+	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -299,7 +305,10 @@ func (a *App) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		!guardSecretSubtree(w, r, fm, req.From) {
 		return
 	}
-	if err := fm.Rename(req.From, req.To); err != nil {
+	a.filePublishMu.Lock()
+	err = fm.Rename(req.From, req.To)
+	a.filePublishMu.Unlock()
+	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -326,7 +335,10 @@ func (a *App) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 		!guardSecretSubtree(w, r, fm, req.From) {
 		return
 	}
-	if err := fm.CopyChecked(req.From, req.To, secretOpenAllow(r, fm.Root)); err != nil {
+	a.filePublishMu.Lock()
+	err = fm.CopyChecked(req.From, req.To, secretOpenAllow(r, fm.Root))
+	a.filePublishMu.Unlock()
+	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -353,7 +365,10 @@ func (a *App) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		!guardSecretSubtree(w, r, fm, req.Path) {
 		return
 	}
-	if err := fm.Delete(req.Path); err != nil {
+	a.filePublishMu.Lock()
+	err = fm.Delete(req.Path)
+	a.filePublishMu.Unlock()
+	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
@@ -375,7 +390,24 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := r.URL.Query().Get("path")
-	var saved []string
+	fm.UploadDirLock = func() func() {
+		a.filePublishMu.Lock()
+		return a.filePublishMu.Unlock
+	}
+	// Stage and validate the whole batch before publishing any of
+	// it: a later part failing (secret destination, directory
+	// destination, interrupted body) must not leave earlier files
+	// live with a bare error and no record.
+	type stagedFile struct {
+		rel    string
+		staged *files.StagedUpload
+	}
+	var batch []stagedFile
+	defer func() {
+		for _, f := range batch {
+			f.staged.Discard()
+		}
+	}()
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -388,7 +420,7 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		if part.FormName() != "file" || part.FileName() == "" {
 			continue
 		}
-		if a.Cfg.MaxArchiveFiles > 0 && int64(len(saved)) >= a.Cfg.MaxArchiveFiles {
+		if a.Cfg.MaxArchiveFiles > 0 && int64(len(batch)) >= a.Cfg.MaxArchiveFiles {
 			writeErr(w, 400, files.ErrTooMany)
 			return
 		}
@@ -398,20 +430,68 @@ func (a *App) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, errors.New("this file contains secrets and is owner-only"))
 			return
 		}
-		if _, err := fm.SaveUpload(rel, part); err != nil {
+		staged, err := fm.StageUpload(rel, part)
+		if err != nil {
 			writeErr(w, 400, fmt.Errorf("saving %s: %w", name, err))
 			return
 		}
-		saved = append(saved, rel)
+		batch = append(batch, stagedFile{rel, staged})
 	}
-	if len(saved) == 0 {
+	if len(batch) == 0 {
 		writeErr(w, 400, errors.New("no files received"))
 		return
 	}
-	a.audit(u.ID, u.Username, "files_uploaded", inst.Slug, strings.Join(saved, ", "), remoteIP(r))
-	writeJSON(w, 200, map[string]any{"saved": saved})
+	// Revalidate every destination under the file-mutation mutex
+	// before the first rename, so a destination changed after
+	// staging fails the whole batch instead of half of it. The
+	// mutex is released before audit/response I/O so a stalled
+	// client cannot block file mutations panel-wide.
+	a.filePublishMu.Lock()
+	var saved []string
+	status := 200
+	var payload map[string]any
+	for _, f := range batch {
+		if err := f.staged.Validate(); err != nil {
+			status = 409
+			payload = map[string]any{
+				"error":   fmt.Sprintf("publishing %s: %v", f.rel, err),
+				"saved":   []string{},
+				"partial": false,
+			}
+			break
+		}
+	}
+	if payload == nil {
+		for _, f := range batch {
+			if err := f.staged.Publish(); err != nil {
+				// Publish itself failed partway (destination
+				// changed under us): report and audit exactly
+				// what committed.
+				for _, rest := range batch[len(saved):] {
+					rest.staged.Discard()
+				}
+				status = 409
+				payload = map[string]any{
+					"error":   fmt.Sprintf("publishing %s: %v", f.rel, err),
+					"saved":   saved,
+					"partial": len(saved) > 0,
+				}
+				break
+			}
+			saved = append(saved, f.rel)
+		}
+	}
+	if payload == nil {
+		payload = map[string]any{"saved": saved}
+	}
+	// Deferred Discard cleans any unpublished staged files;
+	// published/discarded ones are no-ops.
+	a.filePublishMu.Unlock()
+	if len(saved) > 0 {
+		a.audit(u.ID, u.Username, "files_uploaded", inst.Slug, strings.Join(saved, ", "), remoteIP(r))
+	}
+	writeJSON(w, status, payload)
 }
-
 func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	fm, _, err := a.activeFiles(r)
 	if err != nil {
@@ -1107,6 +1187,17 @@ func (a *App) runBackupLockedWithProgress(ctx context.Context, inst *instance.In
 	}
 	updateProgress("preparing_backup", 0, 0)
 	defer a.backupProgress.Delete(inst.ID)
+	if !alreadyOffline {
+		// Online backups never take the offline lock, so register
+		// explicitly: lifecycle admission must see them too. When
+		// alreadyOffline, the caller's lockOffline registration
+		// already covers this backup.
+		workflow, err := a.registerWorkflow()
+		if err != nil {
+			return nil, err
+		}
+		defer workflow()
+	}
 
 	if err := a.checkStorage(inst); err != nil {
 		return nil, err
@@ -1234,7 +1325,16 @@ func (a *App) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		mode = "online"
 	}
+	// Register before spawning: lifecycle admission must see the
+	// backup from the moment it is accepted, not whenever the
+	// goroutine happens to start.
+	workflow, err := a.registerWorkflow()
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
 	go func() {
+		defer workflow()
 		if _, err := a.runBackup(context.Background(), inst, t, mode, "manual", u.ID); err != nil {
 			a.Logf("manual backup failed: %v", err)
 			a.Hub.Broadcast("backups", "failed", map[string]string{"error": err.Error()})

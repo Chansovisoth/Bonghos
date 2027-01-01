@@ -254,14 +254,28 @@ func vanillaUpdateReleases(ctx context.Context, inst *instance.Instance, home st
 }
 
 func vanillaJarVersion(path string) string {
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	jar, err := zip.OpenReader(path)
+	// Central-directory preflight before archive/zip allocates:
+	// an uploaded archive reaches here when pack inspection
+	// already refused its directory, and must not allocate first.
+	file, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
-	defer jar.Close()
+	defer file.Close()
+	// AllowTrailing: a tampered jar still gets version detection so
+	// Mojang hash verification rejects it with the right error,
+	// while actual central records are counted before allocation.
+	if err := files.CheckZIPDirectoryAllowTrailing(context.Background(), file, info.Size(), 100000); err != nil {
+		return ""
+	}
+	jar, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		return ""
+	}
 	if f, err := jar.Open("version.json"); err == nil {
 		defer f.Close()
 		var data struct{ ID string }

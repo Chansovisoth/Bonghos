@@ -514,7 +514,7 @@ func (a *App) recoverServerMove(move serverMove) error {
 		return err
 	}
 	defer release()
-	offline, err := a.lockOffline(move.InstanceID)
+	offline, err := a.lockOfflineRecovery(move.InstanceID)
 	if err != nil {
 		return err
 	}
