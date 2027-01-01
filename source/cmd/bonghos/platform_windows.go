@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,17 +45,6 @@ func confirm(message string) bool {
 }
 func openDesktop(path string) error {
 	return windows.ShellExecute(0, pointer("open"), pointer(path), nil, nil, windows.SW_SHOWNORMAL)
-}
-func panelURL(home string) string {
-	cfg, err := config.Load(home)
-	if err != nil {
-		return ""
-	}
-	addr := cfg.BindAddress
-	if addr == "0.0.0.0" || addr == "::" {
-		addr = "127.0.0.1"
-	}
-	return "http://" + net.JoinHostPort(addr, fmt.Sprint(cfg.Port))
 }
 func platformCommand(home, cmd string, args []string) (bool, error) {
 	if flag.NArg() == 0 {
@@ -429,6 +417,10 @@ func localControls(a *app.App) (func(), error) {
 					reply.Version = app.Version
 				} else if req.Action == "list" {
 					reply.Games, err = a.RunningGames()
+				} else if req.Action == "stop-web-for-update" {
+					// The updater holds .lifecycle.lock; this path
+					// must not try to take it again.
+					err = a.RequestUpdateStop()
 				} else {
 					err = a.RequestLifecycle(req.Action, req.Games, 0, "Windows", "local")
 				}
@@ -441,4 +433,48 @@ func localControls(a *app.App) (func(), error) {
 		}
 	}()
 	return func() { listener.Close(); workers.Wait() }, nil
+}
+
+// platformRecoveryHooks stops a candidate panel through the
+// updater-owned stop path (the recovery process may itself hold the
+// lifecycle lock next) and restarts what the journal recorded.
+func platformRecoveryHooks() recoveryHooks {
+	return recoveryHooks{
+		stopPanel: func(home string) error {
+			if _, err := control(home, "list", nil); err != nil {
+				return nil // no panel answering
+			}
+			if _, err := control(home, "stop-web-for-update", nil); err != nil {
+				// An older candidate may not know the action; the
+				// ordinary stop still works when no updater holds
+				// the lifecycle lock.
+				if _, err := control(home, "stop-web", nil); err != nil {
+					return err
+				}
+			}
+			for i := 0; i < 300; i++ {
+				if _, err := control(home, "list", nil); err != nil {
+					return nil
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			return errors.New("panel did not exit within 30 seconds")
+		},
+		restart: func(home string, journal *updateJournal) error {
+			var problems error
+			if err := exec.Command(journal.Binary, "--home", home, "web", "start").Run(); err != nil {
+				problems = errors.Join(problems, err)
+			}
+			for _, game := range journal.Games {
+				cmd := exec.Command(journal.Binary, "--home", home, "server", "start", "--server", fmt.Sprint(game.ID))
+				if err := cmd.Run(); err != nil {
+					problems = errors.Join(problems, fmt.Errorf("could not restart %s: %w", game.Name, err))
+				}
+			}
+			if journal.Desktop {
+				problems = errors.Join(problems, exec.Command(journal.Binary, "--home", home).Start())
+			}
+			return problems
+		},
+	}
 }

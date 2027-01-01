@@ -102,6 +102,16 @@ func main() {
 	switch cmd {
 	case "update":
 		err = cmdUpdate(home, args)
+	case "recover-update":
+		err = cmdRecoverUpdate(home, args)
+	case "update-journal":
+		err = cmdUpdateJournal(home, args)
+	case "panel-health":
+		if ok, checkErr := noArgs(args, "bonghos panel-health"); ok {
+			err = cmdPanelHealth(home)
+		} else {
+			err = checkErr
+		}
 	case "serve":
 		if ok, checkErr := noArgs(args, "bonghos serve"); ok {
 			err = cmdServe(home)
@@ -189,6 +199,7 @@ func usageText(allowSource bool) string {
 Usage: bonghos [--home DIR | --portable] [command]
   update [--prerelease|--stable] [--check] [--yes]` + "" + source + "" + `
                             Update this installation (see: bonghos update --help)
+  recover-update [--accept] Roll back an interrupted update from its journal
 
 Web panel:
   web start                 Start the panel in the background [default]

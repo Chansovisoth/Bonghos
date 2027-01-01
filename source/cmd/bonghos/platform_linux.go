@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/app"
 )
@@ -116,3 +117,42 @@ func cmdUpdate(home string, args []string) error {
 }
 
 func localControls(a *app.App) (func(), error) { return func() {}, nil }
+
+// platformRecoveryHooks stops the candidate panel service when it is
+// this home's unit, and restarts the units the journal recorded.
+func platformRecoveryHooks() recoveryHooks {
+	return recoveryHooks{
+		stopPanel: func(home string) error {
+			if !panelHealthy(panelURL(home)) {
+				return nil
+			}
+			if out, err := exec.Command("systemctl", "--user", "show", "--property=WorkingDirectory", "--value", "bonghos.service").Output(); err == nil &&
+				strings.TrimSpace(string(out)) == home {
+				if err := exec.Command("systemctl", "--user", "stop", "bonghos.service").Run(); err != nil {
+					return err
+				}
+				for i := 0; i < 300 && panelHealthy(panelURL(home)); i++ {
+					time.Sleep(100 * time.Millisecond)
+				}
+				if !panelHealthy(panelURL(home)) {
+					return nil
+				}
+			}
+			return errors.New("the panel is still answering; stop it first, then rerun recover-update")
+		},
+		restart: func(home string, journal *updateJournal) error {
+			var problems error
+			if journal.PanelWasActive {
+				if err := exec.Command("systemctl", "--user", "start", "bonghos.service").Run(); err != nil {
+					problems = errors.Join(problems, err)
+				}
+			}
+			for _, unit := range journal.GameUnits {
+				if err := exec.Command("systemctl", "--user", "start", unit).Run(); err != nil {
+					problems = errors.Join(problems, fmt.Errorf("could not restart %s: %w", unit, err))
+				}
+			}
+			return problems
+		},
+	}
+}

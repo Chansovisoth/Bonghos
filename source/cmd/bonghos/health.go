@@ -2,10 +2,38 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/config"
 )
+
+// panelURL is the configured local listener address for health probes.
+func panelURL(home string) string {
+	cfg, err := config.Load(home)
+	if err != nil {
+		return ""
+	}
+	addr := cfg.BindAddress
+	if addr == "0.0.0.0" || addr == "::" {
+		addr = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(addr, fmt.Sprint(cfg.Port))
+}
+
+// cmdPanelHealth is the bounded listener check setup.sh runs after
+// starting the updated panel: exit 0 only when /api/health answers.
+func cmdPanelHealth(home string) error {
+	if panelHealthy(panelURL(home)) {
+		fmt.Println("panel healthy")
+		return nil
+	}
+	return errors.New("panel did not answer the health check")
+}
 
 // Update probes stay on the configured listener. The running version comes
 // from the local control channel, never from the public HTTP response.

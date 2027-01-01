@@ -128,6 +128,24 @@ func (a *App) RequestLifecycle(action string, confirmed []RunningGame, id int64,
 	release = nil
 	return nil
 }
+
+// RequestUpdateStop stops the panel on behalf of the Windows updater,
+// which already holds .lifecycle.lock while health-checking the
+// candidate. Routing this through RequestLifecycle would deadlock
+// rollback against the updater's own lock. Only the local control
+// channel can reach it, the same trust as the existing stop-web
+// action; games keep running under their supervisors.
+func (a *App) RequestUpdateStop() error {
+	req := LifecycleRequest{Action: "stop-web", Release: func() {}}
+	select {
+	case a.Lifecycle <- req:
+		a.audit(0, "Windows updater", "bonghos_stop-web", "panel", "candidate health check failed", "local")
+		return nil
+	default:
+		return errors.New("a lifecycle transition is already pending")
+	}
+}
+
 func (a *App) ResumeGames(ctx context.Context, ids []int64) {
 	for _, id := range ids {
 		if err := a.RunnerFor(id).Start(ctx); err != nil {

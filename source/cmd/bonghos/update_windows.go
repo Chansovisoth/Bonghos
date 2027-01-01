@@ -216,6 +216,9 @@ func applyUpdate(home string, args []string) (failure error) {
 			notify(failure.Error())
 		}
 	}()
+	if _, err := os.Stat(updateJournalPath(home)); err == nil {
+		return errors.New("an interrupted update journal exists; run bonghos recover-update before updating again")
+	}
 	candidate, err := readCandidate(executableDir(), "Bonghos-"+plan.Tag+"-windows-amd64.zip")
 	if err != nil {
 		return err
@@ -226,6 +229,12 @@ func applyUpdate(home string, args []string) (failure error) {
 	}
 	if output, e := exec.Command(temp, "version").Output(); e != nil || "v"+strings.TrimPrefix(strings.TrimSpace(string(output)), "bonghos ") != plan.Tag || semver.Compare(plan.Tag, "v"+strings.TrimPrefix(version, "v")) <= 0 {
 		return errors.New("candidate version mismatch or downgrade")
+	}
+	// A stale helper must not downgrade a newer installed binary.
+	// This pre-check avoids stopping games for nothing; the check
+	// under the lifecycle lock below is the authoritative one.
+	if installed, verr := execBinaryVersion(plan.Binary); verr == nil && semver.Compare(installed, plan.Tag) >= 0 {
+		return fmt.Errorf("installed Bonghos %s is not older than %s; refusing to downgrade", installed, plan.Tag)
 	}
 	if _, err = control(home, "shutdown", plan.Games); err != nil {
 		return err
@@ -265,6 +274,9 @@ func applyUpdate(home string, args []string) (failure error) {
 		return err
 	}
 	defer release()
+	if installed, verr := execBinaryVersion(plan.Binary); verr == nil && semver.Compare(installed, plan.Tag) >= 0 {
+		return fmt.Errorf("installed Bonghos %s is not older than %s; refusing to downgrade", installed, plan.Tag)
+	}
 	db := filepath.Join(home, config.FileDatabase)
 	safety, err := os.MkdirTemp(filepath.Join(home, config.DirTemp), "upgrade-")
 	if err != nil {
@@ -287,6 +299,21 @@ func applyUpdate(home string, args []string) (failure error) {
 		}
 	}
 	previous := filepath.Join(executableDir(), "previous.exe")
+	journal := &updateJournal{
+		Platform: "windows", Phase: updatePhasePrepared, Tag: plan.Tag,
+		Binary: plan.Binary, Previous: previous, Candidate: temp,
+		SafetyDir: safety, PanelWasActive: true, Desktop: plan.Desktop,
+		Games: plan.Games,
+	}
+	if err = writeUpdateJournal(home, journal); err != nil {
+		return fmt.Errorf("could not write the update journal, refusing to replace the binary: %w", err)
+	}
+	setPhase := func(phase string) {
+		journal.Phase = phase
+		// A failed phase update leaves the journal lagging reality;
+		// recovery decides from the filesystem and binary version.
+		_ = writeUpdateJournal(home, journal)
+	}
 	for attempt := 0; attempt < 150; attempt++ {
 		err = host.Rename(plan.Binary, previous)
 		if err == nil {
@@ -295,11 +322,21 @@ func applyUpdate(home string, args []string) (failure error) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if err != nil {
+		_ = removeUpdateJournal(home)
 		return err
 	}
+	setPhase(updatePhasePreviousMoved)
 	if err = host.Rename(temp, plan.Binary); err != nil {
-		return errors.Join(err, host.Rename(previous, plan.Binary))
+		if restoreErr := host.Rename(previous, plan.Binary); restoreErr == nil {
+			_ = removeUpdateJournal(home)
+			return err
+		} else {
+			return errors.Join(err, restoreErr)
+		}
 	}
+	setPhase(updatePhaseCandidatePublished)
+	// The candidate may migrate the database from here on.
+	setPhase(updatePhaseCandidateStarted)
 	if err = exec.Command(plan.Binary, "--home", home, "user", "list").Run(); err == nil {
 		err = exec.Command(plan.Binary, "--home", home, "web", "start").Run()
 	}
@@ -307,8 +344,11 @@ func applyUpdate(home string, args []string) (failure error) {
 		reply, e := panelRequest(home, localMessage{Action: "version"})
 		if e != nil || "v"+reply.Version != plan.Tag || !panelHealthy(panelURL(home)) {
 			err = errors.New("updated panel failed the local version or health check")
-			if _, e = control(home, "stop-web", nil); e == nil {
-				for i := 0; i < 50; i++ {
+			// This helper holds .lifecycle.lock, so the candidate
+			// must stop through the updater-owned path that does
+			// not retake it; then confirm exit before rollback.
+			if _, e = control(home, "stop-web-for-update", nil); e == nil {
+				for i := 0; i < 300; i++ {
 					if _, e = control(home, "list", nil); e != nil {
 						break
 					}
@@ -319,18 +359,23 @@ func applyUpdate(home string, args []string) (failure error) {
 	}
 	if err == nil {
 		healthy = true
+		setPhase(updatePhaseHealthy)
+		_ = removeUpdateJournal(home)
 		return nil
 	}
 	canResume = false
 	if _, e := control(home, "list", nil); e == nil {
-		return fmt.Errorf("new panel still active, preserved recovery copy at %s: %w", safety, err)
+		return fmt.Errorf("new panel still active, preserved recovery copy at %s; stop it and run bonghos recover-update: %w", safety, err)
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if e := os.Rename(db+suffix, filepath.Join(safety, "failed.db"+suffix)); e != nil && !os.IsNotExist(e) {
 			return errors.Join(err, e)
 		}
 	}
-	rollback := errors.Join(host.Rename(snapshot, db), host.Rename(plan.Binary, temp), host.Rename(previous, plan.Binary))
+	rollback := errors.Join(copyFileAtomic(snapshot, db, 0o600), host.Rename(plan.Binary, temp), copyFileAtomic(previous, plan.Binary, 0o755))
 	canResume = rollback == nil
+	if canResume {
+		_ = removeUpdateJournal(home)
+	}
 	return errors.Join(fmt.Errorf("update failed, recovery files in %s: %w", safety, err), rollback)
 }

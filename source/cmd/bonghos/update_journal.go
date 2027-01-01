@@ -1,0 +1,359 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Chansovisoth/Bonghos/internal/app"
+	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/operations"
+)
+
+// The update journal makes an interrupted self-update recoverable
+// without the candidate panel: it is written durably before the
+// installed binary is touched, updated at each phase, and removed
+// only once the candidate is verified healthy. Any surviving copy of
+// the binary (the Windows update helper, previous.exe, candidate.exe,
+// or the Linux safety copy) can run `bonghos --home DIR recover-update`
+// to roll back to the previous binary, database snapshot and config.
+//
+// Phases lag reality if the process dies between a rename and the
+// journal update, so recovery decides from the filesystem and the
+// installed binary's version, not from the phase alone. Recovery only
+// copies the previous binary and snapshot into place, never consumes
+// them, so rerunning it after an interrupted recovery is safe.
+const (
+	updatePhasePrepared           = "prepared"
+	updatePhasePreviousMoved      = "previous-moved"
+	updatePhaseCandidatePublished = "candidate-published"
+	updatePhaseCandidateStarted   = "candidate-started"
+	updatePhaseHealthy            = "healthy"
+)
+
+type updateJournal struct {
+	Version        int               `json:"version"`
+	Platform       string            `json:"platform"`
+	Phase          string            `json:"phase"`
+	Tag            string            `json:"tag,omitempty"`
+	Binary         string            `json:"binary"`
+	Previous       string            `json:"previous"`
+	Candidate      string            `json:"candidate,omitempty"`
+	SafetyDir      string            `json:"safety_dir"`
+	PanelWasActive bool              `json:"panel_was_active,omitempty"`
+	Desktop        bool              `json:"desktop,omitempty"`
+	Games          []app.RunningGame `json:"games,omitempty"`
+	GameUnits      []string          `json:"game_units,omitempty"`
+	StartedAt      string            `json:"started_at"`
+}
+
+func updateJournalPath(home string) string {
+	return filepath.Join(home, config.DirRuntime, "update-journal.json")
+}
+
+func writeUpdateJournal(home string, journal *updateJournal) error {
+	if journal.StartedAt == "" {
+		journal.StartedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	journal.Version = 1
+	data, err := json.MarshalIndent(journal, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(updateJournalPath(home)), 0o700); err != nil {
+		return err
+	}
+	return config.AtomicWrite(updateJournalPath(home), append(data, '\n'), 0o600)
+}
+
+func readUpdateJournal(home string) (*updateJournal, error) {
+	data, err := os.ReadFile(updateJournalPath(home))
+	if err != nil {
+		return nil, err
+	}
+	var journal updateJournal
+	if err := json.Unmarshal(data, &journal); err != nil {
+		return nil, fmt.Errorf("update journal is unreadable (%s): %w", updateJournalPath(home), err)
+	}
+	if journal.Binary == "" || journal.Previous == "" || journal.SafetyDir == "" ||
+		!filepath.IsAbs(journal.Binary) || !filepath.IsAbs(journal.Previous) || !filepath.IsAbs(journal.SafetyDir) {
+		return nil, fmt.Errorf("update journal at %s is incomplete; recovery files are named in it for manual recovery", updateJournalPath(home))
+	}
+	return &journal, nil
+}
+
+func removeUpdateJournal(home string) error {
+	err := os.Remove(updateJournalPath(home))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// recoveryHooks are the platform pieces recovery cannot do itself:
+// stopping a candidate panel that may be running, restarting what was
+// running after a rollback, and reading a binary's version.
+type recoveryHooks struct {
+	stopPanel     func(home string) error
+	restart       func(home string, journal *updateJournal) error
+	binaryVersion func(path string) (string, error)
+}
+
+func execBinaryVersion(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, path, "version").Output()
+	if err != nil {
+		return "", err
+	}
+	return "v" + strings.TrimPrefix(strings.TrimSpace(string(output)), "bonghos v"), nil
+}
+
+func copyFileAtomic(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".bonghos-recover-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := io.Copy(tmp, in); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, dst)
+}
+
+// recoverUpdate rolls an interrupted update back. It returns a
+// human-readable summary. With accept=true the operator asserts the
+// candidate is healthy; recovery then only clears the journal after
+// checking the installed binary is the candidate.
+func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error) {
+	journal, err := readUpdateJournal(home)
+	if errors.Is(err, os.ErrNotExist) {
+		return "No interrupted update journal found; nothing to recover.", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if hooks.binaryVersion == nil {
+		hooks.binaryVersion = execBinaryVersion
+	}
+	if accept || journal.Phase == updatePhaseHealthy {
+		if _, err := os.Stat(journal.Binary); err != nil {
+			return "", fmt.Errorf("cannot accept the update: installed binary %s is missing; run recover-update without --accept to roll back", journal.Binary)
+		}
+		if journal.Tag != "" {
+			got, err := hooks.binaryVersion(journal.Binary)
+			if err != nil || got != journal.Tag {
+				return "", fmt.Errorf("cannot accept the update: installed binary reports %q (error %v), journal candidate is %s; run recover-update without --accept to roll back", got, err, journal.Tag)
+			}
+		}
+		if err := removeUpdateJournal(home); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Update to %s accepted as complete; journal cleared. Safety copies kept at %s.", journal.Tag, journal.SafetyDir), nil
+	}
+
+	// Stop a candidate panel before touching its binary or database,
+	// then hold the lifecycle lock so no lifecycle transition races us.
+	if hooks.stopPanel != nil {
+		if err := hooks.stopPanel(home); err != nil {
+			return "", fmt.Errorf("could not stop the panel for recovery: %w", err)
+		}
+	}
+	var release func()
+	for attempt := 0; attempt < 100; attempt++ {
+		release, err = operations.RuntimeLock(home, 0, ".lifecycle.lock")
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, operations.ErrLockBusy) {
+			return "", err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		return "", errors.New("another lifecycle operation is holding the lock; wait for it to finish, then rerun recover-update")
+	}
+	defer release()
+
+	_, binaryErr := os.Stat(journal.Binary)
+	binaryMissing := errors.Is(binaryErr, os.ErrNotExist)
+	if binaryErr != nil && !binaryMissing {
+		return "", binaryErr
+	}
+	installedVersion := ""
+	if !binaryMissing {
+		installedVersion, _ = hooks.binaryVersion(journal.Binary)
+	}
+	if !binaryMissing && journal.Phase == updatePhasePrepared &&
+		installedVersion != "" && installedVersion != journal.Tag {
+		// Died before replacing anything (the previous copy may not
+		// even exist yet). A candidate-version (or unreadable)
+		// binary means the phase lagged a completed publish and
+		// must roll back instead.
+		if err := removeUpdateJournal(home); err != nil {
+			return "", err
+		}
+		return "The interrupted update had not replaced the installed binary; journal cleared, nothing changed.", nil
+	}
+	if _, err := os.Stat(journal.Previous); err != nil {
+		if binaryMissing && journal.Candidate != "" {
+			return "", fmt.Errorf("installed binary and previous copy are both missing; the unverified candidate is at %s and the journal at %s was kept for manual recovery", journal.Candidate, updateJournalPath(home))
+		}
+		return "", fmt.Errorf("previous binary copy %s is missing; journal kept at %s for manual recovery", journal.Previous, updateJournalPath(home))
+	}
+
+	candidateRan := journal.Phase == updatePhaseCandidatePublished ||
+		journal.Phase == updatePhaseCandidateStarted ||
+		(journal.Phase == updatePhasePreviousMoved && !binaryMissing) ||
+		(journal.Tag != "" && installedVersion == journal.Tag)
+	if !binaryMissing {
+		failed := filepath.Join(journal.SafetyDir, "failed-binary")
+		_ = os.Remove(failed)
+		if err := os.Rename(journal.Binary, failed); err != nil {
+			return "", fmt.Errorf("could not move the candidate binary aside: %w (journal kept for retry)", err)
+		}
+	}
+	if err := copyFileAtomic(journal.Previous, journal.Binary, 0o755); err != nil {
+		return "", fmt.Errorf("could not restore the previous binary: %w (journal kept for retry)", err)
+	}
+	if candidateRan {
+		if err := restoreSafetyCopies(home, journal); err != nil {
+			return "", fmt.Errorf("%w (journal kept for retry)", err)
+		}
+	}
+	if err := removeUpdateJournal(home); err != nil {
+		return "", err
+	}
+	summary := fmt.Sprintf("Rolled back to the previous binary. Safety copies kept at %s.", journal.SafetyDir)
+	if hooks.restart != nil && (journal.PanelWasActive || len(journal.Games) > 0 || len(journal.GameUnits) > 0 || journal.Desktop) {
+		if err := hooks.restart(home, journal); err != nil {
+			summary += fmt.Sprintf(" Restarting what was running reported: %v", err)
+		} else {
+			summary += " Restarted what was running before the update."
+		}
+	}
+	return summary, nil
+}
+
+// restoreSafetyCopies puts back the database snapshot and config copy
+// from the safety directory, moving candidate-era files aside first.
+func restoreSafetyCopies(home string, journal *updateJournal) error {
+	db := filepath.Join(home, config.FileDatabase)
+	snapshot := filepath.Join(journal.SafetyDir, "bonghos.db")
+	if _, err := os.Stat(snapshot); err == nil {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			failed := filepath.Join(journal.SafetyDir, "failed.db"+suffix)
+			_ = os.Remove(failed)
+			if err := os.Rename(db+suffix, failed); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("could not move the candidate database aside: %w", err)
+			}
+		}
+		if err := copyFileAtomic(snapshot, db, 0o600); err != nil {
+			return fmt.Errorf("could not restore the database snapshot: %w", err)
+		}
+	}
+	configCopy := filepath.Join(journal.SafetyDir, filepath.Base(config.FileConfig))
+	if _, err := os.Stat(configCopy); err == nil {
+		if err := copyFileAtomic(configCopy, filepath.Join(home, config.FileConfig), 0o600); err != nil {
+			return fmt.Errorf("could not restore the config copy: %w", err)
+		}
+	}
+	return nil
+}
+
+func cmdRecoverUpdate(home string, args []string) error {
+	accept := false
+	for _, arg := range args {
+		switch arg {
+		case "--accept":
+			accept = true
+		case "help", "-h", "--help":
+			fmt.Println("Usage: bonghos recover-update [--accept]")
+			fmt.Println("Roll back an interrupted update using its journal, or with --accept mark the installed candidate complete.")
+			return nil
+		default:
+			return fmt.Errorf("usage: bonghos recover-update [--accept]")
+		}
+	}
+	summary, err := recoverUpdate(home, accept, platformRecoveryHooks())
+	if summary != "" {
+		fmt.Println(summary)
+	}
+	return err
+}
+
+// cmdUpdateJournal lets setup.sh record update phases through the
+// candidate binary instead of hand-writing JSON in shell.
+func cmdUpdateJournal(home string, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: bonghos update-journal <phase> [--binary P --previous P --candidate P --safety D --tag T --panel-was-active --game-unit U]")
+	}
+	phase := args[0]
+	if phase == "complete" {
+		return removeUpdateJournal(home)
+	}
+	journal, err := readUpdateJournal(home)
+	if errors.Is(err, os.ErrNotExist) {
+		journal = &updateJournal{Platform: "linux"}
+	} else if err != nil {
+		return err
+	}
+	journal.Phase = phase
+	rest := args[1:]
+	for i := 0; i < len(rest); i++ {
+		name, value, hasValue := strings.Cut(rest[i], "=")
+		if name == "--panel-was-active" {
+			journal.PanelWasActive = true
+			continue
+		}
+		if !hasValue {
+			i++
+			if i >= len(rest) {
+				return fmt.Errorf("%s requires a value", name)
+			}
+			value = rest[i]
+		}
+		switch name {
+		case "--binary":
+			journal.Binary = value
+		case "--previous":
+			journal.Previous = value
+		case "--candidate":
+			journal.Candidate = value
+		case "--safety":
+			journal.SafetyDir = value
+		case "--tag":
+			journal.Tag = value
+		case "--game-unit":
+			journal.GameUnits = append(journal.GameUnits, value)
+		default:
+			return fmt.Errorf("unknown update-journal flag %q", name)
+		}
+	}
+	return writeUpdateJournal(home, journal)
+}
