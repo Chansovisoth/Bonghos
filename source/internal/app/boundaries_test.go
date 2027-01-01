@@ -203,7 +203,7 @@ func TestStagingAndDownloadLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := writeProjectZip(httptest.NewRequest("GET", "/", nil), f, src, "", limit); err == nil {
+		if err := writeProjectZip(httptest.NewRequest("GET", "/", nil), f, src, "", limit, true); err == nil {
 			t.Error("ZIP exceeded budget")
 		}
 		f.Close()

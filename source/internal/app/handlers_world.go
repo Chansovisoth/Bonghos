@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Chansovisoth/Bonghos/internal/backup"
@@ -174,21 +175,14 @@ func (a *App) handleWorldDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, preview)
 		return
 	}
-	if !isOwnerRole(r) {
-		dirs, err := a.worldDownloadDirectories(inst)
-		if err != nil {
-			writeErr(w, http.StatusConflict, err)
+	// Secret classification happens inside the locked zip walk by
+	// project-relative path, selected root included.
+	archive, err := a.createWorldZIP(r, inst, isOwnerRole(r))
+	if err != nil {
+		if errors.Is(err, errSecretDownload) {
+			writeErr(w, http.StatusForbidden, errors.New("this world contains secret files; the world download is owner-only"))
 			return
 		}
-		for _, dir := range dirs {
-			if serverContainsSecrets(dir) {
-				writeErr(w, http.StatusForbidden, errors.New("this world contains secret files; the world download is owner-only"))
-				return
-			}
-		}
-	}
-	archive, err := a.createWorldZIP(r, inst)
-	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
@@ -233,7 +227,7 @@ func (a *App) worldDownloadDirectory(inst *instance.Instance) (string, error) {
 	return game.HytaleUniverseDirectory(inst.AbsoluteDir(a.Home))
 }
 
-func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File, error) {
+func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance, allowSecrets bool) (*os.File, error) {
 	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		return nil, err
@@ -256,6 +250,28 @@ func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File
 	dirs, err := a.worldDownloadDirectories(inst)
 	if err != nil {
 		return nil, err
+	}
+	projectRoot, err := filepath.EvalSymlinks(inst.AbsoluteDir(a.Home))
+	if err != nil {
+		return nil, err
+	}
+	roots := make([]zipRoot, 0, len(dirs))
+	for _, dir := range dirs {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return nil, err
+		}
+		projectRel, err := filepath.Rel(projectRoot, resolved)
+		if err != nil || projectRel == ".." ||
+			strings.HasPrefix(projectRel, ".."+string(filepath.Separator)) {
+			return nil, errors.New("world path must be inside the server directory")
+		}
+		// Reject a known secret scope before pausing live saves;
+		// the locked zip walk re-checks every entry regardless.
+		if !allowSecrets && selectedContainsSecrets(projectRoot, resolved) {
+			return nil, errSecretDownload
+		}
+		roots = append(roots, zipRoot{dir, filepath.Base(dir), projectRel, projectRoot})
 	}
 	if live {
 		resume, err := a.pauseJavaSaves(runner)
@@ -281,11 +297,7 @@ func (a *App) createWorldZIP(r *http.Request, inst *instance.Instance) (*os.File
 			os.Remove(archive.Name())
 		}
 	}()
-	roots := make([]zipRoot, 0, len(dirs))
-	for _, dir := range dirs {
-		roots = append(roots, zipRoot{dir, filepath.Base(dir)})
-	}
-	if err := writeZipRoots(r, archive, roots, a.archiveLimits()); err != nil {
+	if err := writeZipRoots(r, archive, roots, a.archiveLimits(), allowSecrets); err != nil {
 		return nil, err
 	}
 	if err := a.checkStorage(inst); err != nil {

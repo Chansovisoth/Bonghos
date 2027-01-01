@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Chansovisoth/Bonghos/internal/backup"
 	"github.com/Chansovisoth/Bonghos/internal/config"
@@ -44,12 +45,10 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, preview)
 		return
 	}
-	// A whole-server archive contains secret-bearing files
-	// (server.properties, Bedrock keys/config): owner-only then.
-	if !isOwnerRole(r) && serverContainsSecrets(inst.AbsoluteDir(a.Home)) {
-		writeErr(w, http.StatusForbidden, errors.New("this server contains secret files; the whole-server download is owner-only"))
-		return
-	}
+	// Secret classification happens inside the locked zip walk
+	// (writeZipRoots), not in a pre-lock scan the tree could change
+	// under: a whole-server archive with secret-bearing files is
+	// owner-only.
 	release, err := operations.WaitServerLock(r.Context(), a.Home, inst.ID)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
@@ -79,7 +78,11 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	if err := writeProjectZip(r, tmp, inst.AbsoluteDir(a.Home), "", a.archiveLimits()); err != nil {
+	if err := writeProjectZip(r, tmp, inst.AbsoluteDir(a.Home), "", a.archiveLimits(), isOwnerRole(r)); err != nil {
+		if errors.Is(err, errSecretDownload) {
+			writeErr(w, http.StatusForbidden, errors.New("this server contains secret files; the whole-server download is owner-only"))
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("could not create server archive: %w", err))
 		return
 	}
@@ -102,21 +105,46 @@ func (a *App) handleServerDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, inst.Slug+"-server.zip", info.ModTime(), tmp)
 }
 
+// errSecretDownload aborts a zip walk that reached a secret-bearing
+// entry for a non-owner. The partial archive is discarded by callers.
+var errSecretDownload = errors.New("archive contains secret files")
+
 // serverContainsSecrets walks the whole tree (metadata only, early exit)
 // for any secret-bearing path: credentials hide in plugins/, config/,
 // nested .env or key files, not only the well-known root locations. A
 // walk error fails closed.
 func serverContainsSecrets(root string) bool {
+	return selectedContainsSecrets(root, root)
+}
+
+// selectedContainsSecrets classifies a selected subtree by its
+// project-relative paths, including the selected root itself: a
+// Terraria .wld under config/ is secret-bearing even though the scan
+// root is the file, and entries under a selected world classify as
+// world/... rather than by their in-world names alone.
+func selectedContainsSecrets(projectRoot, selected string) bool {
+	selectedRel, err := filepath.Rel(projectRoot, selected)
+	if err != nil || selectedRel == ".." ||
+		strings.HasPrefix(selectedRel, ".."+string(filepath.Separator)) {
+		return true
+	}
+	if selectedRel != "." && security.IsSecretPath(filepath.ToSlash(selectedRel)) {
+		return true
+	}
 	found := false
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(selected, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, path)
+		rel, err := filepath.Rel(selected, path)
 		if err != nil {
 			return err
 		}
-		if rel != "." && security.IsSecretPath(filepath.ToSlash(rel)) {
+		projectRel := selectedRel
+		if rel != "." {
+			projectRel = filepath.Join(selectedRel, rel)
+		}
+		if projectRel != "." && security.IsSecretPath(filepath.ToSlash(projectRel)) {
 			found = true
 			return filepath.SkipAll
 		}
@@ -125,16 +153,19 @@ func serverContainsSecrets(root string) bool {
 	return found || err != nil
 }
 
-type zipRoot struct{ root, prefix string }
+// zipRoot is one archived root: root on disk, prefix inside the zip,
+// and projectRel, the root's project-relative path used for secret
+// classification ("" for a whole-server archive).
+type zipRoot struct{ root, prefix, projectRel, projectRoot string }
 
-func writeProjectZip(r *http.Request, dest *os.File, root, prefix string, limits files.Limits) error {
-	return writeZipRoots(r, dest, []zipRoot{{root, prefix}}, limits)
+func writeProjectZip(r *http.Request, dest *os.File, root, prefix string, limits files.Limits, allowSecrets bool) error {
+	return writeZipRoots(r, dest, []zipRoot{{root, prefix, "", root}}, limits, allowSecrets)
 }
 
 // writeZipRoots archives several directory roots (a world scope: main
 // world plus dimension siblings) into one zip, each under its own name.
 // session.lock is never archived.
-func writeZipRoots(r *http.Request, dest *os.File, roots []zipRoot, limits files.Limits) error {
+func writeZipRoots(r *http.Request, dest *os.File, roots []zipRoot, limits files.Limits, allowSecrets bool) error {
 	budget := files.Budget{Limits: limits}
 	archive := zip.NewWriter(files.ReserveWriter(dest, limits.FreeSpaceReserve))
 	for _, zr := range roots {
@@ -158,6 +189,16 @@ func writeZipRoots(r *http.Request, dest *os.File, roots []zipRoot, limits files
 					return filepath.SkipDir
 				}
 				return nil
+			}
+			if !allowSecrets {
+				projectRel := zr.projectRel
+				if rel != "." {
+					projectRel = filepath.Join(projectRel, rel)
+				}
+				if projectRel != "" && projectRel != "." &&
+					security.IsSecretPath(filepath.ToSlash(projectRel)) {
+					return errSecretDownload
+				}
 			}
 			if info.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("server contains a symbolic link: %s", rel)
@@ -190,7 +231,24 @@ func writeZipRoots(r *http.Request, dest *os.File, roots []zipRoot, limits files
 			if rel == "." {
 				base, rel = filepath.Dir(root), filepath.Base(root)
 			}
-			file, err := security.OpenRegular(base, rel)
+			// Classify the resolved target at open time too: an
+			// entry swapped for a symlink to a secret file after
+			// the walk check must not slip through.
+			file, err := security.OpenRegularChecked(base, rel, func(resolved string) bool {
+				projectRoot := zr.projectRoot
+				if resolvedRoot, err := filepath.EvalSymlinks(projectRoot); err == nil {
+					projectRoot = resolvedRoot
+				}
+				relToProject, err := filepath.Rel(projectRoot, resolved)
+				if err != nil || relToProject == ".." ||
+					strings.HasPrefix(relToProject, ".."+string(filepath.Separator)) {
+					return false
+				}
+				return allowSecrets || !security.IsSecretPath(filepath.ToSlash(relToProject))
+			})
+			if errors.Is(err, security.ErrSecretPath) {
+				return errSecretDownload
+			}
 			if err != nil {
 				return err
 			}

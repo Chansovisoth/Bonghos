@@ -27,7 +27,7 @@ func TestWriteServerZipIncludesFilesAndRejectsSymlinks(t *testing.T) {
 	}
 	defer archive.Close()
 	req := httptest.NewRequest("GET", "/", nil)
-	if err := writeProjectZip(req, archive, root, "", files.Limits{}); err != nil {
+	if err := writeProjectZip(req, archive, root, "", files.Limits{}, true); err != nil {
 		t.Fatal(err)
 	}
 	info, err := archive.Stat()
@@ -48,7 +48,7 @@ func TestWriteServerZipIncludesFilesAndRejectsSymlinks(t *testing.T) {
 	if err := os.Symlink("/etc/passwd", filepath.Join(root, "external")); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeProjectZip(req, archive, root, "", files.Limits{}); err == nil {
+	if err := writeProjectZip(req, archive, root, "", files.Limits{}, true); err == nil {
 		t.Fatal("accepted symlink")
 	}
 }
