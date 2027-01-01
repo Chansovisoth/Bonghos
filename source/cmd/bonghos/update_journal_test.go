@@ -60,7 +60,7 @@ func newJournalFixture(t *testing.T, phase, installed string) *journalFixture {
 
 func (f *journalFixture) hooks() recoveryHooks {
 	return recoveryHooks{
-		stopPanel: func(string) error { f.stopped = true; return nil },
+		stopPanel: func(string, *updateJournal) error { f.stopped = true; return nil },
 		restart:   func(string, *updateJournal) error { f.restarted = true; return nil },
 		binaryVersion: func(path string) (string, error) {
 			data, err := os.ReadFile(path)

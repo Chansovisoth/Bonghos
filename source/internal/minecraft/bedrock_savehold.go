@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -148,8 +149,26 @@ func CopySaveHoldSnapshot(serverDir, destDir, level string, files []SaveHoldFile
 // world or full backup. Symlinks and special files are skipped, as
 // in the backup archiver, and reads go through OpenRegular so a
 // swapped symlink cannot pull files from outside worlds/.
+func remainingBytes(maxBytes, copied int64) int64 {
+	if maxBytes <= 0 {
+		return -1
+	}
+	return maxBytes - copied
+}
+
 func CopyInactiveBedrockWorlds(ctx context.Context, serverDir, destDir, activeLevel string, maxBytes int64) error {
 	var copied int64
+	dirModes := map[string]os.FileMode{}
+	defer func() {
+		dirs := make([]string, 0, len(dirModes))
+		for dir := range dirModes {
+			dirs = append(dirs, dir)
+		}
+		sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+		for _, dir := range dirs {
+			_ = os.Chmod(dir, dirModes[dir])
+		}
+	}()
 	worldsRoot := filepath.Join(serverDir, "worlds")
 	entries, err := os.ReadDir(worldsRoot)
 	if errors.Is(err, os.ErrNotExist) {
@@ -172,7 +191,7 @@ func CopyInactiveBedrockWorlds(ctx context.Context, serverDir, destDir, activeLe
 			continue
 		}
 		if info.Mode().IsRegular() {
-			n, err := copyInactiveFile(ctx, worldsRoot, entry.Name(), dst, info.Mode(), maxBytes-copied)
+			n, err := copyInactiveFile(ctx, worldsRoot, entry.Name(), dst, info.Mode(), remainingBytes(maxBytes, copied))
 			copied += n
 			if err != nil {
 				return err
@@ -199,9 +218,10 @@ func CopyInactiveBedrockWorlds(ctx context.Context, serverDir, destDir, activeLe
 			target := filepath.Join(destDir, "worlds", rel)
 			switch {
 			case info.IsDir():
-				return os.MkdirAll(target, info.Mode().Perm()&0o755|0o700)
+				dirModes[target] = info.Mode().Perm() & 0o755
+				return os.MkdirAll(target, 0o700)
 			case info.Mode().IsRegular():
-				n, err := copyInactiveFile(ctx, worldsRoot, rel, target, info.Mode(), maxBytes-copied)
+				n, err := copyInactiveFile(ctx, worldsRoot, rel, target, info.Mode(), remainingBytes(maxBytes, copied))
 				copied += n
 				return err
 			default:
@@ -228,21 +248,25 @@ func copyInactiveFile(ctx context.Context, worldsRoot, rel, dst string, mode os.
 	if perm == 0 {
 		perm = 0o640
 	}
-	dest, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm|0o600)
+	dest, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, err
 	}
 	var reader io.Reader = cancelReader{ctx: ctx, source: source}
-	if remaining > 0 {
+	if remaining >= 0 {
 		reader = io.LimitReader(reader, remaining+1)
 	}
 	n, err := io.Copy(dest, reader)
-	if err == nil && remaining > 0 && n > remaining {
+	if err == nil && remaining >= 0 && n > remaining {
 		err = fmt.Errorf("inactive worlds exceed the backup size limit")
 	}
 	if err != nil {
 		dest.Close()
 		os.Remove(dst)
+		return n, err
+	}
+	if err := dest.Chmod(perm); err != nil {
+		dest.Close()
 		return n, err
 	}
 	if err := dest.Sync(); err != nil {

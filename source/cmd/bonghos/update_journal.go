@@ -16,6 +16,7 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/app"
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/host"
 	"github.com/Chansovisoth/Bonghos/internal/operations"
 )
 
@@ -55,6 +56,7 @@ type updateJournal struct {
 	Games           []app.RunningGame `json:"games,omitempty"`
 	GameUnits       []string          `json:"game_units,omitempty"`
 	StartedAt       string            `json:"started_at"`
+	HelperPID       int               `json:"helper_pid,omitempty"`
 }
 
 func updateJournalPath(home string) string {
@@ -90,19 +92,30 @@ func createUpdateJournal(home string, journal *updateJournal) error {
 	if err := os.MkdirAll(filepath.Dir(updateJournalPath(home)), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(updateJournalPath(home), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(updateJournalPath(home)), ".update-journal-*")
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		f.Close()
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
 		return err
 	}
-	return f.Close()
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	// Link is atomic and exclusive: no empty-journal window, and a
+	// racing helper loses instead of overwriting.
+	return os.Link(tmpName, updateJournalPath(home))
 }
 
 func readUpdateJournal(home string) (*updateJournal, error) {
@@ -133,7 +146,7 @@ func removeUpdateJournal(home string) error {
 // stopping a candidate panel that may be running, restarting what was
 // running after a rollback, and reading a binary's version.
 type recoveryHooks struct {
-	stopPanel     func(home string) error
+	stopPanel     func(home string, journal *updateJournal) error
 	restart       func(home string, journal *updateJournal) error
 	binaryVersion func(path string) (string, error)
 }
@@ -264,14 +277,17 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 	}
 	defer releaseLock()
 	restart := func(journal *updateJournal, summary string) string {
-		if hooks.restart == nil || !(journal.PanelWasActive || len(journal.Games) > 0 || len(journal.GameUnits) > 0 || journal.Desktop) {
-			return summary
+		if hooks.restart != nil && (journal.PanelWasActive || len(journal.Games) > 0 || len(journal.GameUnits) > 0 || journal.Desktop) {
+			releaseLock()
+			if err := hooks.restart(home, journal); err != nil {
+				return summary + fmt.Sprintf(" Restarting what was running reported: %v (journal kept; rerun recover-update)", err)
+			}
+			summary += " Restarted what was running before the update."
 		}
-		releaseLock()
-		if err := hooks.restart(home, journal); err != nil {
-			return summary + fmt.Sprintf(" Restarting what was running reported: %v", err)
+		if err := removeUpdateJournal(home); err != nil {
+			return summary + fmt.Sprintf(" Could not clear the journal: %v", err)
 		}
-		return summary + " Restarted what was running before the update."
+		return summary
 	}
 
 	journal, err := readUpdateJournal(home)
@@ -280,6 +296,9 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 	}
 	if err != nil {
 		return "", err
+	}
+	if journal.HelperPID > 0 && journal.HelperPID != os.Getpid() && host.Alive(journal.HelperPID) {
+		return "", fmt.Errorf("update helper %d is still running; recovery would race it", journal.HelperPID)
 	}
 	_, binaryErr := os.Stat(journal.Binary)
 	binaryMissing := errors.Is(binaryErr, os.ErrNotExist)
@@ -307,10 +326,14 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 		if (journal.CandidateSHA256 != "" || journal.Tag != "") && !isCandidate {
 			return "", fmt.Errorf("cannot accept the update: installed binary reports %q, journal candidate is %s; run recover-update without --accept to roll back", installedVersion, journal.Tag)
 		}
-		if err := removeUpdateJournal(home); err != nil {
-			return "", err
+		summary := fmt.Sprintf("Update to %s accepted as complete; journal cleared. Safety copies kept at %s.", journal.Tag, journal.SafetyDir)
+		if accept {
+			if err := removeUpdateJournal(home); err != nil {
+				return "", err
+			}
+			return summary, nil
 		}
-		return fmt.Sprintf("Update to %s accepted as complete; journal cleared. Safety copies kept at %s.", journal.Tag, journal.SafetyDir), nil
+		return restart(journal, summary), nil
 	}
 
 	if !binaryMissing && journal.Phase == updatePhasePrepared && !isCandidate &&
@@ -318,9 +341,6 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 		// Died before replacing anything (the previous copy may not
 		// even exist yet), but services may already have been
 		// stopped: restart what the journal recorded.
-		if err := removeUpdateJournal(home); err != nil {
-			return "", err
-		}
 		return restart(journal, "The interrupted update had not replaced the installed binary; journal cleared."), nil
 	}
 
@@ -339,7 +359,7 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 	}
 	// Stop a candidate panel before touching its binary or database.
 	if hooks.stopPanel != nil {
-		if err := hooks.stopPanel(home); err != nil {
+		if err := hooks.stopPanel(home, journal); err != nil {
 			return "", fmt.Errorf("could not stop the panel for recovery: %w", err)
 		}
 	}
@@ -350,6 +370,9 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 		return "", fmt.Errorf("previous binary copy %s is missing; journal kept at %s for manual recovery", journal.Previous, updateJournalPath(home))
 	}
 
+	if _, err := hooks.binaryVersion(journal.Previous); err != nil {
+		return "", fmt.Errorf("previous binary copy %s is not a runnable Bonghos binary (%v); journal kept for manual recovery", journal.Previous, err)
+	}
 	candidateRan := journal.Phase == updatePhaseCandidatePublished ||
 		journal.Phase == updatePhaseCandidateStarted ||
 		(journal.Phase == updatePhasePreviousMoved && !binaryMissing) ||
@@ -379,9 +402,6 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 			return "", fmt.Errorf("%w (journal kept for retry)", err)
 		}
 	}
-	if err := removeUpdateJournal(home); err != nil {
-		return "", err
-	}
 	return restart(journal, fmt.Sprintf("Rolled back to the previous binary. Safety copies kept at %s.", journal.SafetyDir)), nil
 }
 
@@ -406,6 +426,12 @@ func restoreSafetyCopies(home string, journal *updateJournal) error {
 		if err := copyFileAtomic(snapshot, db, 0o600); err != nil {
 			return fmt.Errorf("could not restore the database snapshot: %w", err)
 		}
+		// No candidate-era WAL may sit beside the restored snapshot.
+		for _, suffix := range []string{"-wal", "-shm"} {
+			if err := os.Remove(db + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("could not remove the candidate database %s: %w", suffix, err)
+			}
+		}
 	}
 	configCopy := filepath.Join(journal.SafetyDir, filepath.Base(config.FileConfig))
 	if _, err := os.Stat(configCopy); err == nil {
@@ -414,6 +440,34 @@ func restoreSafetyCopies(home string, journal *updateJournal) error {
 		}
 	}
 	return nil
+}
+
+// stopJournalGames stops recorded game supervisors, which hold
+// their own database connections, using whichever binary copy exists.
+func stopJournalGames(home string, journal *updateJournal) error {
+	if len(journal.Games) == 0 {
+		return nil
+	}
+	exe := ""
+	for _, candidate := range []string{journal.Binary, journal.Previous, journal.Candidate} {
+		if candidate != "" {
+			if _, err := os.Stat(candidate); err == nil {
+				exe = candidate
+				break
+			}
+		}
+	}
+	if exe == "" {
+		return errors.New("no binary copy available to stop recorded games")
+	}
+	var problems error
+	for _, game := range journal.Games {
+		cmd := exec.Command(exe, "--home", home, "server", "stop", "--server", fmt.Sprint(game.ID))
+		if err := cmd.Run(); err != nil {
+			problems = errors.Join(problems, fmt.Errorf("could not stop %s: %w", game.Name, err))
+		}
+	}
+	return problems
 }
 
 func cmdRecoverUpdate(home string, args []string) error {
@@ -452,7 +506,7 @@ func cmdUpdateJournal(home string, args []string) error {
 		journal = &updateJournal{Platform: "linux"}
 	} else if err != nil {
 		return err
-	} else if phase == updatePhasePrepared && journal.Phase != updatePhasePrepared {
+	} else if phase == updatePhasePrepared {
 		return errors.New("an update journal already exists; run bonghos recover-update first")
 	}
 	journal.Phase = phase
@@ -485,6 +539,8 @@ func cmdUpdateJournal(home string, args []string) error {
 			journal.Tag = value
 		case "--game-unit":
 			journal.GameUnits = append(journal.GameUnits, value)
+		case "--helper-pid":
+			fmt.Sscanf(value, "%d", &journal.HelperPID)
 		default:
 			return fmt.Errorf("unknown update-journal flag %q", name)
 		}

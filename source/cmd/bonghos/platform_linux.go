@@ -122,7 +122,7 @@ func localControls(a *app.App) (func(), error) { return func() {}, nil }
 // this home's unit, and restarts the units the journal recorded.
 func platformRecoveryHooks() recoveryHooks {
 	return recoveryHooks{
-		stopPanel: func(home string) error {
+		stopPanel: func(home string, journal *updateJournal) error {
 			ours := false
 			if out, err := exec.Command("systemctl", "--user", "show", "--property=WorkingDirectory", "--value", "bonghos.service").Output(); err == nil &&
 				strings.TrimSpace(string(out)) == home {
@@ -132,6 +132,13 @@ func platformRecoveryHooks() recoveryHooks {
 			if ours && active {
 				if err := exec.Command("systemctl", "--user", "stop", "bonghos.service").Run(); err != nil {
 					return err
+				}
+			}
+			for _, unit := range journal.GameUnits {
+				if exec.Command("systemctl", "--user", "is-active", "--quiet", unit).Run() == nil {
+					if err := exec.Command("systemctl", "--user", "stop", unit).Run(); err != nil {
+						return err
+					}
 				}
 			}
 			for i := 0; i < 300; i++ {

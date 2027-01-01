@@ -668,10 +668,6 @@ rollback_update() {
     err "Another lifecycle operation is in progress; journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
     exit 1
   fi
-  if ! flock -n "$BONGHOS_HOME/system/runtime/0.panel.lock" true; then
-    err "A panel is still serving this home; journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
-    exit 1
-  fi
   if [ "${SYSTEMD_OK:-0}" = "1" ]; then
     systemctl --user stop bonghos.service "${running_units[@]}" 2>/dev/null || true
     if systemctl --user is-active --quiet bonghos.service; then
@@ -685,6 +681,10 @@ rollback_update() {
         exit 1
       fi
     done
+  fi
+  if ! flock -n "$BONGHOS_HOME/system/runtime/0.panel.lock" true; then
+    err "A panel is still serving this home; journal kept for: $BIN_PATH --home $BONGHOS_HOME recover-update"
+    exit 1
   fi
   if [ -f "$safety/bonghos.previous" ]; then
     install_binary "$safety/bonghos.previous"
@@ -801,7 +801,7 @@ mode_update() {
   # gap still leaves a recovery record with the restart state.
   local -a journal_args=(prepared --binary "$BIN_PATH" --previous "$safety/bonghos.previous"
     --candidate "$TMP_ROOT/bonghos" --safety "$safety" --tag "v$BONGHOS_VERSION"
-    --candidate-sha256 "$(sha256sum "$TMP_ROOT/bonghos" | awk '{print $1}')")
+    --candidate-sha256 "$(sha256sum "$TMP_ROOT/bonghos" | awk '{print $1}')" --helper-pid "$$")
   if [ "$cp_was_active" = 1 ]; then journal_args+=(--panel-was-active); fi
   if [ "$mc_was_active" = 1 ]; then journal_args+=(--game-unit bonghos-minecraft.service); fi
   for unit in "${running_units[@]}"; do journal_args+=(--game-unit "$unit"); done
@@ -848,11 +848,13 @@ mode_update() {
   done
 
   if [ -f "$BONGHOS_HOME/system/data/bonghos.db" ]; then
-    "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" database-snapshot "$safety/bonghos.db" || die "could not take a consistent database snapshot"
+    "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" database-snapshot "$safety/bonghos.db.tmp" || die "could not take a consistent database snapshot"
+    mv -- "$safety/bonghos.db.tmp" "$safety/bonghos.db"
     ok "Database snapshot saved to $safety"
   fi
   if [ -f "$config_file" ]; then cp -p "$config_file" "$safety/"; fi
-  cp -p "$BIN_PATH" "$safety/bonghos.previous" || die "Could not save previous executable"
+  cp -p "$BIN_PATH" "$safety/bonghos.previous.tmp" || die "Could not save previous executable"
+  mv -- "$safety/bonghos.previous.tmp" "$safety/bonghos.previous"
 
   # secret.key must exist and is never copied into logs or safety archives.
   if [ -f "$BONGHOS_HOME/system/config/secret.key" ]; then
@@ -862,8 +864,8 @@ mode_update() {
   fi
 
   head1 "Installing the new version"
-  install_binary "$TMP_ROOT/bonghos"
   UPDATE_BINARY_REPLACED=1
+  install_binary "$TMP_ROOT/bonghos"
   "$BIN_PATH" --home "$BONGHOS_HOME" update-journal candidate-published \
     || warn "could not update the update journal phase; recovery will decide from the installed version"
 

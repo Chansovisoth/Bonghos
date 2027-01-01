@@ -251,7 +251,7 @@ func applyUpdate(home string, args []string) (failure error) {
 		Binary: plan.Binary, Previous: previous, Candidate: temp,
 		CandidateSHA256: hex.EncodeToString(candidateSum[:]),
 		SafetyDir:       safety, PanelWasActive: true, Desktop: plan.Desktop,
-		Games: plan.Games,
+		Games: plan.Games, HelperPID: os.Getpid(),
 	}
 	if err = createUpdateJournal(home, journal); err != nil {
 		return fmt.Errorf("could not write the update journal, refusing to update: %w", err)
@@ -312,7 +312,11 @@ func applyUpdate(home string, args []string) (failure error) {
 		return err
 	}
 	defer release()
-	if installed, verr := execBinaryVersion(plan.Binary); verr == nil && semver.Compare(installed, plan.Tag) >= 0 {
+	installed, verr := execBinaryVersion(plan.Binary)
+	if verr != nil {
+		return fmt.Errorf("could not read the installed version, refusing to update: %w", verr)
+	}
+	if semver.Compare(installed, plan.Tag) >= 0 {
 		return fmt.Errorf("installed Bonghos %s is not older than %s; refusing to downgrade", installed, plan.Tag)
 	}
 	db := filepath.Join(home, config.FileDatabase)

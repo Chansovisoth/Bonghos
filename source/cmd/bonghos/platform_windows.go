@@ -440,9 +440,9 @@ func localControls(a *app.App) (func(), error) {
 // lifecycle lock next) and restarts what the journal recorded.
 func platformRecoveryHooks() recoveryHooks {
 	return recoveryHooks{
-		stopPanel: func(home string) error {
+		stopPanel: func(home string, journal *updateJournal) error {
 			if _, err := control(home, "list", nil); err != nil && panelExited(home) {
-				return nil // no panel answering or holding the lease
+				return stopJournalGames(home, journal)
 			}
 			if _, err := control(home, "stop-web-for-update", nil); err != nil {
 				// An older candidate may not know the action; the
@@ -452,13 +452,18 @@ func platformRecoveryHooks() recoveryHooks {
 					return err
 				}
 			}
+			exited := false
 			for i := 0; i < 300; i++ {
 				if _, err := control(home, "list", nil); err != nil && panelExited(home) {
-					return nil
+					exited = true
+					break
 				}
 				time.Sleep(100 * time.Millisecond)
 			}
-			return errors.New("panel did not exit within 30 seconds")
+			if !exited {
+				return errors.New("panel did not exit within 30 seconds")
+			}
+			return stopJournalGames(home, journal)
 		},
 		restart: func(home string, journal *updateJournal) error {
 			var problems error

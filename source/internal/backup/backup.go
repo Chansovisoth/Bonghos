@@ -829,7 +829,7 @@ func (m *Manager) archiveWorldScope(rec *Record, stagingDir string) []string {
 
 // scopeWants reports whether a top-level entry belongs to the requested
 // restore scope. worlds lists the acceptable world directory names.
-func scopeWants(scope, name string, worlds []string) bool {
+func scopeWants(scope, name string, worlds []string, isDir ...bool) bool {
 	switch scope {
 	case ScopeWorld:
 		// The world directory itself plus the sibling dimension folders
@@ -848,6 +848,11 @@ func scopeWants(scope, name string, worlds []string) bool {
 		}
 		return false
 	case ScopeConfig:
+		for _, w := range worlds {
+			if name == w {
+				return false // a world directory, whatever its name
+			}
+		}
 		// Everything a world is not: settings, mod configuration and scripts.
 		switch name {
 		case "server.properties", "eula.txt", "ops.json", "whitelist.json",
@@ -857,6 +862,11 @@ func scopeWants(scope, name string, worlds []string) bool {
 		}
 		// Startup scripts and YAML server/plugin configuration are
 		// configuration too (bukkit.yml, spigot.yml, paper-*.yml, ...).
+		// Suffix matches are files only: a directory named realm.txt
+		// is not configuration.
+		if len(isDir) > 0 && isDir[0] {
+			return false
+		}
 		return strings.HasSuffix(name, ".bat") || strings.HasSuffix(name, ".cmd") || strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".txt") ||
 			strings.HasSuffix(name, ".cfg") || strings.HasSuffix(name, ".toml") ||
 			strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")
@@ -1044,7 +1054,7 @@ func (m *Manager) RestoreMode(ctx context.Context, rec *Record, target *instance
 		}
 		worlds := worldNames(stagingDir, root, m.archiveWorldScope(rec, stagingDir)...)
 		for _, entry := range entries {
-			if !IsRestoreWorkspace(entry.Name()) && scopeWants(scope, entry.Name(), worlds) {
+			if !IsRestoreWorkspace(entry.Name()) && scopeWants(scope, entry.Name(), worlds, entry.IsDir()) {
 				names = append(names, entry.Name())
 			}
 		}
@@ -1209,7 +1219,7 @@ func staleScopeEntries(root, stagingDir string, profile game.Profile, scope stri
 		worlds := worldNames(stagingDir, root, archiveScope...)
 		if entries, err := os.ReadDir(root); err == nil {
 			for _, entry := range entries {
-				if scopeWants(scope, entry.Name(), worlds) {
+				if scopeWants(scope, entry.Name(), worlds, entry.IsDir()) {
 					live = append(live, entry.Name())
 				}
 			}
