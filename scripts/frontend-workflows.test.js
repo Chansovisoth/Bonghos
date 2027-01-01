@@ -111,8 +111,8 @@ async function simulate(action) {
     assert.equal(pending.pending, false, "non-restart PATCH must not warn");
   }
   // Confirmed-limits path marks through the shared result handler.
-  assert.match(src, /applyLimitsResult\(await postLimits\(\{ \[flag\]: true \}\)\)/);
-  assert.match(src, /applyLimitsResult\(await postLimits\(\{\}\)\)/);
+  assert.match(src, /applyLimitsResult\(await postLimits\(confirmFlags\)\)/);
+  assert.match(src, /confirmFlags\[flag\] = true/);
   assert.match(src, /result\?\.applied === "restart-required"\) pendingRestart\.mark\(\)/);
   assert.match(src, /pendingRestart\.consume\(\) \? " - restart required/);
   // Solar icons are versioned by their own content hash, injected
