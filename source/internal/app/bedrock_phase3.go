@@ -11,6 +11,7 @@ import (
 
 	"github.com/Chansovisoth/Bonghos/internal/authorization"
 	"github.com/Chansovisoth/Bonghos/internal/config"
+	"github.com/Chansovisoth/Bonghos/internal/files"
 	"github.com/Chansovisoth/Bonghos/internal/game"
 	"github.com/Chansovisoth/Bonghos/internal/instance"
 	"github.com/Chansovisoth/Bonghos/internal/minecraft"
@@ -57,7 +58,7 @@ func (a *App) bedrockHotSnapshot(ctx context.Context, runner *Runner, inst *inst
 	if _, err := runner.requestMessage("command_wait", "save hold", "Saving...", 47*time.Second); err != nil {
 		return fail(fmt.Errorf("Bedrock did not confirm save hold: %w", err))
 	}
-	var files []minecraft.SaveHoldFile
+	var saveFiles []minecraft.SaveHoldFile
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -72,7 +73,7 @@ func (a *App) bedrockHotSnapshot(ctx context.Context, runner *Runner, inst *inst
 			return fail(err)
 		}
 		if ready {
-			files = parsed
+			saveFiles = parsed
 			break
 		}
 		if time.Now().After(deadline) {
@@ -92,8 +93,8 @@ func (a *App) bedrockHotSnapshot(ctx context.Context, runner *Runner, inst *inst
 	if err != nil {
 		return fail(err)
 	}
-	cleanup := func() { _ = os.RemoveAll(snapshot) }
-	if err := minecraft.CopySaveHoldSnapshot(dir, snapshot, level, files); err != nil {
+	cleanup := func() { _ = files.RemoveTree(snapshot) }
+	if err := minecraft.CopySaveHoldSnapshot(dir, snapshot, level, saveFiles); err != nil {
 		cleanup()
 		return fail(err)
 	}

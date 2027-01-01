@@ -1232,6 +1232,11 @@ func staleScopeEntries(root, stagingDir string, profile game.Profile, scope stri
 		if taken[name] || IsRestoreWorkspace(name) {
 			continue
 		}
+		if scope == ScopeConfig {
+			if info, err := os.Lstat(filepath.Join(root, name, "level.dat")); err == nil && info.Mode().IsRegular() {
+				continue // a live world, whatever its directory is called
+			}
+		}
 		// An ancestor of a taken nested entry (worlds/ for a captured
 		// Bedrock level) is partially replaced, never stale: removing
 		// it would erase the siblings the restore must preserve.

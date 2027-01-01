@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,7 @@ const (
 	updatePhaseCandidatePublished = "candidate-published"
 	updatePhaseCandidateStarted   = "candidate-started"
 	updatePhaseHealthy            = "healthy"
+	updatePhaseRecovered          = "recovered"
 )
 
 type updateJournal struct {
@@ -75,7 +77,19 @@ func writeUpdateJournal(home string, journal *updateJournal) error {
 	if err := os.MkdirAll(filepath.Dir(updateJournalPath(home)), 0o700); err != nil {
 		return err
 	}
-	return config.AtomicWrite(updateJournalPath(home), append(data, '\n'), 0o600)
+	if err := config.AtomicWrite(updateJournalPath(home), append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return syncJournalDir(home)
+}
+
+func syncJournalDir(home string) error {
+	dir, err := os.Open(filepath.Dir(updateJournalPath(home)))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return host.SyncDir(dir, false)
 }
 
 // createUpdateJournal writes the initial journal exclusively: two
@@ -115,7 +129,10 @@ func createUpdateJournal(home string, journal *updateJournal) error {
 	}
 	// Link is atomic and exclusive: no empty-journal window, and a
 	// racing helper loses instead of overwriting.
-	return os.Link(tmpName, updateJournalPath(home))
+	if err := os.Link(tmpName, updateJournalPath(home)); err != nil {
+		return err
+	}
+	return syncJournalDir(home)
 }
 
 func readUpdateJournal(home string) (*updateJournal, error) {
@@ -278,6 +295,15 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 	defer releaseLock()
 	restart := func(journal *updateJournal, summary string) string {
 		if hooks.restart != nil && (journal.PanelWasActive || len(journal.Games) > 0 || len(journal.GameUnits) > 0 || journal.Desktop) {
+			// Mark recovery complete before restarting, so an
+			// interruption after services are back cannot reapply
+			// the snapshot over writes made since.
+			if journal.Phase != updatePhaseHealthy && journal.Phase != updatePhaseRecovered {
+				journal.Phase = updatePhaseRecovered
+				if err := writeUpdateJournal(home, journal); err != nil {
+					return summary + fmt.Sprintf(" Could not record recovery completion, services not restarted: %v (journal kept; rerun recover-update)", err)
+				}
+			}
 			releaseLock()
 			if err := hooks.restart(home, journal); err != nil {
 				return summary + fmt.Sprintf(" Restarting what was running reported: %v (journal kept; rerun recover-update)", err)
@@ -319,6 +345,9 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 		isCandidate = installedVersion == journal.Tag
 	}
 
+	if journal.Phase == updatePhaseRecovered && !accept {
+		return restart(journal, "Recovery already completed; journal cleared."), nil
+	}
 	if accept || journal.Phase == updatePhaseHealthy {
 		if binaryMissing {
 			return "", fmt.Errorf("cannot accept the update: installed binary %s is missing; run recover-update without --accept to roll back", journal.Binary)
@@ -346,8 +375,7 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 
 	if journal.Phase == updatePhasePrepared {
 		_, prevErr := os.Stat(journal.Previous)
-		_, snapErr := os.Stat(filepath.Join(journal.SafetyDir, "bonghos.db"))
-		if errors.Is(prevErr, os.ErrNotExist) && errors.Is(snapErr, os.ErrNotExist) {
+		if errors.Is(prevErr, os.ErrNotExist) {
 			// Interrupted before safety copies existed; a
 			// byte-identical rebuild matching the candidate hash
 			// does not mean anything was published.
@@ -398,6 +426,9 @@ func recoverUpdate(home string, accept bool, hooks recoveryHooks) (string, error
 		return "", fmt.Errorf("could not restore the previous binary: %w (journal kept for retry)", err)
 	}
 	if candidateRan {
+		if err := waitDatabaseFree(home); err != nil {
+			return "", fmt.Errorf("%w (journal kept for retry)", err)
+		}
 		if err := restoreSafetyCopies(home, journal); err != nil {
 			return "", fmt.Errorf("%w (journal kept for retry)", err)
 		}
@@ -463,11 +494,41 @@ func stopJournalGames(home string, journal *updateJournal) error {
 	var problems error
 	for _, game := range journal.Games {
 		cmd := exec.Command(exe, "--home", home, "server", "stop", "--server", fmt.Sprint(game.ID))
-		if err := cmd.Run(); err != nil {
+		output, err := cmd.CombinedOutput()
+		if err != nil && !strings.Contains(string(output), "not running") {
 			problems = errors.Join(problems, fmt.Errorf("could not stop %s: %w", game.Name, err))
 		}
 	}
 	return problems
+}
+
+// waitDatabaseFree blocks until no process holds a SQLite write
+// transaction, for example an orphaned candidate migration child.
+func waitDatabaseFree(home string) error {
+	dbPath := filepath.Join(home, config.FileDatabase)
+	if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=200")
+		if err == nil {
+			_, err = db.Exec("BEGIN EXCLUSIVE")
+			if err == nil {
+				_, _ = db.Exec("ROLLBACK")
+				db.Close()
+				return nil
+			}
+			db.Close()
+			if err != nil && !strings.Contains(err.Error(), "locked") && !strings.Contains(err.Error(), "busy") {
+				return nil // not a lock holder; snapshot restore proceeds
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("database is still in use: %w", err)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func cmdRecoverUpdate(home string, args []string) error {
@@ -502,13 +563,13 @@ func cmdUpdateJournal(home string, args []string) error {
 		return removeUpdateJournal(home)
 	}
 	journal, err := readUpdateJournal(home)
+	existing := err == nil
 	if errors.Is(err, os.ErrNotExist) {
 		journal = &updateJournal{Platform: "linux"}
 	} else if err != nil {
 		return err
-	} else if phase == updatePhasePrepared {
-		return errors.New("an update journal already exists; run bonghos recover-update first")
 	}
+	existingSafety := journal.SafetyDir
 	journal.Phase = phase
 	rest := args[1:]
 	for i := 0; i < len(rest); i++ {
@@ -544,6 +605,9 @@ func cmdUpdateJournal(home string, args []string) error {
 		default:
 			return fmt.Errorf("unknown update-journal flag %q", name)
 		}
+	}
+	if phase == updatePhasePrepared && existing && journal.SafetyDir != existingSafety {
+		return errors.New("an update journal already exists; run bonghos recover-update first")
 	}
 	return writeUpdateJournal(home, journal)
 }

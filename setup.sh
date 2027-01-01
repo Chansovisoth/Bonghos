@@ -700,11 +700,12 @@ rollback_update() {
     mv -- "$db.restore" "$db"
   fi
   if [ -f "$safety/bonghos.toml" ]; then cp -p "$safety/bonghos.toml" "$config_file"; fi
-  rm -f "$BONGHOS_HOME/system/runtime/update-journal.json"
+  "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" update-journal recovered 2>/dev/null || true
   flock -u 9 || true
   if [ "$cp_was_active" = 1 ]; then systemctl --user start bonghos.service || true; fi
   if [ "$mc_was_active" = 1 ]; then systemctl --user start bonghos-minecraft.service || true; fi
   for unit in "${running_units[@]}"; do systemctl --user start "$unit" || true; done
+  rm -f "$BONGHOS_HOME/system/runtime/update-journal.json"
   exit 1
 }
 
@@ -802,6 +803,12 @@ mode_update() {
   local -a journal_args=(prepared --binary "$BIN_PATH" --previous "$safety/bonghos.previous"
     --candidate "$TMP_ROOT/bonghos" --safety "$safety" --tag "v$BONGHOS_VERSION"
     --candidate-sha256 "$(sha256sum "$TMP_ROOT/bonghos" | awk '{print $1}')" --helper-pid "$$")
+  local playit_was_active=0
+  if [ "${SYSTEMD_OK:-0}" = "1" ] && systemctl --user is-active --quiet bonghos-playit.service && \
+     [ "$(systemctl --user show --property=WorkingDirectory --value bonghos-playit.service)" = "$BONGHOS_HOME" ]; then
+    playit_was_active=1
+    journal_args+=(--game-unit bonghos-playit.service)
+  fi
   if [ "$cp_was_active" = 1 ]; then journal_args+=(--panel-was-active); fi
   if [ "$mc_was_active" = 1 ]; then journal_args+=(--game-unit bonghos-minecraft.service); fi
   for unit in "${running_units[@]}"; do journal_args+=(--game-unit "$unit"); done
@@ -822,6 +829,17 @@ mode_update() {
       mapfile -t running_units < <(printf '%s\n' "${running_units[@]}" "${pending_units[@]}" | sort -u)
     fi
   fi
+  # Refresh the journal with any units the second scan found, before
+  # stopping them, so recovery knows the full restart set.
+  journal_args=(prepared --binary "$BIN_PATH" --previous "$safety/bonghos.previous"
+    --candidate "$TMP_ROOT/bonghos" --safety "$safety" --tag "v$BONGHOS_VERSION"
+    --candidate-sha256 "$(sha256sum "$TMP_ROOT/bonghos" | awk '{print $1}')" --helper-pid "$$")
+  if [ "$playit_was_active" = 1 ]; then journal_args+=(--game-unit bonghos-playit.service); fi
+  if [ "$cp_was_active" = 1 ]; then journal_args+=(--panel-was-active); fi
+  if [ "$mc_was_active" = 1 ]; then journal_args+=(--game-unit bonghos-minecraft.service); fi
+  for unit in "${running_units[@]}"; do journal_args+=(--game-unit "$unit"); done
+  "$TMP_ROOT/bonghos" --home "$BONGHOS_HOME" update-journal "${journal_args[@]}" \
+    || die "could not refresh the update journal; refusing to update"
   if [ "$mc_was_active" = "1" ]; then
     info "Stopping the legacy Minecraft supervisor ..."
     systemctl --user stop bonghos-minecraft.service || die "could not stop the legacy supervisor"
@@ -832,12 +850,10 @@ mode_update() {
     systemctl --user stop "${running_units[@]}" || die "could not stop all game supervisors"
   fi
 
-  if [ "${SYSTEMD_OK:-0}" = "1" ] && systemctl --user is-active --quiet bonghos-playit.service; then
-    if [ "$(systemctl --user show --property=WorkingDirectory --value bonghos-playit.service)" = "$BONGHOS_HOME" ]; then
-      info "Stopping the Bonghos-managed Playit agent ..."
-      resume_on_failure+=(bonghos-playit.service)
-      systemctl --user stop bonghos-playit.service || die "could not stop the Playit agent"
-    fi
+  if [ "$playit_was_active" = 1 ]; then
+    info "Stopping the Bonghos-managed Playit agent ..."
+    resume_on_failure+=(bonghos-playit.service)
+    systemctl --user stop bonghos-playit.service || die "could not stop the Playit agent"
   fi
 
   # A foreground panel or unmanaged game could keep writing during migration.

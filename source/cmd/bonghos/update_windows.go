@@ -295,7 +295,7 @@ func applyUpdate(home string, args []string) (failure error) {
 	}
 	defer func() {
 		restartErr := restart()
-		if healthy && restartErr == nil {
+		if (healthy || journal.Phase == updatePhaseRecovered) && restartErr == nil {
 			_ = removeUpdateJournal(home)
 		}
 		failure = errors.Join(failure, restartErr)
@@ -400,7 +400,7 @@ func applyUpdate(home string, args []string) (failure error) {
 	rollback := errors.Join(copyFileAtomic(snapshot, db, 0o600), host.Rename(plan.Binary, temp), copyFileAtomic(previous, plan.Binary, 0o755))
 	canResume = rollback == nil
 	if canResume {
-		_ = removeUpdateJournal(home)
+		setPhase(updatePhaseRecovered)
 	}
 	return errors.Join(fmt.Errorf("update failed, recovery files in %s: %w", safety, err), rollback)
 }

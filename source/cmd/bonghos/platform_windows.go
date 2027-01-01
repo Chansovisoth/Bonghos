@@ -472,7 +472,8 @@ func platformRecoveryHooks() recoveryHooks {
 			}
 			for _, game := range journal.Games {
 				cmd := exec.Command(journal.Binary, "--home", home, "server", "start", "--server", fmt.Sprint(game.ID))
-				if err := cmd.Run(); err != nil {
+				output, err := cmd.CombinedOutput()
+				if err != nil && !strings.Contains(string(output), "already running") {
 					problems = errors.Join(problems, fmt.Errorf("could not restart %s: %w", game.Name, err))
 				}
 			}
