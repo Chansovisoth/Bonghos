@@ -664,7 +664,11 @@ func (s *Supervisor) readConsole(tty *os.File) {
 			lastProgress = time.Now()
 		}
 		line := s.cfg.Profile.RedactConsoleLine(SanitizeLine(raw))
-		if logFile != nil {
+		// Operator lines (Hytale device codes) go to live history
+		// only, where the panel restricts them to Console Use. The
+		// durable log is readable through Files Manage, which does
+		// not imply Console Use, so they never enter it.
+		if logFile != nil && !s.cfg.Profile.OperatorConsoleLine(line) {
 			fmt.Fprintln(logFile, line)
 		}
 		if line == "" && strings.TrimSpace(raw) != "" {
