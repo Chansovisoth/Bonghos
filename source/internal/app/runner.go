@@ -441,7 +441,11 @@ func (r *Runner) waitForStart(ctx context.Context, previousStart string) error {
 				(st == string(supervisor.StateRestarting) && ps.ScriptPID == 0) {
 				return errors.New("server failed to start; review its console")
 			}
-			if ps.ScriptPID > 0 && r.Online() {
+			if ps.LimitsStatus != nil && ps.LimitsStatus.State == "failed" {
+				return errors.New("systemd-run could not create the limits scope; review its console")
+			}
+			if ps.ScriptPID > 0 && r.Online() &&
+				(ps.LimitsStatus == nil || ps.LimitsStatus.State != "pending") {
 				return nil
 			}
 		}

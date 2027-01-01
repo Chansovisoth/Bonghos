@@ -378,7 +378,7 @@ func (t *IdleTracker) Status(now time.Time) IdleStatus {
 // supervisor and shown in Configuration. Zero values mean "not measured"
 // unless State says otherwise.
 type Status struct {
-	State                   string  `json:"state"` // applied | ignored-unsupported | restart-required | off
+	State                   string  `json:"state"` // pending | applied | failed | ignored-unsupported | restart-required | off
 	Platform                string  `json:"platform,omitempty"`
 	Note                    string  `json:"note,omitempty"`
 	Unit                    string  `json:"unit,omitempty"`

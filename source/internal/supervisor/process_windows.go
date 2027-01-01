@@ -168,10 +168,10 @@ func setJobLimits(job windows.Handle, plan limits.WindowsPlan) error {
 	return nil
 }
 
-func wrapLaunch(args []string, s *Supervisor) ([]string, string, limits.Status) {
+func wrapLaunch(args, launchEnv []string, s *Supervisor) ([]string, string, limits.Status, []string, int) {
 	cfg := s.cfg.Limits.Normalize()
 	if !cfg.Active() {
-		return args, "", limits.Status{State: "off", Platform: "windows-job"}
+		return args, "", limits.Status{State: "off", Platform: "windows-job"}, nil, 0
 	}
 	note := "game runs in a Job Object; supervisor is outside the job"
 	if cfg.RAMMode == "target" {
@@ -180,7 +180,7 @@ func wrapLaunch(args []string, s *Supervisor) ([]string, string, limits.Status) 
 	if cfg.SwapMode != "inherit" {
 		note += "; swap setting ignored on Windows (commit cap covers pagefile)"
 	}
-	return args, "", limits.Status{State: "applied", Platform: "windows-job", Note: note}
+	return args, "", limits.Status{State: "pending", Platform: "windows-job", Note: note}, nil, 0
 }
 
 func applyLimitsLive(s *Supervisor, next limits.Settings) error {

@@ -229,6 +229,12 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		}
 		exitCode, signal := s.wait(ctx)
 		s.mu.Lock()
+		limitsFailed := s.limitsUnit != "" && s.limitsStatus.State == "failed" && exitCode != 0
+		s.mu.Unlock()
+		if limitsFailed {
+			s.broadcast("[bonghos] systemd-run could not create the limits scope, so the server exited without limits applied. The systemd-run error is in the console output above.")
+		}
+		s.mu.Lock()
 		s.lastExitCode = exitCode
 		s.lastSignal = signal
 		intent := s.stopIntent
@@ -384,7 +390,7 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	// MemoryMax kill can never take the supervisor with it; on Windows
 	// the Job Object already contains only the game. Unsupported
 	// platforms launch unlimited and say so (labelled, never silent).
-	wrapped, unit, limStatus := wrapLaunch(args, s)
+	wrapped, unit, limStatus, wrapperEnv, argOffset := wrapLaunch(args, launch.Env, s)
 	args = wrapped
 	s.mu.Lock()
 	s.limitsUnit = unit
@@ -419,18 +425,22 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 			return err
 		}
 		if runtime.GOOS == "windows" {
-			cmd.Args[2] = file.Name()
+			cmd.Args[2+argOffset] = file.Name()
 			s.configPath = file.Name()
 		} else {
 			cmd.ExtraFiles = []*os.File{file}
-			cmd.Args[2] = "/proc/self/fd/3"
+			cmd.Args[2+argOffset] = "/proc/self/fd/3"
 		}
 	}
 	cmd.Dir = launch.Dir
 	if cmd.Dir == "" {
 		cmd.Dir = s.cfg.ServerDir
 	}
-	cmd.Env = launch.Environment()
+	if wrapperEnv != nil {
+		cmd.Env = wrapperEnv
+	} else {
+		cmd.Env = launch.Environment()
+	}
 	host.Detach(cmd)
 	cleanup, err := prepareJob(cmd, s)
 	if err != nil {
@@ -440,6 +450,13 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 	tty, output, err := startConsole(cmd, runtime.GOOS == "windows" || s.cfg.Profile.ID == game.Terraria)
 	if err != nil {
 		cleanup()
+		if unit != "" {
+			s.mu.Lock()
+			s.limitsStatus.State = "failed"
+			s.limitsStatus.Note = "systemd-run could not start: " + err.Error()
+			s.mu.Unlock()
+			s.broadcast("[bonghos] systemd-run could not create the limits scope: " + err.Error())
+		}
 		return fmt.Errorf("starting server console: %w", err)
 	}
 	s.mu.Lock()
@@ -463,12 +480,46 @@ func (s *Supervisor) startOnce(ctx context.Context) error {
 		}
 		s.readConsole(output)
 	}()
+	if limStatus.State == "pending" {
+		s.confirmLimitsScope(cmd.Process.Pid)
+	}
 	select {
 	case <-s.stopCh:
 		_ = s.Stop(true)
 	default:
 	}
 	return nil
+}
+
+// confirmLimitsScope waits briefly for the limits scope or job to exist
+// before reporting limits as applied. A wrapper that exits first leaves
+// the status failed; its own error output is already in the console.
+func (s *Supervisor) confirmLimitsScope(pid int) {
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if st, ok := readLimitsStatus(s); ok {
+			s.mu.Lock()
+			st.Note = "game runs in its own systemd scope; supervisor is outside the game cgroup"
+			if s.limitsStatus.Platform == "windows-job" {
+				st.Note = s.limitsStatus.Note
+			}
+			s.limitsStatus = st
+			s.mu.Unlock()
+			s.persist()
+			return
+		}
+		if processIdentity(pid) == "" || time.Now().After(deadline) {
+			s.mu.Lock()
+			if s.limitsStatus.State == "pending" {
+				s.limitsStatus.State = "failed"
+				s.limitsStatus.Note = "limits scope was not created; see the console output"
+			}
+			s.mu.Unlock()
+			s.persist()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 // Mono's interactive terminal driver waits for cursor responses on a PTY.
@@ -1042,11 +1093,16 @@ func (s *Supervisor) sampleLimits(done chan struct{}) {
 	}
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
+	first := true
 	for {
-		select {
-		case <-done:
-			return
-		case <-tick.C:
+		if first {
+			first = false
+		} else {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
 		}
 		st, ok := readLimitsStatus(s)
 		if !ok {
@@ -1087,7 +1143,8 @@ func (s *Supervisor) ApplyLimitsLive(next limits.Settings) error {
 	}
 	s.mu.Lock()
 	s.cfg.Limits = next
-	if next.Active() && s.limitsStatus.State == "off" {
+	if next.Active() && (s.limitsStatus.State == "off" || s.limitsStatus.State == "pending") {
+		// set-property succeeded against the existing scope or job.
 		s.limitsStatus.State = "applied"
 	}
 	if !next.Active() {

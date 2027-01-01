@@ -28,6 +28,7 @@ import (
 	"github.com/Chansovisoth/Bonghos/internal/runtime/console"
 	"github.com/Chansovisoth/Bonghos/internal/runtime/systemd"
 	"github.com/Chansovisoth/Bonghos/internal/security"
+	"github.com/Chansovisoth/Bonghos/internal/supervisor"
 )
 
 // routes builds the complete HTTP handler.
@@ -1611,7 +1612,26 @@ func (a *App) handleConsoleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	msg, err := console.Request(a.Home, inst.ID, "history", "", "", 5*time.Second)
 	if err != nil {
-		writeJSON(w, 200, []string{})
+		// The supervisor may already have exited after a limits-scope
+		// failure. Surface the persisted failure and the durable console
+		// log tail instead of an empty console.
+		lines := []string{}
+		if ps, psErr := supervisor.LoadServerState(a.Home, inst.ID); psErr == nil &&
+			ps.LimitsStatus != nil && ps.LimitsStatus.State == "failed" {
+			if data, readErr := os.ReadFile(filepath.Join(inst.AbsoluteDir(a.Home), "logs", "bonghos-console.log")); readErr == nil {
+				all := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+				if len(all) > 100 {
+					all = all[len(all)-100:]
+				}
+				for _, line := range all {
+					if line != "" {
+						lines = append(lines, line)
+					}
+				}
+			}
+			lines = append(lines, "[bonghos] systemd-run could not create the limits scope, so the server exited without limits applied.")
+		}
+		writeJSON(w, 200, lines)
 		return
 	}
 	p, _ := game.Lookup(inst.ServerType)
