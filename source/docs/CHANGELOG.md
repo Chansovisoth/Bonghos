@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.3.1-rc.8](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.8)
 
 - The Solar icon file is now versioned with the app build, so a stale cached copy cannot hide newly added icons such as the password eye.
 - Locked Configuration options show a lock icon beside the option name (Minecraft and Bedrock creation settings, Terraria new-world settings and special seeds, unknown-version fields, and owner-only fields), Hover or tap the icon for the reason, for example "Locked: Only editable on a fresh world."
@@ -9,6 +9,17 @@
 - Mobile Automation order puts Boot delay above Resume after host reboots. PC order is unchanged.
 
 - UI polish: section headings keep clear space from the cards below them, descriptions and warning boxes sit inside card padding on every page (PC and mobile), save and apply buttons inset from group edges, and long explanatory copy is shortened or removed where it restated the control. Em dashes are gone from panel, Docs and CLI copy.
+
+- Secret protection hardening: a secret-directory bypass is closed, secret classification and redaction gaps are filled, and file permissions are no longer widened when Bonghos rewrites protected files.
+- Idle auto-stop and admission race fixes: a claimed idle stop is revalidated under the server lock, a player joining or an idle settings change invalidates the claim, roster updates are serialized with stop checks, and restart admission is checked before the server stops.
+- Paper custom worlds restore correctly even after their declaration is removed, and reset and restore keep backup identifiers and permissions aligned.
+- Minecraft edge cases: allowlist, unknown Bedrock transport and pack handling edges, invalid numeric settings, and Java value encoding are handled without corrupting configuration.
+- Panel reliability: unknown API paths return JSON errors, fetch failures show an error with retry instead of an empty state, configuration partial saves warn when a restart is needed, and the demo banner and demo role defaults match the backend.
+- Performance and accessibility: panel assets are gzip compressed and content-hash versioned, syntax highlighting loads lazily, player avatars are cached, icons come from the Solar set throughout, and the console announces new output to assistive technology with a bounded history.
+- The password eye toggle uses a shut eye while hidden, and the focus ring wraps the whole joined input and eye button in both corner styles.
+
+- Known limitation: Terraria player appearances stay dormant (initials fallback) until TShock supports Terraria 1.4.6.
+- Back up your Bonghos home and external game folders before upgrading.
 
 ## [0.3.1-rc.7](https://github.com/Chansovisoth/Bonghos/releases/tag/v0.3.1-rc.7)
 
