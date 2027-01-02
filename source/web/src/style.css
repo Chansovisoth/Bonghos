@@ -2417,7 +2417,7 @@ textarea{ min-height: 140px}
 .config-group[open]>summary{margin-bottom:0}
 .config-group>.muted.mono{padding:0 var(--space-4) var(--space-2);margin:0}
 .config-locked-note{padding:0 var(--space-4) var(--space-3);margin:0}
-.config-group .server-properties-fields{display:block}
+.config-group .server-properties-fields{display:block;border-bottom:1px solid var(--border)}
 .config-group .field-row{margin:0;padding:var(--space-3) var(--space-4);border-top:1px solid var(--border)}
 /* Automation's group has no inner heading (the Automation h2 is it),
    so its first row must not draw a second line under the group border. */
@@ -2441,7 +2441,7 @@ textarea{ min-height: 140px}
 @media(min-width:1024px){
   /* Reset the base grid's column flow/gap: cells must touch so the
      row/column borders form one complete table grid with no gaps. */
-  .config-group .server-properties-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-flow:row;gap:0}
+  .config-group .server-properties-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-flow:row;gap:0;margin-left:-1px;width:calc(100% + 1px)}
   /* Hint is a sibling of the label, not part of it: stack it below the
      label/control row at full cell width. As a flex row it squeezed the
      label grid until the control overflowed over the label and hint
@@ -2452,12 +2452,18 @@ textarea{ min-height: 140px}
   .config-group .field-row>label{flex:1;min-width:0;overflow-wrap:anywhere}
   .config-group .field-row:not(.bedrock-access-row)>label{flex:none;width:100%}
   .config-group .field-row>.hint{min-width:0;overflow-wrap:anywhere}
-  .config-group .field-row:nth-child(even){border-left:1px solid var(--border)}
+  /* Every cell carries the divider and the grid is shifted -1px, so the
+     left column border is clipped and the centre divider always lands,
+     even when hidden rows shift nth-child parity (Resource limits). */
+  .config-group .server-properties-fields>.field-row{border-left:1px solid var(--border)}
   .configuration-automation-card .field-row:nth-child(2){border-top:0}
   /* Odd count: last field stays half width; an empty cell fills the
      other half so the grid borders stay complete. */
-  .config-group .server-properties-fields:has(>.field-row:last-child:nth-child(odd))::after{content:"";border-top:1px solid var(--border);border-left:1px solid var(--border)}
-  .config-group .field-row>label{grid-template-columns:minmax(0,1fr) minmax(160px,240px)}
+  .config-group .server-properties-fields:not(.dynamic-field-grid):has(>.field-row:last-child:nth-child(odd))::after{content:"";border-top:1px solid var(--border);border-left:1px solid var(--border)}
+  .config-group .server-properties-fields.dynamic-field-grid.has-odd-visible::after{content:"";border-top:1px solid var(--border);border-left:1px solid var(--border)}
+  /* Fixed share of the cell: every control in the grid is the same
+     width at any PC width, instead of shrinking per label length. */
+  .config-group .field-row>label{grid-template-columns:minmax(0,1fr) min(240px,52%)}
 }
 .config-empty-note{padding:var(--space-3) var(--space-4);margin:0;border-top:1px solid var(--border)}
 

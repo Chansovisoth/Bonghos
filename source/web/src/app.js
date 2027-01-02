@@ -7988,6 +7988,15 @@ async function pageConfiguration(main) {
     swapMBRow.style.display = swapMode.value === "cap" ? "" : "none";
     idleMinutesRow.style.display = idleEnabled.checked ? "" : "none";
     idleMinutes.disabled = !idleEnabled.checked || !lim.idle_supported;
+    // Hidden rows still count for nth-child, so the odd-count empty
+    // cell is driven by the visible row count instead.
+    const fields = cpuPriorityRow.parentElement;
+    if (fields) {
+      fields.classList.add("dynamic-field-grid");
+      const visible = [...fields.querySelectorAll(":scope > .field-row")]
+        .filter((row) => row.style.display !== "none").length;
+      fields.classList.toggle("has-odd-visible", visible % 2 === 1);
+    }
   };
   const limitsState = () => ({
     cpu_mode: cpuMode.value, cpu_priority: Number(cpuPriority.value), cpu_hard_cores: Number(cpuHardCores.value),
@@ -8424,33 +8433,34 @@ async function pageConfiguration(main) {
       const desired = rule.kind === "bool"
         ? el("select", { "aria-label": `${rule.id} desired value` },
           el("option", { value: "" }, "Not set"),
-          el("option", { value: "true" }, "true"),
-          el("option", { value: "false" }, "false"))
+          el("option", { value: "true" }, "True"),
+          el("option", { value: "false" }, "False"))
         : el("input", { type: "number", min: String(rule.min ?? 0), max: String(rule.max ?? ""), placeholder: "Not set", "aria-label": `${rule.id} desired value` });
       desired.value = rule.desired || "";
       desired.addEventListener("change", async () => {
         try {
           await api(configPath("/gamerules"), { method: "POST", json: { rule: rule.id, value: desired.value } });
-          toast(desired.value ? `Desired ${rule.id} saved in Bonghos. The world is unchanged until you apply.` : `Desired ${rule.id} cleared.`);
+          toast(desired.value ? `Desired ${rule.id} saved. Apply to change the world.` : `Desired ${rule.id} cleared.`);
         } catch (error) { toast(error.message, "err"); desired.value = rule.desired || ""; }
       });
-      const actual = rule.actual_known ? rule.actual : "unknown";
+      const actual = !rule.actual_known ? "Unknown"
+        : rule.actual === "true" ? "True" : rule.actual === "false" ? "False" : rule.actual;
       return el("div", { class: "field-row" },
         el("label", {}, rule.id, desired),
-        el("span", { class: "hint" }, `World: ${actual}${rule.drift ? " (differs from desired)" : ""}`));
+        el("span", { class: "hint" }, `World: ${actual}${rule.drift ? " (differs)" : ""}`));
     });
     const apply = el("button", { class: "btn", type: "button", onclick: async () => {
       apply.disabled = true;
       try {
         const result = await api(configPath("/gamerules/apply"), { method: "POST", json: {} });
-        toast(result.applied?.length ? `Applied ${result.applied.length} gamerule(s) to the running server.` : "No desired gamerules to apply.");
+        toast(result.applied?.length ? `Applied ${result.applied.length} gamerule${result.applied.length === 1 ? "" : "s"} to the server.` : "No desired gamerules to apply.");
       } catch (error) { toast(error.message, "err"); }
       finally { apply.disabled = false; }
-    } }, "Apply desired gamerules");
+    } }, "Apply gamerules");
     return el("div", { class: "card server-properties-card" },
       el("section", { class: "flow-section config-group" },
         el("h3", {}, "Game rules"),
-        el("p", { class: "muted" }, "Desired values never overwrite the world. Apply sends them to the running server."),
+        el("p", { class: "muted" }, "Desired values apply only when sent to the running server."),
         el("div", { class: "server-properties-fields" }, rows),
         apply));
   })() : null;
