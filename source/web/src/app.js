@@ -174,19 +174,33 @@ function solarIcon(name, className = "", exact = false) {
   return svg;
 }
 
-// Locked configuration option label: option text with the Solar lock
-// icon on its right. Same icon source as the rest of the panel
-// (solar-icons.json, lock-keyhole-linear, hydrated to the bold cut).
-function lockedFieldLabel(label, reason = "Locked") {
+// Configuration option label with caption icons on its right: a
+// filled Solar question circle (question-circle-bold) carrying the
+// option description, then the Solar lock (lock-keyhole-linear,
+// hydrated to the bold cut) when the option is locked. Both come
+// from solar-icons.json, the sidebar icon source, and share the
+// screen caption: hover, focus, or tap shows the text, a second
+// tap, a tap elsewhere, or Escape dismisses it. The full text is
+// the button aria-label, so it is never only in the caption.
+function captionFieldIcon(className, iconName, text) {
   const icon = el("button", {
-    class: "locked-field-icon", type: "button",
-    "aria-label": reason, "aria-haspopup": "true",
-  }, solarIcon("lock-keyhole-linear"));
-  attachScreenCaption(icon, reason, { tapToggle: true });
-  return el("span", { class: "field-label-text" }, label, icon);
+    class: className, type: "button",
+    "aria-label": text, "aria-haspopup": "true",
+  }, solarIcon(iconName));
+  attachScreenCaption(icon, text, { tapToggle: true });
+  return icon;
 }
-function fieldLabel(label, lockReason) {
-  return lockReason ? lockedFieldLabel(label, lockReason) : label;
+function lockedFieldLabel(label, reason = "Locked") {
+  return fieldLabel(label, reason);
+}
+function fieldLabel(label, lockReason, helpText) {
+  if (!lockReason && !helpText) return label;
+  return el("span", { class: "field-label-text" }, label,
+    helpText ? captionFieldIcon("help-field-icon", "question-circle-bold", helpText) : null,
+    lockReason ? captionFieldIcon("locked-field-icon", "lock-keyhole-linear", lockReason) : null);
+}
+function headingWithHelp(tag, title, helpText) {
+  return el(tag, {}, fieldLabel(title, "", helpText));
 }
 
 // Password input joined to a square eye toggle: eye shut while
@@ -7234,10 +7248,11 @@ function serverIconConfigurationCard(server, onChange) {
   const card = el("div", { class: "card configuration-server-icon-card" },
     preview,
     el("div", { class: "configuration-server-icon-copy" },
-      el("strong", {}, hytale || serverGameType(server) === "terraria-vanilla" ? "Bonghos icon" : "Minecraft server icon"),
-      el("p", { class: "muted" }, hytale || serverGameType(server) === "terraria-vanilla"
-        ? "Shown only in Bonghos. Choose a PNG, JPEG, or WebP to crop to 64×64."
-        : "Upload a PNG, JPEG, or WebP image. This will be converted to a 64×64 PNG."),
+      el("strong", {}, fieldLabel(
+        hytale || serverGameType(server) === "terraria-vanilla" ? "Bonghos icon" : "Minecraft server icon", "",
+        hytale || serverGameType(server) === "terraria-vanilla"
+          ? "Shown only in Bonghos. Choose a PNG, JPEG, or WebP to crop to 64×64."
+          : "Upload a PNG, JPEG, or WebP image. This will be converted to a 64×64 PNG.")),
       can("server.icon.manage") ? el("div", { class: "actions" }, changeButton, download, input) :
         el("p", { class: "hint" }, "You do not have permission to change this icon.")));
   card.resetPreview = () => {
@@ -7276,8 +7291,8 @@ function hytaleDiscoveryCard(server, configured) {
   }
   render(configured);
   return el("div", { class: "card configuration-server-icon-copy hytale-discovery" },
-    el("strong", {}, "Hytale Server Discovery"),
-    el("p", { class: "muted" }, "Upload your in-game image in Server Profiles. Hytale reviews it before it appears in the public server browser."),
+    el("strong", {}, fieldLabel("Hytale Server Discovery", "",
+      "Upload your in-game image in Server Profiles. Hytale reviews it before it appears in the public server browser.")),
     el("div", { class: "actions" },
       el("a", { class: "btn", href: "https://accounts.hytale.com/servers", target: "_blank", rel: "noopener noreferrer" },
         solarIcon("global-bold"), "Server Profiles"),
@@ -7889,8 +7904,7 @@ async function pageConfiguration(main) {
         } })
       : value;
     return el("div", { class: "field-row" },
-      el("label", {}, fieldLabel(key, S.me?.role === "owner" ? "" : "Locked: Owner only."), field),
-      S.me?.role === "owner" ? null : el("span", { class: "hint" }, "Owner only"));
+      el("label", {}, fieldLabel(key, S.me?.role === "owner" ? "" : "Locked: Owner only."), field));
   });
 
   const auto = el("input", { type: "checkbox" }); auto.checked = !!inst.autostart_enabled;
@@ -7942,7 +7956,7 @@ async function pageConfiguration(main) {
   idleEnabled.disabled = !lim.idle_supported;
   const idleMinutes = el("input", { type: "number", min: "1", max: "10080", step: "1", value: String(limSettings.idle_minutes || 30), inputmode: "numeric" });
   const limRow = (label, control, hint) => el("div", { class: "field-row" },
-    el("label", {}, label, control), hint ? el("span", { class: "hint" }, hint) : null);
+    el("label", {}, fieldLabel(label, "", hint), control));
   const cpuPriorityRow = limRow("CPU priority (1–9)", cpuPriority, "Relative weight under contention; bursts when capacity is idle.");
   const cpuHardRow = limRow("Hard CPU cap (cores)", cpuHardCores, lim.host_cores ? `This host has ${lim.host_cores} cores.` : "");
   const ramMBRow = limRow("RAM limit (MiB)", ramMB,
@@ -8366,11 +8380,10 @@ async function pageConfiguration(main) {
         viewRadius?.input.addEventListener("input", syncViewWarning);
         syncViewWarning();
         return el("section", { class: "flow-section hytale-configuration-file config-group" },
-          el("h3", {}, network ? "Network" : world ? "World: " + world : "Game settings"),
+          headingWithHelp("h3", network ? "Network" : world ? "World: " + world : "Game settings",
+            network ? "Custom domain? An _hytale._udp SRV record lets players join by hostname without the port (DNS-only, not proxied)."
+              : world ? "Per-world gameplay settings. Stop the server before saving." : ""),
           el("p", { class: "muted mono" }, path),
-          network ? el("p", { class: "muted" },
-            "Custom domain? An ", el("code", {}, "_hytale._udp"), " SRV record lets players join by hostname without the port (DNS-only, not proxied).") : null,
-          world ? el("p", { class: "muted" }, "Per-world gameplay settings. Stop the server before saving.") : null,
           viewWarning,
           error ? el("p", { class: "notice" }, error) :
             el("div", { class: "server-properties-fields" }, fields.map(({ label, kind, input }) =>
@@ -8387,10 +8400,9 @@ async function pageConfiguration(main) {
         class: "flow-section hytale-configuration-file terraria-section config-group" +
           (journeyOnly && propInputs.difficulty.value !== "3" ? " hidden" : ""),
       },
-        el(advanced ? "summary" : "h3", {}, title),
         title === "Game settings"
-          ? el("p", { class: "muted" }, "Xbox and PlayStation can join (subscription required). Switch cannot.")
-          : null,
+          ? headingWithHelp("h3", title, "Xbox and PlayStation can join (subscription required). Switch cannot.")
+          : el(advanced ? "summary" : "h3", {}, title),
         title === "Advanced settings"
           ? el("p", { class: "muted" },
             "TShock has no Terraria 1.4.6 build yet (6.2.1 targets 1.4.5.8): a world saved by this server will not load on TShock, so back it up before switching. ",
@@ -8463,8 +8475,7 @@ async function pageConfiguration(main) {
     } }, "Apply gamerules");
     return el("div", { class: "card server-properties-card" },
       el("section", { class: "flow-section config-group" },
-        el("h3", {}, "Game rules"),
-        el("p", { class: "muted" }, "Desired values apply only when sent to the running server."),
+        headingWithHelp("h3", "Game rules", "Desired values apply only when sent to the running server."),
         el("div", { class: "server-properties-fields" }, rows),
         apply));
   })() : null;
@@ -8501,9 +8512,8 @@ async function pageConfiguration(main) {
             pack.active ? "active #" + (pack.active_order || "") : "inactive",
           ].filter(Boolean).join(" · ");
           return el("div", { class: "field-row bedrock-access-row bedrock-pack-row" },
-            el("span", {}, el("strong", {}, pack.name),
+            el("span", {}, fieldLabel(el("strong", {}, pack.name), "", pack.description || ""),
               el("span", { class: "hint" }, " " + notes),
-              pack.description ? el("span", { class: "hint" }, ": " + pack.description) : null,
               pack.error ? el("span", { class: "hint error" }, " " + pack.error) : null,
               pack.warning ? el("span", { class: "hint error" }, " " + pack.warning) : null,
               pack.missing_dependencies?.length
@@ -8514,17 +8524,17 @@ async function pageConfiguration(main) {
               el("label", { class: "check-row" }, "Active", toggle)));
         });
         return el("section", { class: "flow-section config-group" },
-          el("h3", {}, title),
+          headingWithHelp("h3", title, kind === "resource"
+            ? "Activation takes effect on restart. Resource packs download to joining clients."
+            : "Activation takes effect on restart."),
           rows.length ? el("div", { class: "server-properties-fields" }, rows)
             : el("p", { class: "muted" }, `No custom ${kind} packs. Add a pack folder in Files, then activate it here.`));
       };
       card.replaceChildren(
         section("behavior", "Behavior packs"),
         section("resource", "Resource packs"),
-        el("section", { class: "flow-section config-group" },
-          el("p", { class: "muted" },
-            "Activation takes effect on restart. Resource packs download to joining clients."),
-          (packsState.warnings || []).map((warning) => el("p", { class: "notice", role: "status" }, warning))));
+        ...(packsState.warnings?.length ? [el("section", { class: "flow-section config-group" },
+          packsState.warnings.map((warning) => el("p", { class: "notice", role: "status" }, warning)))] : []));
     };
     draw();
     return card;
@@ -8555,14 +8565,13 @@ async function pageConfiguration(main) {
             }, false) },
           current === preset.id ? "Current" : "Apply");
         return el("div", { class: "field-row bedrock-access-row" },
-          el("span", {}, el("strong", {}, preset.label),
-            el("span", { class: "hint" }, ": " + preset.description),
-            el("span", { class: "hint mono" }, " " + summary)),
+          el("span", {}, fieldLabel(el("strong", {}, preset.label), "",
+            `${preset.description} Sets ${summary}.`)),
           apply);
       });
       card.replaceChildren(el("section", { class: "flow-section config-group" },
-        el("h3", {}, "Scale preset"),
-        el("p", { class: "muted" }, "View distance drives performance most. Presets set view/tick distance, max players and compression."),
+        headingWithHelp("h3", "Scale preset",
+          "View distance drives performance most. Presets set view/tick distance, max players and compression."),
         el("div", { class: "server-properties-fields" }, rows)));
     };
     draw();

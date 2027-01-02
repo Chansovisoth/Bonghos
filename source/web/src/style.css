@@ -201,8 +201,13 @@ a:hover{ color: var(--accent-strong)}
 label, .field-label, .otp-label{ display: flex; flex-direction: column; gap: var(--space-2); color: var(--muted); font-size: 0.78rem; font-weight: 700}
 .check-row{ flex-direction: row; align-items: center; gap: var(--space-3)}
 .field-label-text{ display: inline-flex; align-items: center; gap: 6px; min-width: 0}
-.locked-field-icon{ display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 24px; height: 24px; margin: -5px -5px -5px 0; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer}
-.locked-field-icon .icon{ width: 14px; height: 14px}
+/* Label caption icons (help question circle, lock): same 24px hit
+   area and 14px glyph so they align beside any label, heading, or
+   card title without shifting the row. Negative vertical margin
+   keeps the label line height unchanged. */
+.locked-field-icon, .help-field-icon{ display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 24px; height: 24px; margin: -5px -5px -5px 0; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer}
+.locked-field-icon .icon, .help-field-icon .icon{ width: 14px; height: 14px}
+.locked-field-icon:hover, .help-field-icon:hover{ color: var(--text)}
 .check-row input[type="checkbox"], .server-selection-input{
   appearance: none;
   width: 20px;
@@ -1339,7 +1344,7 @@ main:has(> .file-editor-action-bar:not(.hidden)) > .syntax-editor{ margin-bottom
 .configuration-server-icon-preview{ width: 96px; height: 96px; flex: 0 0 96px}
 .configuration-server-icon-preview .server-card-icon{ width: 96px; height: 96px}
 .configuration-server-icon-copy{ min-width: 0; flex: 1 1 auto}
-.configuration-server-icon-copy > strong{ display: block; margin-bottom: var(--space-1)}
+.configuration-server-icon-copy > strong{ display: block; margin-bottom: var(--space-3)}
 .configuration-server-icon-copy > p{ margin-bottom: var(--space-3)}
 .hytale-images .configuration-server-icon-card{ min-width: 0; container-type: inline-size}
 .hytale-images .configuration-server-icon-copy .icon-button{ flex: 0 0 38px; width: 38px; padding: 0}
