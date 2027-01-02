@@ -2666,7 +2666,7 @@ function syncCurrentUserUI() {
   whoami.classList.toggle("hidden", DEMO_MODE && !SCREENSHOT_MODE);
   if (!DEMO_MODE || SCREENSHOT_MODE) whoami.textContent = `${asText(S.me.username)} · ${asText(S.me.role)}`;
   const banner = $("#demo-banner");
-  banner?.classList.toggle("hidden", !DEMO_MODE || SCREENSHOT_MODE);
+  banner?.classList.toggle("hidden", !DEMO_MODE || SCREENSHOT_MODE || demoBannerDismissed());
   const control = $("#demo-role-control");
   const select = $("#demo-role-select");
   control?.classList.toggle("hidden", !DEMO_MODE || SCREENSHOT_MODE);
@@ -2695,6 +2695,28 @@ function changeDemoUserRole(role) {
 
 $("#demo-role-select")?.addEventListener("change", (event) =>
   changeDemoUserRole(event.currentTarget.value));
+
+// Demo banner dismisses for this tab/session only (sessionStorage),
+// so a new tab or browser session shows it again.
+const DEMO_BANNER_DISMISSED_KEY = "bonghos.demo-banner-dismissed";
+function demoBannerDismissed() {
+  try { return sessionStorage.getItem(DEMO_BANNER_DISMISSED_KEY) === "1"; }
+  catch { return false; }
+}
+function initDemoBanner() {
+  const banner = $("#demo-banner");
+  if (!banner || banner.querySelector(".demo-banner-close")) return;
+  const close = el("button", {
+    class: "btn ghost icon-button demo-banner-close", type: "button",
+    "aria-label": "Dismiss demo banner", title: "Dismiss demo banner",
+    onclick: () => {
+      try { sessionStorage.setItem(DEMO_BANNER_DISMISSED_KEY, "1"); } catch {}
+      banner.classList.add("hidden");
+    },
+  }, solarIcon("close-bold"));
+  banner.append(close);
+}
+initDemoBanner();
 
 function currentGameType() {
   return serverGameType(S.servers.find((server) => server.id === S.selectedServerId) || {});
