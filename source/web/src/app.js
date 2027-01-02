@@ -6524,7 +6524,7 @@ function fileActions(main, path, entry, writable = true) {
   }, solarIcon(entry.is_dir ? "folder-open-linear" : "document-text-linear"), "Open");
   const desktop = el("div", { class: "row-actions desktop-row-actions" },
     download ? attachScreenCaption(el("a", {
-      class: "btn ghost small icon-button file-desktop-download",
+      class: "btn ghost icon-button file-desktop-download",
       href: download, "aria-label": `Download ${entry.name}`,
     }, solarIcon("download-linear")), "Download") : null,
     actionsMenu([openItem(), ...editItems()]));

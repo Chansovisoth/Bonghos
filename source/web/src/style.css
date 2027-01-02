@@ -828,7 +828,9 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .file-list td{ padding-block: var(--space-1)}
 .file-actions-cell .desktop-row-actions{ gap: var(--space-1)}
 .file-list.is-selecting .file-actions-cell .responsive-row-actions{ visibility: hidden; pointer-events: none}
-.file-desktop-download{ width: 32px; min-width: 32px; padding: 0}
+/* Same 38px square as the 3-dot trigger beside it (touch sizes via the
+   icon-button invariants below); it is not a .small button. */
+.file-desktop-download{ padding: 0}
 .file-identity{ display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0}
 .file-identity-copy{ min-width: 0; display: grid}
 .file-name{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
@@ -2420,8 +2422,16 @@ textarea{ min-height: 140px}
   /* Reset the base grid's column flow/gap: cells must touch so the
      row/column borders form one complete table grid with no gaps. */
   .config-group .server-properties-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-flow:row;gap:0}
+  /* Hint is a sibling of the label, not part of it: stack it below the
+     label/control row at full cell width. As a flex row it squeezed the
+     label grid until the control overflowed over the label and hint
+     (Resource limits). Bedrock pack/scale rows keep their row layout:
+     their hints live inside the text span. */
   .config-group .field-row{display:flex;align-items:center}
-  .config-group .field-row>label{flex:1;min-width:0}
+  .config-group .field-row:not(.bedrock-access-row){flex-direction:column;align-items:stretch;justify-content:center}
+  .config-group .field-row>label{flex:1;min-width:0;overflow-wrap:anywhere}
+  .config-group .field-row:not(.bedrock-access-row)>label{flex:none;width:100%}
+  .config-group .field-row>.hint{min-width:0;overflow-wrap:anywhere}
   .config-group .field-row:nth-child(even){border-left:1px solid var(--border)}
   .configuration-automation-card .field-row:nth-child(2){border-top:0}
   /* Odd count: last field stays half width; an empty cell fills the
