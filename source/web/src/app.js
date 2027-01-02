@@ -2710,7 +2710,7 @@ function initDemoBanner() {
   const banner = $("#demo-banner");
   if (!banner || banner.querySelector(".demo-banner-close")) return;
   const close = el("button", {
-    class: "btn ghost icon-button demo-banner-close", type: "button",
+    class: "demo-banner-close", type: "button",
     "aria-label": "Dismiss demo banner", title: "Dismiss demo banner",
     onclick: () => {
       try { sessionStorage.setItem(DEMO_BANNER_DISMISSED_KEY, "1"); } catch {}

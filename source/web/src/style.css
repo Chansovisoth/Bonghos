@@ -313,7 +313,14 @@ nav{ flex: 1; overflow-y: auto; padding: var(--space-2)}
    square size for the current UI size. */
 .demo-banner{ grid-column: 2; align-self: start; display: flex; align-items: center; gap: var(--space-3); margin: var(--space-4) var(--layout-gutter) 0; padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4); border: 1px solid var(--warn); border-radius: var(--radius); color: var(--text); background: color-mix(in oklch, var(--warn) 14%, transparent); font-weight: 700; text-align: center}
 .demo-banner-text{ flex: 1; min-width: 0}
-.demo-banner-close{ flex: none; margin-inline-start: auto}
+.demo-banner-close{ flex: none; margin-inline-start: auto; width: 38px; height: 38px; padding: 0; display: grid; place-items: center; border: 0; background: transparent; color: inherit; cursor: pointer}
+.demo-banner-close .icon{ width: 18px; height: 18px}
+.demo-banner-close:focus-visible{ outline: 2px solid var(--focus); outline-offset: 2px}
+@media (pointer: coarse), (max-width: 980px){
+  .demo-banner-close{ width: 44px; height: 44px}
+  :root[data-ui-size="comfortable"] .demo-banner-close{ width: 38px; height: 38px}
+  :root[data-ui-size="compact"] .demo-banner-close{ width: 32px; height: 32px}
+}
 .unavailable-card{ display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap}
 .unavailable-card p{ margin: var(--space-1) 0 0}
 .servers-error{ display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-4)}
@@ -2418,6 +2425,14 @@ textarea{ min-height: 140px}
 .config-group>.muted.mono{padding:0 var(--space-4) var(--space-2);margin:0}
 .config-locked-note{padding:0 var(--space-4) var(--space-3);margin:0}
 .config-group .server-properties-fields{display:block;border-bottom:1px solid var(--border)}
+/* Collapse doubled borders where the grid touches the group border:
+   first rows under the top edge (settings sections with no heading),
+   and the grid bottom when it ends the group. */
+.config-group>.server-properties-fields:first-child>.field-row:first-child{border-top:0}
+.config-group>.server-properties-fields:last-child{border-bottom:0}
+@media(min-width:1024px){
+  .config-group>.server-properties-fields:first-child>.field-row:nth-child(-n+2){border-top:0}
+}
 .config-group .field-row{margin:0;padding:var(--space-3) var(--space-4);border-top:1px solid var(--border)}
 /* Automation's group has no inner heading (the Automation h2 is it),
    so its first row must not draw a second line under the group border. */
@@ -2845,7 +2860,7 @@ textarea{ min-height: 140px}
   flex:0 0 var(--password-toggle-size);width:var(--password-toggle-size);height:var(--password-toggle-size);align-self:stretch;min-height:0;padding:0;
   border-left:0;border-radius:0 var(--radius) var(--radius) 0;color:var(--muted)}
 .password-field > .password-toggle:hover{color:var(--text)}
-.password-field > .password-toggle .icon{width:22px;height:22px}
+.password-field > .password-toggle .icon{width:20px;height:20px}
 /* The shut eye glyph sits high in its box next to the open eye; nudge only
    the closed state down 1px so both states read centred. */
 .password-field > .password-toggle[aria-pressed="false"] .icon{transform:translateY(1px)}
@@ -2903,7 +2918,7 @@ main > h2{ margin-top: var(--space-7); margin-bottom: var(--space-3) }
   margin: var(--space-3) var(--space-4); padding: var(--space-3) var(--space-4);
 }
 .config-group > h3 + .notice, .config-group > h3 + .alert{ margin-top: 0 }
-.config-group > .btn{ margin: var(--space-3) var(--space-4) }
+.config-group > .btn{ display: flex; width: fit-content; margin: var(--space-3) var(--space-4) var(--space-3) auto }
 .config-group > .server-properties-fields + .btn{ margin-top: var(--space-3) }
 .server-properties-card > .config-group:first-child,
 .card > .flow-section:first-child{ margin-top: 0 }
@@ -2918,7 +2933,7 @@ main > h2{ margin-top: var(--space-7); margin-bottom: var(--space-3) }
     padding-inline: var(--space-3);
   }
   .config-group > .notice, .config-group > .alert{ margin-inline: var(--space-3) }
-  .config-group > .btn{ margin-inline: var(--space-3) }
+  .config-group > .btn{ margin-right: var(--space-3) }
   .settings-section-head p{ max-width: none }
 }
 
