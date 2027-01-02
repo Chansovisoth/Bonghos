@@ -1113,6 +1113,9 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 }
 
 @media (max-width: 820px){
+  /* Label above the three actions; side by side squeezes the label
+     under the buttons. */
+  .connection-settings-card .settings-row.lifecycle-row{ grid-template-columns: minmax(0, 1fr); gap: var(--space-3)}
   .lifecycle-actions{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%}
   .lifecycle-actions > .btn{ width: 100%; min-width: 0; gap: var(--space-1); padding-inline: var(--space-1); font-size: 0.78rem; white-space: nowrap}
   .lifecycle-actions > .btn .icon{ width: 14px; height: 14px; flex: 0 0 auto}
