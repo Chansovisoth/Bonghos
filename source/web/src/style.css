@@ -1424,8 +1424,17 @@ main:has(> .file-editor-action-bar:not(.hidden)) > .syntax-editor{ margin-bottom
 .toast-countdown{ color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums}
 .toast-close{ opacity: 0.65; display: grid; place-items: center; width: 28px; height: 28px; padding: 4px; border: 0; background: transparent; color: var(--muted); cursor: pointer}
 .toast-close .icon{ width: 18px; height: 18px}
+.toast-notification.toast-no-icon{ grid-template-columns: minmax(0, 1fr) 28px}
 .toast-notification:hover .toast-close, .toast-notification:focus-within .toast-close{ opacity: 1}
 .toast-notification:hover .toast-countdown, .toast-notification:focus-within .toast-countdown{ visibility: hidden}
+/* Hover-capable fine pointers: countdown shows at rest, the close
+   button only appears on toast hover or keyboard focus within.
+   Touch and coarse pointers keep the close button visible. */
+@media (hover: hover) and (pointer: fine){
+  .toast-close{ opacity: 0; pointer-events: none; transition: opacity 120ms ease}
+  .toast-notification:hover .toast-close, .toast-notification:focus-within .toast-close{ opacity: 1; pointer-events: auto}
+}
+@media (prefers-reduced-motion: reduce){ .toast-close{ transition: none} }
 @media (hover: none){ .toast-close{ opacity: 1} .toast-countdown{ visibility: hidden} }
 .offline-warning-toast{ display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; gap: var(--space-3)}
 .offline-wifi-icon{ width: 28px; height: 28px; display: block; color: var(--warn)}
@@ -2905,6 +2914,14 @@ main > h2{ margin-top: var(--space-7); margin-bottom: var(--space-3) }
   .config-group > .notice, .config-group > .alert{ margin-inline: var(--space-3) }
   .config-group > .btn{ margin-inline: var(--space-3) }
   .settings-section-head p{ max-width: none }
+}
+
+/* Info toasts have no icon column; the control column follows the
+   same touch/UI-size sizes as icon toasts. */
+@media (pointer: coarse), (max-width: 980px){
+  .toast-notification.toast-no-icon{ grid-template-columns: minmax(0, 1fr) 44px}
+  :root[data-ui-size="comfortable"] .toast-notification.toast-no-icon{ grid-template-columns: minmax(0, 1fr) 38px}
+  :root[data-ui-size="compact"] .toast-notification.toast-no-icon{ grid-template-columns: minmax(0, 1fr) 32px}
 }
 
 .sr-only{ position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0}

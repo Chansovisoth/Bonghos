@@ -468,12 +468,15 @@ function resumeAllToasts() {
 function toast(msg, kind = "", iconName = "") {
   const message = typeof msg === "string" ? msg.trim() : msg;
   const variant = ({ ok: "success", success: "success", warn: "warning", warning: "warning", err: "error", error: "error", deny: "error", stopped: "stopped" })[kind] || "notice";
-  const icons = { notice: "document-text-linear", warning: "danger-triangle-linear", success: "check-circle-linear", error: "close-circle-linear", stopped: "stop-bold" };
+  // Info (notice) toasts carry no icon; success, warning, error and
+  // stopped keep theirs. An explicitly passed icon is always shown.
+  const icons = { warning: "danger-triangle-linear", success: "check-circle-linear", error: "close-circle-linear", stopped: "stop-bold" };
+  const toastIcon = iconName || icons[variant] || "";
   const duration = variant === "error" || variant === "warning" ? 12000 : 6000;
   const countdown = el("span", { class: "toast-countdown", "aria-hidden": "true" }, `${duration / 1000}s`);
   const close = el("button", { type: "button", class: "toast-close", "aria-label": "Dismiss notification" }, solarIcon("close-linear"));
-  const t = el("div", { class: `toast toast-notification toast-${variant}`, role: variant === "error" ? "alert" : "status" },
-    solarIcon(iconName || icons[variant], "toast-icon"),
+  const t = el("div", { class: `toast toast-notification toast-${variant}` + (toastIcon ? "" : " toast-no-icon"), role: variant === "error" ? "alert" : "status" },
+    toastIcon ? solarIcon(toastIcon, "toast-icon") : null,
     el("div", { class: "toast-message" }, message || (variant === "error" ? "Something went wrong" : "Notification")),
     el("span", { class: "toast-controls" }, countdown, close));
   $("#toast-host").append(t);
