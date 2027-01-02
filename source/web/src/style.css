@@ -966,9 +966,11 @@ main:has(> .file-directory){ display: flex; flex-direction: column}
 .account-no-access-card h3, .account-no-access-card p{ margin: 0}
 .account-no-access-card p{ margin-top: var(--space-1)}
 .field-row{ display: grid; gap: var(--space-2); margin-bottom: var(--space-4)}
-.settings-row{ display: grid; grid-template-columns: minmax(170px, 0.35fr) minmax(0, 0.65fr); gap: var(--space-5); padding: var(--space-4) 0; border-top: 1px solid var(--border); align-items: start}
-.settings-row:first-child{ border-top: none; padding-top: 0}
-.settings-row:last-child{ padding-bottom: 0}
+/* Rows carry the card padding so dividers run end to end, matching the
+   sign-in credentials list; text keeps the same 16px inset. */
+.card:has(> .settings-row){ padding: 0}
+.settings-row{ display: grid; grid-template-columns: minmax(170px, 0.35fr) minmax(0, 0.65fr); gap: var(--space-5); padding: var(--space-4); border-top: 1px solid var(--border); align-items: start}
+.settings-row:first-child{ border-top: none}
 .connection-settings-card{ overflow: visible}
 .connection-settings-card .settings-row p:last-child{ margin-bottom: 0}
 .connection-status-line{ min-width: 0; display: flex; align-items: center; align-self: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3)}
