@@ -253,3 +253,9 @@ func TestClientDoesNotExposeSecretInHTTPError(t *testing.T) {
 		t.Fatalf("unsafe error: %v", err)
 	}
 }
+
+func TestBedrockTunnelType(t *testing.T) {
+	if Bedrock != "minecraft-bedrock" || !Bedrock.Valid() || Bedrock.Protocol() != "udp" || Bedrock.DefaultName() != "Bonghos Bedrock" {
+		t.Fatalf("bedrock tunnel type: %q valid=%v protocol=%q name=%q", Bedrock, Bedrock.Valid(), Bedrock.Protocol(), Bedrock.DefaultName())
+	}
+}

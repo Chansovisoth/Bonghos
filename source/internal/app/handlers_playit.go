@@ -213,7 +213,7 @@ func assignablePlayitTunnel(remote remotePlayitTunnel) bool {
 
 func remoteTunnelType(data playit.TunnelData) playit.TunnelType {
 	if data.TunnelType == "" {
-		for _, kind := range []playit.TunnelType{playit.Java, playit.Hytale, playit.Terraria} {
+		for _, kind := range []playit.TunnelType{playit.Java, playit.Bedrock, playit.Hytale, playit.Terraria} {
 			if strings.EqualFold(strings.TrimSpace(data.Name), kind.DefaultName()) {
 				return kind
 			}
@@ -876,6 +876,9 @@ func playitGameType(profile game.Profile) playit.TunnelType {
 	if profile.MinecraftJava {
 		return playit.Java
 	}
+	if profile.ID == game.Bedrock {
+		return playit.Bedrock
+	}
 	if profile.ID == game.Terraria {
 		return playit.Terraria
 	}
@@ -914,10 +917,22 @@ func (a *App) playitListenerPort(serverID int64) (int, error) {
 	}
 	profile, err := game.Lookup(inst.ServerType)
 	if err != nil || !playitGameType(profile).Valid() {
-		return 0, errors.New("managed Playit tunnels require Minecraft Java, Terraria or Hytale")
+		return 0, errors.New("managed Playit tunnels require Minecraft Java, Minecraft Bedrock, Terraria or Hytale")
 	}
 	if err := a.checkStorage(inst); err != nil {
 		return 0, err
+	}
+	if playitGameType(profile) == playit.Bedrock {
+		// The managed Bedrock preset is playit's UDP tunnel, which
+		// carries RakNet. NetherNet needs playit's experimental
+		// NetherNet tunnel plus WaterdogPE, not a plain UDP forward.
+		props, err := game.ReadSettings(inst.AbsoluteDir(a.Home), profile)
+		if err != nil {
+			return 0, err
+		}
+		if !strings.EqualFold(strings.TrimSpace(props["transport"]), "raknet") {
+			return 0, errors.New("managed Bedrock (UDP) tunnels need transport=raknet; NetherNet needs Playit's NetherNet tunnel plus WaterdogPE, which Bonghos does not manage yet")
+		}
 	}
 	endpoints, err := a.playitEndpoints(inst, profile)
 	if err != nil {

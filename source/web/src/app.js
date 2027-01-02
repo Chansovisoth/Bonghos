@@ -1372,7 +1372,7 @@ function demoPlayitConfig() {
     agent_online: DEMO_PLAYIT.enabled && DEMO_PLAYIT.secret_configured,
     servers: DEMO_SERVERS.map((server) => ({
       id: server.id, name: server.display_name, server_type: serverGameType(server),
-      local_address: serverGameType(server) === "terraria-vanilla" ? "127.0.0.1:7777" : serverGameType(server) === "hytale" ? "127.0.0.1:5520" : serverGameType(server).startsWith("minecraft-java-") ? `127.0.0.1:${25564 + server.id}` : "",
+      local_address: serverGameType(server) === "terraria-vanilla" ? "127.0.0.1:7777" : serverGameType(server) === "hytale" ? "127.0.0.1:5520" : serverGameType(server) === "minecraft-bedrock-vanilla" ? "127.0.0.1:19132" : serverGameType(server).startsWith("minecraft-java-") ? `127.0.0.1:${25564 + server.id}` : "",
     })),
     connections,
     named_tunnels: [...demoPlayitNamed[DEMO_PLAYIT.account_mode].values()],
@@ -1965,12 +1965,12 @@ async function demoApi(path, opts = {}) {
       const id = existingID || `demo-${mode}-named-${namedID}`;
       const tunnelType = source.tunnel_type || "minecraft-java";
       const selected = current.servers.find((entry) => entry.id === serverID);
-      if (serverID && (!selected?.local_address || (selected.server_type === "hytale") !== (tunnelType === "hytale"))) {
+      if (serverID && (!selected?.local_address || (selected.server_type === "hytale") !== (tunnelType === "hytale") || (selected.server_type === "minecraft-bedrock-vanilla") !== (tunnelType === "minecraft-bedrock"))) {
         throw new Error("Choose a server matching this tunnel’s game type");
       }
       const port = serverID ? Number(selected.local_address.split(":").pop()) : localPort;
       if (current.connections.some((route) => route.tunnel_id !== id &&
-          ((serverID && route.server_id === serverID) || ((route.tunnel_type === "hytale") === (tunnelType === "hytale") && route.local_port === port)))) {
+          ((serverID && route.server_id === serverID) || ((["hytale", "minecraft-bedrock"].includes(route.tunnel_type)) === (["hytale", "minecraft-bedrock"].includes(tunnelType)) && route.local_port === port)))) {
         throw new Error("This local port is reserved by another Playit tunnel");
       }
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Enter a local port from 1 to 65535");
@@ -2430,7 +2430,7 @@ async function demoApi(path, opts = {}) {
             Object.entries(preset.properties).every(([k, v]) => demoBedrockConfig(instance.id)[k] === v))?.id || "",
           bedrock_network: { transport: "", transport_state: "unknown", server_udp_ports: "", udp_state: "unknown",
             server_public_ip: "", public_ip_state: "unknown", deployment: "unknown", playit_supported: false,
-            playit_note: "Managed Playit tunnels are unsupported for Bedrock. Use LAN, direct forwarding, or an external tunnel.",
+            playit_note: "Playit supports Bedrock tunnels. The managed Bedrock (UDP) preset needs transport=raknet. NetherNet needs Playit's experimental NetherNet tunnel plus WaterdogPE, which Bonghos does not manage yet.",
             notes: ["Transport is not set, so the server default applies. Set nethernet or raknet to change it.",
               "UDP ports are not set. Bonghos does not pin them; set a value only for a fixed port mapping.",
               "Set server-public-ip to the advertised address behind NAT."] } };
@@ -7865,7 +7865,8 @@ async function pageConfiguration(main) {
   if (bedrock) {
     // Endpoint fields are always shown above with an unknown state;
     // the policy notes explain deployment/version handling and that
-    // managed Playit tunnels are unsupported for Bedrock.
+    // Playit support by transport (RakNet UDP preset, NetherNet via
+    // WaterdogPE).
     for (const note of d.bedrock_network?.notes || []) capabilityNotes.push(note);
     if (d.bedrock_network?.playit_note) capabilityNotes.push(d.bedrock_network.playit_note);
     capabilityNotes.push("Changing level-name points at a different world folder. Back up first.");
@@ -15303,7 +15304,7 @@ function playitSettingsSection(initialConfig) {
     if (server.id !== currentServerID && config.connections?.some((route) => route.server_id === server.id)) return false;
     const project = S.servers.find((item) => item.id === server.id);
     const game = serverGameType(project || server);
-    return type === "terraria" ? game === "terraria-vanilla" : type === "hytale" ? game === "hytale" : game.startsWith("minecraft-java-");
+    return type === "terraria" ? game === "terraria-vanilla" : type === "hytale" ? game === "hytale" : type === "minecraft-bedrock" ? game === "minecraft-bedrock-vanilla" : game.startsWith("minecraft-java-");
   });
 
   const canManageTunnels = () => config.management_mode === "bonghos" && config.secret_configured
@@ -15403,7 +15404,7 @@ function playitSettingsSection(initialConfig) {
         }, assigned ? solarIcon("diskette-linear") : solarIcon("add-circle-linear")), label);
         const portField = el("span", { class: "playit-port-field" }, port,
           el("span", { class: "muted playit-port-protocol", "aria-hidden": "true" },
-            route.tunnel_type === "hytale" ? "UDP" : "TCP"));
+            ["hytale", "minecraft-bedrock"].includes(route.tunnel_type) ? "UDP" : "TCP"));
         form.replaceChildren(choices, el("form", {
           class: "bot-route-picker playit-port-picker",
           onsubmit: (event) => {
@@ -15424,10 +15425,10 @@ function playitSettingsSection(initialConfig) {
     const gameState = server && S.serverStates[server.id]?.state;
     const localAddress = server && !route.external && route.local_port ? `127.0.0.1:${route.local_port}` : "";
     const portTarget = route.target_mode === "port";
-    const game = route.tunnel_type === "terraria" ? "Terraria" : route.tunnel_type === "hytale" ? "Hytale" : route.tunnel_type === "minecraft-java" ? "Minecraft Java" : "";
+    const game = route.tunnel_type === "terraria" ? "Terraria" : route.tunnel_type === "hytale" ? "Hytale" : route.tunnel_type === "minecraft-bedrock" ? "Minecraft Bedrock" : route.tunnel_type === "minecraft-java" ? "Minecraft Java" : "";
     const editable = canManageTunnels();
     const dashboardPort = !editable && !route.external && !route.server_id && route.local_port
-      ? `${route.tunnel_type === "hytale" ? "UDP" : game ? "TCP" : "Port"} ${route.local_port}` : "";
+      ? `${["hytale", "minecraft-bedrock"].includes(route.tunnel_type) ? "UDP" : game ? "TCP" : "Port"} ${route.local_port}` : "";
     const status = route.external ? "External address"
       : editable && (route.named || (!server && !portTarget && route.assignable)) ? "Unassigned"
       : route.status === "missing" ? "Tunnel missing"
@@ -15545,7 +15546,7 @@ function playitSettingsSection(initialConfig) {
     el("div", { class: "field-row" },
       el("label", { for: "playit-tunnel-type" }, "Tunnel type"),
       el("select", { id: "playit-tunnel-type", "data-playit-focus": "tunnel-type", onchange: (event) => { tunnelType = event.target.value; } },
-        [["minecraft-java", "Minecraft Java (TCP)"], ["hytale", "Hytale (UDP)"], ["terraria", "Terraria (TCP)"]].map(([value, label]) =>
+        [["minecraft-java", "Minecraft Java (TCP)"], ["minecraft-bedrock", "Minecraft Bedrock (UDP)"], ["hytale", "Hytale (UDP)"], ["terraria", "Terraria (TCP)"]].map(([value, label]) =>
           el("option", { value, selected: value === tunnelType ? "" : null }, label)))),
     el("div", { class: "field-row" }, el("label", { for: input.id }, "Tunnel name"),
       el("div", { class: "bot-route-picker playit-tunnel-name" }, input, add)));
@@ -15712,7 +15713,7 @@ function playitSettingsSection(initialConfig) {
     section.replaceChildren(settingsSectionHeading(
       "playit-settings-title", "Playit.gg", "Public access without port forwarding."),
     hasBedrockServer ? el("p", { class: "notice", role: "status" },
-      "Bedrock tunnels are unsupported in managed Playit. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT.") : null,
+      "Bedrock: managed UDP tunnels need transport=raknet. NetherNet needs Playit's experimental NetherNet tunnel plus WaterdogPE, not managed yet.") : null,
     el("div", { class: "card connection-settings-card" },
       el("div", { class: "settings-row" },
         el("div", {}, el("h3", {}, "Connection"), el("p", { class: "muted" }, playitState(config))),

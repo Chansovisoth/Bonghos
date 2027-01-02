@@ -15,8 +15,8 @@ func TestBedrockNetworkPolicyStates(t *testing.T) {
 		policy.PublicIPState != CapabilityUnknown || policy.PlayitSupported {
 		t.Fatalf("unknown policy: %+v", policy)
 	}
-	if !strings.Contains(policy.PlayitNote, "unsupported") {
-		t.Fatalf("playit must be labelled unsupported: %+v", policy)
+	if !strings.Contains(policy.PlayitNote, "Playit supports Bedrock") {
+		t.Fatalf("playit support must not be labelled unsupported: %+v", policy)
 	}
 	// Direct public with advertised address.
 	policy = BedrockNetworkPolicy("1.26.71.1", map[string]string{
@@ -36,8 +36,14 @@ func TestBedrockNetworkPolicyStates(t *testing.T) {
 	}
 	// Explicit RakNet is preserved as RakNet.
 	policy = BedrockNetworkPolicy("1.26.71.1", map[string]string{"transport": "raknet"})
-	if policy.Transport != "raknet" || policy.Deployment != "raknet" {
+	if policy.Transport != "raknet" || policy.Deployment != "raknet" || !policy.PlayitSupported {
 		t.Fatalf("raknet policy: %+v", policy)
+	}
+	// NetherNet is supported by Playit via WaterdogPE, not by the
+	// managed UDP preset, and the note must say so.
+	policy = BedrockNetworkPolicy("1.26.71.1", map[string]string{"transport": "nethernet"})
+	if policy.PlayitSupported || !strings.Contains(policy.PlayitNote, "WaterdogPE") {
+		t.Fatalf("nethernet playit policy: %+v", policy)
 	}
 }
 

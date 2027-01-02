@@ -24,17 +24,24 @@ const ManagedTunnelName = "Bonghos Minecraft"
 type TunnelType string
 
 const (
-	Java     TunnelType = "minecraft-java"
+	Java TunnelType = "minecraft-java"
+	// Bedrock is playit's Minecraft Bedrock preset: a UDP tunnel for
+	// RakNet transport. It is not the experimental Minecraft Bedrock
+	// (NetherNet) tunnel, which needs a WaterdogPE proxy in front of
+	// Bedrock Dedicated Server and is not managed here.
+	Bedrock  TunnelType = "minecraft-bedrock"
 	Hytale   TunnelType = "hytale"
 	Terraria TunnelType = "terraria"
 )
 
-func (k TunnelType) Valid() bool { return k == Java || k == Hytale || k == Terraria }
+func (k TunnelType) Valid() bool {
+	return k == Java || k == Bedrock || k == Hytale || k == Terraria
+}
 func (k TunnelType) Protocol() string {
 	switch k {
 	case Java, Terraria:
 		return "tcp"
-	case Hytale:
+	case Bedrock, Hytale:
 		return "udp"
 	}
 	return ""
@@ -45,6 +52,9 @@ func (k TunnelType) DefaultName() string {
 	}
 	if k == Hytale {
 		return "Bonghos Hytale"
+	}
+	if k == Bedrock {
+		return "Bonghos Bedrock"
 	}
 	return ManagedTunnelName
 }

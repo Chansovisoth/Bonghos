@@ -990,7 +990,7 @@ func TestPlayitAssignsSelectedDiscoveredTunnel(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/agents/rundata":
 			unsupported := managedTunnelJSON("other", "other.example:25565", 25565)
-			unsupported["tunnel_type"] = "minecraft-bedrock"
+			unsupported["tunnel_type"] = "valheim"
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{
 				"agent_id": "agent-id", "permissions": map[string]bool{"is_self_managed": true},
 				"tunnels": []any{managedTunnelJSON("existing", "existing.example:25565", int(remotePort.Load())), unsupported},

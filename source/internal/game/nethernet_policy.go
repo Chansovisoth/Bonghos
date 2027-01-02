@@ -7,7 +7,9 @@ import "strings"
 // explicit unknown state when server.properties does not set it:
 // absent transport is never assumed to be RakNet, absent
 // server-udp-ports is never pinned unconditionally, and a managed
-// Playit tunnel is labelled unsupported instead of faking an endpoint.
+// Playit state is labelled by transport instead of faking an endpoint:
+// the managed Bedrock (UDP) preset carries RakNet, while NetherNet
+// needs playit's experimental NetherNet tunnel plus WaterdogPE.
 type BedrockNetwork struct {
 	Transport       string          `json:"transport"`
 	TransportState  CapabilityState `json:"transport_state"`
@@ -21,7 +23,11 @@ type BedrockNetwork struct {
 	Notes           []string        `json:"notes,omitempty"`
 }
 
-const bedrockPlayitUnsupported = "Managed Playit tunnels are unsupported for Bedrock: playit's NetherNet tunnel is experimental and Bedrock Dedicated Server cannot attach to it directly (playit requires a WaterdogPE proxy in front of BDS), so Bonghos does not fake a TCP+UDP endpoint. Use LAN, direct forwarding, or an external tunnel, and set server-public-ip behind NAT."
+const (
+	bedrockPlayitRakNet    = "Playit Bedrock (UDP) tunnels are managed in Settings. Players join the tunnel address and port."
+	bedrockPlayitNetherNet = "Playit supports Bedrock NetherNet with its experimental NetherNet tunnel plus WaterdogPE in front of BDS. Bonghos does not manage WaterdogPE yet. The managed Bedrock (UDP) preset needs transport=raknet."
+	bedrockPlayitUnknown   = "Playit supports Bedrock tunnels. The managed Bedrock (UDP) preset needs transport=raknet. NetherNet needs Playit's experimental NetherNet tunnel plus WaterdogPE, which Bonghos does not manage yet."
+)
 
 // BedrockNetworkPolicy resolves the endpoint fields from the current
 // properties without rewriting any of them.
@@ -31,8 +37,8 @@ func BedrockNetworkPolicy(version string, props map[string]string) BedrockNetwor
 		UDP:             strings.TrimSpace(props["server-udp-ports"]),
 		PublicIP:        strings.TrimSpace(props["server-public-ip"]),
 		Deployment:      "unknown",
-		PlayitSupported: false,
-		PlayitNote:      bedrockPlayitUnsupported,
+		PlayitSupported: strings.EqualFold(strings.TrimSpace(props["transport"]), "raknet"),
+		PlayitNote:      bedrockPlayitNote(props["transport"]),
 	}
 	if network.Transport == "nethernet" || network.Transport == "raknet" {
 		network.TransportState = CapabilitySupported
@@ -75,4 +81,15 @@ func BedrockNetworkPolicy(version string, props map[string]string) BedrockNetwor
 			"Minecraft version unknown: transport and UDP defaults are preserved until the version is confirmed.")
 	}
 	return network
+}
+
+func bedrockPlayitNote(transport string) string {
+	switch strings.ToLower(strings.TrimSpace(transport)) {
+	case "raknet":
+		return bedrockPlayitRakNet
+	case "nethernet":
+		return bedrockPlayitNetherNet
+	default:
+		return bedrockPlayitUnknown
+	}
 }
