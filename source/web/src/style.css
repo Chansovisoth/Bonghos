@@ -1887,10 +1887,17 @@ pre{ padding: var(--space-3); overflow-x: auto; white-space: pre-wrap}
   .performance-chart-panel{ min-height: 300px}
   .performance-chart-frame{ min-height: 240px; grid-template-rows: auto minmax(170px, 1fr) auto}
   .performance-chart-frame svg{ height: 170px; min-height: 170px}
-  .performance-speed-test-heading{ align-items: stretch; flex-direction: column}
-  .performance-speed-test-button{ width: 100%}
-  .performance-speed-results{ grid-template-columns: 1fr}
-  .performance-speed-results .performance-readout:first-child{ border-right: 0; border-bottom: 1px solid var(--border)}
+  /* Mobile speed test: Download and Upload side by side, Test below
+     them. display:contents lets the heading title and button take
+     part in the panel column order without moving DOM nodes. */
+  .performance-speed-test-panel{ gap: var(--space-3)}
+  .performance-speed-test-heading{ display: contents}
+  .performance-speed-test-heading > div{ order: 1}
+  .performance-speed-results{ order: 2; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0}
+  .performance-speed-results .performance-readout{ padding: var(--space-3)}
+  .performance-speed-results .performance-readout:first-child{ border-right: 1px solid var(--border); border-bottom: 0}
+  .performance-speed-test-button{ order: 3; width: 100%}
+  .performance-speed-test-detail{ order: 4; padding-top: 0}
   .role-permissions-modal{ padding-inline: var(--space-4)}
   .role-permission-heading{ align-items: stretch; flex-direction: column}
   .role-defaults-button{ width: 100%}
