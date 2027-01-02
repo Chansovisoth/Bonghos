@@ -1826,6 +1826,7 @@ async function demoApi(path, opts = {}) {
       return { ok: true, applied: "saved", note: "Limits saved (demo).", limits: demoLimitsView() };
     }
     if (method === "PUT" && clean === "/limits-settings") return { ...opts.json, host_ram_bytes: 17179869184, safety_ceiling_mb: 14745 };
+    if (method === "PUT" && clean === "/system/startup") return { supported: true, enabled: !!opts.json.enabled, detail: "Demo only. No service changes are made." };
     if (method === "POST" && clean === "/configuration/property") {
       const serverId = Number(query.get("server_id")) || demoOverviewServerId;
       const server = DEMO_SERVERS.find((entry) => entry.id === serverId);
@@ -2505,6 +2506,8 @@ async function demoApi(path, opts = {}) {
     case "/admission": return { warn_percent: 85, confirm_percent: 100, bedrock_mb: 1536,
       terraria_mb: 1024, hytale_mb: 4096, modded_mb: 4096, host_bytes: 17179869184 };
     case "/limits-settings": return { safety_ceiling_percent: 90, swap_default_mb: -1, host_ram_bytes: 17179869184, safety_ceiling_mb: 14745 };
+    case "/system/startup": return { supported: true, enabled: true, detail: "Demo only. No service changes are made." };
+    case "/system/lifecycle": return [];
     default: return {};
   }
 }
@@ -16083,7 +16086,7 @@ function absoluteHostPath(value) {
   return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value);
 }
 
-function lifecycleSection() {
+function lifecycleSection(startup) {
   async function request(action, label) {
     const servers = await api("/system/lifecycle");
     const names = servers.map((server) => server.Name).join(", ");
@@ -16091,6 +16094,7 @@ function lifecycleSection() {
       : (names ? "Games that will stop: " + names + ". " : "") +
         (action === "restart" ? "Bonghos will restart these games." : "Start Bonghos again from the host.");
     confirmModal(label + "?", detail, label, async () => {
+      if (DEMO_MODE) { toast("Demo only. No server changes are made."); return; }
       await api("/system/lifecycle", { method: "POST", json: { action, servers } });
       if (action === "shutdown") {
         modal("Bonghos is shutting down", [el("p", {}, "Start Bonghos on the host to reconnect.")], []);
@@ -16109,18 +16113,42 @@ function lifecycleSection() {
     }, action !== "restart-web");
   }
   const actions = [["restart-web", "Restart Web UI", "refresh-linear"], ["restart", "Restart", "restart-linear"], ["shutdown", "Shutdown", "power-linear"]];
+  let startupState = startup || { supported: false, detail: "Startup state unavailable." };
+  const startupSwitch = el("button", {
+    class: "bot-power" + (startupState.enabled ? " is-on" : ""), role: "switch",
+    "aria-checked": String(!!startupState.enabled), "aria-label": "Run Bonghos on startup",
+    disabled: startupState.supported ? null : "",
+    onclick: async () => {
+      startupSwitch.disabled = true;
+      try {
+        startupState = await api("/system/startup", { method: "PUT", json: { enabled: !startupState.enabled } });
+        startupSwitch.classList.toggle("is-on", !!startupState.enabled);
+        startupSwitch.setAttribute("aria-checked", String(!!startupState.enabled));
+        startupSwitch.querySelector(".bot-power-label").textContent = startupState.enabled ? "On" : "Off";
+        toast(startupState.enabled ? "Bonghos will run on startup" : "Bonghos will not run on startup", "ok");
+      } catch (error) { toast(error.message, "err"); }
+      finally { startupSwitch.disabled = !startupState.supported; }
+    },
+  }, el("span", { class: "bot-power-track", "aria-hidden": "true" }, el("span", {})),
+  el("span", { class: "bot-power-label" }, startupState.enabled ? "On" : "Off"));
   return el("section", { class: "settings-page-section", "aria-labelledby": "lifecycle-title" },
     settingsSectionHeading("lifecycle-title", "Panel controls", "Web UI restart keeps games online. The others stop them."),
     el("div", { class: "card connection-settings-card" },
-      el("div", { class: "lifecycle-actions" }, ...actions.map(([action, label, icon]) =>
-        el("button", { class: action === "shutdown" ? "btn danger small" : "btn ghost small",
-          onclick: () => request(action, label).catch((error) => toast(error.message, "err")) },
-          solarIcon(icon), label)))));
+      el("div", { class: "settings-row" },
+        el("div", {}, el("h3", {}, "Run Bonghos on startup"),
+          startupState.detail ? el("p", { class: "muted" }, startupState.detail) : null),
+        el("div", { class: "connection-status-line" }, startupSwitch)),
+      el("div", { class: "settings-row lifecycle-row" },
+        el("div", {}, el("h3", {}, "Restart or shut down")),
+        el("div", { class: "lifecycle-actions" }, ...actions.map(([action, label, icon]) =>
+          el("button", { class: action === "shutdown" ? "btn danger" : "btn ghost",
+            onclick: () => request(action, label).catch((error) => toast(error.message, "err")) },
+            solarIcon(icon), label))))));
 }
 
 async function pageSettings(main) {
   const canViewHost = can("host.view");
-  const [version, rawPlayit, rawBots, host, turnstile, updateInfo, admission, limitsSettings] = await Promise.all([
+  const [version, rawPlayit, rawBots, host, turnstile, updateInfo, admission, limitsSettings, startup] = await Promise.all([
     api("/version").catch(() => null),
     can("playit.manage") ? api(playitHostPath()).catch(() => null) : Promise.resolve(null),
     can("bots.manage") ? api("/bots").catch(() => null) : Promise.resolve([]),
@@ -16130,6 +16158,7 @@ async function pageSettings(main) {
       ? api("/system/update").catch(() => null) : Promise.resolve(null),
     can("host.manage") ? api("/admission").catch(() => null) : Promise.resolve(null),
     can("host.manage") ? api("/limits-settings").catch(() => null) : Promise.resolve(null),
+    S.me?.role === "owner" && can("host.manage") ? api("/system/startup").catch(() => null) : Promise.resolve(null),
   ]);
   if (!main.isConnected || S.page !== "settings") return;
   const bots = Array.isArray(rawBots) ? rawBots : null;
@@ -16144,7 +16173,7 @@ async function pageSettings(main) {
     ...(can("security.manage") ? [turnstile ? turnstileSettingsSection(turnstile) : unavailable("login-protection-title", "Login protection")] : []),
     ...(can("host.manage") ? [admission ? admissionSettingsSection(admission) : unavailable("settings-admission", "Memory admission")] : []),
     ...(can("host.manage") ? [limitsSettings ? limitsSettingsSection(limitsSettings) : unavailable("settings-limits", "Resource limits")] : []),
-    ...(S.me?.role === "owner" && can("host.manage") && !DEMO_MODE ? [lifecycleSection()] : []),
+    ...(S.me?.role === "owner" && can("host.manage") ? [lifecycleSection(startup)] : []),
     aboutSettingsSection(version, host, canViewHost, updateInfo));
 }
 

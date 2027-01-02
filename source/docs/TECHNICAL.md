@@ -8,6 +8,7 @@ The Owner can use **System → Settings → Panel controls** on Linux and Window
 
 | Action | Effect |
 | --- | --- |
+| Run Bonghos on startup | Linux: enables or disables the systemd user service. Windows: sets the Bonghos service to automatic or manual start. |
 | Restart Web UI | Reloads the panel and its settings. Game supervisors keep running. |
 | Restart | Requests a graceful stop, reloads the panel and starts the games that were running. |
 | Shutdown | Stops games and Bonghos. The computer stays on. |

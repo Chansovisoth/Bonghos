@@ -262,6 +262,21 @@ func IsActive(unit string) bool {
 	return strings.TrimSpace(string(out)) == "active"
 }
 
+// IsEnabled reports whether a unit starts with the user manager.
+func IsEnabled(unit string) (bool, error) {
+	out, err := Command("systemctl", "--user", "is-enabled", unit).CombinedOutput()
+	switch strings.TrimSpace(string(out)) {
+	case "enabled", "enabled-runtime":
+		return true, nil
+	case "disabled", "static", "indirect", "masked", "generated", "transient":
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
 // State reports the short systemd service state.
 func State(unit string) string {
 	out, _ := Command("systemctl", "--user", "is-active", unit).Output()
