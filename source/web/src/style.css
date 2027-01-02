@@ -207,7 +207,8 @@ label, .field-label, .otp-label{ display: flex; flex-direction: column; gap: var
    keeps the label line height unchanged. */
 .locked-field-icon, .help-field-icon{ display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 24px; height: 24px; margin: -5px -5px -5px 0; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer}
 .locked-field-icon .icon, .help-field-icon .icon{ width: 14px; height: 14px}
-.locked-field-icon:hover, .help-field-icon:hover{ color: var(--text)}
+.locked-field-icon:hover{ color: var(--text)}
+.help-field-icon:hover, .help-field-icon:focus-visible{ color: var(--muted)}
 .check-row input[type="checkbox"], .server-selection-input{
   appearance: none;
   width: 20px;
