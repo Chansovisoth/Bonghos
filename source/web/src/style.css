@@ -558,6 +558,9 @@ button.demo-overview-server:hover, .demo-overview-server[aria-current="true"]{ b
 }
 .overview-console-button .icon, .console-overview-button .icon, .overview-configuration-button .icon, .overview-lifecycle-menu .action-menu-trigger .icon{ width: 18px; height: 18px}
 .responsive-row-actions{ display: flex; justify-content: flex-end}
+/* Base row actions: labelled buttons keep natural width with the shared
+   8px gap. Grid variants below override display; Files narrows the gap. */
+.desktop-row-actions{ display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: nowrap}
 .player-action-grid{ display: grid; grid-template-columns: 92px 96px 132px 88px; align-items: stretch; gap: var(--space-2)}
 .player-action-grid > .btn{ width: 100%; padding-inline: var(--space-2)}
 .backup-action-grid{ display: grid; grid-template-columns: 88px 120px 104px 38px 38px; grid-template-areas: "check protect restore download delete"; align-items: stretch; gap: var(--space-2)}
