@@ -28,7 +28,7 @@
   --surface-2: oklch(24% 0.012 63);
   --surface-3: oklch(28% 0.012 63);
   --inset: oklch(12% 0.012 63);
-  --border: oklch(46% 0.015 63);
+  --border: oklch(34% 0.015 63);
   --border-strong: oklch(48% 0.02 63);
   --text: oklch(94% 0.01 80);
   --muted: oklch(70% 0.018 76);
@@ -91,7 +91,7 @@
   --surface-2: oklch(94% 0.008 75);
   --surface-3: oklch(90% 0.01 75);
   --inset: oklch(91% 0.008 75);
-  --border: oklch(62% 0.014 75);
+  --border: oklch(76% 0.014 75);
   --border-strong: oklch(57% 0.018 75);
   --text: oklch(18% 0.012 70);
   --muted: oklch(42% 0.018 70);
