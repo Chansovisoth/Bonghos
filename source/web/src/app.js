@@ -626,7 +626,10 @@ function attachScreenCaption(target, text, { tapToggle = false } = {}) {
   const hide = () => clearScreenCaption(target);
   target.removeAttribute("title");
   target.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") show(); });
-  target.addEventListener("pointerleave", hide);
+  // Touch has no hover: its pointerleave fires before the tap click,
+  // which would hide the caption and make the click toggle show it
+  // again, so a second tap could never dismiss it.
+  target.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") hide(); });
   target.addEventListener("focus", () => { if (target.matches(":focus-visible")) show(); });
   target.addEventListener("blur", hide);
   if (tapToggle) {
