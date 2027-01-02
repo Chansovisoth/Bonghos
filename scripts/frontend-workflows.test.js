@@ -43,7 +43,7 @@ async function simulate(action) {
   // Panel-wide roles and demo label.
   assert.match(src, /Roles are panel-wide\. They apply to all servers/);
   assert.match(src, /This role is panel-wide and applies to all servers/);
-  assert.match(html, /id="demo-banner"[^>]*>Demo mode\. Sample data only\./);
+  assert.match(html, /id="demo-banner"[^>]*><span class="demo-banner-text">Demo mode\. Sample data only\./);
   // Config partial save reports saved steps and advances baseline.
   assert.match(src, /Saved \$\{\[\.\.\.new Set\(savedSteps\)\]/);
   assert.match(src, /baseline\.limits = \{ \.\.\.next\.limits \}/);
